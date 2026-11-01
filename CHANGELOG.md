@@ -23,6 +23,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A turn that ends just as gruntas reconnects to the host daemon answers
+  its result.** When the connection dropped mid-turn and the turn finished
+  while gruntas was still catching up on the next connection, the turn
+  failed with `host_gone` even though it had completed. It now ends with
+  its result.
+
 ## [2026.12.29] - 2026-12-18
 
 ### Added
