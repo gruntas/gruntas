@@ -12,7 +12,10 @@
 //! `decide` setting judged as a steer of the list's holder would be (its
 //! parent the one its start record names, else the one the list kept),
 //! a free-text answer held to `steer` as well, and never the session that
-//! opened the decision or one it started (D9). The first answer wins (D8,
+//! opened the decision or one it started (D9), so an agent's answer names
+//! its session. Whether a session was started by the asker is read from
+//! this machine's start records, as `steer` reads a parent: a session the
+//! asker started on another machine is not known here as its child. The first answer wins (D8,
 //! `daemon::lists::Store::answer`).
 //!
 //! Each slice fills its own: `lists` (LD02), `decide` (LD04). Until a
@@ -42,6 +45,11 @@ pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> Hos
     let failed = |why: String| HostAnswer::refused("host_failed", why);
     let Some(dir) = c.socket.parent() else { return failed("this machine's daemon has no directory to keep its lists in".into()) };
     let Some(o) = c.announce.as_ref() else { return failed("this host takes no commands".into()) };
+    // A machine that doesn't hold the decision says so, asking nothing of
+    // the registry: the owner's answer is the one the asker needs.
+    if Store::load(dir, jiff::Timestamp::now()).is_ok_and(|s| s.decision(&request.decision).is_none()) {
+        return HostAnswer::refused("unknown_decision", Refusal::UnknownDecision(lists::clean(&request.decision)).to_string());
+    }
     let user = match (o.keys)(false).map_err(|(_, why)| why).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
         Ok(user) => user,
         Err(why) => return failed(format!("this machine could not say whose answer it is: {why}")),
@@ -74,10 +82,14 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
 /// steer of the list's holder, and for free text `steer` too.
 fn permitted(s: &Store, d: &Decision, origin: &Origin, choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::NotPermitted { why };
-    if let Some(from) = origin.session_id.as_deref().filter(|_| origin.kind == OriginKind::Agent)
-        && (from == d.opened_by || started_by(sessions, from, &d.opened_by))
-    {
-        return Err(refuse(format!("session {from} asked decision {}, or was started by the session that did: its answer comes from someone else", d.id)));
+    if origin.kind == OriginKind::Agent {
+        // An agent that names no session could be the one that asked.
+        let Some(from) = origin.session_id.as_deref() else {
+            return Err(refuse("an agent's answer names its session, so it is never the asking session's own: answer from a session gruntas knows, or as a person on a terminal".into()));
+        };
+        if from == d.opened_by || started_by(sessions, from, &d.opened_by) {
+            return Err(refuse(format!("session {from} asked decision {}, or was started by the session that did: its answer comes from someone else", d.id)));
+        }
     }
     let list = s.list(&d.project, &d.list).ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
     let holder = &list.holder.session;
@@ -165,14 +177,16 @@ mod tests {
         start(&sessions, ATTENDED, None, Some(Attendance::Attended));
         start(&sessions, UNATTENDED, None, Some(Attendance::Unattended));
         let t0 = jiff::Timestamp::now();
-        let mut s = Store::default();
         let ask = |key: &str| NewDecision { key: key.into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
-        s.put(PROJECT, "train", Claim { title: "Train".into(), holder: HOLDER.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0).unwrap();
-        s.ask(PROJECT, "train", ask("store"), HOLDER, t0, || D1.into()).unwrap();
-        s.ask(PROJECT, "train", ask("name"), HOLDER, t0, || D2.into()).unwrap();
-        s.put(PROJECT, "old", Claim { title: "Old".into(), holder: GONE.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0).unwrap();
-        s.ask(PROJECT, "old", ask("store"), GONE, t0, || D3.into()).unwrap();
-        s.save(&dir).unwrap();
+        Store::update(&dir, t0, |s| {
+            s.put(PROJECT, "train", Claim { title: "Train".into(), holder: HOLDER.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0)?;
+            s.ask(PROJECT, "train", ask("store"), HOLDER, t0, || D1.into())?;
+            s.ask(PROJECT, "train", ask("name"), HOLDER, t0, || D2.into())?;
+            s.put(PROJECT, "old", Claim { title: "Old".into(), holder: GONE.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0)?;
+            s.ask(PROJECT, "old", ask("store"), GONE, t0, || D3.into()).map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
         (home, sessions, dir)
     }
 
@@ -258,6 +272,9 @@ mod tests {
             let e = give(&sessions, &dir, D1, a(), agent(who)).unwrap_err();
             assert!(e.code() == "not_permitted" && e.to_string().contains("asked decision"), "{who}: {e}");
         }
+        // An agent that names no session could be the asker: refused, even under `any`.
+        let e = give(&sessions, &dir, D1, a(), Origin { session_id: None, ..agent(STRANGER) }).unwrap_err();
+        assert!(e.code() == "not_permitted" && e.to_string().contains("names its session"), "{e}");
         setting(&home, "any", "children");
         let e = give(&sessions, &dir, D2, Choice::Text("sqlite".into()), agent(ATTENDED)).unwrap_err();
         assert!(e.code() == "not_permitted" && e.to_string().contains("steer setting is children"), "{e}");

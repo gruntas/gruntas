@@ -71,7 +71,8 @@ impl Store {
         Ok(store)
     }
 
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+    /// Only `update` saves, under the lock, so no change is lost to another.
+    fn save(&self, dir: &Path) -> std::io::Result<()> {
         let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
         super::registry::write_private_synced(dir, FILE, &json)
     }

@@ -2,10 +2,12 @@
 //! D9, D10): an answer to one of this machine's decisions, given as its
 //! owning daemon takes every answer (`sync::lists::answer`).
 //!
-//! On a terminal it is a person's answer, which passes the `decide`
-//! setting as a person passes `steer`. Off one it is an agent's with no
-//! session of its own (a script, an agent's shell), held to the setting
-//! like any other: under the default, refused. The person is the one this
+//! Run from within an agent's session (its harness among this process's
+//! ancestors), it is that agent's answer, terminal or not, held to the
+//! setting and never the asking session's own. Otherwise, on a terminal it
+//! is a person's answer, which passes the `decide` setting as a person
+//! passes `steer`; off one an agent's with no session (a script), which
+//! is refused (`sync::lists::answer`). The person is the one this
 //! machine's registry key speaks for, the device this machine. A decision
 //! on another machine is answered there, or by an agent with gruntas_decide.
 
@@ -27,13 +29,16 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         [one] if OPTION_IDS.contains(&one.as_str()) => Choice::Option(one.clone()),
         _ => Choice::Text(words.join(" ")),
     };
-    let kind = if super::chain::attended(ctx) { OriginKind::Person } else { OriginKind::Agent };
+    let origin = match crate::mcp::enclosing_session(ctx.io.env) {
+        Some(r) => Origin { kind: OriginKind::Agent, session_id: Some(r.session_id), device: None, attendance: r.attendance, via: None },
+        None => Origin { kind: if super::chain::attended(ctx) { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device: None, attendance: None, via: None },
+    };
     let k = keys(ctx)?;
     let user = signed(ctx, &k, "gruntas decide")?.user_id()?;
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
-    let request = DecideRequest { decision: decision.trim().to_string(), choice, origin: Origin { kind, session_id: None, device: None, attendance: None, via: None } };
+    let request = DecideRequest { decision: decision.trim().to_string(), choice, origin };
     let decided = gruntas_harness::sync::lists::answer(&dir, &sessions, &user, &k.device.to_string(), &request, jiff::Timestamp::now())
         .map_err(|e| fail("lists_unreadable", format!("this machine's lists could not be read or written: {e}")))?;
     let d = match decided {

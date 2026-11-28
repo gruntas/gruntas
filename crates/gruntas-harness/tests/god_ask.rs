@@ -138,13 +138,16 @@ fn ld04_an_answer_from_another_machine_lands_once_within_the_decide_setting() {
     let (dir, sessions) = (home.join("daemon"), home.join("sessions"));
     std::fs::create_dir_all(&dir).unwrap();
     let now = jiff::Timestamp::now();
-    let mut s = Store::default();
-    s.put("github.com/acme/app", "train", Claim { title: "Train".into(), holder: SESSION.into(), ..Claim::default() }, now).unwrap();
-    for (id, key) in [(d1, "store"), (d2, "name")] {
-        let ask = NewDecision { key: key.into(), question: "Which?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
-        s.ask("github.com/acme/app", "train", ask, SESSION, now, || id.into()).unwrap();
-    }
-    s.save(&dir).unwrap();
+    Store::update(&dir, now, |s| {
+        s.put("github.com/acme/app", "train", Claim { title: "Train".into(), holder: SESSION.into(), ..Claim::default() }, now)?;
+        for (id, key) in [(d1, "store"), (d2, "name")] {
+            let ask = NewDecision { key: key.into(), question: "Which?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+            s.ask("github.com/acme/app", "train", ask, SESSION, now, || id.into())?;
+        }
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
 
     let (_registry, host, phone) = person();
     let (to, phone_device) = (host.device, phone.device);
