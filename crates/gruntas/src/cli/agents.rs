@@ -398,6 +398,26 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// `gruntas lists [project] [list] [page]` (lists-and-decisions R-DEC-8): what
+/// gruntas-mcp's gruntas_lists reads, on a terminal.
+pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    // `-` for none: `gruntas lists - - <page>` reads on through every list.
+    let given = |s: &String| (s != "-").then(|| s.clone());
+    let a = match args {
+        [] => json!({}),
+        [p] => json!({ "project": given(p) }),
+        [p, l] => json!({ "project": given(p), "list": given(l) }),
+        [p, l, page] => json!({ "project": given(p), "list": given(l), "page": page }),
+        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists github.com/acme/app integration/x")),
+    };
+    let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false)?;
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, data, "lists".into());
+    }
+    let _ = writeln!(ctx.io.stdout, "{text}");
+    Ok(())
+}
+
 /// gruntas-mcp's gruntas_status (GA03): every machine's board, read and
 /// opened as `gruntas status` reads them, and the devices whose board did
 /// not open.
@@ -417,10 +437,20 @@ pub(crate) type Asked = (String, String, Result<HostAnswer, (String, String)>);
 /// `god::ask`. A machine whose presence lapsed, or whose board does not
 /// open here, is answered `machine_unknown` at once, with nothing sent.
 pub(crate) fn ask_every(command: impl Fn(&str) -> HostCommand + Sync) -> Result<Vec<Asked>, Error> {
+    ask_some(|_, _| true, command).map(|(_, asked)| asked)
+}
+
+/// `ask_every`, of the machines `want` takes by device id and whether it
+/// is this machine (gruntas-mcp's gruntas_lists reads this one itself):
+/// this machine's device id, and the answers.
+pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str) -> HostCommand + Sync) -> Result<(String, Vec<Asked>), Error> {
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, machines, unopened) = read(ctx, &k, "the god agent")?;
+        let (_, mut machines, mut unopened) = read(ctx, &k, "the god agent")?;
+        let me = k.device.to_string();
+        machines.retain(|m| want(&m.device, m.device.eq_ignore_ascii_case(&me)));
+        unopened.retain(|(d, _, _)| want(d, d.eq_ignore_ascii_case(&me)));
         let a = super::synced::announcer(ctx, false)?;
         let unknown = |why: String| Err(("machine_unknown".to_string(), why));
         let mut asked: Vec<Asked> = std::thread::scope(|s| {
@@ -441,7 +471,7 @@ pub(crate) fn ask_every(command: impl Fn(&str) -> HostCommand + Sync) -> Result<
             threads.into_iter().zip(&machines).map(|(t, m)| t.join().unwrap_or_else(|_| (m.name.clone(), m.device.clone(), Err(("machine_unknown".into(), format!("asking {} failed here", m.name)))))).collect()
         });
         asked.extend(unopened.into_iter().map(|(d, n, e)| (n.clone(), d, unknown(format!("{n}'s status board does not open here: {e}")))));
-        Ok(asked)
+        Ok((me, asked))
     })
 }
 

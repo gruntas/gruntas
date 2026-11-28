@@ -306,7 +306,7 @@ impl Tasks {
                 };
                 old | new
             }
-            Activity::Usage { .. } => false,
+            Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
         }
     }
 
@@ -510,7 +510,9 @@ pub fn activity_session(a: &Activity) -> Option<&str> {
         | Activity::ToolEnd { session_id }
         | Activity::Report { session_id, .. }
         | Activity::PermissionRequest { session_id }
-        | Activity::Active { session_id } => Some(session_id),
+        | Activity::Active { session_id }
+        | Activity::List { session_id, .. }
+        | Activity::ListTask { session_id, .. } => Some(session_id),
         Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } => None,
     }
 }

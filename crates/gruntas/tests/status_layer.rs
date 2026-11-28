@@ -922,3 +922,50 @@ fn ld04_gruntas_decide_on_a_terminal_answers_as_a_person() {
     assert!(t.text().contains(&format!("session {AGENT}, which runs unattended")) && t.text().contains("decide setting is attended"), "{:?}", t.text());
     assert!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(d2).unwrap().answer.is_none());
 }
+
+// ---- Lists and decisions, LD02: `gruntas lists` on a terminal ----
+
+/// R-DEC-8, R-LIST-4: a list created through gruntas-mcp's gruntas_list,
+/// its task reported through gruntas_list_task, then `gruntas lists` shows
+/// it with its counts and open decisions, as gruntas_lists does; its
+/// holder gone once its session ended.
+#[test]
+fn ld02_gruntas_lists_shows_counts_and_open_decisions() {
+    use gruntas_harness::protocol::{Activity, PluginHarness, Registration};
+    let m = Machine::up("ld02-lists");
+    let reg = Registration { session_id: "holder".into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: Some("/r".into()), repository: Some("git@github.com:acme/app.git".into()), transcript_path: None, attendance: None };
+    gruntas_harness::hook::send(&m.socket(), "/r", "test", Activity::Register(reg)).unwrap();
+    m.registered("holder");
+    let tasks = serde_json::json!([{ "id": "a", "title": "first" }, { "id": "b", "title": "second", "depends_on": ["a"] }, { "id": "c", "title": "third", "depends_on": ["b"] }]);
+    let r = m.mcp(&[("gruntas_list", serde_json::json!({ "key": "train/x", "title": "Train X", "tasks": tasks })), ("gruntas_list_task", serde_json::json!({ "list": "train/x", "task": "a", "state": "done" }))]);
+    assert!(r.iter().all(|r| r["isError"] == false), "{r:?}");
+    // A decision open on it, as LD03 opens one.
+    let dir = gruntas_harness::daemon::dir(&m.env()).unwrap();
+    let now = jiff::Timestamp::now();
+    let ask = gruntas_client::lists::NewDecision { key: "q".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], blocks: vec!["c".into()], ..Default::default() };
+    gruntas_harness::daemon::lists::Store::update(&dir, now, |s| s.ask("github.com/acme/app", "train/x", ask, "holder", now, || "0190f3c2-0000-4000-8000-0000000000d1".into()).map(|_| ())).unwrap().unwrap();
+
+    let lists = |args: &[&str]| {
+        // As on a terminal, where a person reads it.
+        let human = if args.contains(&"--json") { &[][..] } else { &["--format", "human"][..] };
+        let out = m.command(env!("CARGO_BIN_EXE_gruntas")).arg("lists").args(args).args(human).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shown = lists(&[]);
+    assert!(shown.contains("github.com/acme/app  train/x  waiting  1 of 3 done, 1 blocked, 0 failed  holder holder SERVING  1 open decision(s)  — Train X"), "{shown}");
+    assert!(shown.contains("Which store?  a) json  b) sqlite"), "{shown}");
+    assert!(!shown.contains("<agent-text"), "a terminal reads it unframed: {shown}");
+    let one = lists(&["github.com/acme/app", "train/x"]);
+    assert!(one.contains("tasks 1–3 of 3:") && one.contains("c  [blocked]  third  after b"), "{one}");
+
+    gruntas_harness::hook::send(&m.socket(), "/r", "test", Activity::Deregister { session_id: "holder".into() }).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while gruntas_harness::daemon::registry::Registry::load(&dir).get("holder").is_some() {
+        assert!(std::time::Instant::now() < deadline, "never deregistered");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(lists(&[]).contains("holder holder gone"), "the holder ended: gone");
+    let json: serde_json::Value = serde_json::from_str(&lists(&["--json"])).unwrap();
+    assert_eq!(json["data"]["machines"][0]["lists"][0]["counts"], serde_json::json!({ "done": 1, "total": 3, "blocked": 1, "failed": 0 }));
+}

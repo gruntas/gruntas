@@ -52,10 +52,10 @@ fn kt01_optional_registration_fields_may_be_left_out() {
 
 #[test]
 fn kt01_the_answer_round_trips_with_and_without_an_error() {
-    for f in [ServerFrame::Activity { id: 1, error: None, task: None, report_due: false }, ServerFrame::Activity { id: 2, error: Some(ErrorInfo { code: "local_only".into(), message: "m".into(), http_status: None, resets_at_ms: None }), task: None, report_due: true }] {
+    for f in [ServerFrame::Activity { id: 1, error: None, task: None, report_due: false, list: None, answered: Vec::new() }, ServerFrame::Activity { id: 2, error: Some(ErrorInfo { code: "local_only".into(), message: "m".into(), http_status: None, resets_at_ms: None }), task: None, report_due: true, list: None, answered: Vec::new() }] {
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["type"], "activity");
         assert_eq!(serde_json::from_value::<ServerFrame>(v).unwrap(), f);
     }
-    assert_eq!(serde_json::to_value(ServerFrame::Activity { id: 1, error: None, task: None, report_due: false }).unwrap(), json!({"type": "activity", "id": 1}));
+    assert_eq!(serde_json::to_value(ServerFrame::Activity { id: 1, error: None, task: None, report_due: false, list: None, answered: Vec::new() }).unwrap(), json!({"type": "activity", "id": 1}));
 }

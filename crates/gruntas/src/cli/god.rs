@@ -13,3 +13,9 @@ pub fn this_machine() -> Option<String> {
         k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| printable(&d.name))
     })
 }
+
+/// This machine's device id on the verified device list, read from its own
+/// files: none without sync set up here.
+pub fn this_device() -> Option<String> {
+    super::host::own_ctx(&super::flags::Flags::default(), |ctx| keys(ctx).ok().map(|k| k.device.to_string()))
+}

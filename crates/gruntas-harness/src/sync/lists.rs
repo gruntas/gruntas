@@ -17,15 +17,12 @@
 //! this machine's start records, as `steer` reads a parent: a session the
 //! asker started on another machine is not known here as its child. The first answer wins (D8,
 //! `daemon::lists::Store::answer`).
-//!
-//! Each slice fills its own: `lists` (LD02), `decide` (LD04). Until a
-//! slice lands, its answer is `not_yet`, naming the ticket.
 
 use super::auto::Config;
 use crate::daemon::lists::Store;
 use crate::steer::{self, Setting};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{refusal, DecideRequest, HostAnswer, ListsQuery};
+use gruntas_client::host_command::{DecideRequest, HostAnswer, ListsQuery};
 use gruntas_client::lists::{self, Answerer, Choice, Decision, Refusal};
 use gruntas_client::protocol::{Origin, OriginKind};
 use std::path::Path;
@@ -33,9 +30,15 @@ use std::path::Path;
 /// The setting's key in the global config (D9): who may answer a decision.
 pub const DECIDE: &str = "decide";
 
-/// The answer to `lists`: `HostAnswer::Lists`.
-pub(crate) fn lists(_c: &Config, _query: &ListsQuery) -> HostAnswer {
-    not_yet("lists", "LD02")
+/// The answer to `lists`: `HostAnswer::Lists`, this machine's lists as
+/// its daemon keeps them (`daemon::lists::read_page`), or refused with a
+/// `lists::Refusal`'s code.
+pub(crate) fn lists(c: &Config, query: &ListsQuery) -> HostAnswer {
+    let dir = c.socket.parent().unwrap_or(std::path::Path::new("/"));
+    match crate::daemon::lists::read_page(dir, query, jiff::Timestamp::now()) {
+        Ok(page) => HostAnswer::Lists(Box::new(page)),
+        Err(r) => HostAnswer::refused(r.code(), r.to_string()),
+    }
 }
 
 /// The answer to `decide` from the device `from`: `HostAnswer::Decided`,
@@ -123,17 +126,15 @@ pub fn decide_setting(sessions: &Path) -> Setting {
     steer::read_key(sessions, DECIDE)
 }
 
-/// The answer of a slice not built yet.
-fn not_yet(what: &str, ticket: &str) -> HostAnswer {
-    HostAnswer::refused(refusal::NOT_YET, format!("this machine's gruntas does not answer {what} yet ({ticket})"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::daemon::lists::Claim;
     use crate::protocol::{Attendance, LogBody, LogEvent};
-    use gruntas_client::lists::{DecisionState, NewDecision};
+    use crate::daemon::registry::Registry;
+    use gruntas_client::lists::{DecisionState, ListState, NewDecision, NewTask, TASKS_PAGE};
+    use gruntas_client::protocol::{Activity, PluginHarness, Registration};
+    use gruntas_client::status::Health;
 
     const PROJECT: &str = "github.com/acme/app";
     const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
@@ -291,9 +292,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    fn config(home: &Path) -> Config {
+        Config {
+            socket: home.join("daemon").join("s.sock"),
+            sessions: home.join("sessions"),
+            version: "t".into(),
+            gruntas_home: None,
+            build: Box::new(|_, _| Err(("unbuilt".into(), "no bridges here".into()))),
+            policy: Box::new(|| Err("off".into())),
+            ready: Box::new(|| Ok(())),
+            bridged: Default::default(),
+            paid_pause: crate::sync::auto::PAID_PAUSE,
+            parked_recheck: crate::sync::auto::PARKED_RECHECK,
+            lease_held_wait: crate::sync::auto::LEASE_HELD_WAIT,
+            announce: None,
+        }
+    }
+
+    fn page(c: &Config, q: ListsQuery) -> gruntas_client::lists::ListsPage {
+        match lists(c, &q) {
+            HostAnswer::Lists(p) => *p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// R-LIST-4, R-LIST-5: a `lists` answers this machine's lists with
+    /// their counts, holder health (gone once deregistered) and open
+    /// decisions; one list's tasks in pages of 50, then its decisions.
     #[test]
-    #[ignore = "LD02: a lists command answers this machine's lists with their counts, holder health and open decisions, one list's tasks in pages of 50"]
     fn ld02_lists_answers_the_machines_lists_and_a_page_of_tasks() {
-        unimplemented!("LD02")
+        let home = std::env::temp_dir().join(format!("gruntas-ld02-lists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let c = config(&home);
+        let dir = c.socket.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = Registry::default();
+        r.apply(&Activity::Register(Registration { session_id: "live".into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
+        r.save(&dir).unwrap();
+        let now = jiff::Timestamp::now();
+        let tasks: Vec<NewTask> = (0..60).map(|i| NewTask { id: format!("t{i}"), title: format!("task {i}"), ..NewTask::default() }).collect();
+        Store::update(&dir, now, |store| {
+            store.put(PROJECT, "big", Claim { title: "Big".into(), tasks, holder: "live".into(), ..Claim::default() }, now)?;
+            store.put(PROJECT, "orphan", Claim { title: "Orphan".into(), holder: "gone".into(), ..Claim::default() }, now)?;
+            let ask = NewDecision { key: "q".into(), question: "Which?".into(), options: vec!["x".into(), "y".into()], blocks: vec!["t0".into()], ..NewDecision::default() };
+            store.ask(PROJECT, "big", ask, "live", now, || "0190f3c2-0000-4000-8000-0000000000d1".into()).map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+
+        let all = page(&c, ListsQuery::default());
+        assert_eq!(all.lists.len(), 2);
+        let (big, orphan) = (&all.lists[0], &all.lists[1]);
+        assert_eq!((big.counts.total, big.counts.blocked, big.open_decisions, big.state), (60, 1, 1, ListState::Waiting));
+        assert_eq!(big.holder.health, Some(Health::Serving));
+        assert_eq!((orphan.holder.health, orphan.state), (Some(Health::NotServing), ListState::Working), "gone, its state unchanged");
+        assert!(all.tasks.is_none() && all.next.is_none());
+        assert_eq!(all.decisions.len(), 1);
+
+        let first = page(&c, ListsQuery { key: Some("big".into()), ..ListsQuery::default() });
+        let t = first.tasks.as_ref().unwrap();
+        assert_eq!((t.from, t.total, t.tasks.len()), (0, 60, TASKS_PAGE));
+        assert_eq!((first.next.as_deref(), first.decisions.len()), (Some("t50"), 0));
+        let rest = page(&c, ListsQuery { key: Some("big".into()), page: first.next.clone(), ..ListsQuery::default() });
+        let t = rest.tasks.as_ref().unwrap();
+        assert_eq!((t.from, t.tasks.len(), t.tasks[0].id.as_str()), (50, 10, "t50"));
+        assert!(rest.lists.is_empty() && rest.next.is_none());
+        assert_eq!(rest.decisions.len(), 1);
+
+        let only = page(&c, ListsQuery { project: Some("github.com/acme/other".into()), ..ListsQuery::default() });
+        assert!(only.lists.is_empty() && only.decisions.is_empty());
+        let HostAnswer::Refused { code, .. } = lists(&c, &ListsQuery { key: Some("nope".into()), ..ListsQuery::default() }) else { panic!("an unknown list") };
+        assert_eq!(code, "unknown_list");
+        let HostAnswer::Refused { code, .. } = lists(&c, &ListsQuery { page: Some("zz".into()), ..ListsQuery::default() }) else { panic!("a bad page") };
+        assert_eq!(code, "bad_arguments");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

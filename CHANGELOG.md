@@ -40,6 +40,20 @@ breaking changes may affect it without notice.
   in words must also pass `steer`, and the session that asked can never
   answer its own decision. Like `steer`, the setting is changed only with
   a yes on a terminal.
+- **Lists: an agent declares its work's tasks, and any of your devices reads
+  how far along it is.** `gruntas_list` creates a list for the session's
+  project by a key it picks (the train's branch, say), with tasks, their
+  dependencies and estimates; called again with the same key by a new
+  session (after a restart or rollover, once the old one has ended), it
+  takes the list over with everything on it. `gruntas_list_task` reports
+  each task's state, pull request, note and evidence. Only the list's
+  holder and the sessions it started write to it, and an unknown task, an
+  unknown dependency or a dependency cycle is refused naming which.
+  `gruntas_lists` and, on a terminal, `gruntas lists [project] [list] [page]` read
+  every machine's lists: each one's state, counts (done, total, blocked,
+  failed), holder health — `gone` once that session ended — and open
+  decisions, and one list's tasks 50 at a time; a machine that doesn't
+  answer is listed as unknown.
 
 ### Removed
 
