@@ -1108,7 +1108,7 @@ fn ld08_created_and_read_from_b(p: &Person, repo: &std::path::Path) -> String {
 fn ld08_read_from_b(p: &Person, decision: &str) {
     let b = B;
     eprintln!("== 2. from b, an agent reads the list's progress and sees the decision");
-    p.homes[b].session(READER, &p.homes[b].home.clone(), true, true);
+    p.homes[b].session(READER, &p.homes[b].home, true, true);
     let read = ok(&p.homes[b].tool("gruntas_lists", serde_json::json!({})));
     let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["name"] == "a").unwrap_or_else(|| panic!("a's lists: {read}"));
     let l = &on_a["lists"][0];
@@ -1151,7 +1151,6 @@ fn ld08_answered_from_b_and_claimed_on_a(p: &Person, repo: &std::path::Path, dec
     let (code, why) = refused(&p.homes[b].tool("gruntas_decide", serde_json::json!({ "decision": decision, "option": "a" })));
     assert_eq!(code, "already_answered", "{why}");
     assert!(why.contains("\"b\""), "it names the answer that won: {why}");
-
 }
 
 /// Step 7: under `decide: children` on a, set on a terminal, an unrelated
