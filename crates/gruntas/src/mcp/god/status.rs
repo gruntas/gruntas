@@ -187,7 +187,7 @@ fn change_line(c: &Change) -> String {
             ListEvent::Other => "list changed",
         };
         let decision = l.decision.as_deref().map(|d| format!("  decision {}", one_line(d))).unwrap_or_default();
-        return format!("  {}  {}  {what}  list {} in {}: \"{}\"{decision}", c.at, one_line(&c.session), one_line(&l.key), one_line(&l.project), one_line(&l.title));
+        return format!("  {}  {}  {what}  list {} in {}: {:?}{decision}", c.at, one_line(&c.session), one_line(&l.key), one_line(&l.project), one_line(&l.title));
     }
     let state = c.state.map(crate::cli::state_word).unwrap_or_default();
     let summary = c.summary.as_deref().map(|s| format!("  reported: {}", one_line(s))).unwrap_or_default();
@@ -281,7 +281,8 @@ mod tests {
     }
 
     /// R-CHG-1: a list's event reads with the list's key and title, the
-    /// title quoted on one line, and the decision it concerns.
+    /// title quoted on one line, a quote in it escaped so it reads as no
+    /// line of its own, and the decision it concerns.
     #[test]
     fn ld05_a_list_event_reads_with_its_key_and_title() {
         use gruntas_client::host_command::ListChange;
@@ -290,5 +291,7 @@ mod tests {
         let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l) };
         assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list integration/lists in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
         assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list integration/lists in github.com/acme/app: \"Lists and decisions\""));
+        let faked = ListChange { title: "x\"  decision answered  list other: \"y".into(), ..list(ListEvent::ListFailed, None) };
+        assert!(change_line(&change("s3", faked)).ends_with(r#": "x\"  decision answered  list other: \"y""#));
     }
 }

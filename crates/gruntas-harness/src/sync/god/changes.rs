@@ -193,28 +193,35 @@ impl Log {
             }
             seen.decisions.insert(d.id.clone(), answered);
         }
-        // Read only when a list has a holder to judge.
-        let mut registry: Option<Registry> = None;
+        // Read once, at the first unfinished list; none when it doesn't read.
+        let mut registry: Option<Option<Registry>> = None;
         for l in store.lists() {
             let before = was.lists.iter().find(|s| s.project == l.project && s.key == l.key);
-            if !first && l.state.is_finished() && before.is_none_or(|b| b.state != l.state) {
+            // Only a list that moves to finished: from one finished state
+            // to another is no news.
+            if !first && l.state.is_finished() && before.is_none_or(|b| !b.state.is_finished()) {
                 let e = if l.state == ListState::Failed { ListEvent::ListFailed } else { ListEvent::ListFinished };
                 events.push((l.holder.session.clone(), event(l, e, None)));
             }
-            let same_holder = before.filter(|b| b.holder == l.holder.session);
-            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since: None, gone_logged: same_holder.is_some_and(|b| b.gone_logged) };
-            if !l.state.is_finished() && registry.get_or_insert_with(|| Registry::read(dir)).get(&l.holder.session).is_none() {
-                let since = same_holder.and_then(|b| b.gone_since.clone()).unwrap_or_else(|| now.to_string());
-                let long_enough = since.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER);
-                if long_enough && !s.gone_logged {
-                    events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
-                    s.gone_logged = true;
+            // A finished list's holder is never gone; one reopened is
+            // judged anew.
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since: None, gone_logged: false };
+            if !l.state.is_finished() {
+                let kept = before.filter(|b| b.holder == l.holder.session && !b.state.is_finished()).map(|b| (b.gone_since.clone(), b.gone_logged)).unwrap_or_default();
+                match registry.get_or_insert_with(|| Registry::try_read(dir)).as_ref().map(|r| r.get(&l.holder.session).is_some()) {
+                    // Unread: judged at the next look, as it stood.
+                    None => (s.gone_since, s.gone_logged) = kept,
+                    Some(true) => {}
+                    Some(false) => {
+                        let since = kept.0.unwrap_or_else(|| now.to_string());
+                        s.gone_logged = kept.1;
+                        if !s.gone_logged && since.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER) {
+                            events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
+                            s.gone_logged = true;
+                        }
+                        s.gone_since = Some(since);
+                    }
                 }
-                s.gone_since = Some(since);
-            } else if !l.state.is_finished() {
-                // Back on the daemon (a read that missed it): gone again
-                // is gone anew.
-                s.gone_logged = false;
             }
             seen.lists.push(s);
         }
@@ -330,6 +337,8 @@ mod tests {
         lists(d, t3, |s| s.set_state(PROJECT, "train", ListState::Completed, t3).map(|_| ()));
         lists(d, t3, |s| s.set_state(PROJECT, "other", ListState::Failed, t3).map(|_| ()));
         w.observe(d, &[], t3);
+        // From one finished state to another is no news.
+        lists(d, plus(t3, 1), |s| s.set_state(PROJECT, "train", ListState::Canceled, plus(t3, 1)).map(|_| ()));
         w.observe(d, &[], plus(t3, 1));
         Watch::default().observe(d, &[], plus(t3, 2));
 
@@ -350,35 +359,52 @@ mod tests {
     }
 
     /// D13: an unfinished list's holder deregistered is logged gone once,
-    /// 2 minutes on, when no session claimed the list in between; not for
-    /// a list another session claimed within them, nor for a finished one.
+    /// 2 minutes on, when no session claimed the list in between; the 2
+    /// minutes start again for a new holder; never for a list finished
+    /// before or during them; and once more for a list reopened with its
+    /// holder still gone.
     #[test]
     fn ld05_a_gone_holder_is_reported_after_two_minutes_unclaimed() {
         let dir = scratch("gone");
         let d = dir.as_path();
         let t0 = at("2026-11-28T10:00:00Z");
-        registered(d, &["h1", "h2", "h3"]);
-        lists(d, t0, |s| s.put(PROJECT, "left", claim("Left behind", "h1"), t0).map(|_| ()));
-        lists(d, t0, |s| s.put(PROJECT, "taken", claim("Taken over", "h2"), t0).map(|_| ()));
-        lists(d, t0, |s| s.put(PROJECT, "done", claim("Done work", "h3"), t0).map(|_| ()));
+        registered(d, &["h1", "h2", "h3", "h5"]);
+        for (key, title, holder) in [("left", "Left behind", "h1"), ("taken", "Taken over", "h2"), ("done", "Done work", "h3"), ("ending", "Ending", "h5")] {
+            lists(d, t0, |s| s.put(PROJECT, key, claim(title, holder), t0).map(|_| ()));
+        }
         lists(d, t0, |s| s.set_state(PROJECT, "done", ListState::Completed, t0).map(|_| ()));
         let mut w = Watch::default();
         w.observe(d, &[], t0);
 
         // Every holder's session ends.
         let t1 = plus(t0, 10);
-        registered(d, &["h4"]);
+        registered(d, &[]);
         w.observe(d, &[], t1);
-        // Another session claims one within the 2 minutes.
+        // Within the 2 minutes, another session claims one (and is gone
+        // by the next look), and another list is finished.
         let t2 = plus(t1, 60);
         lists(d, t2, |s| s.put(PROJECT, "taken", claim("Taken over", "h4"), t2).map(|_| ()));
+        lists(d, t2, |s| s.set_state(PROJECT, "ending", ListState::Completed, t2).map(|_| ()));
         w.observe(d, &[], t2);
+        let gone = |since: &str| events(d, since).into_iter().filter(|e| e.1 == ListEvent::HolderGone).map(|e| (e.0, e.2)).collect::<Vec<_>>();
         w.observe(d, &[], plus(t1, 119));
-        assert!(events(d, "2026-11-28T00:00:00Z").is_empty(), "not gone 2 minutes yet");
+        assert!(gone("2026-11-28T00:00:00Z").is_empty(), "not gone 2 minutes yet");
         w.observe(d, &[], plus(t1, 120));
-        // A restarted watch, later, logs it no second time.
+        let s = |x: &str| x.to_string();
+        assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left"))]);
+        // The new holder has its own 2 minutes.
+        w.observe(d, &[], plus(t2, 119));
+        assert_eq!(gone("2026-11-28T00:00:00Z").len(), 1);
+        w.observe(d, &[], plus(t2, 120));
+        // A restarted watch, later, logs neither a second time.
         Watch::default().observe(d, &[], plus(t1, 600));
-        assert_eq!(events(d, "2026-11-28T00:00:00Z"), vec![("h1".to_string(), ListEvent::HolderGone, "left".to_string(), "Left behind".to_string(), None)]);
+        assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left")), (s("h4"), s("taken"))]);
+        // Reopened with its holder still gone, it is gone anew.
+        let t4 = plus(t1, 700);
+        lists(d, t4, |s| s.set_state(PROJECT, "done", ListState::Working, t4).map(|_| ()));
+        w.observe(d, &[], t4);
+        w.observe(d, &[], plus(t4, 120));
+        assert_eq!(gone(&plus(t1, 600).to_string()), [(s("h3"), s("done"))]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

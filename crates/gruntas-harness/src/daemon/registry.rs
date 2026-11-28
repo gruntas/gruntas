@@ -68,6 +68,20 @@ impl Registry {
         Registry::from_file(dir, false)
     }
 
+    /// `read`, or none when the file is there but doesn't read: for a
+    /// reader that must tell no sessions from a file it could not read
+    /// (`changes`' gone holders).
+    // blocking: a file read.
+    pub fn try_read(dir: &Path) -> Option<Registry> {
+        let mut r = match std::fs::read(dir.join(FILE)) {
+            Ok(b) => serde_json::from_slice(&b).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
+            Err(_) => return None,
+        };
+        r.prune(alive);
+        Some(r)
+    }
+
     fn from_file(dir: &Path, say: bool) -> Registry {
         let path = dir.join(FILE);
         let mut r = match std::fs::read(&path) {
