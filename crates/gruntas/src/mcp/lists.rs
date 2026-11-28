@@ -42,7 +42,7 @@ pub(super) fn schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "gruntas_list",
-            "description": format!("Create or take over a list: the tasks of a piece of work (a plan, a release train, a skill's steps) with their dependencies and estimates, so its progress and blockers can be read from any of your devices. Use it when you start work with several steps, and again with the same key after a restart or rollover to take the list over: it returns the list with every answered decision you haven't applied yet. Tasks given are merged by id. Also sets the list's state and pull request. At most {MAX_TITLE} characters a title; 200 tasks a list."),
+            "description": format!("Create or take over a list: the tasks of a piece of work (a plan, a release train, a skill's steps) with their dependencies and estimates, so its progress and blockers can be read from any of your devices. Use it when you start work with several steps or several agents, and again with the same key after a restart or rollover to take the list over: it returns the list with every answered decision you haven't applied yet. Tasks given are merged by id. Also sets the list's state and pull request. At most {MAX_TITLE} characters a title; 200 tasks a list."),
             "inputSchema": { "type": "object", "required": ["key", "title"], "properties": {
                 "key": { "type": "string", "maxLength": MAX_NAME, "description": "Your name for the work, unique in this project: the train's branch, say." },
                 "title": { "type": "string", "maxLength": MAX_TITLE, "description": "One line naming the work." },
@@ -60,7 +60,7 @@ pub(super) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_list_task",
-            "description": "Report one task's progress on a list you hold: its state, pull request, note and evidence. Use it as each task starts, finishes, fails or is dropped; a subagent reports its own task this way. Only the list's holder and the sessions it started may.",
+            "description": "Report one task's progress on a list you hold: its state, pull request, note and evidence. Use it as each task starts, finishes, fails or is dropped; a subagent reports its own task this way, not the session's status with gruntas_report. Only the list's holder and the sessions it started may.",
             "inputSchema": { "type": "object", "required": ["list", "task"], "properties": {
                 "list": { "type": "string", "description": list },
                 "task": { "type": "string", "description": "The task's id." },
@@ -81,7 +81,7 @@ pub(super) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_ask",
-            "description": format!("Ask a decision you can't make alone, instead of stopping: a question with {MIN_OPTIONS} to {MAX_OPTIONS} options (given ids a to f in order), your recommendation and the evidence, on a list you hold. Use it when you need the person's call to go on; the tasks it blocks become blocked, and the answer can come from any device, even after this session is gone. Asking again with the same key returns the same decision. Then wait with gruntas_decisions, or work on what isn't blocked."),
+            "description": format!("Ask a decision you can't make alone, instead of stopping: a question with {MIN_OPTIONS} to {MAX_OPTIONS} options (given ids a to f in order), your recommendation and the evidence, on a list you hold. Use it when you need the person's call to go on, for a question the spec or repository can't answer; the tasks it blocks become blocked, and the answer can come from any device (from another machine it takes a few seconds), even after this session is gone. Asking again with the same key returns the same decision. Then wait with gruntas_decisions, or work on what isn't blocked."),
             "inputSchema": { "type": "object", "required": ["list", "key", "question", "options"], "properties": {
                 "list": { "type": "string", "description": list },
                 "key": { "type": "string", "maxLength": MAX_NAME, "description": "Your name for the question, unique on the list." },
@@ -117,7 +117,7 @@ pub(super) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_resolve",
-            "description": "Close a decision on a list you hold: applied once you acted on its answer, or withdrawn when it no longer stands or its answer can't be applied (name the decision that asks again, if you ask again). Use it as soon as you have applied an answer, so it isn't handed to you again. Then set the blocked tasks' states yourself.",
+            "description": "Close a decision on a list you hold: applied once you acted on its answer, or withdrawn when it no longer stands or its answer can't be applied (name the decision that asks again, if you ask again). Use it as soon as you have applied an answer, so it isn't handed to you again; apply an agent's answer only when your workflow's rules allow it. Then set the blocked tasks' states yourself.",
             "inputSchema": { "type": "object", "required": ["decision", "outcome"], "properties": {
                 "decision": { "type": "string", "description": decision },
                 "outcome": { "type": "string", "enum": ["applied", "withdrawn"] },
@@ -578,17 +578,55 @@ fn replied(name: &str, reply: &LocalReply) -> (String, Value) {
 mod tests {
     use super::*;
 
+    /// R-SKILL-1, D15: the skill installed into every harness has the lists
+    /// and decisions section, naming each tool and saying when to create a
+    /// list, who reports a task, when to ask and how to apply an answer.
+    #[test]
+    fn ld06_the_skill_teaches_lists_and_decisions() {
+        let skill = include_str!("../../../../skills/gruntas/SKILL.md");
+        let section = skill.split_once("\n## Lists and decisions\n").expect("the section").1;
+        let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
+        for t in schemas() {
+            let name = format!("`{}`", t["name"].as_str().unwrap());
+            assert!(section.contains(&name), "{name}");
+        }
+        let words = section.split_whitespace().collect::<Vec<_>>().join(" ");
+        for says in [
+            "several steps or several agents",
+            "A subagent reports its own task, not the session.",
+            "Ask when the spec, the ticket and the repository cannot answer the question",
+            "your `recommendation`",
+            "claim, apply, resolve",
+            "An agent's answer you apply only when your workflow's rules allow it",
+            "takes a few seconds",
+        ] {
+            assert!(words.contains(says), "{says}");
+        }
+        assert!(words.contains(&format!("at most {MAX_WAIT_SECONDS})")));
+    }
+
     /// D12, R-SKILL-1: the seven tools, each saying when to use it, closed
-    /// to arguments they don't name; each not built yet answers a tool
-    /// error naming its ticket, and LD03's need a registered session.
+    /// to arguments they don't name; LD03's need a registered session.
     #[test]
     fn ld01_the_list_and_decision_tools_say_when_to_use_them() {
         let tools = schemas();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"]);
-        for t in &tools {
+        // When each is for, and, where an answer crosses machines, that it
+        // takes a few seconds.
+        let when = [
+            ("several steps or several agents", false),
+            ("as each task starts, finishes", false),
+            ("how far along some work is", true),
+            ("the spec or repository can't answer", true),
+            ("wait up to", true),
+            ("the person tells you the answer", true),
+            ("as soon as you have applied an answer", false),
+        ];
+        for (t, (says, crosses)) in tools.iter().zip(when) {
             let d = t["description"].as_str().unwrap();
-            assert!(d.contains("Use it"), "{d}");
+            assert!(d.contains("Use it") && d.contains(says), "{d}");
+            assert!(!crosses || d.contains("a few seconds"), "{d}");
             assert_eq!(t["inputSchema"]["additionalProperties"], false);
         }
         let required: Vec<Value> = tools.iter().map(|t| t["inputSchema"].get("required").cloned().unwrap_or(json!([]))).collect();
