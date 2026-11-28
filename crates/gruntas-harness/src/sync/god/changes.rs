@@ -237,7 +237,7 @@ pub(crate) fn answer(c: &Config, since: &str) -> HostAnswer {
 /// `dir`'s logged changes after `since`, oldest first, as many as an answer
 /// record holds; `at`, the next `since`, the last of them (`since` itself
 /// when there are none).
-fn since_in(dir: &Path, since: &str) -> ChangesSince {
+pub fn since_in(dir: &Path, since: &str) -> ChangesSince {
     let from = since.parse::<jiff::Timestamp>().ok();
     let mut changes: Vec<Change> = Vec::new();
     let mut size = 0;
