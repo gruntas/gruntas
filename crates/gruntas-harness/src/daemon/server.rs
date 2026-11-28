@@ -990,7 +990,8 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 // is its single writer, and judges who may make it.
                 true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. }) => {
                     let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
-                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, s.sessions_dir.as_deref(), jiff::Timestamp::now()) {
+                    let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, sessions.as_deref(), jiff::Timestamp::now()) {
                         Ok((l, a)) => {
                             (list, answered) = (Some(Box::new(l)), a);
                             None

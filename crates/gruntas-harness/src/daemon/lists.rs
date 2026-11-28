@@ -351,14 +351,15 @@ impl Store {
     }
 
     /// The list by `key` that `caller` may write to (D3): its holder, or a
-    /// session the holder started. The same key in more than one project
-    /// is the one in `project`, the caller's.
+    /// session the holder started. It is the one in `project`, the
+    /// caller's, as a list's change looks it up (`take`); a caller in no
+    /// project finds the key's one list, if there is one.
     pub fn writable(&self, key: &str, caller: &Caller, project: Option<&str>) -> Result<&List, Refusal> {
-        let named: Vec<&List> = self.lists.iter().filter(|l| l.key == key).collect();
+        let named: Vec<&List> = self.lists.iter().filter(|l| l.key == key && project.is_none_or(|p| l.project == p)).collect();
         let l = match named[..] {
             [] => return Err(Refusal::UnknownList(key.to_string())),
             [one] => one,
-            _ => *named.iter().find(|l| Some(l.project.as_str()) == project).ok_or_else(|| Refusal::Invalid(format!("the key {key:?} names lists in more than one project, and none is this session's")))?,
+            _ => return Err(Refusal::Invalid(format!("the key {key:?} names lists in more than one project, and this session is in none"))),
         };
         caller.may_write(&l.holder)?;
         Ok(l)
@@ -1015,6 +1016,7 @@ mod tests {
         assert_eq!(s.writable("k", &who("stranger", None), Some(PROJECT)).unwrap_err(), Refusal::NotHolder { holder: HOLDER.into() });
         assert_eq!(s.writable("k", &who("other", None), Some("github.com/acme/other")).unwrap().holder.session, "other");
         assert_eq!(s.writable("k", &who(HOLDER, None), None).unwrap_err().code(), "bad_arguments", "which project's cannot be told");
+        assert_eq!(s.writable("k", &who(HOLDER, None), Some("github.com/acme/third")).unwrap_err().code(), "unknown_list", "another project's key is not this one's");
         assert_eq!(s.writable("nope", &who(HOLDER, None), Some(PROJECT)).unwrap_err().code(), "unknown_list");
         let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: ask("q", &["x", "y"]) };
         let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
