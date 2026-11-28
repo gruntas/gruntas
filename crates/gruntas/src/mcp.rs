@@ -1130,6 +1130,7 @@ mod session {
 
 #[cfg(all(feature = "harness", unix))]
 pub use session::enclosing_session;
+#[cfg(all(feature = "harness", unix))]
 use session::{report, session_info, this_session};
 
 fn tool_schemas() -> Value {
