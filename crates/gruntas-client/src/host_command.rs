@@ -129,7 +129,8 @@ pub struct ListsQuery {
     /// Only this project's lists, by its normalised origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// One list, by its key: needs `project`. Its tasks come back too.
+    /// One list, by its key, in `project`, or in every project when none
+    /// is given. Its tasks come back too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// The `next` of the answer before, to read on; none for the start.
@@ -138,7 +139,10 @@ pub struct ListsQuery {
 }
 
 /// What a `decide` carries: the decision, the answer, and the `Origin` it
-/// came from (its kind, the answering session, the channel).
+/// came from: an agent's (the tools only ever send one; a person's kind is
+/// only what the command claims), the answering session and the channel.
+/// The origin's `device` is never read: who answered is the device that
+/// sent it, as the host opened it (D10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecideRequest {
@@ -430,10 +434,12 @@ pub enum HostAnswer {
     Changes(ChangesSince),
     /// A `message` or `interrupt` reached the session.
     Delivered { session: String },
-    /// The answer to a `lists`.
+    /// The answer to a `lists`. Its text is another machine's: the asker
+    /// cleans it again (`lists::clean`) and frames it as the sessions' own
+    /// before an agent reads it (D11).
     Lists(Box<crate::lists::ListsPage>),
     /// The answer to a `decide`: the decision with the answer that won,
-    /// which is the one sent (D8).
+    /// which is the one sent (D8), read as a `lists` answer is.
     Decided(Box<crate::lists::Decision>),
 }
 
@@ -558,30 +564,37 @@ fn god_unfit(c: &HostCommand) -> Option<String> {
     }
 }
 
-/// A name a `lists` or `decide` carries, only ever compared: within
-/// `most` characters, not empty, printable.
+/// A name a `lists` or `decide` carries, compared and shown: within `most`
+/// characters, not empty, and nothing `lists::clean` would take out, so
+/// one name never passes for another (`ab ` or `a\u{200b}b` for `ab`).
 fn name_unfit(what: &str, s: &str, most: usize) -> Option<String> {
-    (s.is_empty() || s.chars().count() > most || s.chars().any(char::is_control)).then(|| format!("the {what} is empty, longer than {most} characters or not printable"))
+    (s.is_empty() || s.chars().count() > most || crate::lists::clean(s) != s).then(|| format!("the {what} is empty, longer than {most} characters or not printable as given"))
 }
 
 fn lists_unfit(q: &ListsQuery) -> Option<String> {
     use crate::lists::{MAX_NAME, MAX_NOTE};
     q.project.as_deref().and_then(|p| name_unfit("project", p, MAX_NOTE))
         .or_else(|| q.key.as_deref().and_then(|k| name_unfit("list's key", k, MAX_NAME)))
-        .or_else(|| (q.key.is_some() && q.project.is_none()).then(|| "a list is named by its project and its key".into()))
         .or_else(|| q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the lists command names no page cursor this host takes".into()))
 }
 
+/// The `decide` an agent on another device sends. A person's origin is
+/// refused, as a steer's is: it would pass the `decide` setting on the
+/// command's word alone (D9, D10).
 fn decide_unfit(d: &DecideRequest) -> Option<String> {
-    use crate::lists::{Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS};
+    use crate::lists::{clean, Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS};
     let choice = match &d.choice {
         Choice::Option(o) => (!OPTION_IDS.contains(&o.as_str())).then(|| format!("an option is named a to f, not {:?}", o.escape_debug().to_string())),
-        Choice::Text(t) => (t.trim().is_empty() || t.chars().count() > MAX_ANSWER_TEXT).then(|| format!("the answer is empty or longer than {MAX_ANSWER_TEXT} characters")),
+        Choice::Text(t) => {
+            let n = clean(t).chars().count();
+            (n == 0 || n > MAX_ANSWER_TEXT).then(|| format!("the answer is empty or longer than {MAX_ANSWER_TEXT} characters"))
+        }
     };
     (!session_id_shaped(&d.decision)).then(|| format!("{:?} is not a decision id", d.decision.escape_debug().to_string()))
         .or(choice)
         .or_else(|| d.origin.via.as_deref().and_then(|v| name_unfit("answer's channel", v, MAX_VIA)))
-        .or_else(|| (d.origin.kind == crate::protocol::OriginKind::Agent && !d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
+        .or_else(|| (d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
+        .or_else(|| (!d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
 }
 
 fn agent_origin(o: &Origin) -> Option<String> {

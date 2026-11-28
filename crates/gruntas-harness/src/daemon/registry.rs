@@ -290,6 +290,21 @@ pub fn write_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()
     std::fs::rename(&tmp, dir.join(file))
 }
 
+/// `write_private`, the file on the disk before it takes `file`'s place
+/// and the rename after it: for a record that has to outlive a crash, as
+/// the lists do (`daemon::lists`).
+pub fn write_private_synced(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
+    let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(file))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// Whether process `pid` is still there: one that exists but is another
 /// user's still counts.
 pub fn alive(pid: u32) -> bool {

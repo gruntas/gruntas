@@ -9,9 +9,10 @@
 //! decisions, for `FINISHED_KEPT_SECONDS` after it finished, and doesn't
 //! count toward the cap; past that it is dropped (`prune`), as the store
 //! loads and before each change; a reader that holds the store a while
-//! prunes before it reads. A file that does not parse is set aside as
-//! `lists.json.unreadable` and the store started over; one that can't be
-//! read at all is an error, so it is never overwritten.
+//! prunes before it reads. Each write reaches the disk before it is in
+//! place (`registry::write_private_synced`). A file that does not parse is
+//! set aside as `lists.json.<time>.unreadable` and the store started over;
+//! one that can't be read at all is an error, so it is never overwritten.
 //!
 //! Who may write is the caller's to check before it calls (the holder and
 //! the sessions it started, D3); the store holds the records to D11 and
@@ -52,8 +53,8 @@ impl Store {
         let path = dir.join(FILE);
         let mut store = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("gruntas: {} does not read ({e}); it is kept as {FILE}.unreadable and the lists start over", path.display());
-                let _ = std::fs::rename(&path, dir.join(format!("{FILE}.unreadable")));
+                eprintln!("gruntas: {} does not read ({e}); it is kept as {FILE}.{}.unreadable and the lists start over", path.display(), now.as_second());
+                let _ = std::fs::rename(&path, dir.join(format!("{FILE}.{}.unreadable", now.as_second())));
                 Store::default()
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
@@ -65,7 +66,7 @@ impl Store {
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        super::registry::write_private(dir, FILE, &json)
+        super::registry::write_private_synced(dir, FILE, &json)
     }
 
     pub fn lists(&self) -> &[List] {
@@ -96,7 +97,7 @@ impl Store {
     fn room(&self) -> Result<(), Refusal> {
         let n = self.unfinished();
         if n >= lists::MAX_UNFINISHED_LISTS {
-            return Err(Refusal::Cap { what: format!("this machine's unfinished lists ({n})"), most: lists::MAX_UNFINISHED_LISTS });
+            return Err(Refusal::Cap { what: format!("this machine's unfinished lists ({})", n + 1), most: lists::MAX_UNFINISHED_LISTS });
         }
         Ok(())
     }
@@ -120,7 +121,7 @@ impl Store {
     /// unfinished ones, or past `MAX_TASKS`, is refused naming the cap.
     pub fn put(&mut self, project: &str, key: &str, claim: Claim, now: jiff::Timestamp) -> Result<&List, Refusal> {
         self.prune(now);
-        let (project, key) = (lists::required("the project", project, lists::MAX_NOTE)?, lists::required("the list's key", key, lists::MAX_NAME)?);
+        let (project, key) = (name("the project", project, lists::MAX_NOTE)?, name("the list's key", key, lists::MAX_NAME)?);
         let title = lists::required("the list's title", &claim.title, lists::MAX_TITLE)?;
         let reference = claim.reference.as_deref().map(|r| lists::capped("the list's reference", r, lists::MAX_NOTE)).transpose()?;
         let at = now.to_string();
@@ -208,6 +209,17 @@ impl Store {
     }
 }
 
+/// A list's project or key as given, refused when cleaning would change
+/// it: it is looked up as given, so `ab ` or `a\u{200b}b` never reaches the
+/// list `ab` past its holder's check.
+fn name(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
+    let kept = lists::required(what, s, most)?;
+    if kept != s {
+        return Err(Refusal::Invalid(format!("{what} {:?} has spaces at its ends or characters gruntas doesn't keep", kept)));
+    }
+    Ok(kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,7 +273,20 @@ mod tests {
         // A file that does not read is set aside, never overwritten.
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert_eq!(Store::load(&dir, t0()).unwrap(), Store::default());
-        assert_eq!(std::fs::read(dir.join(format!("{FILE}.unreadable"))).unwrap(), b"{not json");
+        assert_eq!(std::fs::read(dir.join(format!("{FILE}.{}.unreadable", t0().as_second()))).unwrap(), b"{not json");
+    }
+
+    /// D2: a key is taken as given, so one that cleaning would change never
+    /// claims the list it would clean to past its holder's check.
+    #[test]
+    fn ld01_a_key_cleaning_would_change_is_refused() {
+        let mut s = Store::default();
+        s.put(PROJECT, "ab", claim(vec![]), t0()).unwrap();
+        for key in ["ab ", "a\u{200b}b", "a\u{e0041}b"] {
+            assert_eq!(s.put(PROJECT, key, Claim { holder: "0190f3c2-0000-7000-8000-0000000000ff".into(), ..claim(vec![]) }, t0()).unwrap_err().code(), "bad_arguments", "{key:?}");
+        }
+        assert_eq!(s.list(PROJECT, "ab").unwrap().holder.session, HOLDER);
+        assert_eq!(s.lists().len(), 1);
     }
 
     /// R-LIST-3: at most 32 unfinished lists and 200 tasks a list, each
@@ -274,7 +299,7 @@ mod tests {
         }
         let over = s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap_err();
         assert_eq!(over.code(), "over_cap");
-        assert_eq!(over.to_string(), "this machine's unfinished lists (32) is over its cap of 32");
+        assert_eq!(over.to_string(), "this machine's unfinished lists (33) is over its cap of 32");
         s.set_state(PROJECT, "k0", ListState::Completed, t0()).unwrap();
         s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap();
         // Reopening a finished list counts it again.

@@ -417,7 +417,7 @@
           ]
         },
         "key": {
-          "description": "One list, by its key: needs `project`. Its tasks come back too.",
+          "description": "One list, by its key, in `project`, or in every project when none\nis given. Its tasks come back too.",
           "type": [
             "string",
             "null"
@@ -464,7 +464,7 @@
       ]
     },
     "DecideRequest": {
-      "description": "What a `decide` carries: the decision, the answer, and the `Origin` it\ncame from (its kind, the answering session, the channel).",
+      "description": "What a `decide` carries: the decision, the answer, and the `Origin` it\ncame from: an agent's (the tools only ever send one; a person's kind is\nonly what the command claims), the answering session and the channel.\nThe origin's `device` is never read: who answered is the device that\nsent it, as the host opened it (D10).",
       "type": "object",
       "properties": {
         "decision": {

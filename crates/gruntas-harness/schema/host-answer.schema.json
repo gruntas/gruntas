@@ -140,7 +140,7 @@
       ]
     },
     {
-      "description": "The answer to a `lists`.",
+      "description": "The answer to a `lists`. Its text is another machine's: the asker\ncleans it again (`lists::clean`) and frames it as the sessions' own\nbefore an agent reads it (D11).",
       "type": "object",
       "properties": {
         "type": {
@@ -154,7 +154,7 @@
       ]
     },
     {
-      "description": "The answer to a `decide`: the decision with the answer that won,\nwhich is the one sent (D8).",
+      "description": "The answer to a `decide`: the decision with the answer that won,\nwhich is the one sent (D8), read as a `lists` answer is.",
       "type": "object",
       "properties": {
         "type": {

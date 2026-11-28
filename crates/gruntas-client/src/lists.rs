@@ -352,7 +352,7 @@ pub struct Decision {
 /// On a claim, a field left out keeps what the task had (D2); a reference
 /// given empty clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct NewTask {
     pub id: String,
     pub title: String,
@@ -367,7 +367,7 @@ pub struct NewTask {
 /// A decision as the agent asks it (R-DEC-1): option labels in order, the
 /// recommendation naming an option by the id it will get.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct NewDecision {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -465,12 +465,15 @@ impl std::fmt::Display for Refusal {
 }
 
 /// `s` as untrusted text is kept (D11): line breaks and tabs made spaces,
-/// every other control character removed, and with them the format
-/// characters that reorder or hide text on a terminal (bidirectional
-/// overrides and isolates, zero-width ones), then trimmed.
+/// every other character `device_chain::refused_in_name` refuses removed
+/// (control, format — bidirectional overrides, zero-width and tag
+/// characters among them — and the line and paragraph separators), then
+/// trimmed.
 pub fn clean(s: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}');
-    let kept: String = s.chars().filter_map(|c| if matches!(c, '\n' | '\r' | '\t') { Some(' ') } else { (!c.is_control() && !hidden(c)).then_some(c) }).collect();
+    let kept: String = s
+        .chars()
+        .filter_map(|c| if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') { Some(' ') } else { (!c.is_control() && !crate::device_chain::refused_in_name(c)).then_some(c) })
+        .collect();
     kept.trim().to_string()
 }
 

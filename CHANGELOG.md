@@ -27,11 +27,7 @@ breaking changes may affect it without notice.
   `gruntas_lists` for a piece of work's tasks, `gruntas_ask`,
   `gruntas_decisions`, `gruntas_decide` and `gruntas_resolve` for the
   questions an agent can't answer alone — each answering "not built yet"
-  until its part lands. The machine where work runs keeps its lists across
-  restarts: at most 32 unfinished lists and 200 tasks a list, finished
-  lists for 7 days, the text an agent writes capped and stripped of control
-  characters. A machine on an older gruntas reports these as needing an
-  update.
+  until its part lands.
 
 ### Removed
 

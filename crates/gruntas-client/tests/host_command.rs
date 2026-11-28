@@ -535,20 +535,24 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     assert_eq!(wire, serde_json::json!({"type": "decide", "decision": DECISION, "choice": {"option": "b"}, "origin": {"kind": "agent", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "device": "laptop", "via": "chat"}}));
 }
 
-/// LD01: what a host takes of `lists` and `decide`: names within bounds, a
-/// list named by project and key, a decision id, an option a to f or text
-/// within 1,000 characters, an agent's answer naming its session.
+/// LD01: what a host takes of `lists` and `decide`: names within bounds and
+/// kept as given (no characters cleaning would take out), a decision id, an
+/// option a to f or text within 1,000 characters, an answer from an agent
+/// naming its session — never a person's, which another device can only
+/// claim.
 #[test]
 fn ld01_lists_and_decide_are_held_to_their_shapes() {
     use gruntas_client::host_command::{DecideRequest, ListsQuery};
     use gruntas_client::lists::Choice;
+    use gruntas_client::protocol::OriginKind;
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
     let decide = |decision: &str, choice: Choice, origin| HostCommand::Decide(DecideRequest { decision: decision.into(), choice, origin });
     let bad = [
-        HostCommand::Lists(ListsQuery { key: Some("k".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
+        HostCommand::Lists(ListsQuery { key: Some("a\u{200b}b".into()), ..ListsQuery::default() }),
+        HostCommand::Lists(ListsQuery { key: Some("ab ".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None }),
         HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()) }),
         decide("../d", Choice::Option("a".into()), agent()),
@@ -557,12 +561,18 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
         decide(DECISION, Choice::Text("é".repeat(1001)), agent()),
         decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { session_id: None, ..agent() }),
         decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { via: Some("v".repeat(65)), ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { via: Some("ch\u{202e}at".into()), ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { kind: OriginKind::Person, session_id: None, ..agent() }),
     ];
     for c in bad {
         assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");
     }
-    // A thousand characters of text, multibyte, is within bounds.
+    // A thousand characters of text, multibyte, is within bounds, counted
+    // as kept: control characters don't count.
     assert!(open(&seal(&decide(DECISION, Choice::Text("é".repeat(1000)), agent()))).is_ok());
+    assert!(open(&seal(&decide(DECISION, Choice::Text(format!("{}\u{7}", "é".repeat(1000))), agent()))).is_ok());
+    // A list by its key alone is looked up in every project.
+    assert!(open(&seal(&HostCommand::Lists(ListsQuery { key: Some("integration/lists".into()), ..ListsQuery::default() }))).is_ok());
 }
 
 /// LD01: a machine's lists over the 4 KB answer go in the answer record;
@@ -676,6 +686,9 @@ fn ld01_untrusted_text_is_cleaned() {
     use gruntas_client::lists::{capped, clean, Choice, DecisionOption};
     assert_eq!(clean("  a\tb\nc\u{1b}[2J\u{7}  "), "a b c[2J");
     assert_eq!(clean("pay \u{202e}gnp.exe\u{202c} now\u{200b}\u{2066}!\u{2069}\u{feff}"), "pay gnp.exe now!");
+    // Tag characters (hidden text an LLM reads), soft hyphens and the other
+    // format characters go; the line and paragraph separators are spaces.
+    assert_eq!(clean("ok\u{e0001}\u{e0069}\u{e0067}\u{e007f}\u{ad}\u{180e}\u{fff9}\u{1d173}\u{206a}\u{2028}go\u{2029}on\u{85}now"), "ok go on now");
     assert_eq!(capped("the title", &"é".repeat(121), 120).unwrap_err().to_string(), "the title (121 characters) is over its cap of 120");
     let options = [DecisionOption { id: "a".into(), label: "x".into() }, DecisionOption { id: "b".into(), label: "y".into() }];
     assert_eq!(Choice::Option("b".into()).cleaned(&options).unwrap(), Choice::Option("b".into()));
