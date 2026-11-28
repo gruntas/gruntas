@@ -430,10 +430,10 @@ pub enum HostAnswer {
     /// A `message` or `interrupt` reached the session.
     Delivered { session: String },
     /// The answer to a `lists`.
-    Lists(crate::lists::ListsPage),
+    Lists(Box<crate::lists::ListsPage>),
     /// The answer to a `decide`: the decision with the answer that won,
     /// which is the one sent (D8).
-    Decided(crate::lists::Decision),
+    Decided(Box<crate::lists::Decision>),
 }
 
 impl HostAnswer {

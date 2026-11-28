@@ -572,11 +572,11 @@ fn ld01_lists_answers_go_in_the_answer_record_when_over_4_kb() {
     use gruntas_client::lists::ListsPage;
     let w = world();
     let c = chain(&w);
-    let decided = HostAnswer::Decided(a_decision());
+    let decided = HostAnswer::Decided(Box::new(a_decision()));
     let (sealed, record) = host_command::seal_answer_or_record(&decided, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
     assert!(record.is_none());
     assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), decided);
-    let page = HostAnswer::Lists(ListsPage { at: "2026-11-28T10:06:00Z".into(), lists: Vec::new(), tasks: None, decisions: vec![a_decision(); 20] });
+    let page = HostAnswer::Lists(Box::new(ListsPage { at: "2026-11-28T10:06:00Z".into(), lists: Vec::new(), tasks: None, decisions: vec![a_decision(); 20] }));
     let (sealed, record) = host_command::seal_answer_or_record(&page, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), HostAnswer::Recorded);
     assert_eq!(host_command::open_record(&record.unwrap(), ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), page);
