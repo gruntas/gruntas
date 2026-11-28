@@ -240,6 +240,47 @@ fn r_sec_5_config_set_steer_on_a_terminal_asks_and_a_yes_writes() {
     assert!(t.text().contains("children, attended, any") && !t.text().contains("[y/N]"), "{:?}", t.text());
 }
 
+/// LD04 (lists-and-decisions R-DEC-5, D9): `config get decide` prints the
+/// value and its source, attended by default; `config set decide` refuses
+/// off a terminal, writing nothing, and on one says what the value allows
+/// and asks, a yes writing the global config and keeping `steer` apart.
+#[test]
+fn ld04_config_set_decide_asks_on_a_terminal_and_refuses_off_one() {
+    let b = Sandbox::new("decide");
+    assert_eq!(b.get("decide"), ("attended".into(), "default".into()));
+    for value in ["any", "children"] {
+        let out = b.gruntas(&["config", "set", "decide", value]);
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{value}: {}", said(&out));
+    }
+    let mut c = b.command(&["config", "set", "decide", "any"]);
+    c.env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped());
+    assert!(!c.output().unwrap().status.success(), "a stand-in answer never stands in for the person");
+    assert!(!b.gruntas(&["config", "unset", "decide"]).status.success(), "it is set, never removed");
+    assert!(!b.global().exists(), "nothing was written");
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "any"]), 120, 40);
+    assert!(t.wait_for("Set decide to any? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("every agent answer every decision"), "it says what the value allows: {:?}", t.text());
+    t.write(b"n\r");
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(!b.global().exists(), "a no changes nothing");
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "children"]), 120, 40);
+    assert!(t.wait_for("Set decide to children? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    t.write(b"y\r");
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
+    assert_eq!(b.read_global(), json!({"decide": "children"}));
+    assert_eq!(b.get("decide"), ("children".into(), "global".into()));
+    assert_eq!(b.get("steer"), ("attended".into(), "default".into()));
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "everyone"]), 120, 40);
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("not a decide setting") && !t.text().contains("[y/N]"), "{:?}", t.text());
+    std::fs::write(b.global(), json!({"decide": "everyone"}).to_string()).unwrap();
+    let out = b.gruntas(&["config", "get", "decide"]);
+    assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
+}
+
 /// R-RUN-6, D6: the first `config set rollover auto` shows the liability
 /// text and needs a yes at a terminal, refused without one; the yes is
 /// recorded with its date, and the text is not shown again.

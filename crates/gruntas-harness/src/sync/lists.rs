@@ -7,13 +7,28 @@
 //!
 //! A `decide` is told `from`, the device that sent it as the command
 //! opened: the answerer's device (D10), never what the command claims.
+//! `answer` is the one place an answer is authorised and kept, for a
+//! `decide` from another device and for `gruntas decide` on this one: the
+//! `decide` setting judged as a steer of the list's holder would be (its
+//! parent the one its start record names, else the one the list kept),
+//! a free-text answer held to `steer` as well, and never the session that
+//! opened the decision or one it started (D9). The first answer wins (D8,
+//! `daemon::lists::Store::answer`).
 //!
 //! Each slice fills its own: `lists` (LD02), `decide` (LD04). Until a
 //! slice lands, its answer is `not_yet`, naming the ticket.
 
 use super::auto::Config;
+use crate::daemon::lists::Store;
+use crate::steer::{self, Setting};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{refusal, DecideRequest, HostAnswer, ListsQuery};
+use gruntas_client::lists::{self, Answerer, Choice, Decision, Refusal};
+use gruntas_client::protocol::{Origin, OriginKind};
+use std::path::Path;
+
+/// The setting's key in the global config (D9): who may answer a decision.
+pub const DECIDE: &str = "decide";
 
 /// The answer to `lists`: `HostAnswer::Lists`.
 pub(crate) fn lists(_c: &Config, _query: &ListsQuery) -> HostAnswer {
@@ -21,9 +36,79 @@ pub(crate) fn lists(_c: &Config, _query: &ListsQuery) -> HostAnswer {
 }
 
 /// The answer to `decide` from the device `from`: `HostAnswer::Decided`,
-/// or refused with a `lists::Refusal`'s code.
-pub(crate) fn decide(_c: &Config, _from: &DeviceId, _request: DecideRequest) -> HostAnswer {
-    not_yet("decide", "LD04")
+/// or refused with a `lists::Refusal`'s code. The person is the one this
+/// machine's registry key speaks for: answering across people is not built.
+pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> HostAnswer {
+    let failed = |why: String| HostAnswer::refused("host_failed", why);
+    let Some(dir) = c.socket.parent() else { return failed("this machine's daemon has no directory to keep its lists in".into()) };
+    let Some(o) = c.announce.as_ref() else { return failed("this host takes no commands".into()) };
+    let user = match (o.keys)(false).map_err(|(_, why)| why).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
+        Ok(user) => user,
+        Err(why) => return failed(format!("this machine could not say whose answer it is: {why}")),
+    };
+    match answer(dir, &c.sessions, &user, &from.to_string(), &request, jiff::Timestamp::now()) {
+        Ok(Ok(d)) => HostAnswer::Decided(Box::new(d)),
+        Ok(Err(r)) => HostAnswer::refused(r.code(), r.to_string()),
+        Err(e) => failed(format!("this machine's lists could not be read or written: {e}")),
+    }
+}
+
+/// `request` answered in the store kept in `dir` (D8–D10), by the person
+/// `user` on the device `device`, both the owning daemon's own reading of
+/// who sent it: the decision with the answer that won, or the refusal.
+/// `sessions` holds this machine's session logs, `config.json` beside it.
+pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp) -> std::io::Result<Result<Decision, Refusal>> {
+    let o = &request.origin;
+    let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
+    let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
+    let by = Answerer { user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
+    Store::update(dir, now, |s| {
+        let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
+        permitted(s, d, o, &request.choice, sessions)?;
+        s.answer(&request.decision, &request.choice, by, now).cloned()
+    })
+}
+
+/// Whether `origin` may answer `d` with `choice` (D9): never the session
+/// that opened it or one it started; then the `decide` setting, judged as a
+/// steer of the list's holder, and for free text `steer` too.
+fn permitted(s: &Store, d: &Decision, origin: &Origin, choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
+    let refuse = |why: String| Refusal::NotPermitted { why };
+    if let Some(from) = origin.session_id.as_deref().filter(|_| origin.kind == OriginKind::Agent)
+        && (from == d.opened_by || started_by(sessions, from, &d.opened_by))
+    {
+        return Err(refuse(format!("session {from} asked decision {}, or was started by the session that did: its answer comes from someone else", d.id)));
+    }
+    let list = s.list(&d.project, &d.list).ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
+    let holder = &list.holder.session;
+    let parent = steer::start_of(sessions, holder).and_then(|s| s.parent).or_else(|| list.holder.started_by.clone());
+    let act = format!("answer decisions on the list session {holder} holds");
+    steer::judge(decide_setting(sessions), DECIDE, &act, Some(origin), parent.as_deref(), sessions).map_err(refuse)?;
+    if matches!(choice, Choice::Text(_)) {
+        let act = format!("answer in its own words, which steers session {holder}");
+        steer::judge(steer::read(sessions), steer::KEY, &act, Some(origin), parent.as_deref(), sessions).map_err(refuse)?;
+    }
+    Ok(())
+}
+
+/// Whether `session` was started by `ancestor`, or by a session it started,
+/// a few levels deep at most, as this machine's start records say.
+fn started_by(sessions: &Path, session: &str, ancestor: &str) -> bool {
+    let mut at = session.to_string();
+    for _ in 0..8 {
+        match steer::start_of(sessions, &at).and_then(|s| s.parent) {
+            Some(p) if p == ancestor => return true,
+            Some(p) => at = p,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The `decide` setting as the global config names it (D9): `steer`'s
+/// values, `attended` by default, `children` when it can't be read.
+pub fn decide_setting(sessions: &Path) -> Setting {
+    steer::read_key(sessions, DECIDE)
 }
 
 /// The answer of a slice not built yet.
@@ -33,21 +118,165 @@ fn not_yet(what: &str, ticket: &str) -> HostAnswer {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::daemon::lists::Claim;
+    use crate::protocol::{Attendance, LogBody, LogEvent};
+    use gruntas_client::lists::{DecisionState, NewDecision};
+
+    const PROJECT: &str = "github.com/acme/app";
+    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
+    const PARENT: &str = "01a0ec7b-0000-7000-8000-0000000000b1";
+    const CHILD: &str = "01a0ec7b-0000-7000-8000-0000000000b2";
+    const ATTENDED: &str = "01a0ec7b-0000-7000-8000-0000000000c1";
+    const UNATTENDED: &str = "01a0ec7b-0000-7000-8000-0000000000c2";
+    const STRANGER: &str = "01a0ec7b-0000-7000-8000-0000000000c3";
+    const GONE: &str = "01a0ec7b-0000-7000-8000-0000000000a2";
+    const D1: &str = "0190f3c2-0000-4000-8000-0000000000d1";
+    const D2: &str = "0190f3c2-0000-4000-8000-0000000000d2";
+    const D3: &str = "0190f3c2-0000-4000-8000-0000000000d3";
+    const USER: &str = "usr_person";
+    const DESK: &str = "d35c";
+
+    fn start(sessions: &Path, id: &str, parent: Option<&str>, attendance: Option<Attendance>) {
+        let dir = sessions.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = LogEvent {
+            id: id.into(),
+            parent_id: None,
+            session_id: id.into(),
+            time_ms: 1,
+            body: LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance, started_by_session_id: parent.map(String::from), fenced: false },
+        };
+        std::fs::write(dir.join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+    }
+
+    /// A home whose daemon owns two lists: `train`, held by `HOLDER`
+    /// (started by `PARENT`), with decisions D1 and D2 that `HOLDER` asked;
+    /// and `old`, whose holder `GONE` has left no log, the list's word of
+    /// its starter (`PARENT`) all there is, with D3.
+    fn home(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!("gruntas-decide-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (sessions, dir) = (home.join("sessions"), home.join("daemon"));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&sessions, HOLDER, Some(PARENT), Some(Attendance::Attended));
+        start(&sessions, PARENT, None, Some(Attendance::Unattended));
+        start(&sessions, CHILD, Some(HOLDER), Some(Attendance::Attended));
+        start(&sessions, ATTENDED, None, Some(Attendance::Attended));
+        start(&sessions, UNATTENDED, None, Some(Attendance::Unattended));
+        let t0 = jiff::Timestamp::now();
+        let mut s = Store::default();
+        let ask = |key: &str| NewDecision { key: key.into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+        s.put(PROJECT, "train", Claim { title: "Train".into(), holder: HOLDER.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0).unwrap();
+        s.ask(PROJECT, "train", ask("store"), HOLDER, t0, || D1.into()).unwrap();
+        s.ask(PROJECT, "train", ask("name"), HOLDER, t0, || D2.into()).unwrap();
+        s.put(PROJECT, "old", Claim { title: "Old".into(), holder: GONE.into(), started_by: Some(PARENT.into()), ..Claim::default() }, t0).unwrap();
+        s.ask(PROJECT, "old", ask("store"), GONE, t0, || D3.into()).unwrap();
+        s.save(&dir).unwrap();
+        (home, sessions, dir)
+    }
+
+    fn agent(session: &str) -> Origin {
+        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("claims to be the desk".into()), attendance: None, via: Some("chat\u{7}".into()) }
+    }
+
+    fn person() -> Origin {
+        Origin { kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None }
+    }
+
+    fn setting(home: &Path, decide: &str, steer: &str) {
+        std::fs::write(home.join(gruntas_api::home::CONFIG), format!(r#"{{"decide":"{decide}","steer":"{steer}"}}"#)).unwrap();
+    }
+
+    fn give(sessions: &Path, dir: &Path, decision: &str, choice: Choice, origin: Origin) -> Result<Decision, Refusal> {
+        answer(dir, sessions, USER, DESK, &DecideRequest { decision: decision.into(), choice, origin }, jiff::Timestamp::now()).unwrap()
+    }
+
+    /// D8, D10: the first answer wins and is kept with who gave it (the
+    /// person and device the daemon read, the origin's kind, session and
+    /// channel); the same answer again succeeds, a different one is
+    /// refused `already_answered`, naming the one that won.
+    #[test]
+    fn ld04_the_first_answer_wins_and_records_who_gave_it() {
+        let (home, sessions, dir) = home("first");
+        let first = give(&sessions, &dir, D1, Choice::Option("b".into()), agent(ATTENDED)).unwrap();
+        assert_eq!(first.state, DecisionState::Answered);
+        let a = first.answer.clone().unwrap();
+        assert_eq!(a.choice, Choice::Option("b".into()));
+        assert_eq!(a.by, Answerer { user: USER.into(), device: DESK.into(), kind: OriginKind::Agent, session: Some(ATTENDED.into()), via: Some("chat".into()) });
+        // The same answer again, from anyone permitted, is the decision as it stands.
+        assert_eq!(give(&sessions, &dir, D1, Choice::Option("b".into()), agent(PARENT)).unwrap(), first);
+        let other = give(&sessions, &dir, D1, Choice::Option("a".into()), agent(ATTENDED)).unwrap_err();
+        assert_eq!((other.code(), other.to_string()), ("already_answered", r#"already answered: option "b""#.to_string()));
+        assert_eq!(give(&sessions, &dir, D1, Choice::Text("json, please".into()), agent(ATTENDED)).unwrap_err().code(), "already_answered");
+        // It was kept: a restart reads the answer that won.
+        assert_eq!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(D1).unwrap().answer.as_ref(), Some(&a));
+        // Free text is the same answer once cleaned; a person's has no session.
+        let text = give(&sessions, &dir, D2, Choice::Text("sqlite,\tbut later".into()), person()).unwrap();
+        assert_eq!(text.answer.as_ref().unwrap().by, Answerer { user: USER.into(), device: DESK.into(), kind: OriginKind::Person, session: None, via: None });
+        assert_eq!(give(&sessions, &dir, D2, Choice::Text("sqlite, but later".into()), person()).unwrap().answer, text.answer);
+        let refused = give(&sessions, &dir, D2, Choice::Text("json".into()), person()).unwrap_err();
+        assert_eq!(refused.to_string(), r#"already answered: "sqlite, but later""#);
+        // An option the decision has not, and a decision not here.
+        assert_eq!(give(&sessions, &dir, D3, Choice::Option("c".into()), person()).unwrap_err().code(), "bad_arguments");
+        assert_eq!(give(&sessions, &dir, "0190f3c2-0000-4000-8000-0000000000ff", Choice::Option("a".into()), person()).unwrap_err().code(), "unknown_decision");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// D9: `decide` judged as a steer of the holder would be, a refusal
+    /// naming the setting and how a person changes it; a person passes; a
+    /// free-text answer held to `steer` too; the asking session and those
+    /// it started never answer; a gone holder judged by the starter the list
+    /// kept.
+    #[test]
+    fn ld04_decide_is_held_to_the_decide_and_steer_settings() {
+        let (home, sessions, dir) = home("settings");
+        let a = || Choice::Option("a".into());
+        let cases = [
+            ("children", PARENT, true),
+            ("children", ATTENDED, false),
+            ("attended", ATTENDED, true),
+            ("attended", PARENT, true),
+            ("attended", UNATTENDED, false),
+            ("any", UNATTENDED, true),
+            ("any", STRANGER, true),
+        ];
+        for (decide, who, ok) in cases {
+            setting(&home, decide, "any");
+            let got = give(&sessions, &dir, D1, a(), agent(who));
+            assert_eq!(got.is_ok(), ok, "{decide} from {who}: {got:?}");
+            if let Err(e) = got {
+                let why = e.to_string();
+                assert_eq!(e.code(), "not_permitted");
+                assert!(why.contains(&format!("decide setting is {decide}")) && why.contains("gruntas config set decide") && why.contains("on a terminal"), "{why}");
+            }
+        }
+        setting(&home, "children", "children");
+        give(&sessions, &dir, D1, a(), person()).unwrap();
+        setting(&home, "any", "any");
+        for who in [HOLDER, CHILD] {
+            let e = give(&sessions, &dir, D1, a(), agent(who)).unwrap_err();
+            assert!(e.code() == "not_permitted" && e.to_string().contains("asked decision"), "{who}: {e}");
+        }
+        setting(&home, "any", "children");
+        let e = give(&sessions, &dir, D2, Choice::Text("sqlite".into()), agent(ATTENDED)).unwrap_err();
+        assert!(e.code() == "not_permitted" && e.to_string().contains("steer setting is children"), "{e}");
+        assert!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(D2).unwrap().answer.is_none(), "a refusal writes nothing");
+        give(&sessions, &dir, D2, Choice::Text("sqlite".into()), agent(PARENT)).unwrap();
+        setting(&home, "children", "children");
+        assert_eq!(give(&sessions, &dir, D3, a(), agent(ATTENDED)).unwrap_err().code(), "not_permitted");
+        give(&sessions, &dir, D3, a(), agent(PARENT)).unwrap();
+        // A config that does not read is the strictest; none is the default.
+        std::fs::write(home.join(gruntas_api::home::CONFIG), "{nope").unwrap();
+        assert_eq!(decide_setting(&sessions), Setting::Children);
+        std::fs::remove_file(home.join(gruntas_api::home::CONFIG)).unwrap();
+        assert_eq!(decide_setting(&sessions), Setting::Attended);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     #[ignore = "LD02: a lists command answers this machine's lists with their counts, holder health and open decisions, one list's tasks in pages of 50"]
     fn ld02_lists_answers_the_machines_lists_and_a_page_of_tasks() {
         unimplemented!("LD02")
-    }
-
-    #[test]
-    #[ignore = "LD04: a decide is recorded with the sending device and the person's user id; the same answer again succeeds, a different one is refused already_answered naming the winner"]
-    fn ld04_the_first_answer_wins_and_records_who_gave_it() {
-        unimplemented!("LD04")
-    }
-
-    #[test]
-    #[ignore = "LD04: a decide is held to the decide setting (children, attended, any) as a steer of the holder would be, a free-text answer to steer too, and the asking session never answers its own"]
-    fn ld04_decide_is_held_to_the_decide_and_steer_settings() {
-        unimplemented!("LD04")
     }
 }

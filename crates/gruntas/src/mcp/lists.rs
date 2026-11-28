@@ -12,9 +12,18 @@
 //! Each slice fills its own: lists (LD02), asking and applying (LD03),
 //! answering (LD04). Until a slice lands, its tool answers `not_yet`,
 //! naming the ticket.
+//!
+//! gruntas_decide (D8–D10) sends a `decide`, this session's origin on it,
+//! to every machine at once: the one that owns the decision answers it, and
+//! is the only place it is authorised; the others don't hold it. The first
+//! answer wins there, so the tool says the answer that won, or the refusal.
 
 use super::Outcome;
 use gruntas_api::fail;
+use gruntas_client::host_command::{refusal, session_id_shaped, slug_shaped, DecideRequest, HostAnswer, HostCommand, NEEDS_UPDATING};
+use gruntas_client::lists::{clean, Choice, Decision};
+use gruntas_client::protocol::{Origin, OriginKind};
+use serde::Deserialize;
 use gruntas_client::lists::{MAX_ANSWER_TEXT, MAX_CONTEXT, MAX_DEPENDS, MAX_EVIDENCE, MAX_NAME, MAX_NOTE, MAX_OPTION, MAX_OPTIONS, MAX_QUESTION, MAX_TITLE, MAX_WAIT_SECONDS, MIN_OPTIONS, TASKS_PAGE};
 use serde_json::{json, Value};
 
@@ -115,14 +124,102 @@ pub(super) fn schemas() -> Vec<Value> {
 
 /// The tool `name` called with `args`; None for a tool that is not one of
 /// lists and decisions'.
-pub(super) fn call(name: &str, _args: &Value) -> Option<Outcome> {
+pub(super) fn call(name: &str, args: &Value) -> Option<Outcome> {
     let ticket = match name {
         "gruntas_list" | "gruntas_list_task" | "gruntas_lists" => "LD02",
         "gruntas_ask" | "gruntas_decisions" | "gruntas_resolve" => "LD03",
-        "gruntas_decide" => "LD04",
+        "gruntas_decide" => return Some(decide(args)),
         _ => return None,
     };
     Some(Err(fail("not_yet", format!("{name} is not built yet ({ticket})"))))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DecideArgs {
+    #[serde(default)]
+    decision: String,
+    option: Option<String>,
+    text: Option<String>,
+}
+
+/// gruntas_decide: the answer sent as this session, an agent, to every
+/// machine; the owning one's answer said.
+fn decide(args: &Value) -> Outcome {
+    let a: DecideArgs = super::arguments(args, "gruntas_decide takes a decision, and an option or a text")?;
+    let choice = match (a.option, a.text) {
+        (Some(o), None) => Choice::Option(o.trim().to_string()),
+        (None, Some(t)) => Choice::Text(t),
+        _ => return Err(fail("bad_arguments", "give option (its id, a to f) or text, one of them")),
+    };
+    let decision = a.decision.trim().to_string();
+    if !session_id_shaped(&decision) {
+        return Err(fail("bad_arguments", "decision is a decision's id, as gruntas_ask or gruntas_decisions returned it"));
+    }
+    let Some(here) = super::this_session(&|k| std::env::var(k).unwrap_or_default()) else {
+        return Err(fail("no_session", "gruntas_decide answers as this session, and gruntas has no session registered here to answer as"));
+    };
+    let origin = Origin { kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
+    let request = DecideRequest { decision: decision.clone(), choice, origin };
+    let asked = crate::cli::ask_every(|_| HostCommand::Decide(request.clone()))?;
+    decided(&decision, asked)
+}
+
+/// Every machine's answer to a `decide` as the tool says it: the owning
+/// machine's decision, its refusal (already answered, not permitted, …)
+/// under its own code, else `needs_updating` when a machine is too old to
+/// say, else `unknown_decision`.
+fn decided(decision: &str, asked: Vec<crate::cli::Asked>) -> Outcome {
+    let (mut refused, mut outdated, mut silent) = (None, Vec::new(), Vec::new());
+    for (name, _, answer) in &asked {
+        let name = clean(name);
+        match answer {
+            Ok(HostAnswer::Decided(d)) if d.id == decision => return Ok(said(&name, d)),
+            Ok(HostAnswer::Refused { code, .. }) if code == "unknown_decision" => {}
+            Ok(HostAnswer::Refused { code, .. }) if code == refusal::NOT_YET => outdated.push(name),
+            Ok(a @ HostAnswer::Refused { code, .. }) => {
+                refused.get_or_insert_with(|| fail(if slug_shaped(code) { code } else { "refused" }, clean(&a.refusal_line(&name).unwrap_or_default())));
+            }
+            Ok(_) => silent.push(format!("{name} answered as another command")),
+            Err((code, _)) if code == "host_outdated" => outdated.push(name),
+            Err((_, why)) => silent.push(clean(why)),
+        }
+    }
+    if let Some(e) = refused {
+        return Err(e);
+    }
+    if !outdated.is_empty() {
+        return Err(fail("needs_updating", format!("no machine that answered holds decision {decision}; {}: {NEEDS_UPDATING} before it answers decisions", outdated.join(", "))));
+    }
+    let mut why = format!("no decision {decision} on any of your machines that answered — gruntas_decisions lists them");
+    if !silent.is_empty() {
+        why += &format!(" (not asked or silent: {})", silent.join("; "));
+    }
+    Err(fail("unknown_decision", why))
+}
+
+/// The decision `d`, answered, as the owning machine `machine` returned
+/// it: its text cleaned again, as another machine's is (D11).
+fn said(machine: &str, d: &Decision) -> (String, Value) {
+    let label = |o: &str| d.options.iter().find(|x| x.id == o).map(|x| clean(&x.label)).unwrap_or_default();
+    let (choice, answer) = match &d.answer {
+        Some(a) => {
+            let choice = match &a.choice {
+                Choice::Option(o) => format!("option {} ({})", clean(o), label(o)),
+                Choice::Text(t) => format!("{:?}", clean(t)),
+            };
+            let by = &a.by;
+            let given = match &a.choice {
+                Choice::Option(o) => json!({ "option": clean(o) }),
+                Choice::Text(t) => json!({ "text": clean(t) }),
+            };
+            (choice, json!({ "choice": given, "at": clean(&a.at), "by": { "user": clean(&by.user), "device": clean(&by.device), "kind": by.kind, "session": by.session.as_deref().map(clean), "via": by.via.as_deref().map(clean) } }))
+        }
+        None => ("nothing".to_string(), Value::Null),
+    };
+    let id = clean(&d.id);
+    let text = format!("Decision {id} on {machine} is answered: {choice}. The session holding its list gets the answer when it next checks.");
+    (text, json!({ "decided": true, "decision": id, "machine": machine, "state": d.state, "answer": answer }))
 }
 
 #[cfg(test)]
@@ -144,7 +241,7 @@ mod tests {
         }
         let required: Vec<Value> = tools.iter().map(|t| t["inputSchema"].get("required").cloned().unwrap_or(json!([]))).collect();
         assert_eq!(required, [json!(["key", "title"]), json!(["list", "task"]), json!([]), json!(["list", "key", "question", "options"]), json!([]), json!(["decision"]), json!(["decision", "outcome"])]);
-        for (name, ticket) in [("gruntas_list", "LD02"), ("gruntas_list_task", "LD02"), ("gruntas_lists", "LD02"), ("gruntas_ask", "LD03"), ("gruntas_decisions", "LD03"), ("gruntas_resolve", "LD03"), ("gruntas_decide", "LD04")] {
+        for (name, ticket) in [("gruntas_list", "LD02"), ("gruntas_list_task", "LD02"), ("gruntas_lists", "LD02"), ("gruntas_ask", "LD03"), ("gruntas_decisions", "LD03"), ("gruntas_resolve", "LD03")] {
             let e = call(name, &json!({})).unwrap().unwrap_err();
             assert_eq!(e.code(), "not_yet");
             assert_eq!(e.fix(), format!("{name} is not built yet ({ticket})"));
@@ -188,9 +285,57 @@ mod tests {
         unimplemented!("LD03")
     }
 
+    /// D8, D9, D12: gruntas_decide answers a decision on another machine;
+    /// the first answer wins, the same one again succeeds, a different one
+    /// is refused already_answered; refused not_permitted by the decide
+    /// setting; an older machine reads as needing an update.
     #[test]
-    #[ignore = "LD04: gruntas_decide answers a decision on another machine; the first answer wins, the same one again succeeds, a different one is refused already_answered; refused not_permitted by the decide setting; an older machine reads as needing an update"]
     fn ld04_a_decision_is_answered_from_any_device_once() {
-        unimplemented!("LD04")
+        use gruntas_client::lists::{Answer, Answerer, DecisionOption, DecisionState};
+        const ID: &str = "0190f3c2-0000-4000-8000-0000000000d1";
+        let unknown = || Ok(HostAnswer::refused("unknown_decision", "no decision here"));
+        let answered = |choice: Choice| Decision {
+            id: ID.into(),
+            key: "store".into(),
+            project: "github.com/acme/app".into(),
+            list: "train".into(),
+            task: None,
+            question: "Which store?".into(),
+            context: None,
+            options: vec![DecisionOption { id: "a".into(), label: "json".into() }, DecisionOption { id: "b".into(), label: "sqlite\u{1b}[31m".into() }],
+            recommendation: None,
+            reversible: false,
+            evidence: Vec::new(),
+            blocks: Vec::new(),
+            opened_by: "01a0ec7b-0000-7000-8000-0000000000a1".into(),
+            opened_at: "2026-11-28T10:00:00Z".into(),
+            state: DecisionState::Answered,
+            answer: Some(Answer { choice, by: Answerer { user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into() }),
+            resolved_at: None,
+            asked_again: None,
+        };
+        let machines = |desk: Result<HostAnswer, (String, String)>| vec![("laptop".to_string(), "aa".to_string(), unknown()), ("desk".to_string(), "bb".to_string(), desk)];
+
+        // Answered on the machine that owns it, and the same answer again is the same.
+        let (text, v) = decided(ID, machines(Ok(HostAnswer::Decided(Box::new(answered(Choice::Option("b".into()))))))).unwrap();
+        assert_eq!(text, format!("Decision {ID} on desk is answered: option b (sqlite[31m). The session holding its list gets the answer when it next checks."));
+        assert_eq!((&v["machine"], &v["answer"]["choice"], &v["answer"]["by"]["device"]), (&json!("desk"), &json!({ "option": "b" }), &json!("d35c")));
+        // A different answer after it, refused there, naming the one that won.
+        let e = decided(ID, machines(Ok(HostAnswer::refused("already_answered", r#"already answered: option "b""#)))).unwrap_err();
+        assert_eq!((e.code(), e.fix()), ("already_answered".to_string(), r#"desk: already answered: option "b""#.to_string()));
+        let e = decided(ID, machines(Ok(HostAnswer::refused("not_permitted", "not permitted: session x may not answer: this machine's decide setting is children")))).unwrap_err();
+        assert_eq!(e.code(), "not_permitted");
+        assert!(e.fix().starts_with("desk: not permitted") && e.fix().contains("decide setting is children"), "{}", e.fix());
+        // A machine too old to say, and one that doesn't answer.
+        let e = decided(ID, machines(Err(("host_outdated".into(), "desk: that machine needs updating".into())))).unwrap_err();
+        assert_eq!(e.code(), "needs_updating");
+        assert!(e.fix().contains("desk: that machine needs updating"), "{}", e.fix());
+        assert_eq!(decided(ID, machines(Ok(HostAnswer::refused(refusal::NOT_YET, "not yet (LD04)")))).unwrap_err().code(), "needs_updating");
+        let e = decided(ID, machines(Err(("machine_unknown".into(), "desk is UNKNOWN".into())))).unwrap_err();
+        assert!(e.code() == "unknown_decision" && e.fix().contains("desk is UNKNOWN"), "{}", e.fix());
+        // An answer is an option or a text, to a decision by its id.
+        for args in [json!({ "decision": ID }), json!({ "decision": ID, "option": "a", "text": "both" }), json!({ "decision": "x y", "option": "a" }), json!({ "decision": ID, "option": "a", "via": "chat" })] {
+            assert_eq!(decide(&args).unwrap_err().code(), "bad_arguments", "{args}");
+        }
     }
 }

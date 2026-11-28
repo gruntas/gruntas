@@ -215,15 +215,21 @@ impl Client {
     /// `/users/:user_id`, the person this key speaks for: every call about
     /// their devices and pairing is under it, and always their own.
     pub(crate) fn user_path(&self) -> Result<String, Error> {
+        Ok(format!("/users/{}", slug_path(&self.user_id()?)))
+    }
+
+    /// The person this key speaks for, as the registry names them: read
+    /// once (`GET /v1/key`), then kept.
+    pub fn user_id(&self) -> Result<String, Error> {
         if let Some(id) = self.user.get() {
-            return Ok(format!("/users/{}", crate::client::slug_path(id)));
+            return Ok(id.clone());
         }
         let id = self.verify_key()?.user_id;
         if id.is_empty() {
             return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas auth login`"));
         }
         let _ = self.user.set(id.clone());
-        Ok(format!("/users/{}", slug_path(&id)))
+        Ok(id)
     }
 
     /// Whether calls carry a key. Runs, and so all run metadata, need one.
