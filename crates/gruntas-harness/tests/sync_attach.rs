@@ -1238,8 +1238,8 @@ async fn r_sec_4_a_viewers_steering_is_held_to_the_steer_setting() {
     root["startedBySessionId"] = parent.into();
     std::fs::write(&events, format!("{root}\n{rest}")).unwrap();
 
-    let agent = |session: Option<&str>, attendance: Option<Attendance>| Some(Box::new(Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance }));
-    let person = Some(Box::new(Origin { kind: OriginKind::Person, session_id: None, device: Some("machine-b".into()), attendance: None }));
+    let agent = |session: Option<&str>, attendance: Option<Attendance>| Some(Box::new(Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None }));
+    let person = Some(Box::new(Origin { kind: OriginKind::Person, session_id: None, device: Some("machine-b".into()), attendance: None, via: None }));
     // (setting, who, origin, whether it passes the setting)
     let cases = vec![
         (None, "a person", person.clone(), true),

@@ -251,7 +251,7 @@ mod tests {
         let (each, rest) = since_for("aa=2026-11-24T09:00:00Z,bb=2026-11-24T08:00:00Z").unwrap();
         assert_eq!((each["aa"].as_str(), rest.as_str()), ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z"));
         assert!(since_for("yesterday").is_err());
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()) };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None };
         let asked: Vec<Asked> = vec![
             ("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: "2026-11-24T10:00:00Z".into(), changes: vec![change] }))),
             ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into()))),

@@ -578,6 +578,12 @@ pub struct Origin {
     /// session may run on another machine. Absent: attended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attendance: Option<Attendance>,
+    /// The channel a decision's answer came through, when it says (a chat,
+    /// say: lists-and-decisions D10), recorded with the answer. Never who
+    /// answered: the owning daemon takes the device from the command's
+    /// authenticated sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// What a client asks of the engine. `prompt`, `interrupt`, `steer`,

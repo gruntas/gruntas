@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "List",
+  "description": "A list (D2, D3): one per project and key, on the machine it was created\non.",
+  "type": "object",
+  "properties": {
+    "project": {
+      "description": "The repository's normalised origin: `github.com/acme/app`.",
+      "type": "string"
+    },
+    "key": {
+      "description": "The agent's name for the work, for example the train branch.",
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "reference": {
+      "description": "A tracker URL, say.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "description": "The state the agent set; `shown_state` is the one to show.",
+      "$ref": "#/$defs/ListState"
+    },
+    "holder": {
+      "$ref": "#/$defs/Holder"
+    },
+    "pr": {
+      "description": "The pull request's URL.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tasks": {
+      "description": "In the order they were first given.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ListTask"
+      },
+      "default": []
+    },
+    "createdAt": {
+      "description": "RFC 3339, the owning machine's clock, as every time here is.",
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "finishedAt": {
+      "description": "When it moved to a finished state; the 7 days run from here.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "key",
+    "title",
+    "state",
+    "holder",
+    "createdAt",
+    "updatedAt"
+  ],
+  "$defs": {
+    "ListState": {
+      "description": "A list's state (D3). The agent sets each but `waiting`, which the\ndaemon shows while the list has an open decision and no task is\n`working` (`List::shown_state`).",
+      "type": "string",
+      "enum": [
+        "working",
+        "waiting",
+        "completed",
+        "failed",
+        "canceled"
+      ]
+    },
+    "Holder": {
+      "description": "The session working on a list (D2, D3): its id, and, as a reader gets\nit, the health and last activity the harness observes of it. A holder\nthe daemon has deregistered is `NOT_SERVING`: gone (R-LIST-5).",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "startedBy": {
+          "description": "The session that started the holder, if one did, as the owning\ndaemon knew it when the holder claimed the list: what the `decide`\nsetting judges by once the holder's own records are gone (D9).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When it claimed the list, RFC 3339, the owning machine's clock: how\nlong a gone holder has gone unreplaced (D13).",
+          "type": "string"
+        },
+        "health": {
+          "description": "Filled in as the list is read, never kept.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastActivity": {
+          "description": "RFC 3339, the owning machine's clock. Filled in as `health` is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "since"
+      ]
+    },
+    "Health": {
+      "description": "The gRPC Health Checking Protocol's serving status (D4): an agent is\n`SERVING` while its harness process lives, `NOT_SERVING` once it is\ngone; a machine is `SERVING` while its presence is live, `UNKNOWN` once\nit lapses. One this build does not know reads as `UNKNOWN`.",
+      "type": "string",
+      "enum": [
+        "SERVING",
+        "NOT_SERVING",
+        "UNKNOWN"
+      ]
+    },
+    "ListTask": {
+      "description": "One item on a list (D3).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The agent's id for it, for example a ticket ref.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "description": "The ids of the tasks on the same list it waits for.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/ListTaskState"
+        },
+        "estimateMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "gruntas artifact ids (`art_…`), at most `MAX_EVIDENCE`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "decision": {
+          "description": "The id of the decision blocking it, if one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state"
+      ]
+    },
+    "ListTaskState": {
+      "description": "A task's state (D3).",
+      "type": "string",
+      "enum": [
+        "pending",
+        "working",
+        "done",
+        "blocked",
+        "failed",
+        "dropped"
+      ]
+    }
+  }
+}
