@@ -281,28 +281,32 @@ pub fn save_json(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Writes `bytes` as `dir`'s `file`, `0600`, as `save_json` writes the
 /// registry. One writer at a time: the temporary file is per process.
 pub fn write_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    drop(f);
-    std::fs::rename(&tmp, dir.join(file))
+    write_private_as(dir, file, bytes, false)
 }
 
 /// `write_private`, the file on the disk before it takes `file`'s place
 /// and the rename after it: for a record that has to outlive a crash, as
-/// the lists do (`daemon::lists`).
+/// the lists do (`daemon::lists`). An error after the rename means it is in
+/// place, its durability unknown.
 pub fn write_private_synced(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_private_as(dir, file, bytes, true)
+}
+
+fn write_private_as(dir: &Path, file: &str, bytes: &[u8], synced: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
     let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
-    f.sync_all()?;
+    if synced {
+        f.sync_all()?;
+    }
     drop(f);
     std::fs::rename(&tmp, dir.join(file))?;
-    std::fs::File::open(dir)?.sync_all()
+    if synced {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Whether process `pid` is still there: one that exists but is another

@@ -365,7 +365,8 @@ pub struct NewTask {
 }
 
 /// A decision as the agent asks it (R-DEC-1): option labels in order, the
-/// recommendation naming an option by the id it will get.
+/// recommendation naming an option by the id it will get. Unknown fields
+/// are refused, so the tool's `list` is taken off its arguments first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewDecision {

@@ -1,7 +1,6 @@
 //! The lists and decisions this machine owns (lists-and-decisions spec,
 //! D2–D6, R-LIST-3): the daemon is their single writer, and keeps them in
-//! `lists.json` beside `status.json`, written as it is
-//! (`registry::write_private`), so they outlive a restart. They are not on
+//! `lists.json` beside `status.json`, so they outlive a restart. They are not on
 //! the status board, and the registry gets no record of them.
 //!
 //! At most `MAX_UNFINISHED_LISTS` unfinished lists and `MAX_TASKS` tasks a
@@ -52,11 +51,17 @@ impl Store {
     pub fn load(dir: &Path, now: jiff::Timestamp) -> std::io::Result<Store> {
         let path = dir.join(FILE);
         let mut store = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("gruntas: {} does not read ({e}); it is kept as {FILE}.{}.unreadable and the lists start over", path.display(), now.as_second());
-                let _ = std::fs::rename(&path, dir.join(format!("{FILE}.{}.unreadable", now.as_second())));
-                Store::default()
-            }),
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(store) => store,
+                Err(e) => {
+                    // Set aside before starting over, or it is an error: the
+                    // next save would overwrite it.
+                    let aside = format!("{FILE}.{}.unreadable", now.as_second());
+                    std::fs::rename(&path, dir.join(&aside))?;
+                    eprintln!("gruntas: {} does not read ({e}); it is kept as {aside} and the lists start over", path.display());
+                    Store::default()
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
             Err(e) => return Err(e),
         };
@@ -215,7 +220,7 @@ impl Store {
 fn name(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
     let kept = lists::required(what, s, most)?;
     if kept != s {
-        return Err(Refusal::Invalid(format!("{what} {:?} has spaces at its ends or characters gruntas doesn't keep", kept)));
+        return Err(Refusal::Invalid(format!("{what} {:?} has spaces at its ends or characters gruntas doesn't keep", s)));
     }
     Ok(kept)
 }
