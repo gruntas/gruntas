@@ -323,6 +323,11 @@ impl Tasks {
         std::mem::replace(&mut e.turn, turn) != turn
     }
 
+    /// Whether `session_id`'s turn is over: it waits on a prompt.
+    pub fn idle(&self, session_id: &str) -> bool {
+        self.tasks.get(session_id).is_some_and(|e| e.turn == Turn::Ended)
+    }
+
     /// The launched sessions that are done, taken out to be stopped: their
     /// Task terminal (Status layer) and their turn over, so a session is
     /// never stopped mid-turn. One that ended by itself (no longer

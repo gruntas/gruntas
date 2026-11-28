@@ -1028,8 +1028,20 @@ mod session {
             }
         }
         lines.push(format!("{} report(s) kept, the last {} at most.", task.history.len(), gruntas_client::status::MAX_HISTORY));
-        Ok((lines.join("\n"), json!({ "task": task })))
+        let mut structured = json!({ "task": task });
+        // Waiting on the person with no decision open (lists-and-decisions
+        // R-DEC-7): the report stands, and the agent is pointed at a
+        // question the person can answer from any device.
+        let asking = || gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok()).is_some_and(|s| s.asking(&r.session_id));
+        if state == Some(TaskState::InputRequired) && !asking() {
+            lines.push(ASK_HINT.to_string());
+            structured["hint"] = json!(ASK_HINT);
+        }
+        Ok((lines.join("\n"), structured))
     }
+
+    /// What an input-required report with no decision open adds (R-DEC-7).
+    pub const ASK_HINT: &str = "If you are waiting on the person's call, ask it with gruntas_ask on your list (gruntas_list makes one), so it can be answered from any of their devices, even after this session ends; then wait with gruntas_decisions.";
 
     /// The processes that could have started `pid`, nearest first: its
     /// parent, and past it only while the one reached is a launcher. Never

@@ -50,7 +50,7 @@ pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> Hos
     let Some(o) = c.announce.as_ref() else { return failed("this host takes no commands".into()) };
     // A machine that doesn't hold the decision says so, asking nothing of
     // the registry: the owner's answer is the one the asker needs.
-    if Store::load(dir, jiff::Timestamp::now()).is_ok_and(|s| s.decision(&request.decision).is_none()) {
+    if Store::read(dir, jiff::Timestamp::now()).is_ok_and(|s| s.decision(&request.decision).is_none()) {
         return HostAnswer::refused("unknown_decision", Refusal::UnknownDecision(lists::clean(&request.decision)).to_string());
     }
     let user = match (o.keys)(false).map_err(|(_, why)| why).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
@@ -73,11 +73,34 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
     let by = Answerer { user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
-    Store::update(dir, now, |s| {
+    let done = Store::update(dir, now, |s| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         permitted(s, d, o, &request.choice, sessions)?;
-        s.answer(&request.decision, &request.choice, by, now).cloned()
-    })
+        let first = d.answer.is_none();
+        let d = s.answer(&request.decision, &request.choice, by, now)?.clone();
+        let holder = s.list(&d.project, &d.list).map(|l| l.holder.session.clone()).filter(|_| first);
+        Ok((d, holder))
+    })?;
+    Ok(done.map(|(d, holder)| {
+        if let Some(holder) = holder {
+            nudge(dir, sessions, &holder, &d, o);
+        }
+        d
+    }))
+}
+
+/// The first answer to `d` told to its list's holder in one line through
+/// its steer inbox, when the holder is registered, idle, and `origin` may
+/// steer it (D7): best effort, never the delivery, which the holder pulls.
+fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
+    let idle = crate::daemon::registry::Registry::read(dir).get(holder).is_some() && crate::daemon::tasks::Tasks::read(dir).idle(holder);
+    if !idle || steer::allow(steer::read(sessions), Some(origin), holder, sessions).is_err() {
+        return;
+    }
+    let text = format!("gruntas: decision {} on list {:?} is answered. Call gruntas_decisions to read it, apply it, and gruntas_resolve.", d.id, d.list);
+    if let Err(e) = super::god::inbox::nudge(dir, holder, &text, origin.clone()) {
+        eprintln!("gruntas: session {holder} was not nudged of an answer: {e}");
+    }
 }
 
 /// Whether `origin` may answer `d` with `choice` (D9): never the session

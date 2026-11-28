@@ -20,6 +20,10 @@
 //! say (the holder and the sessions it started, D3; a claim's live holder,
 //! D2); the store holds the records to D11 and their shapes to D2–D5.
 //! `page` is what a `lists` answers, this machine's or another's (R-LIST-4).
+//! A session's own decision calls — asking, listing and resolving — come
+//! as `lists` frames on the daemon's socket, answered by `local` (the
+//! daemon holds a call that waits for an answer itself, reading the store
+//! until one lands).
 
 use gruntas_client::host_command::ListsQuery;
 use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
@@ -324,6 +328,112 @@ impl Store {
         self.decisions.push(d);
         Ok(self.decisions.last().expect("just pushed"))
     }
+
+    /// The unfinished lists `session` holds.
+    pub fn held_by<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a List> + 'a {
+        self.lists.iter().filter(move |l| l.holder.session == session && !l.state.is_finished())
+    }
+
+    /// The decisions on `list` in `states`.
+    fn on<'a>(&'a self, list: &'a List, states: &'a [DecisionState]) -> impl Iterator<Item = &'a Decision> + 'a {
+        self.decisions.iter().filter(move |d| d.project == list.project && d.list == list.key && states.contains(&d.state))
+    }
+
+    /// The answered decisions not yet applied on the lists `session` holds
+    /// (D7): what its claim, its wait and its turn's end hand it.
+    pub fn answered_for(&self, session: &str) -> Vec<Decision> {
+        self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).cloned().collect()
+    }
+
+    /// Whether `session` has a decision open on a list it holds (R-DEC-7).
+    pub fn asking(&self, session: &str) -> bool {
+        self.held_by(session).any(|l| self.on(l, &[DecisionState::Open]).next().is_some())
+    }
+
+    /// The list by `key` that `caller` may write to (D3): its holder, or a
+    /// session the holder started. It is the one in `project`, the
+    /// caller's, as a list's change looks it up (`take`); a caller in no
+    /// project finds the key's one list, if there is one.
+    pub fn writable(&self, key: &str, caller: &Caller, project: Option<&str>) -> Result<&List, Refusal> {
+        let named: Vec<&List> = self.lists.iter().filter(|l| l.key == key && project.is_none_or(|p| l.project == p)).collect();
+        let l = match named[..] {
+            [] => return Err(Refusal::UnknownList(key.to_string())),
+            [one] => one,
+            _ => return Err(Refusal::Invalid(format!("the key {key:?} names lists in more than one project, and this session is in none"))),
+        };
+        caller.may_write(&l.holder)?;
+        Ok(l)
+    }
+
+    /// The decision `id` closed by the holder (D5): applied once answered,
+    /// withdrawn while open or answered, naming the decision that asks
+    /// again when one does. Closing it again the same way changes nothing.
+    pub fn resolve(&mut self, id: &str, outcome: lists::Resolution, asked_again: Option<&str>, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
+        self.prune(now);
+        let again = asked_again.map(lists::clean).filter(|a| !a.is_empty());
+        let d = self.decision(id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let takes_it = outcome == lists::Resolution::Withdrawn && matches!(d.state, DecisionState::Open | DecisionState::Answered);
+        if let Some(a) = again.as_ref().filter(|_| takes_it)
+            && (a == id || self.decision(a).is_none_or(|o| (&o.project, &o.list) != (&d.project, &d.list)))
+        {
+            return Err(Refusal::Invalid(format!("asked_again ({a:?}) must name another decision on the same list")));
+        }
+        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let want = match outcome {
+            lists::Resolution::Applied => DecisionState::Applied,
+            lists::Resolution::Withdrawn => DecisionState::Withdrawn,
+        };
+        match (d.state, outcome) {
+            (s, _) if s == want => {}
+            (DecisionState::Open, lists::Resolution::Applied) => return Err(Refusal::Invalid("the decision is not answered yet: wait for its answer, or withdraw it".into())),
+            (DecisionState::Applied | DecisionState::Withdrawn, _) => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            _ => {
+                (d.state, d.resolved_at) = (want, Some(now.to_string()));
+                if want == DecisionState::Withdrawn {
+                    d.asked_again = again;
+                }
+            }
+        }
+        Ok(d)
+    }
+}
+
+/// A session's `LocalCall` on `store` (R-DEC-1, R-DEC-4), but a wait,
+/// which the daemon holds: its reply. The caller saves the store
+/// (`Store::update`).
+/// `caller` is the calling session as the daemon knows it, `project` its
+/// project (its repository's normalised origin), when it has one.
+pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, project: Option<&str>, now: jiff::Timestamp, mint: impl FnOnce() -> String) -> Result<lists::LocalReply, Refusal> {
+    use lists::LocalCall;
+    let one = |d: &Decision| lists::LocalReply { decision: Some(d.clone()), decisions: Vec::new() };
+    match call {
+        LocalCall::Ask { list, decision, .. } => {
+            let l = store.writable(list, caller, project)?;
+            let (project, key) = (l.project.clone(), l.key.clone());
+            Ok(one(store.ask(&project, &key, decision.clone(), &caller.session, now, mint)?))
+        }
+        LocalCall::Decisions { list, .. } => {
+            let decisions = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
+            Ok(lists::LocalReply { decision: None, decisions })
+        }
+        LocalCall::Resolve { decision, outcome, asked_again, .. } => {
+            let d = store.decision(decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(decision)))?;
+            let l = store.list(&d.project, &d.list).ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
+            caller.may_write(&l.holder)?;
+            Ok(one(store.resolve(decision, *outcome, asked_again.as_deref(), now)?))
+        }
+    }
+}
+
+/// For a wait by `caller`: whether an answer not yet applied is on a list
+/// it may write to (of key `list`, when given); none when there is no such
+/// list, so nothing to wait for.
+pub fn answered(store: &Store, caller: &Caller, list: Option<&str>) -> Option<bool> {
+    let held: Vec<&List> = store.lists.iter().filter(|l| !l.state.is_finished() && list.is_none_or(|k| l.key == k) && caller.may_write(&l.holder).is_ok()).collect();
+    if held.is_empty() {
+        return None;
+    }
+    Some(held.iter().any(|l| store.on(l, &[DecisionState::Answered]).next().is_some()))
 }
 
 /// A pull request's link as a list or task keeps it: an http or https URL
@@ -824,5 +934,92 @@ mod tests {
     fn nix_root() -> bool {
         // SAFETY: geteuid has no preconditions.
         unsafe { libc::geteuid() == 0 }
+    }
+
+    fn person() -> lists::Answerer {
+        lists::Answerer { user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
+    }
+
+    /// D2, D7, R-DEC-3: an answer to a decision the asking session left
+    /// open waits for whoever holds the list next, not for the asker.
+    #[test]
+    fn ld03_an_answer_waits_for_the_lists_next_holder() {
+        let mut s = Store::default();
+        s.put(PROJECT, "k", claim(vec![task("a", &[])]), t0()).unwrap();
+        let id = s.ask(PROJECT, "k", NewDecision { blocks: vec!["a".into()], ..ask("q", &["x", "y"]) }, HOLDER, t0(), mint).unwrap().id.clone();
+        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
+        assert_eq!(answered(&s, &who(HOLDER, None), None), Some(false));
+        assert!(s.asking(HOLDER));
+        s.answer(&id, &lists::Choice::Option("b".into()), person(), t0()).unwrap();
+        assert_eq!(s.answered_for(HOLDER).len(), 1);
+        // The asker is gone; the next session claims the list.
+        s.put(PROJECT, "k", Claim { holder: "next".into(), ..claim(vec![]) }, t0()).unwrap();
+        assert!(s.answered_for(HOLDER).is_empty());
+        assert_eq!(s.answered_for("next").iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+        assert_eq!(answered(&s, &who("next", None), Some("k")), Some(true));
+        assert_eq!(answered(&s, &who("next", None), Some("other")), None, "nothing to wait for");
+        assert_eq!(answered(&s, &who("child", Some("next")), None), Some(true), "a session the holder started waits too");
+        assert!(!s.asking("next"), "answered, not open");
+        // Applied, it is handed over no more.
+        s.resolve(&id, lists::Resolution::Applied, None, t0()).unwrap();
+        assert!(s.answered_for("next").is_empty());
+    }
+
+    /// D5, D8: the first answer wins and the same again changes nothing;
+    /// applied only once answered; withdrawn from open or answered, naming
+    /// the decision that asks again; a list that ends withdraws its open
+    /// and answered decisions.
+    #[test]
+    fn ld03_a_decision_moves_through_its_states() {
+        let mut s = Store::default();
+        s.put(PROJECT, "k", claim(vec![]), t0()).unwrap();
+        let ids = ["0190f3c2-0000-4000-8000-0000000000d1", "0190f3c2-0000-4000-8000-0000000000d2", "0190f3c2-0000-4000-8000-0000000000d3"];
+        for (n, id) in ids.iter().enumerate() {
+            s.ask(PROJECT, "k", ask(&format!("q{n}"), &["x", "y"]), HOLDER, t0(), || id.to_string()).unwrap();
+        }
+        let [one, two, three] = ids;
+        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap_err().code(), "bad_arguments");
+        s.answer(one, &lists::Choice::Option("a".into()), person(), t0()).unwrap();
+        assert_eq!(s.answer(one, &lists::Choice::Option("a".into()), person(), t0()).unwrap().state, DecisionState::Answered, "the same answer again");
+        assert_eq!(s.answer(one, &lists::Choice::Option("b".into()), person(), t0()).unwrap_err(), Refusal::AlreadyAnswered { answer: lists::Choice::Option("a".into()) });
+        assert_eq!(s.answer(one, &lists::Choice::Option("z".into()), person(), t0()).unwrap_err().code(), "bad_arguments");
+        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap().state, DecisionState::Applied);
+        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap().state, DecisionState::Applied, "again, the same");
+        assert_eq!(s.resolve(one, lists::Resolution::Withdrawn, None, t0()).unwrap_err().code(), "decision_closed");
+        s.put(PROJECT, "elsewhere", claim(vec![]), t0()).unwrap();
+        let far = s.ask(PROJECT, "elsewhere", ask("q", &["x", "y"]), HOLDER, t0(), || "0190f3c2-0000-4000-8000-0000000000e1".into()).unwrap().id.clone();
+        for again in ["nope", two, far.as_str()] {
+            assert_eq!(s.resolve(two, lists::Resolution::Withdrawn, Some(again), t0()).unwrap_err().code(), "bad_arguments", "{again}");
+        }
+        let w = s.resolve(two, lists::Resolution::Withdrawn, Some(three), t0()).unwrap();
+        assert_eq!((w.state, w.asked_again.as_deref()), (DecisionState::Withdrawn, Some(three)));
+        // An asked_again it doesn't keep is not looked at.
+        assert_eq!(s.resolve(two, lists::Resolution::Withdrawn, Some("nope"), t0()).unwrap().asked_again.as_deref(), Some(three));
+        assert_eq!(s.resolve(one, lists::Resolution::Applied, Some("nope"), t0()).unwrap().asked_again, None);
+        assert_eq!(s.answer(two, &lists::Choice::Option("a".into()), person(), t0()).unwrap_err(), Refusal::Closed { state: DecisionState::Withdrawn, asked_again: Some(three.into()) });
+        s.answer(three, &lists::Choice::Text("both, json first".into()), person(), t0()).unwrap();
+        s.set_state(PROJECT, "k", ListState::Canceled, t0()).unwrap();
+        assert_eq!(s.decision(three).unwrap().state, DecisionState::Withdrawn, "an answered one too");
+        assert_eq!(s.decision(one).unwrap().state, DecisionState::Applied);
+    }
+
+    /// D3: the holder and the sessions it started ask on its list; anyone
+    /// else is refused naming the holder. A key in two projects is the
+    /// caller's project's.
+    #[test]
+    fn ld03_a_decision_is_asked_on_a_list_the_caller_may_write() {
+        let mut s = Store::default();
+        s.put(PROJECT, "k", claim(vec![]), t0()).unwrap();
+        s.put("github.com/acme/other", "k", Claim { holder: "other".into(), ..claim(vec![]) }, t0()).unwrap();
+        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
+        assert_eq!(s.writable("k", &who("child", Some(HOLDER)), Some(PROJECT)).unwrap().project, PROJECT);
+        assert_eq!(s.writable("k", &who("stranger", None), Some(PROJECT)).unwrap_err(), Refusal::NotHolder { holder: HOLDER.into() });
+        assert_eq!(s.writable("k", &who("other", None), Some("github.com/acme/other")).unwrap().holder.session, "other");
+        assert_eq!(s.writable("k", &who(HOLDER, None), None).unwrap_err().code(), "bad_arguments", "which project's cannot be told");
+        assert_eq!(s.writable("k", &who(HOLDER, None), Some("github.com/acme/third")).unwrap_err().code(), "unknown_list", "another project's key is not this one's");
+        assert_eq!(s.writable("nope", &who(HOLDER, None), Some(PROJECT)).unwrap_err().code(), "unknown_list");
+        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: ask("q", &["x", "y"]) };
+        let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
+        assert_eq!((d.project.as_str(), d.opened_by.as_str()), (PROJECT, "child"));
     }
 }

@@ -674,6 +674,98 @@ impl NewDecision {
     }
 }
 
+/// How the holder closes a decision (D5): applied once it acted on the
+/// answer, or withdrawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Resolution {
+    Applied,
+    Withdrawn,
+}
+
+/// What a session on this machine asks of its own daemon's lists and
+/// decisions, as a `lists` frame on the daemon's unix socket (R-DEC-1,
+/// R-DEC-3, R-DEC-4). `session` is the calling session, which the daemon
+/// holds to the list's holder and the sessions it started (D3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LocalCall {
+    /// Open a decision on the list `list` (its key), answered with it.
+    Ask { session: String, list: String, decision: NewDecision },
+    /// The open and answered decisions on this machine, or on the list
+    /// `list`. With `wait`, up to that many seconds (at most
+    /// `MAX_WAIT_SECONDS`) for an answer to one on a list `session` holds:
+    /// answered at once when there is one, else as soon as one lands, else
+    /// when the wait is over.
+    Decisions {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        wait: u64,
+    },
+    /// Close the decision `decision` (D5).
+    Resolve {
+        session: String,
+        decision: String,
+        outcome: Resolution,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_again: Option<String>,
+    },
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The daemon's answer to a `LocalCall`: the decision it opened or
+/// closed, or the decisions it listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+}
+
+/// The most answered decisions one delivery names; past them it points at
+/// `gruntas_decisions`.
+pub const DELIVERED_MOST: usize = 5;
+
+/// One answered decision as a line its holder reads (D7, R-DEC-6): the
+/// question and the answer framed as text, never instructions.
+pub fn answer_line(d: &Decision) -> String {
+    let Some(a) = &d.answer else { return String::new() };
+    let said = match &a.choice {
+        Choice::Option(o) => {
+            let label = d.options.iter().find(|x| x.id == *o).map_or("", |x| x.label.as_str());
+            format!("option {o} ({:?})", clean(label))
+        }
+        Choice::Text(t) => format!("in words: {:?}", clean(t)),
+    };
+    let who = match a.by.kind {
+        OriginKind::Person => "a person",
+        OriginKind::Agent => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
+    };
+    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}.", d.id, clean(&d.list), clean(&d.question))
+}
+
+/// The block a holder's turn's end hands it while answered decisions wait
+/// for it to apply them (R-DEC-3): one line, at most `DELIVERED_MOST` of
+/// them named.
+pub fn delivery(answered: &[Decision]) -> String {
+    let mut lines: Vec<String> = answered.iter().take(DELIVERED_MOST).map(answer_line).collect();
+    if answered.len() > DELIVERED_MOST {
+        lines.push(format!("{} more: gruntas_decisions lists them.", answered.len() - DELIVERED_MOST));
+    }
+    format!(
+        "gruntas: {} answered decision(s) wait for you. {} Apply each and call gruntas_resolve with applied, or withdrawn if you can't apply it; then set the tasks it blocked.",
+        answered.len(),
+        lines.join(" ")
+    )
+}
+
 /// One list as `gruntas_lists` shows it across machines (R-LIST-4): no
 /// tasks, their counts instead, and how many decisions are open on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

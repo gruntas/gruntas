@@ -360,6 +360,45 @@
         "type",
         "id"
       ]
+    },
+    {
+      "description": "The answer to `lists`: its reply, or why not, a refusal's code and\nwords (`lists::Refusal`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalReply"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "lists"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
     }
   ],
   "$defs": {
@@ -3625,6 +3664,28 @@
         "device",
         "kind"
       ]
+    },
+    "LocalReply": {
+      "description": "The daemon's answer to a `LocalCall`: the decision it opened or\nclosed, or the decisions it listed.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Decision"
+          }
+        }
+      }
     }
   }
 }

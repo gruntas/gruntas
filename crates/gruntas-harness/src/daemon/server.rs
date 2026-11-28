@@ -990,7 +990,8 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 // is its single writer, and judges who may make it.
                 true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. }) => {
                     let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
-                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, s.sessions_dir.as_deref(), jiff::Timestamp::now()) {
+                    let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, sessions.as_deref(), jiff::Timestamp::now()) {
                         Ok((l, a)) => {
                             (list, answered) = (Some(Box::new(l)), a);
                             None
@@ -1009,8 +1010,15 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         // One stopped at the spend cap gets no reminder:
                         // a reminded turn would spend on past it.
                         report_due = s.registry.report_due(session_id) && !s.tasks.is_capped(session_id);
+                        // Every answer it hasn't applied, at each turn's
+                        // end the hook may block (R-DEC-3).
+                        if !s.tasks.is_capped(session_id) {
+                            // blocking: a small file, read as the registry is.
+                            answered = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id)).unwrap_or_default();
+                        }
                     }
-                    s.activity(&activity, report_due);
+                    let blocked = report_due || !answered.is_empty();
+                    s.activity(&activity, blocked);
                     if let Activity::Usage { config_home, windows } = &activity
                         && windows.iter().any(|w| w.used_percent >= 100.0)
                     {
@@ -1024,6 +1032,15 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
             s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered }));
+        }
+        ClientFrame::Lists { id: cmd_id, call } => {
+            let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
+            if !local {
+                let error = Some(error_info(&EngineError::new("local_only", "a session's lists are taken on the daemon's unix socket only")));
+                state.borrow_mut().send(id, "", control(&ServerFrame::Lists { id: cmd_id, error, reply: None }));
+                return;
+            }
+            tokio::task::spawn_local(lists_call(state.clone(), id, cmd_id, call));
         }
         ClientFrame::Leave { session_id } => {
             let mut s = state.borrow_mut();
@@ -1084,6 +1101,75 @@ pub(super) fn encode(f: &ServerFrame) -> Rc<[u8]> {
 /// A control frame, queued in the session it answers for.
 fn control(f: &ServerFrame) -> Out {
     Out { bytes: encode(f), seq: 0, log: None, line: false, slot: None, mark: outbox::Cursor::default() }
+}
+
+/// The `lists` frame answering command `id`.
+fn lists_frame(id: u64, answer: Result<gruntas_client::lists::LocalReply, gruntas_client::lists::Refusal>) -> ServerFrame {
+    match answer {
+        Ok(reply) => ServerFrame::Lists { id, error: None, reply: Some(Box::new(reply)) },
+        Err(r) => ServerFrame::Lists { id, error: Some(error_info(&EngineError::new(r.code(), r.to_string()))), reply: None },
+    }
+}
+
+/// How often a waiting `decisions` call looks at the store: an answer
+/// lands from another process (`sync::lists::answer`), so it is read, not
+/// told.
+const ANSWER_POLL: Duration = Duration::from_millis(250);
+
+/// A session's call on this machine's lists and decisions (R-DEC-1,
+/// R-DEC-3, R-DEC-4), answered on `client`: off the thread, as the store
+/// is a file any process changes under its lock (`lists::Store::update`).
+/// A `decisions` call that waits is answered once an answer not yet
+/// applied is on a list the caller may write to, at once when one already
+/// is or there is no such list, else when `wait` seconds (at most
+/// `MAX_WAIT_SECONDS`) have passed.
+async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_client::lists::LocalCall) {
+    use gruntas_client::lists::{LocalCall, Refusal};
+    use super::lists::{Caller, Store};
+    let (dir, sessions, project) = {
+        let s = state.borrow();
+        let session = match &call {
+            LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
+        };
+        let project = s.registry.get(session).and_then(|r| r.repository.as_deref()).and_then(gruntas_client::presence::normalise_origin);
+        let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, project)
+    };
+    // The caller as the daemon knows it (D3): the session that started it
+    // is its start record's, never the call's word.
+    let caller = {
+        let session = match &call {
+            LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session.clone(),
+        };
+        let sessions = sessions.clone();
+        tokio::task::spawn_blocking(move || Caller { started_by: sessions.as_deref().and_then(|d| crate::steer::start_of(d, &session)).and_then(|s| s.parent), session, continues: None }).await.unwrap_or_default()
+    };
+    if let LocalCall::Decisions { list, wait: wait @ 1.., .. } = &call {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs((*wait).min(gruntas_client::lists::MAX_WAIT_SECONDS));
+        loop {
+            let (dir, caller, list) = (dir.clone(), caller.clone(), list.clone());
+            // One that can't be read ends the wait, and the read below says why.
+            let ready = tokio::task::spawn_blocking(move || Store::read(&dir, jiff::Timestamp::now()).ok().map(|s| super::lists::answered(&s, &caller, list.as_deref()))).await.ok().flatten().flatten();
+            if ready != Some(false) || tokio::time::Instant::now() >= deadline || !state.borrow().clients.contains_key(&client) {
+                break;
+            }
+            tokio::time::sleep(ANSWER_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+        }
+    }
+    let answer = tokio::task::spawn_blocking(move || {
+        let now = jiff::Timestamp::now();
+        let failed = |e: std::io::Error| Refusal::Invalid(format!("this machine's lists could not be read or written: {e}"));
+        match &call {
+            LocalCall::Decisions { .. } => Store::read(&dir, now).map_err(failed).and_then(|mut s| super::lists::local(&mut s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)),
+            _ => Store::update(&dir, now, |s| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e))),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(Refusal::Invalid(format!("the lists call failed: {e}"))));
+    let mut s = state.borrow_mut();
+    if s.clients.contains_key(&client) {
+        s.send(client, "", control(&lists_frame(cmd_id, answer)));
+    }
 }
 
 /// A `line` frame around `json`, the line already encoded: built by hand so
