@@ -1463,6 +1463,11 @@ pub enum ClientFrame {
     /// answered by `activity`. Taken only on the unix socket. Protocol 3: a
     /// daemon that does not know it skips the line and answers nothing.
     Activity { id: u64, activity: Activity },
+    /// A session's call on the lists and decisions this machine owns
+    /// (lists-and-decisions spec): answered by `lists`. Taken only on the
+    /// unix socket. A daemon that does not know it skips the line and
+    /// answers nothing.
+    Lists { id: u64, call: crate::lists::LocalCall },
     /// Reads the instances again — config.json and the credentials file —
     /// for every host, after a client connected or signed one out
     /// (`gruntas connect`): `changed` is that instance, whose backend processes are
@@ -1588,6 +1593,15 @@ pub enum ServerFrame {
         /// claiming session is to apply (D7).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answered: Vec<crate::lists::Decision>,
+    },
+    /// The answer to `lists`: its reply, or why not, a refusal's code and
+    /// words (`lists::Refusal`).
+    Lists {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ErrorInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<Box<crate::lists::LocalReply>>,
     },
 }
 

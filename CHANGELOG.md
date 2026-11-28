@@ -54,6 +54,17 @@ breaking changes may affect it without notice.
   failed), holder health — `gone` once that session ended — and open
   decisions, and one list's tasks 50 at a time; a machine that doesn't
   answer is listed as unknown.
+- **Agents ask decisions instead of stopping, and get the answer even
+  after the session that asked is gone.** `gruntas_ask` opens a question
+  with its options on a list the session holds, and the tasks it blocks
+  show as blocked; `gruntas_decisions` lists the open and answered ones
+  and can wait up to 10 minutes for an answer; `gruntas_resolve` marks one
+  applied or withdrawn. An answer is kept on the machine that owns the
+  list until it is applied: whichever session holds the list then is
+  handed it at its turn's end, in the same Stop hook block as the report
+  reminder (one block, never two in a row), and an idle holder gets a
+  one-line nudge. A `gruntas_report` of `input-required` with no decision
+  open now hints at `gruntas_ask`; the report is kept as before.
 
 ### Removed
 

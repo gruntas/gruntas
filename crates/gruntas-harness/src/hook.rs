@@ -261,7 +261,21 @@ pub const REMINDER: &str = "gruntas: you did work since your last status report.
 /// The Stop answer that hands `REMINDER` to the agent: Claude Code's and
 /// Codex's `block`, whose reason the agent reads before it stops.
 pub fn reminder() -> String {
-    serde_json::json!({ "decision": "block", "reason": REMINDER }).to_string()
+    block(true, &[]).unwrap_or_default()
+}
+
+/// The one Stop answer for a turn's end (lists-and-decisions R-DEC-3): a
+/// `block` carrying the answered decisions waiting to be applied and, when
+/// a report is due too, `REMINDER` after them; none when neither is.
+pub fn block(report_due: bool, answered: &[gruntas_client::lists::Decision]) -> Option<String> {
+    let mut reason = Vec::new();
+    if !answered.is_empty() {
+        reason.push(gruntas_client::lists::delivery(answered));
+    }
+    if report_due {
+        reason.push(REMINDER.to_string());
+    }
+    (!reason.is_empty()).then(|| serde_json::json!({ "decision": "block", "reason": reason.join(" ") }).to_string())
 }
 
 /// What the daemon answered an activity with, past taking it.
@@ -511,6 +525,48 @@ fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &s
     Err((None, "the daemon closed without answering (a gruntas too old to know the frame)".into()))
 }
 
+/// A session's call on its daemon's lists and decisions (`LocalCall`), on
+/// `socket`: the daemon's reply, or its refusal's code and words. Waits for
+/// the answer up to `SEND_MOST` past the call's own wait; a daemon that
+/// says nothing by then is taken for one older than lists and decisions.
+pub fn lists(socket: &Path, cwd: &str, version: &str, call: gruntas_client::lists::LocalCall) -> Result<gruntas_client::lists::LocalReply, (String, String)> {
+    let wait = match &call {
+        gruntas_client::lists::LocalCall::Decisions { wait, .. } => Duration::from_secs((*wait).min(gruntas_client::lists::MAX_WAIT_SECONDS)),
+        _ => Duration::ZERO,
+    };
+    // One that waits asks once without first: a daemon too old to know the
+    // frame is found within `SEND_MOST`, not a wait later.
+    if let gruntas_client::lists::LocalCall::Decisions { session, list, wait: 1.. } = &call {
+        lists(socket, cwd, version, gruntas_client::lists::LocalCall::Decisions { session: session.clone(), list: list.clone(), wait: 0 })?;
+    }
+    let gone = |why: String| ("no_daemon".to_string(), why);
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| gone(format!("no gruntas daemon on {}: {e}", socket.display())))?;
+    let _ = stream.set_read_timeout(Some(SEND_MOST + wait));
+    let _ = stream.set_write_timeout(Some(SEND_MOST));
+    let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
+    let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
+    out.push(b'\n');
+    out.extend(serde_json::to_vec(&ClientFrame::Lists { id: 1, call }).expect("a frame serializes"));
+    out.push(b'\n');
+    stream.write_all(&out).map_err(|e| gone(format!("the daemon did not take the call: {e}")))?;
+    // Its side kept open: the daemon answers off its thread, and lets a
+    // client that closed its side go first. A daemon too old to know the
+    // frame skips it, so the call times out (the probe above, for a wait).
+    for line in BufReader::new(stream).lines() {
+        let line = line.map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ("needs_updating".to_string(), format!("this machine's gruntas daemon did not answer within {} s: it may be older than lists and decisions", (SEND_MOST + wait).as_secs())),
+            _ => gone(format!("the daemon's answer could not be read: {e}")),
+        })?;
+        match serde_json::from_str::<ServerFrame>(&line) {
+            Ok(ServerFrame::Lists { id: 1, error: None, reply }) => return Ok(reply.map(|r| *r).unwrap_or_default()),
+            Ok(ServerFrame::Lists { id: 1, error: Some(e), .. }) => return Err((e.code, e.message)),
+            Ok(ServerFrame::Refused { message, .. }) => return Err(gone(format!("the daemon refused the hello: {message}"))),
+            _ => {}
+        }
+    }
+    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: `gruntas host stop` lets the next session start the updated one".into()))
+}
+
 /// One hook's work, on the worker: what to print on stdout, if anything,
 /// and why it gave up, if it did.
 pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, version: &str) -> (Option<String>, Option<String>) {
@@ -577,7 +633,9 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
     match stream.and_then(|s| talk(s, &cwd, version, activity)) {
-        Ok(a) if a.report_due && !active => (Some(reminder()), None),
+        // Never two blocks in a row: one the harness carries on from is
+        // the last (`stop_hook_active`).
+        Ok(a) if !active => (block(a.report_due, &a.answered), None),
         Ok(_) => (None, None),
         Err(e) => (None, Some(format!("{event}: {e}"))),
     }
