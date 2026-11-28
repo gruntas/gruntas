@@ -981,11 +981,23 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         }
         ClientFrame::Activity { id: cmd_id, activity } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due) = (None, false);
+            let (mut task, mut report_due, mut list, mut answered) = (None, false, None, Vec::new());
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
                 true if s.stopping => Some(error_info(&stopping_error())),
+                // A list's change (lists-and-decisions D2, D3): this daemon
+                // is its single writer, and judges who may make it.
+                true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. }) => {
+                    let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, s.sessions_dir.as_deref(), jiff::Timestamp::now()) {
+                        Ok((l, a)) => {
+                            (list, answered) = (Some(Box::new(l)), a);
+                            None
+                        }
+                        Err(r) => Some(error_info(&EngineError::new(r.code(), r.to_string()))),
+                    }
+                }
                 // A report is the session's own: one that is not registered
                 // (or whose harness is gone) has no status to keep.
                 true if matches!(&activity, Activity::Report { session_id, .. } if s.registry.get(session_id).is_none()) => {
@@ -1011,7 +1023,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due }));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered }));
         }
         ClientFrame::Leave { session_id } => {
             let mut s = state.borrow_mut();
@@ -1374,7 +1386,7 @@ impl State {
                 Activity::HeavyStart { session_id, tool_call_id } => running.start(session_id, tool_call_id, std::time::Instant::now()),
                 Activity::HeavyEnd { session_id, tool_call_id } => running.end(session_id, tool_call_id),
                 Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => running.end_session(session_id),
-                Activity::Register(_) | Activity::Usage { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } => {}
+                Activity::Register(_) | Activity::Usage { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::List { .. } | Activity::ListTask { .. } => {}
             }
         }
         if let (Activity::Usage { config_home, windows }, Some(usage)) = (a, &self.opts.usage) {

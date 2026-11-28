@@ -10,14 +10,20 @@
 //! loads and before each change; a reader that holds the store a while
 //! prunes before it reads. Each write reaches the disk before it is in
 //! place (`registry::write_private_synced`). A file that does not parse is
-//! set aside as `lists.json.<time>.unreadable` and the store started over;
-//! one that can't be read at all is an error, so it is never overwritten.
+//! set aside as `lists.json.<time>.<pid>.unreadable` and the store started
+//! over; one that can't be read at all, or can't be set aside, is an
+//! error, so it is never overwritten. A reader (`Store::read`) never sets
+//! anything aside: that is the writer's.
 //!
-//! Who may write is the caller's to check before it calls (the holder and
-//! the sessions it started, D3); the store holds the records to D11 and
-//! their shapes to D2–D5.
+//! Each change is loaded, checked and saved whole through `Store::update`.
+//! Who may write is `Caller`'s to
+//! say (the holder and the sessions it started, D3; a claim's live holder,
+//! D2); the store holds the records to D11 and their shapes to D2–D5.
+//! `page` is what a `lists` answers, this machine's or another's (R-LIST-4).
 
-use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, NewDecision, NewTask, Refusal};
+use gruntas_client::host_command::ListsQuery;
+use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
+use gruntas_client::status::Health;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -47,23 +53,45 @@ pub struct Claim {
     pub started_by: Option<String>,
 }
 
+/// One task's progress as its agent reports it (R-LIST-2): each field
+/// left out is kept; a pull request, note or evidence given empty clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskUpdate {
+    pub state: Option<ListTaskState>,
+    pub pr: Option<String>,
+    pub note: Option<String>,
+    pub evidence: Option<Vec<String>>,
+}
+
 impl Store {
     /// The store kept in `dir`, its finished lists past their days dropped:
-    /// empty when there is none yet.
+    /// empty when there is none yet. One that does not parse is set aside
+    /// and the store starts over; one that can't be read, or can't be set
+    /// aside, is an error, so the next save never overwrites it.
     pub fn load(dir: &Path, now: jiff::Timestamp) -> std::io::Result<Store> {
         let path = dir.join(FILE);
         let mut store = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(store) => store,
                 Err(e) => {
-                    // Set aside before starting over, or it is an error: the
-                    // next save would overwrite it.
-                    let aside = format!("{FILE}.{}.unreadable", now.as_second());
-                    std::fs::rename(&path, dir.join(&aside))?;
+                    let aside = format!("{FILE}.{}.{}.unreadable", now.as_second(), std::process::id());
+                    std::fs::rename(&path, dir.join(&aside)).map_err(|r| std::io::Error::new(r.kind(), format!("{} does not read ({e}) and can't be set aside as {aside}: {r}", path.display())))?;
                     eprintln!("gruntas: {} does not read ({e}); it is kept as {aside} and the lists start over", path.display());
                     Store::default()
                 }
             },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
+            Err(e) => return Err(e),
+        };
+        store.prune(now);
+        Ok(store)
+    }
+
+    /// The store kept in `dir` as a reader sees it, the daemon's or another
+    /// process's: nothing set aside, a file that does not parse an error.
+    pub fn read(dir: &Path, now: jiff::Timestamp) -> std::io::Result<Store> {
+        let mut store: Store = match std::fs::read(dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{FILE} does not read: {e}")))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
             Err(e) => return Err(e),
         };
@@ -183,7 +211,8 @@ impl Store {
                 if l.state.is_finished() {
                     (l.state, l.finished_at) = (ListState::Working, None);
                 }
-                (l.title, l.holder, l.updated_at) = (title, holder, at);
+                let since = if l.holder.session == holder.session { l.holder.since.clone() } else { holder.since };
+                (l.title, l.holder, l.updated_at) = (title, Holder { since, ..holder }, at);
                 i
             }
             None => {
@@ -227,6 +256,50 @@ impl Store {
         self.list(project, key).ok_or_else(|| Refusal::UnknownList(key.to_string()))
     }
 
+    /// The list's pull request set by its agent; given empty, cleared.
+    pub fn set_pr(&mut self, project: &str, key: &str, pr: &str, now: jiff::Timestamp) -> Result<&List, Refusal> {
+        let pr = link("the list's pull request", pr)?;
+        let l = self.list_mut(project, key)?;
+        (l.pr, l.updated_at) = (pr, now.to_string());
+        Ok(l)
+    }
+
+    /// One task's progress (R-LIST-2), held to D11: an id not on the list
+    /// is refused naming it. Its first move to `working` starts it; a move
+    /// to `done`, `failed` or `dropped` finishes it, and a move back from
+    /// those clears the finish.
+    pub fn set_task(&mut self, project: &str, key: &str, id: &str, u: TaskUpdate, now: jiff::Timestamp) -> Result<&List, Refusal> {
+        self.prune(now);
+        let pr = u.pr.as_deref().map(|p| link("a task's pull request", p)).transpose()?;
+        let note = u.note.as_deref().map(|n| lists::capped("a task's note", n, lists::MAX_NOTE)).transpose()?;
+        let evidence = u.evidence.as_deref().map(lists::evidence).transpose()?;
+        let at = now.to_string();
+        let l = self.list_mut(project, key)?;
+        let t = l.tasks.iter_mut().find(|t| t.id == id).ok_or_else(|| Refusal::UnknownTask(lists::clean(id)))?;
+        if let Some(state) = u.state {
+            let ends = matches!(state, ListTaskState::Done | ListTaskState::Failed | ListTaskState::Dropped);
+            if state == ListTaskState::Working && t.started_at.is_none() {
+                t.started_at = Some(at.clone());
+            }
+            t.finished_at = if ends { t.finished_at.take().filter(|_| t.state == state).or_else(|| Some(at.clone())) } else { None };
+            if state != ListTaskState::Blocked {
+                t.decision = None;
+            }
+            t.state = state;
+        }
+        if let Some(pr) = pr {
+            t.pr = pr;
+        }
+        if let Some(note) = note {
+            t.note = Some(note).filter(|n| !n.is_empty());
+        }
+        if let Some(evidence) = evidence {
+            t.evidence = evidence;
+        }
+        l.updated_at = at;
+        Ok(l)
+    }
+
     /// A decision opened on the list `project`/`key` by `opened_by` (D4,
     /// R-DEC-1), its id from `mint`: held to D11, its options `a`…`f`, the
     /// tasks it blocks set `blocked`. Asked again with a key already on
@@ -251,6 +324,213 @@ impl Store {
         self.decisions.push(d);
         Ok(self.decisions.last().expect("just pushed"))
     }
+}
+
+/// A pull request's link as a list or task keeps it: an http or https URL
+/// within `MAX_NAME` characters, or, given empty, none.
+fn link(what: &str, s: &str) -> Result<Option<String>, Refusal> {
+    let s = lists::capped(what, s, lists::MAX_NAME)?;
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if !super::registry::is_web_link(&s) {
+        return Err(Refusal::Invalid(format!("{what} is its http or https URL, not {s:?}")));
+    }
+    Ok(Some(s))
+}
+
+/// The session asking to write to a list, as the daemon knows it (D2, D3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub session: String,
+    /// The session that started it, if one did: a subagent's or a
+    /// delegated session's.
+    pub started_by: Option<String>,
+    /// The session it continues (rollover), if it does.
+    pub continues: Option<String>,
+}
+
+impl Caller {
+    /// Whether it may write to a list `holder` holds: it is the holder, or
+    /// the holder started it (D3).
+    pub fn may_write(&self, holder: &Holder) -> Result<(), Refusal> {
+        if self.session == holder.session || self.started_by.as_deref() == Some(&holder.session) {
+            return Ok(());
+        }
+        Err(Refusal::NotHolder { holder: holder.session.clone() })
+    }
+
+    /// Whether it may claim a list `holder` holds, `live` saying whether
+    /// the daemon still has the holder's session: a holder gone, or one
+    /// it continues, or `may_write` (D2).
+    pub fn may_claim(&self, holder: &Holder, live: bool) -> Result<(), Refusal> {
+        if !live || self.continues.as_deref() == Some(&holder.session) || self.may_write(holder).is_ok() {
+            return Ok(());
+        }
+        Err(Refusal::LiveHolder { holder: holder.session.clone() })
+    }
+}
+
+/// A list's change the session's agent asked of the daemon (`Activity::List`
+/// or `ListTask`, R-LIST-1, R-LIST-2), made on `dir`'s store: the caller
+/// told apart by what the daemon has of it (`registry`, `tasks`, and the
+/// start records under `sessions`), its project its registration's
+/// repository. A `List` answers the list and its answered decisions not yet
+/// applied; a `ListTask` the list alone.
+pub fn take(dir: &Path, a: &gruntas_client::protocol::Activity, registry: &super::registry::Registry, tasks: &super::tasks::Tasks, sessions: Option<&Path>, now: jiff::Timestamp) -> Result<(List, Vec<Decision>), Refusal> {
+    use gruntas_client::protocol::Activity;
+    let session = super::tasks::activity_session(a).unwrap_or_default();
+    let r = registry.get(session).ok_or_else(|| Refusal::Invalid("this session is not registered with the gruntas daemon, so it holds no list: its SessionStart hook registers it".into()))?;
+    let project = r
+        .repository
+        .as_deref()
+        .and_then(gruntas_client::presence::normalise_origin)
+        .ok_or_else(|| Refusal::Invalid("this session's working directory is in no repository with an origin remote: a list belongs to a project".into()))?;
+    let caller = Caller {
+        session: session.to_string(),
+        started_by: sessions.and_then(|d| crate::steer::start_of(d, session)).and_then(|s| s.parent),
+        continues: tasks.get(session).and_then(|t| t.metadata.gruntas.continued_from.as_ref()).map(|c| c.value.clone()),
+    };
+    let changed = Store::update(dir, now, |store| match a {
+        Activity::List { key, title, reference, tasks: given, state, pr, .. } => {
+            let mut holder = (caller.session.clone(), caller.started_by.clone());
+            let mut reopens = true;
+            if let Some(l) = store.list(&project, key) {
+                let live = registry.get(&l.holder.session).is_some();
+                caller.may_claim(&l.holder, live)?;
+                // One the live holder started writes as the holder's own:
+                // it joins the list, the holder stays (D3).
+                if live && caller.session != l.holder.session && caller.may_write(&l.holder).is_ok() {
+                    holder = (l.holder.session.clone(), l.holder.started_by.clone());
+                }
+                // Finishing it again keeps it finished, and its days.
+                reopens = !(l.state.is_finished() && state.is_some_and(ListState::is_finished));
+            }
+            if reopens {
+                let claim = Claim { title: title.clone(), reference: reference.clone(), tasks: given.clone(), holder: holder.0, started_by: holder.1 };
+                store.put(&project, key, claim, now)?;
+            }
+            if let Some(pr) = pr {
+                store.set_pr(&project, key, pr, now)?;
+            }
+            if let Some(state) = state {
+                store.set_state(&project, key, *state, now)?;
+            }
+            let l = store.list(&project, key).cloned().ok_or_else(|| Refusal::UnknownList(key.clone()))?;
+            // Answers are the holder's to apply, never a joining session's.
+            let mine = l.holder.session == caller.session;
+            let answered = store.decisions.iter().filter(|d| mine && d.project == project && d.list == *key && d.state == DecisionState::Answered).cloned().collect();
+            Ok((l, answered))
+        }
+        Activity::ListTask { key, task, state, pr, note, evidence, .. } => {
+            caller.may_write(&store.list(&project, key).ok_or_else(|| Refusal::UnknownList(key.clone()))?.holder)?;
+            let u = TaskUpdate { state: *state, pr: pr.clone(), note: note.clone(), evidence: evidence.clone() };
+            Ok((store.set_task(&project, key, task, u, now)?.clone(), Vec::new()))
+        }
+        _ => Err(Refusal::Invalid("not a list's change".into())),
+    });
+    changed.map_err(|e| Refusal::Invalid(format!("this machine's lists can't be read or written: {e}")))?
+}
+
+/// Of a session: its health and last activity while the daemon has it,
+/// none once it is deregistered.
+pub type Observe<'a> = &'a dyn Fn(&str) -> Option<(Health, Option<String>)>;
+
+/// Holder health as a reader gets it (R-LIST-5), from `health`: a holder
+/// the daemon no longer has is gone, `NOT_SERVING`.
+pub fn observed(mut l: List, health: Observe) -> List {
+    let (h, last) = health(&l.holder.session).unwrap_or((Health::NotServing, None));
+    (l.holder.health, l.holder.last_activity) = (Some(h), last);
+    l
+}
+
+/// What a `lists` answers (R-LIST-4, R-DEC-2): the lists `q` names (a
+/// project's, one by key, or all), their holders' health from `health`;
+/// for one list, its tasks; the open and answered decisions on what it
+/// names. Filled in that order up to `PAGE_BUDGET` and `TASKS_PAGE` tasks,
+/// `next` (`l<i>`, `t<i>` or `d<i>`) saying where the rest starts.
+pub fn page(store: &Store, q: &ListsQuery, now: jiff::Timestamp, health: Observe) -> Result<ListsPage, Refusal> {
+    let named = |l: &List| q.project.as_deref().is_none_or(|p| l.project == p) && q.key.as_deref().is_none_or(|k| l.key == k);
+    let lists: Vec<ListSummary> = store.lists.iter().filter(|l| named(l)).map(|l| ListSummary::of(&observed(l.clone(), health), &store.decisions)).collect();
+    let one = match (&q.key, lists.as_slice()) {
+        (None, _) => None,
+        (Some(k), []) => return Err(Refusal::UnknownList(k.clone())),
+        (Some(_), [l]) => store.list(&l.project, &l.key),
+        (Some(k), _) => return Err(Refusal::Invalid(format!("the list {k:?} is in more than one project here: name its project"))),
+    };
+    let decisions: Vec<&Decision> = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && lists.iter().any(|l| l.project == d.project && l.key == d.list)).collect();
+    let (part, from) = match q.page.as_deref() {
+        None => ('l', 0),
+        Some(c) => {
+            let bad = || Refusal::Invalid(format!("{c:?} is not a page this machine gave"));
+            let (p, i) = c.split_at_checked(1).ok_or_else(bad)?;
+            (p.chars().next().filter(|p| matches!(p, 'l' | 't' | 'd')).ok_or_else(bad)?, i.parse::<usize>().map_err(|_| bad())?)
+        }
+    };
+    let mut out = ListsPage { at: now.to_string(), ..ListsPage::default() };
+    let mut used = serde_json::to_vec(&out).map_or(0, |b| b.len()) + 64;
+    let mut fits = |n: usize| {
+        let fit = used + n < lists::PAGE_BUDGET;
+        used += n + 1;
+        fit
+    };
+    let rank = |p: char| match p {
+        'l' => 0,
+        't' => 1,
+        _ => 2,
+    };
+    if rank(part) == 0 {
+        for (i, l) in lists.iter().enumerate().skip(from) {
+            if !fits(size(l)) {
+                out.next = Some(format!("l{i}"));
+                return Ok(out);
+            }
+            out.lists.push(l.clone());
+        }
+    }
+    if let Some(l) = one
+        && rank(part) <= 1
+    {
+        let start = if part == 't' { from } else { 0 };
+        let mut page = TaskPage { project: l.project.clone(), key: l.key.clone(), from: start as u32, total: l.tasks.len() as u32, tasks: Vec::new() };
+        for (i, t) in l.tasks.iter().enumerate().skip(start) {
+            if page.tasks.len() >= lists::TASKS_PAGE || !fits(size(t)) {
+                out.tasks = Some(page);
+                out.next = Some(format!("t{i}"));
+                return Ok(out);
+            }
+            page.tasks.push(t.clone());
+        }
+        out.tasks = Some(page);
+    }
+    let start = if part == 'd' { from } else { 0 };
+    for (i, d) in decisions.iter().enumerate().skip(start) {
+        if !fits(size(*d)) {
+            out.next = Some(format!("d{i}"));
+            return Ok(out);
+        }
+        out.decisions.push((*d).clone());
+    }
+    Ok(out)
+}
+
+/// `page` of `dir`'s store as its files stand, read by any process: the
+/// holders' health from the daemon's registrations and status there.
+pub fn read_page(dir: &Path, q: &ListsQuery, now: jiff::Timestamp) -> Result<ListsPage, Refusal> {
+    let store = Store::read(dir, now).map_err(|e| Refusal::Invalid(format!("this machine's lists can't be read: {e}")))?;
+    let (registry, tasks) = (super::registry::Registry::read(dir), super::tasks::Tasks::read(dir));
+    let health = |session: &str| {
+        registry.get(session)?;
+        let t = tasks.get(session).or_else(|| registry.task(session));
+        let g = t.map(|t| &t.metadata.gruntas);
+        Some((g.and_then(|g| g.health.as_ref()).map_or(Health::Serving, |h| h.value), g.and_then(|g| g.last_activity.as_ref()).map(|a| a.value.clone())))
+    };
+    page(&store, q, now, &health)
+}
+
+/// A record's size as JSON, for `page`'s budget.
+fn size<T: Serialize>(v: &T) -> usize {
+    serde_json::to_vec(v).map_or(lists::PAGE_BUDGET, |b| b.len())
 }
 
 /// A list's project or key as given, refused when cleaning would change
@@ -317,7 +597,7 @@ mod tests {
         // A file that does not read is set aside, never overwritten.
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert_eq!(Store::load(&dir, t0()).unwrap(), Store::default());
-        assert_eq!(std::fs::read(dir.join(format!("{FILE}.{}.unreadable", t0().as_second()))).unwrap(), b"{not json");
+        assert_eq!(std::fs::read(dir.join(format!("{FILE}.{}.{}.unreadable", t0().as_second(), std::process::id()))).unwrap(), b"{not json");
     }
 
     /// D2: a key is taken as given, so one that cleaning would change never
@@ -447,5 +727,102 @@ mod tests {
         assert_eq!(s.ask(PROJECT, "k", ask("q", &["x", "y"]), HOLDER, later, mint).unwrap().state, DecisionState::Withdrawn);
         let l = s.put(PROJECT, "k", claim(vec![]), later).unwrap();
         assert_eq!((l.state, l.finished_at.as_deref()), (ListState::Working, None));
+    }
+
+    /// D2, D3, R-LIST-1, R-LIST-2: the holder and the sessions it started
+    /// write; a claim while the holder is live is refused naming it, unless
+    /// the caller continues the holder or the holder started it.
+    #[test]
+    fn ld02_only_the_holder_writes_and_a_live_holder_is_claimed_only_by_its_own() {
+        let holder = Holder { session: HOLDER.into(), started_by: None, since: t0().to_string(), health: None, last_activity: None };
+        let who = |s: &str, started_by: Option<&str>, continues: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: continues.map(String::from) };
+        let stranger = who("stranger", None, None);
+        assert_eq!(who(HOLDER, None, None).may_write(&holder), Ok(()));
+        assert_eq!(who("child", Some(HOLDER), None).may_write(&holder), Ok(()));
+        assert_eq!(stranger.may_write(&holder), Err(Refusal::NotHolder { holder: HOLDER.into() }));
+        assert_eq!(who("next", None, Some(HOLDER)).may_write(&holder).unwrap_err().code(), "not_holder", "continuing claims, it doesn't write");
+        assert_eq!(stranger.may_claim(&holder, true), Err(Refusal::LiveHolder { holder: HOLDER.into() }));
+        assert_eq!(stranger.may_claim(&holder, false), Ok(()), "a holder gone is taken over");
+        assert_eq!(who("next", None, Some(HOLDER)).may_claim(&holder, true), Ok(()));
+        assert_eq!(who("child", Some(HOLDER), None).may_claim(&holder, true), Ok(()));
+    }
+
+    /// R-LIST-2: a task's progress, held to D11; an unknown task is refused
+    /// naming it; the first `working` starts it, an end finishes it.
+    #[test]
+    fn ld02_a_task_update_is_stamped_and_held_to_its_caps() {
+        let mut s = Store::default();
+        s.put(PROJECT, "k", claim(vec![task("a", &[]), task("b", &["a"])]), t0()).unwrap();
+        let later = t0().checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
+        let up = |state| TaskUpdate { state: Some(state), ..TaskUpdate::default() };
+        s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), t0()).unwrap();
+        let l = s.set_task(PROJECT, "k", "a", TaskUpdate { pr: Some("https://github.com/acme/app/pull/1".into()), note: Some("halfway\nthere".into()), evidence: Some(vec!["art_x1".into()]), ..up(ListTaskState::Done) }, later).unwrap();
+        let a = l.task("a").unwrap();
+        assert_eq!((a.started_at.clone(), a.finished_at.clone()), (Some(t0().to_string()), Some(later.to_string())));
+        assert_eq!((a.pr.as_deref(), a.note.as_deref(), a.evidence.as_slice()), (Some("https://github.com/acme/app/pull/1"), Some("halfway there"), &["art_x1".to_string()][..]));
+        assert_eq!(l.counts(), lists::ListCounts { done: 1, total: 2, blocked: 0, failed: 0 });
+        assert_eq!(s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), later).unwrap().task("a").unwrap().finished_at, None);
+        assert_eq!(s.set_task(PROJECT, "k", "zz", up(ListTaskState::Done), later).unwrap_err(), Refusal::UnknownTask("zz".into()));
+        assert_eq!(s.set_task(PROJECT, "k", "a", TaskUpdate { pr: Some("javascript:x".into()), ..TaskUpdate::default() }, later).unwrap_err().code(), "bad_arguments");
+        assert_eq!(s.set_task(PROJECT, "k", "a", TaskUpdate { note: Some("n".repeat(301)), ..TaskUpdate::default() }, later).unwrap_err().code(), "over_cap");
+        assert_eq!(s.set_task(PROJECT, "nope", "a", TaskUpdate::default(), later).unwrap_err().code(), "unknown_list");
+    }
+
+    /// A store that does not read and can't be set aside is an error, and
+    /// stays as it was: the next save never overwrites it.
+    #[test]
+    fn ld02_a_store_that_cant_be_set_aside_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("aside");
+        std::fs::write(dir.join(FILE), b"{not json").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (held, changed, read) = (Store::load(&dir, t0()), Store::update(&dir, t0(), |_| Ok(())), Store::read(&dir, t0()));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if nix_root() {
+            return; // root renames in a read-only directory
+        }
+        let e = held.unwrap_err().to_string();
+        assert!(e.contains("lists.json does not read") && e.contains("can't be set aside"), "{e}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"{not json");
+        assert!(changed.is_err(), "nothing written over it");
+        assert!(read.is_err(), "a reader sets nothing aside");
+    }
+
+    /// D2, D3: through the daemon's own reading of the caller, one the
+    /// live holder started joins its list, the holder staying; the holder
+    /// finishing it again keeps it finished, and its days.
+    #[test]
+    fn ld02_one_the_holder_started_joins_and_finishing_again_keeps_it_finished() {
+        use crate::protocol::{Activity, LogBody, LogEvent, PluginHarness, Registration};
+        let dir = scratch("take");
+        let (child, stranger) = ("01a0ec7b-0000-7000-8000-0000000000c1", "01a0ec7b-0000-7000-8000-0000000000e1");
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(sessions.join(child)).unwrap();
+        let body = LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: None, started_by_session_id: Some(HOLDER.into()), fenced: false };
+        let e = LogEvent { id: child.into(), parent_id: None, session_id: child.into(), time_ms: 1, body };
+        std::fs::write(sessions.join(child).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        let mut registry = super::super::registry::Registry::default();
+        for s in [HOLDER, child, stranger] {
+            registry.apply(&Activity::Register(Registration { session_id: s.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: Some("https://github.com/acme/app".into()), transcript_path: None, attendance: None }));
+        }
+        let tasks = super::super::tasks::Tasks::default();
+        let list = |by: &str, tasks: Vec<NewTask>, state: Option<ListState>| Activity::List { session_id: by.into(), key: "k".into(), title: "K".into(), reference: None, tasks, state, pr: None };
+        let take = |a: &Activity, now| take(&dir, a, &registry, &tasks, Some(&sessions), now);
+        take(&list(HOLDER, vec![task("a", &[])], None), t0()).unwrap();
+        let later = t0().checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
+        let (l, _) = take(&list(child, vec![task("b", &["a"])], None), later).unwrap();
+        assert_eq!((l.holder.session.as_str(), l.holder.since.clone(), l.tasks.len()), (HOLDER, t0().to_string(), 2), "joined, the holder staying");
+        assert_eq!(take(&list(stranger, vec![], None), later).unwrap_err(), Refusal::LiveHolder { holder: HOLDER.into() });
+        let reported = take(&Activity::ListTask { session_id: child.into(), key: "k".into(), task: "b".into(), state: Some(ListTaskState::Done), pr: None, note: None, evidence: None }, later);
+        assert!(reported.is_ok(), "{reported:?}");
+        let (done, _) = take(&list(HOLDER, vec![], Some(ListState::Completed)), later).unwrap();
+        let again = later.checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
+        let (still, _) = take(&list(HOLDER, vec![], Some(ListState::Completed)), again).unwrap();
+        assert_eq!((still.state, still.finished_at.clone()), (ListState::Completed, done.finished_at.clone()));
+    }
+
+    fn nix_root() -> bool {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() == 0 }
     }
 }

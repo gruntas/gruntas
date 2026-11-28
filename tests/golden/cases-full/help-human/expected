@@ -156,6 +156,7 @@ More
   pi extension        Write out the pi extension this gruntas carries
   ping                Ask a machine, or a session's machine, whether it is alive
   decide              Answer one of this machine's decisions, as yourself
+  lists               Every machine's agent lists: progress and open decisions
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 

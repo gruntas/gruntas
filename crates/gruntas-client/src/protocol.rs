@@ -1580,6 +1580,14 @@ pub enum ServerFrame {
         /// report (D2).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         report_due: bool,
+        /// For a `list` or a `listTask`: the list as it now stands
+        /// (lists-and-decisions R-LIST-1, R-LIST-2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list: Option<Box<crate::lists::List>>,
+        /// For a `list`: its answered decisions not yet applied, which the
+        /// claiming session is to apply (D7).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answered: Vec<crate::lists::Decision>,
     },
 }
 
@@ -1665,6 +1673,42 @@ pub enum Activity {
         /// The account's config home (`CLAUDE_CONFIG_DIR`, `~/.claude`).
         config_home: String,
         windows: Vec<UsageWindow>,
+    },
+    /// The session's agent creates or claims the list `key` in its
+    /// project, its registration's repository (`gruntas_list`,
+    /// lists-and-decisions R-LIST-1), and sets its state and pull request
+    /// where given: answered with the list and its answered decisions not
+    /// yet applied, or refused with a `lists::Refusal`'s code.
+    List {
+        session_id: String,
+        key: String,
+        title: String,
+        /// Left out: the list keeps its own; given empty: cleared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<crate::lists::NewTask>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::lists::ListState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<String>,
+    },
+    /// The session's agent reports one task's progress on the list `key`
+    /// in its project (`gruntas_list_task`, R-LIST-2): answered with the
+    /// list, or refused with a `lists::Refusal`'s code. Each field left out
+    /// is kept.
+    ListTask {
+        session_id: String,
+        key: String,
+        task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::lists::ListTaskState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Vec<String>>,
     },
 }
 

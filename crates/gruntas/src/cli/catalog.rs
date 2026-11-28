@@ -618,6 +618,11 @@ pub fn catalog(version: &str) -> Catalog {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
         ..cmd("decide", "gruntas decide <decision> <option|text>", "Answer one of this machine's decisions, as yourself")
     });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("project", "Only this project, e.g. github.com/acme/app, or - for every one", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
+        ..cmd("lists", "gruntas lists [project] [list] [page]", "Every machine's agent lists: progress and open decisions")
+    });
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
     #[cfg(feature = "harness")]
@@ -1210,6 +1215,12 @@ to it. The first answer wins: the same one again succeeds, a different one is
 refused, naming the one that won. A decision on another machine is answered
 there, or by an agent with gruntas_decide.",
         #[cfg(all(feature = "harness", unix))]
+        "lists" => "\
+The lists agents declare for their work, read from this machine and from each
+of your others: each list's state, its counts (done, total, blocked, failed),
+its holder's health (gone once that session ended) and open decisions; with a
+list's key, its tasks. A machine that doesn't answer is listed as unknown.",
+        #[cfg(all(feature = "harness", unix))]
         "ping" => "\
 An empty request the machine's daemon answers at once: \"answered in N s\",
 which includes its presence refresh (up to 10 s), so a liveness check, not a
@@ -1434,6 +1445,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "ping",
             #[cfg(all(feature = "harness", unix))]
             "decide",
+            #[cfg(all(feature = "harness", unix))]
+            "lists",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1477,6 +1490,8 @@ pub const ALL_ONLY: &[&str] = &[
     "ping",
     #[cfg(all(feature = "harness", unix))]
     "decide",
+    #[cfg(all(feature = "harness", unix))]
+    "lists",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

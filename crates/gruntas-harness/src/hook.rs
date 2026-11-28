@@ -271,6 +271,10 @@ pub struct Answer {
     pub task: Option<gruntas_client::status::Task>,
     /// For a turn's end: the session did work it has not reported.
     pub report_due: bool,
+    /// For a `list` or `listTask`: the list as it now stands.
+    pub list: Option<gruntas_client::lists::List>,
+    /// For a `list`: its answered decisions not yet applied.
+    pub answered: Vec<gruntas_client::lists::Decision>,
 }
 
 /// Whether a tool call's input is a shell command on the heavy list: any
@@ -471,24 +475,40 @@ fn connect_or_start(env: &dyn Fn(&str) -> String, socket: &Path) -> Result<std::
 }
 
 /// The hello and `activity` on `stream`, and the daemon's answer.
-fn talk(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity) -> Result<Answer, String> {
+fn talk(stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity) -> Result<Answer, String> {
+    talk_coded(stream, cwd, version, activity).map_err(|(code, why)| match code {
+        Some(code) => format!("the daemon refused it: {why} ({code})"),
+        None => why,
+    })
+}
+
+/// `send`, a refusal keeping its code apart from its words, so a caller
+/// says it under that code (the lists' tools, lists-and-decisions D12).
+pub fn ask(socket: &Path, cwd: &str, version: &str, activity: Activity) -> Result<Answer, (Option<String>, String)> {
+    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| (None, format!("no daemon on {}: {e}", socket.display())))?;
+    let _ = stream.set_read_timeout(Some(SEND_MOST));
+    let _ = stream.set_write_timeout(Some(SEND_MOST));
+    talk_coded(stream, cwd, version, activity)
+}
+
+fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity) -> Result<Answer, (Option<String>, String)> {
     let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
     let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
     out.push(b'\n');
     out.extend(serde_json::to_vec(&ClientFrame::Activity { id: 1, activity }).expect("a frame serializes"));
     out.push(b'\n');
-    stream.write_all(&out).map_err(|e| format!("the daemon did not take the frame: {e}"))?;
+    stream.write_all(&out).map_err(|e| (None, format!("the daemon did not take the frame: {e}")))?;
     let _ = stream.shutdown(std::net::Shutdown::Write);
     for line in BufReader::new(stream).lines() {
-        let line = line.map_err(|e| format!("the daemon's answer could not be read: {e}"))?;
+        let line = line.map_err(|e| (None, format!("the daemon's answer could not be read: {e}")))?;
         match serde_json::from_str::<ServerFrame>(&line) {
-            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due }) => return Ok(Answer { task: task.map(|t| *t), report_due }),
-            Ok(ServerFrame::Activity { id: 1, error: Some(e), .. }) => return Err(format!("the daemon refused it: {} ({})", e.message, e.code)),
-            Ok(ServerFrame::Refused { message, .. }) => return Err(format!("the daemon refused the hello: {message}")),
+            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered }),
+            Ok(ServerFrame::Activity { id: 1, error: Some(e), .. }) => return Err((Some(e.code), e.message)),
+            Ok(ServerFrame::Refused { message, .. }) => return Err((None, format!("the daemon refused the hello: {message}"))),
             _ => {}
         }
     }
-    Err("the daemon closed without answering (a gruntas too old to know the frame)".into())
+    Err((None, "the daemon closed without answering (a gruntas too old to know the frame)".into()))
 }
 
 /// One hook's work, on the worker: what to print on stdout, if anything,
@@ -553,7 +573,7 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
     // (its session's start started one). Only the rest start one.
     let stream = match &activity {
         Activity::Register(_) | Activity::Usage { .. } | Activity::Launched { .. } | Activity::Continued { .. } => connect_or_start(env, &socket),
-        Activity::Deregister { .. } | Activity::HeavyStart { .. } | Activity::HeavyEnd { .. } | Activity::TurnEnd { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } => std::os::unix::net::UnixStream::connect(&socket).map_err(|e| format!("no daemon on {}: {e}", socket.display())),
+        Activity::Deregister { .. } | Activity::HeavyStart { .. } | Activity::HeavyEnd { .. } | Activity::TurnEnd { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::List { .. } | Activity::ListTask { .. } => std::os::unix::net::UnixStream::connect(&socket).map_err(|e| format!("no daemon on {}: {e}", socket.display())),
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
     match stream.and_then(|s| talk(s, &cwd, version, activity)) {

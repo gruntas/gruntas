@@ -1232,6 +1232,116 @@
             "configHome",
             "windows"
           ]
+        },
+        {
+          "description": "The session's agent creates or claims the list `key` in its\nproject, its registration's repository (`gruntas_list`,\nlists-and-decisions R-LIST-1), and sets its state and pull request\nwhere given: answered with the list and its answered decisions not\nyet applied, or refused with a `lists::Refusal`'s code.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "reference": {
+              "description": "Left out: the list keeps its own; given empty: cleared.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NewTask"
+              }
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ListState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pr": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "key",
+            "title"
+          ]
+        },
+        {
+          "description": "The session's agent reports one task's progress on the list `key`\nin its project (`gruntas_list_task`, R-LIST-2): answered with the\nlist, or refused with a `lists::Refusal`'s code. Each field left out\nis kept.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "task": {
+              "type": "string"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ListTaskState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pr": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "listTask"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "key",
+            "task"
+          ]
         }
       ]
     },
@@ -1395,6 +1505,69 @@
       "required": [
         "kind",
         "usedPercent"
+      ]
+    },
+    "NewTask": {
+      "description": "A task as the agent gives it, creating or claiming a list (R-LIST-1).\nOn a claim, a field left out keeps what the task had (D2); a reference\ngiven empty clears it.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "depends_on": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimate_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ]
+    },
+    "ListState": {
+      "description": "A list's state (D3). The agent sets each but `waiting`, which the\ndaemon shows while the list has an open decision and no task is\n`working` (`List::shown_state`).",
+      "type": "string",
+      "enum": [
+        "working",
+        "waiting",
+        "completed",
+        "failed",
+        "canceled"
+      ]
+    },
+    "ListTaskState": {
+      "description": "A task's state (D3).",
+      "type": "string",
+      "enum": [
+        "pending",
+        "working",
+        "done",
+        "blocked",
+        "failed",
+        "dropped"
       ]
     }
   }

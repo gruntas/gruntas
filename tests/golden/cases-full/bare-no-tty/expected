@@ -1584,6 +1584,29 @@ stdout:
       "hidden": true
     },
     {
+      "name": "lists",
+      "usage": "gruntas lists [project] [list] [page]",
+      "summary": "Every machine's agent lists: progress and open decisions",
+      "args": [
+        {
+          "name": "project",
+          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "required": false
+        },
+        {
+          "name": "list",
+          "summary": "One list's tasks, by its key",
+          "required": false
+        },
+        {
+          "name": "page",
+          "summary": "Where the last one said the rest starts",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sync",
       "summary": "Sync sessions between your machines, end-to-end encrypted",
       "subcommands": [
@@ -3804,6 +3827,29 @@ tty:
           "name": "answer",
           "summary": "An option's id (a to f), or your answer in words",
           "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "lists",
+      "usage": "gruntas lists [project] [list] [page]",
+      "summary": "Every machine's agent lists: progress and open decisions",
+      "args": [
+        {
+          "name": "project",
+          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "required": false
+        },
+        {
+          "name": "list",
+          "summary": "One list's tasks, by its key",
+          "required": false
+        },
+        {
+          "name": "page",
+          "summary": "Where the last one said the rest starts",
+          "required": false
         }
       ],
       "hidden": true
