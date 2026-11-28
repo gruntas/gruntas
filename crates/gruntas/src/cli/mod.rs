@@ -23,6 +23,8 @@ mod first_run;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
+mod decide;
+#[cfg(all(feature = "harness", unix))]
 mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
@@ -426,6 +428,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["status", ..] | ["agents", ..] => agents::agents(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["ping", ..] => agents::ping(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["decide", ..] => decide::run(ctx, rest(1)),
         #[cfg(feature = "harness")]
         ["mcp", "login", ..] => mcp::login(ctx, rest(2)),
         #[cfg(feature = "harness")]

@@ -69,6 +69,12 @@ impl Setting {
 /// file or value that cannot be read is the strictest, `children`, never
 /// the loosest, so a broken config does not widen anyone's reach.
 pub fn read(sessions: &Path) -> Setting {
+    read_key(sessions, KEY)
+}
+
+/// The setting `key` names, `steer` or `decide` (lists-and-decisions D9,
+/// which takes `steer`'s values), read as `read` reads `steer`.
+pub fn read_key(sessions: &Path, key: &str) -> Setting {
     let Some(file) = sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG)) else { return Setting::default() };
     let raw = match std::fs::read(&file) {
         Ok(raw) => raw,
@@ -76,7 +82,7 @@ pub fn read(sessions: &Path) -> Setting {
         Err(_) => return Setting::Children,
     };
     match serde_json::from_slice::<serde_json::Value>(&raw) {
-        Ok(v) => match v.get(KEY).filter(|v| !v.is_null()) {
+        Ok(v) => match v.get(key).filter(|v| !v.is_null()) {
             None => Setting::default(),
             Some(v) => v.as_str().and_then(|s| Setting::parse(s).ok()).unwrap_or(Setting::Children),
         },
@@ -138,19 +144,23 @@ pub fn steers(c: &Command) -> Option<(&str, Option<&Origin>)> {
 /// Whether `origin` may steer `target` under `setting`, `Err` with the
 /// refusal, which names the setting and how a person changes it.
 pub fn allow(setting: Setting, origin: Option<&Origin>, target: &str, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| {
-        Err(format!(
-            "{who} may not steer session {target}: this machine's steer setting is {}. A person changes it with `gruntas config set steer <{}>` on a terminal",
-            setting.name(),
-            Setting::NAMES.join("|")
-        ))
-    };
+    let parent = start_of(sessions, target).and_then(|s| s.parent);
+    judge(setting, KEY, &format!("steer session {target}"), origin, parent.as_deref(), sessions)
+}
+
+/// `allow`'s judgement under the setting `key` names, for an origin that
+/// would `act` on a session whose parent is `parent` (lists-and-decisions
+/// D9 judges an answer as a steer of the list's holder, its parent the one
+/// its start record names or, once that is gone, the list's word of it).
+/// The refusal names the setting and how a person changes it.
+pub fn judge(setting: Setting, key: &str, act: &str, origin: Option<&Origin>, parent: Option<&str>, sessions: &Path) -> Result<(), String> {
+    let refuse = |who: &str| Err(format!("{who} may not {act}: this machine's {key} setting is {}. A person changes it with `gruntas config set {key} <{}>` on a terminal", setting.name(), Setting::NAMES.join("|")));
     let Some(o) = origin.filter(|o| o.kind == OriginKind::Agent) else { return Ok(()) };
     if setting == Setting::Any {
         return Ok(());
     }
     let Some(from) = o.session_id.as_deref() else { return refuse("an agent with no session of its own") };
-    if start_of(sessions, target).and_then(|s| s.parent).as_deref() == Some(from) {
+    if parent == Some(from) {
         return Ok(());
     }
     let unattended = o.attendance == Some(Attendance::Unattended) || unattended_here(sessions, from);

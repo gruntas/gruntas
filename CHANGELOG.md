@@ -28,6 +28,18 @@ breaking changes may affect it without notice.
   `gruntas_decisions`, `gruntas_decide` and `gruntas_resolve` for the
   questions an agent can't answer alone — each answering "not built yet"
   until its part lands.
+- **Answer a decision from any of your devices, once.** `gruntas_decide`
+  answers with an option or in words, and `gruntas decide <id>
+  <option|text>` answers on a terminal as you. The machine that owns the
+  decision checks the answer and records who gave it: your user id, the
+  device it came from, and the answering session for an agent. The first
+  answer wins. Sending the same answer again succeeds, and a different one
+  is refused with the answer that won. A new setting, `gruntas config set
+  decide children|attended|any` (default `attended`), says which agents may
+  answer, judged as `steer` judges a steer of the list's holder. An answer
+  in words must also pass `steer`, and the session that asked can never
+  answer its own decision. Like `steer`, the setting is changed only with
+  a yes on a terminal.
 
 ### Removed
 

@@ -155,6 +155,7 @@ More
   relay serve         Carry sealed sessions between their host and viewers
   pi extension        Write out the pi extension this gruntas carries
   ping                Ask a machine, or a session's machine, whether it is alive
+  decide              Answer one of this machine's decisions, as yourself
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 

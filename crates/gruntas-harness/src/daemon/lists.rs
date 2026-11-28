@@ -17,11 +17,13 @@
 //! the sessions it started, D3); the store holds the records to D11 and
 //! their shapes to D2–D5.
 
-use gruntas_client::lists::{self, Decision, DecisionState, Holder, List, ListState, NewDecision, NewTask, Refusal};
+use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, NewDecision, NewTask, Refusal};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const FILE: &str = "lists.json";
+/// Held while a change is made (`Store::update`).
+pub const LOCK: &str = "lists.lock";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,9 +71,46 @@ impl Store {
         Ok(store)
     }
 
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+    /// Only `update` saves, under the lock, so no change is lost to another.
+    fn save(&self, dir: &Path) -> std::io::Result<()> {
         let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
         super::registry::write_private_synced(dir, FILE, &json)
+    }
+
+    /// `change` made to the store kept in `dir`, one change at a time
+    /// whichever thread or process on this machine makes it: `LOCK` held
+    /// from the load to the save, and the store saved only when `change`
+    /// is not refused.
+    pub fn update<T>(dir: &Path, now: jiff::Timestamp, change: impl FnOnce(&mut Store) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
+        lock.lock()?;
+        let mut store = Store::load(dir, now)?;
+        let changed = change(&mut store);
+        if changed.is_ok() {
+            store.save(dir)?;
+        }
+        Ok(changed)
+    }
+
+    /// `choice` given to the decision `id` by `by` (D8): the first answer
+    /// wins. The same answer again (the same option, or the same text once
+    /// cleaned) is the decision as it stands; a different one is refused
+    /// `already_answered`, naming the answer that won; a decision withdrawn
+    /// unanswered is refused as closed. Who may answer is the caller's to
+    /// check first (D9).
+    pub fn answer(&mut self, id: &str, choice: &Choice, by: Answerer, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
+        self.prune(now);
+        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let choice = choice.cleaned(&d.options)?;
+        match &d.answer {
+            Some(won) if won.choice == choice => return Ok(d),
+            Some(won) => return Err(Refusal::AlreadyAnswered { answer: won.choice.clone() }),
+            None if d.state != DecisionState::Open => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            None => {}
+        }
+        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string() }), DecisionState::Answered);
+        Ok(d)
     }
 
     pub fn lists(&self) -> &[List] {

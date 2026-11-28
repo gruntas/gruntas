@@ -909,6 +909,17 @@ mod session {
         }
     }
 
+    /// The registered session whose harness is any ancestor of this
+    /// process, a few levels up at most, whatever runs between (a shell,
+    /// `script`, `sudo`): `gruntas decide` run from an agent's session is
+    /// that agent's answer, on a pseudo-terminal or not (lists-and-decisions
+    /// D9). The nearest such harness wins.
+    pub fn enclosing_session(env: &dyn Fn(&str) -> String) -> Option<gruntas_harness::protocol::Registration> {
+        let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
+        let line = starters(std::process::id(), parent, |_| true);
+        line.iter().find_map(|pid| registry.sessions().find(|r| r.harness_pid == Some(*pid)).cloned())
+    }
+
     pub fn session_info(env: &dyn Fn(&str) -> String) -> Outcome {
         let dir = gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))?;
         let registry = Registry::load(&dir);
@@ -1117,6 +1128,8 @@ mod session {
     }
 }
 
+#[cfg(all(feature = "harness", unix))]
+pub use session::enclosing_session;
 #[cfg(all(feature = "harness", unix))]
 use session::{report, session_info, this_session};
 

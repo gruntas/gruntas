@@ -861,3 +861,64 @@ fn sl06_ping_answers_for_a_machine_and_a_session_and_not_for_an_unknown_one() {
     let (code, _, err) = run(&p, b, &["ping", "nothing-by-this-name"]);
     assert_eq!(code, 2, "{err}");
 }
+
+// ---- LD04 (lists and decisions): `gruntas decide` on a terminal ----
+
+#[path = "common/pty.rs"]
+mod pty;
+
+/// LD04 (R-DEC-8, D9, D10): on a terminal `gruntas decide <id> <option>`
+/// answers this machine's decision as a person, recorded with the person's
+/// user id and this device; off a terminal it is an agent with no session,
+/// refused; a decision not here says where to answer it; and run within an
+/// agent's session, terminal or not, it is that agent's answer, held to the
+/// setting as one.
+#[test]
+fn ld04_gruntas_decide_on_a_terminal_answers_as_a_person() {
+    use gruntas_client::lists::{Choice, NewDecision};
+    use gruntas_client::protocol::OriginKind;
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    let (d1, d2) = ("0190f3c2-0000-4000-8000-0000000000d1", "0190f3c2-0000-4000-8000-0000000000d2");
+    let mut p = Person::new("decide");
+    let desk = p.machine("desk");
+    let env: std::collections::HashMap<String, String> = p.homes[desk].env.iter().cloned().collect();
+    let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+    let now = jiff::Timestamp::now();
+    Store::update(&dir, now, |s| {
+        s.put("github.com/acme/app", "train", Claim { title: "Train".into(), holder: "01a0ec7b-0000-7000-8000-0000000000a1".into(), ..Claim::default() }, now)?;
+        for (id, key) in [(d1, "store"), (d2, "name")] {
+            let ask = NewDecision { key: key.into(), question: "Which?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+            s.ask("github.com/acme/app", "train", ask, "01a0ec7b-0000-7000-8000-0000000000a1", now, || id.into())?;
+        }
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+
+    let mut t = pty::Pty::spawn(p.homes[desk].command(&["decide", d1, "b", "--format", "human"]), 120, 40);
+    let status = t.wait(std::time::Duration::from_secs(30));
+    assert!(status.is_some_and(|s| s.success()), "{:?}", t.text());
+    assert!(t.text().contains(&format!("Decision {d1} is answered: option b (sqlite)")), "{:?}", t.text());
+    let a = Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(d1).unwrap().answer.clone().unwrap();
+    assert_eq!(a.choice, Choice::Option("b".into()));
+    assert_eq!((a.by.kind, a.by.session.as_deref(), a.by.device.as_str(), a.by.user.as_str()), (OriginKind::Person, None, p.device(desk).as_str(), p.client(desk).user_id().unwrap().as_str()));
+
+    // Off a terminal, and in no session gruntas knows: an agent that names
+    // no session, which could be the asker's own.
+    let (code, _, err) = run(&p, desk, &["decide", d2, "sqlite", "for", "now"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("not_permitted") && err.contains("names its session"), "{err}");
+    let (code, _, err) = run(&p, desk, &["decide", "0190f3c2-0000-4000-8000-0000000000ff", "a"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("unknown_decision") && err.contains("gruntas_decide"), "{err}");
+
+    // From within an agent's session (this test, its harness, registered
+    // unattended), a terminal is no person's: the answer is that agent's,
+    // held to the setting as one.
+    const AGENT: &str = "01a0ec7b-0000-7000-8000-0000000000c7";
+    p.homes[desk].register(AGENT);
+    let mut t = pty::Pty::spawn(p.homes[desk].command(&["decide", d2, "a", "--format", "human"]), 120, 40);
+    assert!(t.wait(std::time::Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains(&format!("session {AGENT}, which runs unattended")) && t.text().contains("decide setting is attended"), "{:?}", t.text());
+    assert!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(d2).unwrap().answer.is_none());
+}

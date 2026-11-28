@@ -217,17 +217,19 @@ const CONFIG_ABOUT: &str = concat!(
     "agent may steer other sessions (a prompt to one, a steer, an interrupt, an\n",
     "approval, a model switch, a take): `children` only sessions it started,\n",
     "`attended` (the default) any session if it is attended, else only those it\n",
-    "started, `any` every session. A person's own commands always pass. It asks for\n",
-    "a yes on a terminal, and refuses without one."
+    "started, `any` every session. A person's own commands always pass. `config set\n",
+    "decide children|attended|any` sets, with the same values, which agents may\n",
+    "answer the decisions on this machine's lists, judged as a steer of the list's\n",
+    "holder. Each asks for a yes on a terminal, and refuses without one."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover or steer";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer or decide";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover` and `steer`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -610,6 +612,11 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         args: vec![arg("target", "A machine (by name, or 8+ characters of its id) or a session id", true)],
         ..cmd("ping", "gruntas ping <machine|session>", "Ask a machine, or a session's machine, whether it is alive")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
+        ..cmd("decide", "gruntas decide <decision> <option|text>", "Answer one of this machine's decisions, as yourself")
     });
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
@@ -1195,6 +1202,14 @@ parent session. A machine is SERVING while its presence is live, UNKNOWN once
 it lapsed. Quiet for is worked out from each board's own publish time, never
 by comparing two machines' clocks.",
         #[cfg(all(feature = "harness", unix))]
+        "decide" => "\
+Answers a decision an agent asked on one of this machine's lists: an option's
+id, or words of your own. On a terminal it is your answer, which the decide
+setting lets through as steer lets a person; off one it is an agent's, held
+to it. The first answer wins: the same one again succeeds, a different one is
+refused, naming the one that won. A decision on another machine is answered
+there, or by an agent with gruntas_decide.",
+        #[cfg(all(feature = "harness", unix))]
         "ping" => "\
 An empty request the machine's daemon answers at once: \"answered in N s\",
 which includes its presence refresh (up to 10 s), so a liveness check, not a
@@ -1417,6 +1432,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "pi",
             #[cfg(all(feature = "harness", unix))]
             "ping",
+            #[cfg(all(feature = "harness", unix))]
+            "decide",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1458,6 +1475,8 @@ pub const ALL_ONLY: &[&str] = &[
     "pi",
     #[cfg(all(feature = "harness", unix))]
     "ping",
+    #[cfg(all(feature = "harness", unix))]
+    "decide",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

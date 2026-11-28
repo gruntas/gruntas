@@ -684,7 +684,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover or steer",
+              "summary": "workspace, defaultMode, rollover, steer or decide",
               "required": true
             }
           ],
@@ -697,7 +697,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover` and `steer`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
               "required": true
             },
             {
@@ -1560,6 +1560,24 @@ stdout:
         {
           "name": "target",
           "summary": "A machine (by name, or 8+ characters of its id) or a session id",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "decide",
+      "usage": "gruntas decide <decision> <option|text>",
+      "summary": "Answer one of this machine's decisions, as yourself",
+      "args": [
+        {
+          "name": "decision",
+          "summary": "The decision's id, as gruntas_decisions lists it",
+          "required": true
+        },
+        {
+          "name": "answer",
+          "summary": "An option's id (a to f), or your answer in words",
           "required": true
         }
       ],
@@ -2891,7 +2909,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover or steer",
+              "summary": "workspace, defaultMode, rollover, steer or decide",
               "required": true
             }
           ],
@@ -2904,7 +2922,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover` and `steer`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
               "required": true
             },
             {
@@ -3767,6 +3785,24 @@ tty:
         {
           "name": "target",
           "summary": "A machine (by name, or 8+ characters of its id) or a session id",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "decide",
+      "usage": "gruntas decide <decision> <option|text>",
+      "summary": "Answer one of this machine's decisions, as yourself",
+      "args": [
+        {
+          "name": "decision",
+          "summary": "The decision's id, as gruntas_decisions lists it",
+          "required": true
+        },
+        {
+          "name": "answer",
+          "summary": "An option's id (a to f), or your answer in words",
           "required": true
         }
       ],

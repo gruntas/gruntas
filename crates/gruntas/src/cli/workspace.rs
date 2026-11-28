@@ -90,14 +90,14 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&rendered)
 }
 
-/// `config set defaultMode|rollover|steer`: always the global config, as the
+/// `config set defaultMode|rollover|steer|decide`: always the global config, as the
 /// terminal UI's settings wrote it.
 #[cfg(feature = "harness")]
 fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     use crate::settings;
     use gruntas_harness::protocol::Rollover;
-    if key == "steer" {
-        return config_set_steer(ctx, value);
+    if key == "steer" || key == "decide" {
+        return config_set_setting(ctx, key, value);
     }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
@@ -150,38 +150,46 @@ fn acknowledge_auto_rollover(ctx: &mut Ctx, path: &std::path::Path) -> Result<()
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
 }
 
-/// `config set steer`: how far an agent's steering of other sessions reaches
-/// (D4, D6). Only a person writes it — a yes typed at a terminal — so no
-/// agent can widen its own reach through gruntas: an agent's shell has no
-/// terminal to answer on, and refuses here.
+/// `config set steer` and `config set decide`: how far an agent's steering
+/// of other sessions reaches (D4, D6), and which agents may answer the
+/// decisions on this machine's lists (lists-and-decisions D9), with
+/// steer's values. Only a person writes either — a yes typed at a
+/// terminal — so no agent can widen its own reach through gruntas: an
+/// agent's shell has no terminal to answer on, and refuses here.
 #[cfg(feature = "harness")]
-fn config_set_steer(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     use gruntas_harness::steer::Setting;
     let valid = Setting::NAMES.join("|");
     let Some(value) = value else {
-        return Err(fail("missing_argument", format!("pass the value: `gruntas config set steer <{valid}>`")));
+        return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
     };
-    let setting = Setting::parse(value).map_err(|e| fail("bad_config_value", e))?;
-    super::chain::need_person(ctx, "`gruntas config set steer` sets how far an agent may steer your other sessions", false)?;
-    let _ = writeln!(
-        ctx.io.stderr,
-        "steer {} lets {}.",
-        setting.name(),
-        match setting {
+    let setting = Setting::parse(value).map_err(|e| fail("bad_config_value", e.replace("a steer setting", &format!("a {key} setting"))))?;
+    let (what, lets) = if key == "decide" {
+        let lets = match setting {
+            Setting::Children => "an agent answer only the decisions on a list held by a session it started",
+            Setting::Attended => "an attended session, or the one that started a list's holder, answer its decisions, and an unattended one only those of the sessions it started",
+            Setting::Any => "every agent answer every decision on this machine's lists",
+        };
+        ("which agents may answer the decisions on this machine's lists", lets)
+    } else {
+        let lets = match setting {
             Setting::Children => "an agent steer only the sessions it started",
             Setting::Attended => "an attended session steer any session, and an unattended one only the sessions it started",
             Setting::Any => "every agent steer every session on this machine",
-        }
-    );
-    if !matches!(super::chain::ask_key(ctx, &format!("Set steer to {}? [y/N]", setting.name()), &[]).as_str(), "y" | "yes") {
+        };
+        ("how far an agent may steer your other sessions", lets)
+    };
+    super::chain::need_person(ctx, &format!("`gruntas config set {key}` sets {what}"), false)?;
+    let _ = writeln!(ctx.io.stderr, "{key} {} lets {lets}.", setting.name());
+    if !matches!(super::chain::ask_key(ctx, &format!("Set {key} to {}? [y/N]", setting.name()), &[]).as_str(), "y" | "yes") {
         return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
-        raw.insert("steer".into(), serde_json::Value::String(setting.name().into()));
+        raw.insert(key.into(), serde_json::Value::String(setting.name().into()));
     })
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote("steer", setting.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    let rendered = render::config_wrote(key, setting.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -206,7 +214,7 @@ pub(crate) fn config_get(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&rendered)
 }
 
-/// The effective `defaultMode`, `rollover` or `steer` for the working directory.
+/// The effective `defaultMode`, `rollover`, `steer` or `decide` for the working directory.
 #[cfg(feature = "harness")]
 pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String), Error> {
     use crate::settings;
@@ -214,13 +222,13 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
     use std::sync::Arc;
     let config = super::prompt::config_json()?;
     let raw = config.as_object().cloned().unwrap_or_default();
-    if key == "steer" {
+    if key == "steer" || key == "decide" {
         // Global only: no repository or environment layer names it.
-        return Ok(match raw.get("steer").filter(|v| !v.is_null()) {
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
             None => (gruntas_harness::steer::Setting::default().name().into(), "default".into()),
             Some(v) => {
-                let s = v.as_str().map(gruntas_harness::steer::Setting::parse).transpose().map_err(|e| fail("bad_config", format!("{}: {e}", config::global_text())))?;
-                (s.ok_or_else(|| fail("bad_config", format!("{}: steer is not a string", config::global_text())))?.name().into(), "global".into())
+                let s = v.as_str().map(gruntas_harness::steer::Setting::parse).transpose().map_err(|e| fail("bad_config", format!("{}: {key}: {e}", config::global_text())))?;
+                (s.ok_or_else(|| fail("bad_config", format!("{}: {key} is not a string", config::global_text())))?.name().into(), "global".into())
             }
         });
     }
