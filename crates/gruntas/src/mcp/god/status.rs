@@ -10,7 +10,7 @@
 use super::super::{arguments, Outcome};
 use crate::cli::{Asked, Machine};
 use gruntas_api::fail;
-use gruntas_client::host_command::{Change, HostAnswer, HostCommand};
+use gruntas_client::host_command::{Change, HostAnswer, HostCommand, ListEvent};
 use gruntas_client::status::TaskState;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,7 +174,21 @@ fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String) -> (Strin
     (lines.join("\n"), json!({ "machines": answered, "unknown": unknown, "since": next }))
 }
 
+/// A change on one line: a session's state and report, or one of a list's
+/// events with the list's key and title, quoted as the agent's own text.
 fn change_line(c: &Change) -> String {
+    if let Some(l) = &c.list {
+        let what = match l.event {
+            ListEvent::DecisionOpened => "decision opened",
+            ListEvent::DecisionAnswered => "decision answered",
+            ListEvent::ListFinished => "list finished",
+            ListEvent::ListFailed => "list failed",
+            ListEvent::HolderGone => "holder gone",
+            ListEvent::Other => "list changed",
+        };
+        let decision = l.decision.as_deref().map(|d| format!("  decision {}", one_line(d))).unwrap_or_default();
+        return format!("  {}  {}  {what}  list {} in {}: \"{}\"{decision}", c.at, one_line(&c.session), one_line(&l.key), one_line(&l.project), one_line(&l.title));
+    }
     let state = c.state.map(crate::cli::state_word).unwrap_or_default();
     let summary = c.summary.as_deref().map(|s| format!("  reported: {}", one_line(s))).unwrap_or_default();
     format!("  {}  {}  {state}{summary}", c.at, one_line(&c.session))
@@ -264,5 +278,17 @@ mod tests {
         assert_eq!(lines[2..4], ["desk: unknown — desk didn't answer within 30 s", "old: unknown — old: that machine needs updating — update gruntas there"]);
         assert_eq!(data["unknown"].as_array().unwrap().len(), 2);
         assert_eq!(data["since"], "bb=2026-11-24T08:00:00Z,aa=2026-11-24T10:00:00Z,cc=2026-11-24T08:00:00Z");
+    }
+
+    /// R-CHG-1: a list's event reads with the list's key and title, the
+    /// title quoted on one line, and the decision it concerns.
+    #[test]
+    fn ld05_a_list_event_reads_with_its_key_and_title() {
+        use gruntas_client::host_command::ListChange;
+        let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
+        let at = "2026-11-28T10:00:00.000000001Z";
+        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l) };
+        assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list integration/lists in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
+        assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list integration/lists in github.com/acme/app: \"Lists and decisions\""));
     }
 }
