@@ -7,7 +7,14 @@
 //! setting and never the asking session's own. Otherwise, on a terminal it
 //! is a person's answer, which passes the `decide` setting as a person
 //! passes `steer`; off one an agent's with no session (a script), which
-//! is refused (`sync::lists::answer`). The person is the one this
+//! is refused (`sync::lists::answer`).
+//!
+//! A terminal is taken as a person's, as `config set steer` takes one
+//! (D9): an agent that leaves its session's process tree for a terminal of
+//! its own (`tmux new -d`, `setsid` under `script`) is not found by
+//! `mcp::enclosing_session`, and answers as a person. Ancestry makes that a
+//! deliberate act, not an accident; proving a person is there would take
+//! a confirmation the agent can't give, which this build doesn't ask. The person is the one this
 //! machine's registry key speaks for, the device this machine. A decision
 //! on another machine is answered there, or by an agent with gruntas_decide.
 

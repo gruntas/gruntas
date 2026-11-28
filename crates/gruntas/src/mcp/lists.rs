@@ -333,6 +333,9 @@ mod tests {
         let mut asked = vec![("laptop".to_string(), "aa".to_string(), Ok(HostAnswer::refused("host_failed", "no registry")))];
         asked.extend(machines(Ok(HostAnswer::refused("already_answered", "already answered: option \"b\""))));
         assert_eq!(decided(ID, asked).unwrap_err().code(), "already_answered");
+        let mut asked = machines(Ok(HostAnswer::refused("already_answered", "already answered: option \"b\"")));
+        asked.push(("laptop".to_string(), "aa".to_string(), Ok(HostAnswer::refused("host_failed", "no registry"))));
+        assert_eq!(decided(ID, asked).unwrap_err().code(), "already_answered");
         // A machine too old to say, and one that doesn't answer.
         let e = decided(ID, machines(Err(("host_outdated".into(), "desk: that machine needs updating".into())))).unwrap_err();
         assert_eq!(e.code(), "needs_updating");
