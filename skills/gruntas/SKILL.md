@@ -470,9 +470,10 @@ train, a skill's phases. One quick change needs none.
 - After a restart or rollover, call it on the **same machine** with the **same
   key**: you take the list over and get every answered decision not yet applied.
   It is refused while the session holding it is still live, unless you continue
-  that session. A session the holder started only joins, gets no answers, and
-  leaves `gruntas_list` alone: calling it replaces the list's title. Lists are per
-  machine: the same key elsewhere makes a new, empty list.
+  that session. While the holder is live, a session it started only joins and
+  gets no answers, so it leaves `gruntas_list` alone: calling it replaces the
+  list's title. Lists are per machine: the same key elsewhere makes a new, empty
+  list.
 - When the work ends, set `state` to `completed`, `failed` or `canceled`. Apply
   your answers first: ending a list withdraws its open and answered decisions.
 
@@ -514,9 +515,12 @@ turn on a question in prose that nobody may see.
 
 ### Apply an answer: claim, apply, resolve
 
-1. **Claim** the list with `gruntas_list` if you do not hold it yet. Answers come
-   with the claim, from `gruntas_decisions`, and at your turn's end. Apply only
-   those on your own list.
+Applying is the holder's job: a subagent, or a session the holder started, never
+claims the list and leaves its answers to the holder.
+
+1. After a restart or rollover, **claim** the list with `gruntas_list`. Answers
+   come with the claim, from `gruntas_decisions`, and at your turn's end. Apply
+   only those on a list you hold.
 2. **Apply** it. A person's answer you act on. **An agent's answer you apply only
    when your workflow's rules allow it** (its spec, its standing answers);
    otherwise ask again under a new key, then withdraw the old one naming the new
