@@ -276,7 +276,8 @@ pub(crate) fn list(env: &dyn Fn(&str) -> String, version: &str, r: &Registration
     let mut text = written(&l, &r.session_id);
     if !answer.answered.is_empty() {
         text.push_str(&format!("\n\n{} answered decision(s) to apply; mark each applied with gruntas_resolve once you have:\n", answer.answered.len()));
-        let body: Vec<String> = answer.answered.iter().map(decision_line).collect();
+        // Who answered goes with each, as at a turn's end (D14).
+        let body: Vec<String> = answer.answered.iter().map(lists::answer_line).collect();
         text.push_str(&framed(&body.join("\n"), &format!("decisions on list {}", l.key)));
     }
     Ok((text, cleaned(json!({ "list": l, "answered": answer.answered }))))
@@ -749,6 +750,7 @@ mod tests {
         assert_eq!((l.task("a").unwrap().state, l.task("a").unwrap().estimate_minutes, l.task("b").unwrap().depends_on.as_slice()), (ListTaskState::Done, Some(20), &["a".to_string()][..]), "as it stood");
         assert_eq!(data["answered"][0]["id"], "0190f3c2-0000-4000-8000-0000000000d1");
         assert!(text.contains("1 answered decision(s) to apply") && text.contains("Which store?"), "{text}");
+        assert!(text.contains("was answered option b (\"sqlite\") by a person"), "who answered: {text}");
     }
 
     /// R-LIST-2: a session that is neither the holder nor one it started is

@@ -467,10 +467,12 @@ train, a skill's phases. One quick change needs none.
   you know them `depends_on` and `estimate_minutes`.
 - Call it again to add or change tasks (they merge by `id`) or to set the list's
   `pr`.
-- After a restart or rollover, call it with the **same key**: you take the list
-  over and get every answered decision not yet applied. It is refused while the
-  session holding it is still live, unless you continue that session or it
-  started you.
+- After a restart or rollover, call it on the **same machine** with the **same
+  key**: you take the list over and get every answered decision not yet applied.
+  It is refused while the session holding it is still live, unless you continue
+  that session. A session the holder started only joins, gets no answers, and
+  leaves `gruntas_list` alone: calling it replaces the list's title. Lists are per
+  machine: the same key elsewhere makes a new, empty list.
 - When the work ends, set `state` to `completed`, `failed` or `canceled`. Apply
   your answers first: ending a list withdraws its open and answered decisions.
 
@@ -483,9 +485,9 @@ ids (`art_…`) from `gruntas_push`, never URLs.
 **A subagent reports its own task, not the session.** It calls
 `gruntas_list_task` for the task it was given and leaves `gruntas_report`, the
 whole session's status, and the list's own state to the holder. Give it the list's
-key and its task's id. Only the holder and the sessions it started, on the list's
-machine, can write; for work delegated to another machine, the holder reports the
-task.
+key and its task's id. Only the holder and the sessions it started may write. A
+task you hand to `gruntas_delegate` you report yourself: when you start it, and
+from what `gruntas_collect` returns.
 
 ### Ask a decision instead of stopping
 
@@ -501,10 +503,12 @@ turn on a question in prose that nobody may see.
 - Asking again with the same key returns the same decision, even a closed one. A
   new question needs a new key.
 - Keep working on what it does not block. With nothing left, call
-  `gruntas_decisions` with `wait` (seconds, at most 600), and again if no answer
-  came. If you have to stop, the decision stays: the holder gets the answer at a
-  turn's end where gruntas's Stop hook runs, and any session that takes the list
-  over gets it on the claim.
+  `gruntas_decisions` with `wait` (seconds, at most 600); pass less if your client
+  gives a tool call less time. Wait a few times at most, and not again if it
+  returns early with no answer on your list: you no longer hold it. Then end your
+  turn. The decision stays: the holder gets the answer at a turn's end where
+  gruntas's Stop hook runs, and a session that takes the list over gets it on the
+  claim.
 - If the person answers you in the conversation instead, `gruntas_decide` refuses
   you, the asker. Act on what they said and withdraw the decision.
 
