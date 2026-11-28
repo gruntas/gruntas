@@ -68,7 +68,7 @@ impl Watch {
             let reported = !summary.is_empty() && was.is_none_or(|w| w.1 != summary);
             if moved || reported {
                 at += jiff::SignedDuration::from_nanos(1);
-                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()) });
+                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None });
                 changed = true;
             }
             if was != Some(&(state, summary.clone())) {
@@ -126,6 +126,18 @@ fn since_in(dir: &Path, since: &str) -> ChangesSince {
 mod tests {
     use super::*;
     use gruntas_client::status::{Message, TaskMetadata, TaskStatus};
+
+    #[test]
+    #[ignore = "LD05: changes reports decision opened, decision answered, list finished and list failed, each with the list's key and title (Change.list)"]
+    fn ld05_changes_report_list_and_decision_events() {
+        unimplemented!("LD05")
+    }
+
+    #[test]
+    #[ignore = "LD05: changes reports an unfinished list's holder gone once its session is deregistered and no session claimed the list within 2 minutes"]
+    fn ld05_a_gone_holder_is_reported_after_two_minutes_unclaimed() {
+        unimplemented!("LD05")
+    }
 
     fn task(id: &str, state: TaskState, summary: &str) -> Task {
         let message = (!summary.is_empty()).then(|| Message::text("m", summary));

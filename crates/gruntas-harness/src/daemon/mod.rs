@@ -19,6 +19,8 @@
 //!   hooks registered (`activity` frames), kept in the runtime directory.
 //! - `tasks` — each of those sessions' status, an A2A Task: the states its
 //!   hooks show, its harness's health and its git context (SL04).
+//! - `lists` — the lists and decisions this machine owns, kept across
+//!   restarts within their caps and retention (lists-and-decisions spec).
 //! - `service` — `gruntas machines always-on on`: the systemd user unit and the launchd
 //!   agent that keep it running on an always-on machine (R-HOST-2).
 //!
@@ -33,6 +35,7 @@
 //! spawn one.
 
 pub mod client;
+pub mod lists;
 pub mod outbox;
 pub mod registry;
 pub mod remote;

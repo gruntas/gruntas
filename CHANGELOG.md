@@ -19,6 +19,20 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Lists and decisions, coming: any workflow's progress and blockers,
+  readable and answerable from any of your devices.** The plugin's MCP
+  server now lists the tools — `gruntas_list`, `gruntas_list_task` and
+  `gruntas_lists` for a piece of work's tasks, `gruntas_ask`,
+  `gruntas_decisions`, `gruntas_decide` and `gruntas_resolve` for the
+  questions an agent can't answer alone — each answering "not built yet"
+  until its part lands. The machine where work runs keeps its lists across
+  restarts: at most 32 unfinished lists and 200 tasks a list, finished
+  lists for 7 days, the text an agent writes capped and stripped of control
+  characters. A machine on an older gruntas reports these as needing an
+  update.
+
 ### Removed
 
 - **v1 signing of registry calls, which the registry has retired.** gruntas

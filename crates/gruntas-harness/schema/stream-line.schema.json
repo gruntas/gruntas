@@ -940,6 +940,13 @@
               "type": "null"
             }
           ]
+        },
+        "via": {
+          "description": "The channel a decision's answer came through, when it says (a chat,\nsay: lists-and-decisions D10), recorded with the answer. Never who\nanswered: the owning daemon takes the device from the command's\nauthenticated sender.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

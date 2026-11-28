@@ -123,7 +123,7 @@ fn prompt(text: &str) -> Command {
 }
 
 fn origin() -> Origin {
-    Origin { kind: OriginKind::Agent, session_id: Some(GOD.into()), device: Some("laptop".into()), attendance: None }
+    Origin { kind: OriginKind::Agent, session_id: Some(GOD.into()), device: Some("laptop".into()), attendance: None, via: None }
 }
 
 fn message(text: &str) -> Steer {

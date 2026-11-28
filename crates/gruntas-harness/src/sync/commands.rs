@@ -46,6 +46,8 @@
 //! answered by `super::god`, on a thread as a start is. An answer too big
 //! for the registry's 4 KB goes in the command's answer record, written
 //! before the answer that points at it (`host_command::seal_answer_or_record`).
+//! Lists and decisions' `lists` and `decide` are answered by
+//! `super::lists` the same way; a `decide` is told the device that sent it.
 //!
 //! **Run** (R-ALLOC-3, R-ALLOC-5): a task a supervisor hands this machine.
 //! A job named in no shape a stored job has is refused `bad_job` as the
@@ -279,7 +281,7 @@ impl Commands {
                             told.set(true);
                             finish(&me2, &c2, &id2, from, answer);
                         };
-                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, command, &tell)));
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, command, &tell)));
                         if ran.is_err() && !told.get() {
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tell(HostAnswer::refused("host_failed", "the host's command panicked — see host.log on it, and send it again"))));
                         }
@@ -318,7 +320,8 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Taken { session_id } => eprintln!("gruntas: device {from} moved session {session_id} to this machine"),
         HostAnswer::Refused { code, message } => eprintln!("gruntas: device {from} asked something of this machine, refused: {} ({})", message.escape_debug(), code.escape_debug()),
         HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) => {}
+        HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -401,12 +404,16 @@ fn not_gruntas_own(dir: &Path, worktrees: Option<&Path>) -> bool {
 
 /// A command, run: a start's answer told to `tell` once known, then held
 /// for the bridge (`hold`); a take's once it moved or was refused.
-fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
+/// `from` is the device that sent it, as the command opened: never what
+/// the command says.
+fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
         HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
+        HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
+        HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
     };
     let policy = match (c.policy)() {
@@ -872,7 +879,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
 /// that is no session id is dropped, as a command from another device is
 /// not trusted to name what the log then records.
 fn sent_by(session: Option<&str>) -> Option<Box<crate::protocol::Origin>> {
-    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None }))
+    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
 }
 
 async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: String, sending_session: Option<String>, mode: PermissionMode, tell: &dyn Fn(HostAnswer)) {

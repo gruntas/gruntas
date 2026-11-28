@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn ga01_an_inbox_line_and_its_ack_read_as_the_mod_reads_them() {
-        let origin = Origin { kind: OriginKind::Agent, session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()), device: Some("laptop".into()), attendance: None };
+        let origin = Origin { kind: OriginKind::Agent, session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()), device: Some("laptop".into()), attendance: None, via: None };
         let m = Steer::Message { id: "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f".into(), text: "rebase first".into(), origin: origin.clone(), at: "2026-11-24T10:00:00Z".into() };
         let line = serde_json::to_string(&m).unwrap();
         assert_eq!(line, r#"{"type":"message","id":"0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f","text":"rebase first","origin":{"kind":"agent","sessionId":"01a0ec7b-0000-7000-8000-0000000000a1","device":"laptop"},"at":"2026-11-24T10:00:00Z"}"#);
@@ -254,7 +254,7 @@ mod tests {
     }
 
     fn agent(session: &str) -> Origin {
-        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("laptop".into()), attendance: None }
+        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("laptop".into()), attendance: None, via: None }
     }
 
     /// GA05 (D5, R-GOD-6): each `steer` setting value, checked in the

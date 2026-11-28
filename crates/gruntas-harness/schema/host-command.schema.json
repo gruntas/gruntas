@@ -1,0 +1,489 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HostCommand",
+  "description": "What one device asks a host to do. Unknown fields are ignored: a\ncommand carrying `permissionMode`, `toolset`, `effort` or `budget` opens,\nand those are dropped unread. The remote side picks the place, the model\nand the words, never the permissions.",
+  "oneOf": [
+    {
+      "description": "A new session in `cwd`, one of the directories the host announced,\nits first turn `prompt` on `model`.\n\n`sending_session` is the session that sent it, when an agent did\n(D4): the started session records it as its parent. Absent, the\nstarted session has no parent.",
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelRef"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "sendingSession": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "start"
+        }
+      },
+      "required": [
+        "type",
+        "cwd",
+        "model",
+        "prompt"
+      ]
+    },
+    {
+      "description": "Session `session_id`, held by another host, moved here into `cwd`,\none of the directories the host announced and a clone of the\nsession's repository: what `gruntas sync take` there does.\n`origin` is where the take came from (D7).",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "take"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "cwd"
+      ]
+    },
+    {
+      "description": "A task a supervisor hands this host (R-ALLOC-3, D8–D14): run once,\nin a fresh worktree of the host's own clone of `origin`, from the\nsealed job. Answered `started` with the child session's id, or\n`refused` with a `RunRefusal`'s code.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run"
+        }
+      },
+      "$ref": "#/$defs/RunTask",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "An empty request the host answers at once with `pong` (D5, MCP's\n`ping`): a liveness check. With `session`, a session registered with\nthe host's daemon, the answer adds its health and last activity.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "ping"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "One page of `session`'s transcript, newest first (D3): `page` is\nthe `next` cursor of the page before, none for the newest. Answered\n`page`, through the answer record, or refused `cant_read`.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "page": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "read"
+        }
+      },
+      "required": [
+        "type",
+        "session"
+      ]
+    },
+    {
+      "description": "What the host's sessions did since `since` (D4): the host's own\nboard publish time the asker last saw, RFC 3339, so it is the\nhost's clock on both sides. Answered `changes`.",
+      "type": "object",
+      "properties": {
+        "since": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "changes"
+        }
+      },
+      "required": [
+        "type",
+        "since"
+      ]
+    },
+    {
+      "description": "`text` given to `session` (D5): a prompt when it is idle, a steer\nwhen a turn runs. `origin`, always an agent's, is checked against\nthe host's `steer` setting. Answered `delivered`, or refused.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "type": {
+          "type": "string",
+          "const": "message"
+        }
+      },
+      "required": [
+        "type",
+        "session",
+        "text",
+        "origin"
+      ]
+    },
+    {
+      "description": "`session`'s running turn stopped (D5), held to the `steer` setting\nas a message is. Answered `delivered`, or refused `nothing_running`.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "type": {
+          "type": "string",
+          "const": "interrupt"
+        }
+      },
+      "required": [
+        "type",
+        "session",
+        "origin"
+      ]
+    },
+    {
+      "description": "This machine's lists, and its open and answered decisions (D6,\nR-LIST-4, R-DEC-2). Answered `lists`, through the answer record\nwhen it is over 4 KB.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "lists"
+        }
+      },
+      "$ref": "#/$defs/ListsQuery",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "An answer to one of this machine's decisions (D8–D10), held to its\n`decide` setting. Answered `decided`, or refused with a\n`lists::Refusal`'s code. Who answered is the device that sent it, as\nthis host opened it, never what the command says.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "decide"
+        }
+      },
+      "$ref": "#/$defs/DecideRequest",
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "$defs": {
+    "ModelRef": {
+      "description": "A model, named as the instance that serves it and the provider's own id\nfor it: `{\"instance\": \"anthropic\", \"model\": \"claude-opus-5-5\"}`.",
+      "type": "object",
+      "properties": {
+        "instance": {
+          "description": "A name from the instance registry, e.g. `anthropic` or `anthropic:work`.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The provider's model id, e.g. `claude-opus-5-5`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance",
+        "model"
+      ]
+    },
+    "Origin": {
+      "description": "Where a steering command came from (D7): the channel it arrived through,\nthe only signal used. Every command that acts on a session other than\nthe caller's own — a prompt to an existing session, `steer`, `interrupt`,\n`approve`, `switchModel`, and `take` — carries one when its sender knows\nit; a command without one (an older client's) has an unknown origin.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OriginKind"
+        },
+        "sessionId": {
+          "description": "The session the command came from, when `kind` is `agent`. On a\nprompt that starts a new session, the new session's parent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device": {
+          "description": "The name of the machine the command was sent from. Absent only\nwhere the sender's name is not at hand: a host command carries just\nthe sending session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attendance": {
+          "description": "Whether the steering session is attended, when `kind` is `agent` and\nthe sender knows it (its own session's start record says): the host\nholds a steering session it has no log of to this word, since the\nsession may run on another machine. Absent: attended.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attendance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "via": {
+          "description": "The channel a decision's answer came through, when it says (a chat,\nsay: lists-and-decisions D10), recorded with the answer. Never who\nanswered: the owning daemon takes the device from the command's\nauthenticated sender.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "OriginKind": {
+      "description": "Who a steering command came from.",
+      "type": "string",
+      "enum": [
+        "person",
+        "agent"
+      ]
+    },
+    "Attendance": {
+      "description": "Whether a person is at a session: the start path that makes the session\nrecords it, never inferred from other flags (such as whether the client\nanswers approvals). Unattended is a session gruntas started headless on\nsomeone's behalf — a launcher worker, a session a host command starts\n(`sync new --host`, delegation), `-p` without a terminal; every other\nsession is attended. A session whose record says nothing (an older\ngruntas started it) counts as attended.",
+      "type": "string",
+      "enum": [
+        "attended",
+        "unattended"
+      ]
+    },
+    "JobRef": {
+      "description": "Where a sealed job is: a transport artifact (`e2e::seal_transport`)\nstored under `session`, and the key that opens it, which reaches the\nhost only inside this sealed command, never the registry.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "description": "The session the transport is stored under, and bound to.",
+          "type": "string"
+        },
+        "transport": {
+          "description": "The transport's slug.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The transport's key, 64 hex digits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "transport",
+        "key"
+      ]
+    },
+    "BudgetLimits": {
+      "description": "What a session may spend, counted over the session and every subagent\nit spawned, from the usage the provider metered — never from what a\nrequest asked for.",
+      "type": "object",
+      "properties": {
+        "maxUsd": {
+          "description": "US dollars, priced from models.dev: `--max-usd`.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "maxTokens": {
+          "description": "Generated tokens — output and reasoning, the part that overshoots a\nrequest's cap: `--max-tokens`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      }
+    },
+    "PermissionMode": {
+      "description": "Claude-Code-compatible permission modes (R-PERM-1): `default` asks\nbefore edits and commands, `acceptEdits` before commands, `plan` changes\nnothing, and `bypassPermissions` asks before nothing — though a deny\nrule, an ask rule and a hook's ask still hold in each of those. gruntas's\nown `unhinged` holds nothing gruntas's rules say: every call runs but one a\nhook blocks (`crate::permissions`).",
+      "type": "string",
+      "enum": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "bypassPermissions",
+        "unhinged"
+      ]
+    },
+    "RunTask": {
+      "description": "What a `run` carries. The prompt rides in the job, not here, so a task\nof any length fits the registry's 16 KB for a command.",
+      "type": "object",
+      "properties": {
+        "origin": {
+          "description": "The repository, as `presence::normalise_origin` writes it: the host\nruns it in the trusted directory it announced with this origin.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model, resolved on the supervisor's machine (D12): what the call\nnamed, else the default a local subagent there would run on. The\nhost needs that instance ready, else `no_model`.",
+          "$ref": "#/$defs/ModelRef"
+        },
+        "job": {
+          "description": "The sealed job (R-ALLOC-4): where it is stored and its key. The\nhost reads it and never spends it, so a fallback machine can read\nthe same job; the supervisor spends it once a child started.",
+          "$ref": "#/$defs/JobRef"
+        },
+        "budget": {
+          "description": "The cap the child runs under: what is left of the supervisor's tree\nbudget, under the budget rules of the harness it runs on (D12).",
+          "$ref": "#/$defs/BudgetLimits",
+          "default": {}
+        },
+        "requestedBy": {
+          "description": "The supervisor's device, in hex. The host refuses a `run` whose\n`requestedBy` is not the device it came from.",
+          "type": "string"
+        },
+        "sendingSession": {
+          "description": "The session that delegated the task, when an agent did (D4): the\nchild records it as its parent. Absent, the child has no parent.\nNothing sends it yet: a session with a parent is read as a subagent\n(not bridged for sync), so the sender waits for the ticket that\nsettles that.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "description": "A mode stricter than the host's own for the directory, when the\nsupervisor asks for one. Never looser (D13): the host runs the\nstricter of its own and this.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notAfterMs": {
+          "description": "When the supervisor stops waiting for the answer and moves on (D11),\nin milliseconds since the Unix epoch: `placement::ANSWER_WAIT` after\nit sent the command. Past it, by the host's clock, the host neither\nadmits the task nor answers `started`, so a task never runs on two\nmachines because one was slow to answer.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "origin",
+        "model",
+        "job",
+        "requestedBy",
+        "notAfterMs"
+      ]
+    },
+    "ListsQuery": {
+      "description": "What a `lists` asks: every list, a project's, or one list's page of\ntasks, with the decisions of what it names.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "Only this project's lists, by its normalised origin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "One list, by its key: needs `project`. Its tasks come back too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "description": "That list's page of tasks, from 1 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "Choice": {
+      "description": "A decision's answer as given: one of its options, or free text.",
+      "oneOf": [
+        {
+          "description": "An option's id: `{\"option\": \"b\"}`.",
+          "type": "object",
+          "properties": {
+            "option": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "option"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Free text, at most `MAX_ANSWER_TEXT` characters: `{\"text\": \"…\"}`.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DecideRequest": {
+      "description": "What a `decide` carries: the decision, the answer, and the `Origin` it\ncame from (its kind, the answering session, the channel).",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "choice": {
+          "$ref": "#/$defs/Choice"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "required": [
+        "decision",
+        "choice",
+        "origin"
+      ]
+    }
+  }
+}

@@ -7,7 +7,10 @@
 //! a repository (R-ALLOC-3); `ping`, answered at once (R-STA-7); and the
 //! god agent's four (its D1–D5): `read`, a page of a session's transcript;
 //! `changes`, what the host's sessions did since a time; `message` and
-//! `interrupt`, a steer of a session, held to the host's `steer` setting.
+//! `interrupt`, a steer of a session, held to the host's `steer` setting;
+//! and lists and decisions' two (lists-and-decisions spec, D6, D12):
+//! `lists`, a machine's lists and decisions, and `decide`, an answer to one
+//! of its decisions, held to its `decide` setting.
 //! An answer too big for the registry's 4 KB (a transcript page, a long
 //! list of changes) goes in the command's answer record, up to 64 KB, and
 //! the answer itself is `recorded` (`seal_answer_or_record`). A host older
@@ -27,6 +30,7 @@ use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
 use crate::protocol::{BudgetLimits, ModelRef, Origin, PermissionMode};
 use crate::user_key::UserKeys;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The longest prompt a `start` carries.
@@ -48,7 +52,7 @@ pub const MAX_CODE: usize = 64;
 /// command carrying `permissionMode`, `toolset`, `effort` or `budget` opens,
 /// and those are dropped unread. The remote side picks the place, the model
 /// and the words, never the permissions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HostCommand {
     /// A new session in `cwd`, one of the directories the host announced,
@@ -105,6 +109,41 @@ pub enum HostCommand {
     /// `session`'s running turn stopped (D5), held to the `steer` setting
     /// as a message is. Answered `delivered`, or refused `nothing_running`.
     Interrupt { session: String, origin: Origin },
+    /// This machine's lists, and its open and answered decisions (D6,
+    /// R-LIST-4, R-DEC-2). Answered `lists`, through the answer record
+    /// when it is over 4 KB.
+    Lists(ListsQuery),
+    /// An answer to one of this machine's decisions (D8–D10), held to its
+    /// `decide` setting. Answered `decided`, or refused with a
+    /// `lists::Refusal`'s code. Who answered is the device that sent it, as
+    /// this host opened it, never what the command says.
+    Decide(DecideRequest),
+}
+
+/// What a `lists` asks: every list, a project's, or one list's page of
+/// tasks, with the decisions of what it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListsQuery {
+    /// Only this project's lists, by its normalised origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// One list, by its key: needs `project`. Its tasks come back too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// That list's page of tasks, from 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+}
+
+/// What a `decide` carries: the decision, the answer, and the `Origin` it
+/// came from (its kind, the answering session, the channel).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecideRequest {
+    pub decision: String,
+    pub choice: crate::lists::Choice,
+    pub origin: Origin,
 }
 
 /// The longest message text a `message` carries: far within the 16 KB a
@@ -135,6 +174,8 @@ pub mod refusal {
     /// A host that knows the command but does not answer it yet: the
     /// god agent's build in progress, its message naming the ticket.
     pub const NOT_YET: &str = "not_yet";
+    // A `decide` or `lists` refused carries a `lists::Refusal`'s code
+    // (`over_cap`, `unknown_task`, `already_answered`, `not_permitted`, …).
 }
 
 /// The words for a refusal from a host older than the command.
@@ -142,7 +183,7 @@ pub const NEEDS_UPDATING: &str = "that machine needs updating";
 
 /// One page of a session's transcript (D3, R-GOD-4): redacted and framed
 /// as foreign text by the host, newest first, about 12 KB.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptPage {
     pub session: String,
@@ -154,7 +195,7 @@ pub struct TranscriptPage {
 }
 
 /// What a host's sessions did since a time (D4, R-GOD-3).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangesSince {
     /// The `since` asked.
@@ -166,7 +207,7 @@ pub struct ChangesSince {
 }
 
 /// One session's state transition or report.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     pub session: String,
@@ -178,6 +219,40 @@ pub struct Change {
     /// A report's summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// For one of a list's events (R-CHG-1), what happened to which list;
+    /// `session` is then the session it concerns (the asking one for a
+    /// decision opened, the holder otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListChange>,
+}
+
+/// One of a list's events in `changes` (D13, R-CHG-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListChange {
+    pub event: ListEvent,
+    pub project: String,
+    pub key: String,
+    pub title: String,
+    /// The decision, for a decision's event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
+/// What happened to a list. One this build does not know reads as
+/// `other`, rather than refusing the whole answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ListEvent {
+    DecisionOpened,
+    DecisionAnswered,
+    ListFinished,
+    ListFailed,
+    /// The holder's session was deregistered, and no session claimed the
+    /// unfinished list within 2 minutes.
+    HolderGone,
+    #[serde(other)]
+    Other,
 }
 
 /// The longest session id a `ping` names: one longer is refused as it
@@ -188,7 +263,7 @@ pub const MAX_SESSION_ID: usize = 128;
 /// last activity and the time it answered, both by the host's clock, so a
 /// reader computes how long it has been quiet without comparing clocks
 /// (D6). A session not registered there is `UNKNOWN` with no activity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPing {
     pub health: crate::status::Health,
@@ -210,7 +285,7 @@ impl SessionPing {
 
 /// What a `run` carries. The prompt rides in the job, not here, so a task
 /// of any length fits the registry's 16 KB for a command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunTask {
     /// The repository, as `presence::normalise_origin` writes it: the host
@@ -253,7 +328,7 @@ pub struct RunTask {
 
 /// A model as a call may name it (D12): an instance (`claude:work`), a
 /// model id, both (the wire's `ModelRef`), or neither.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,7 +346,7 @@ impl From<ModelRef> for ModelChoice {
 /// Where a sealed job is: a transport artifact (`e2e::seal_transport`)
 /// stored under `session`, and the key that opens it, which reaches the
 /// host only inside this sealed command, never the registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct JobRef {
     /// The session the transport is stored under, and bound to.
@@ -327,10 +402,10 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 8] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt"];
+const KNOWN: [&str; 10] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide"];
 
 /// The host's answer to a command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HostAnswer {
     /// The session started: its first turn runs on the host.
@@ -354,6 +429,11 @@ pub enum HostAnswer {
     Changes(ChangesSince),
     /// A `message` or `interrupt` reached the session.
     Delivered { session: String },
+    /// The answer to a `lists`.
+    Lists(crate::lists::ListsPage),
+    /// The answer to a `decide`: the decision with the answer that won,
+    /// which is the one sent (D8).
+    Decided(crate::lists::Decision),
 }
 
 impl HostAnswer {
@@ -471,8 +551,36 @@ fn god_unfit(c: &HostCommand) -> Option<String> {
         HostCommand::Changes { since } => since.parse::<jiff::Timestamp>().is_err().then(|| format!("{:?} is not a time", since.escape_debug().to_string())),
         HostCommand::Message { session: s, text, origin } => session(s).or_else(|| (text.trim().is_empty() || text.len() > MAX_STEER_TEXT).then(|| format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"))).or_else(|| agent_origin(origin)),
         HostCommand::Interrupt { session: s, origin } => session(s).or_else(|| agent_origin(origin)),
+        HostCommand::Lists(q) => lists_unfit(q),
+        HostCommand::Decide(d) => decide_unfit(d),
         _ => None,
     }
+}
+
+/// A name a `lists` or `decide` carries, only ever compared: within
+/// `most` characters, not empty, printable.
+fn name_unfit(what: &str, s: &str, most: usize) -> Option<String> {
+    (s.is_empty() || s.chars().count() > most || s.chars().any(char::is_control)).then(|| format!("the {what} is empty, longer than {most} characters or not printable"))
+}
+
+fn lists_unfit(q: &ListsQuery) -> Option<String> {
+    use crate::lists::{MAX_NAME, MAX_NOTE};
+    q.project.as_deref().and_then(|p| name_unfit("project", p, MAX_NOTE))
+        .or_else(|| q.key.as_deref().and_then(|k| name_unfit("list's key", k, MAX_NAME)))
+        .or_else(|| (q.key.is_some() && q.project.is_none()).then(|| "a list is named by its project and its key".into()))
+        .or_else(|| (q.page == Some(0)).then(|| "pages count from 1".into()))
+}
+
+fn decide_unfit(d: &DecideRequest) -> Option<String> {
+    use crate::lists::{Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS};
+    let choice = match &d.choice {
+        Choice::Option(o) => (!OPTION_IDS.contains(&o.as_str())).then(|| format!("an option is named a to f, not {:?}", o.escape_debug().to_string())),
+        Choice::Text(t) => (t.trim().is_empty() || t.chars().count() > MAX_ANSWER_TEXT).then(|| format!("the answer is empty or longer than {MAX_ANSWER_TEXT} characters")),
+    };
+    (!session_id_shaped(&d.decision)).then(|| format!("{:?} is not a decision id", d.decision.escape_debug().to_string()))
+        .or(choice)
+        .or_else(|| d.origin.via.as_deref().and_then(|v| name_unfit("answer's channel", v, MAX_VIA)))
+        .or_else(|| (d.origin.kind == crate::protocol::OriginKind::Agent && !d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
 }
 
 fn agent_origin(o: &Origin) -> Option<String> {
