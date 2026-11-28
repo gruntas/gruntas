@@ -21,13 +21,6 @@ breaking changes may affect it without notice.
 
 ### Added
 
-- **Lists and decisions, coming: any workflow's progress and blockers,
-  readable and answerable from any of your devices.** The plugin's MCP
-  server now lists the tools — `gruntas_list`, `gruntas_list_task` and
-  `gruntas_lists` for a piece of work's tasks, `gruntas_ask`,
-  `gruntas_decisions`, `gruntas_decide` and `gruntas_resolve` for the
-  questions an agent can't answer alone — each answering "not built yet"
-  until its part lands.
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the
@@ -72,6 +65,13 @@ breaking changes may affect it without notice.
   claimed the list for 2 minutes), each with the list's key and title. An
   agent catching up notices a question waiting, or work left behind,
   without reading every list.
+- **The gruntas skill teaches lists and decisions, so any workflow can use
+  them.** The skill installed into your agents now says when to create a
+  list (work with several steps or several agents), that a subagent reports
+  its own task rather than the session's status, when to ask a decision
+  instead of stopping, and how to apply an answer: claim, apply, resolve,
+  applying an agent's answer only where the workflow's rules allow it. The
+  tools' descriptions say when to use each.
 
 ### Removed
 
