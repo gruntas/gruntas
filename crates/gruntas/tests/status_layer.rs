@@ -1033,20 +1033,37 @@ impl Home {
 /// `--nocapture` for the step-by-step transcript.
 #[test]
 fn ld08_lists_and_decisions_across_two_machines() {
-    const KEY: &str = "integration/lists-and-decisions";
-    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000008a1";
-    const CLAIMER: &str = "01a0ec7b-0000-7000-8000-0000000008a2";
-    const READER: &str = "01a0ec7b-0000-7000-8000-0000000008b1";
-    let ok = |r: &serde_json::Value| -> serde_json::Value {
-        assert_eq!(r["isError"], false, "{r}");
-        r["structuredContent"].clone()
-    };
-    let refused = |r: &serde_json::Value| -> (String, String) {
-        assert_eq!(r["isError"], true, "{r}");
-        (r["structuredContent"]["error"].as_str().unwrap_or_default().into(), r["content"][0]["text"].as_str().unwrap_or_default().into())
-    };
+    let (p, repo) = two_machines_on_one_project();
+    let decision = ld08_created_and_read_from_b(&p, &repo);
+    ld08_answered_from_b_and_claimed_on_a(&p, &repo, &decision);
+    ld08_refused_under_children(&p, &decision);
+}
+
+const KEY: &str = "integration/lists-and-decisions";
+const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000008a1";
+const CLAIMER: &str = "01a0ec7b-0000-7000-8000-0000000008a2";
+const READER: &str = "01a0ec7b-0000-7000-8000-0000000008b1";
+const A: usize = 0;
+const B: usize = 1;
+
+/// A tool's result that succeeded: its structured content.
+fn ok(r: &serde_json::Value) -> serde_json::Value {
+    assert_eq!(r["isError"], false, "{r}");
+    r["structuredContent"].clone()
+}
+
+/// A tool's result that was refused: its code and text.
+fn refused(r: &serde_json::Value) -> (String, String) {
+    assert_eq!(r["isError"], true, "{r}");
+    (r["structuredContent"]["error"].as_str().unwrap_or_default().into(), r["content"][0]["text"].as_str().unwrap_or_default().into())
+}
+
+/// Machines a and b, each serving and reading the other's board, and a's
+/// checkout of the project the list belongs to.
+fn two_machines_on_one_project() -> (Person, std::path::PathBuf) {
     let mut p = Person::new("ld08");
     let (a, b) = (p.machine("a"), p.machine("b"));
+    assert_eq!((a, b), (A, B));
     for i in [a, b] {
         p.homes[i].serve();
     }
@@ -1058,9 +1075,16 @@ fn ld08_lists_and_decisions_across_two_machines() {
     for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
         assert!(std::process::Command::new("git").args(args).current_dir(&repo).env("HOME", &p.homes[a].home).status().unwrap().success());
     }
+    (p, repo)
+}
+
+/// Steps 1–3: the list made on a with a decision asked, read from b, and
+/// its holder gone. The decision's id.
+fn ld08_created_and_read_from_b(p: &Person, repo: &std::path::Path) -> String {
+    let (a, b) = (A, B);
 
     eprintln!("== 1. on a, a session creates a list with dependent tasks and asks a decision");
-    p.homes[a].session(HOLDER, &repo, true, false);
+    p.homes[a].session(HOLDER, repo, true, false);
     let tasks = serde_json::json!([{ "id": "LD01", "title": "records", "estimate_minutes": 37 }, { "id": "LD02", "title": "lists", "depends_on": ["LD01"], "estimate_minutes": 32 }, { "id": "LD08", "title": "two machines", "depends_on": ["LD02"], "estimate_minutes": 30 }]);
     let list = ok(&p.homes[a].tool("gruntas_list", serde_json::json!({ "key": KEY, "title": "Lists and decisions", "tasks": tasks })));
     assert_eq!(list["list"]["holder"]["session"], HOLDER, "{list}");
@@ -1068,7 +1092,21 @@ fn ld08_lists_and_decisions_across_two_machines() {
     ok(&p.homes[a].tool("gruntas_list_task", serde_json::json!({ "list": KEY, "task": "LD02", "state": "working" })));
     let asked = ok(&p.homes[a].tool("gruntas_ask", serde_json::json!({ "list": KEY, "key": "store", "question": "Which store for lists?", "options": ["json", "sqlite"], "recommendation": { "option": "a", "why": "no new dependency" }, "blocks": ["LD08"] })));
     let decision = asked["decision"]["id"].as_str().unwrap().to_string();
+    ld08_read_from_b(p, &decision);
 
+    eprintln!("== 3. the holder session on a ends");
+    p.homes[a].session(HOLDER, repo, false, false);
+    let r = p.homes[b].tool("gruntas_lists", serde_json::json!({}));
+    let read = ok(&r);
+    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["name"] == "a").unwrap_or_else(|| panic!("a's lists: {read}"));
+    assert_eq!((on_a["lists"][0]["holder"]["health"].as_str(), on_a["lists"][0]["state"].as_str()), (Some("NOT_SERVING"), Some("working")), "b sees the holder gone, the list's state unchanged: {read}");
+    assert!(r["content"][0]["text"].as_str().unwrap().contains(&format!("holder {HOLDER} gone")), "{r}");
+    decision
+}
+
+/// Step 2: from b, an agent reads the list's progress and sees `decision`.
+fn ld08_read_from_b(p: &Person, decision: &str) {
+    let b = B;
     eprintln!("== 2. from b, an agent reads the list's progress and sees the decision");
     p.homes[b].session(READER, &p.homes[b].home.clone(), true, true);
     let read = ok(&p.homes[b].tool("gruntas_lists", serde_json::json!({})));
@@ -1077,21 +1115,19 @@ fn ld08_lists_and_decisions_across_two_machines() {
     assert_eq!((l["key"].as_str(), l["project"].as_str()), (Some(KEY), Some("github.com/acme/app")), "{read}");
     assert_eq!(l["counts"], serde_json::json!({ "done": 1, "total": 3, "blocked": 1, "failed": 0 }), "{read}");
     assert_eq!(l["holder"]["health"], "SERVING", "{read}");
-    assert!(read.to_string().contains(&decision), "the open decision is shown: {read}");
+    assert!(read.to_string().contains(decision), "the open decision is shown: {read}");
     let one = ok(&p.homes[b].tool("gruntas_lists", serde_json::json!({ "project": "github.com/acme/app", "list": KEY })));
     assert!(one.to_string().contains("\"LD08\"") && one.to_string().contains("blocked"), "its tasks: {one}");
-    let (code, out, err) = run(&p, b, &["lists", "--format", "human"]);
+    let (code, out, err) = run(p, b, &["lists", "--format", "human"]);
     eprintln!("[b] $ gruntas lists --format human\n{out}{err}");
     assert!(code == 0 && out.contains("1 of 3 done, 1 blocked, 0 failed") && out.contains("Which store for lists?"), "{out}{err}");
+}
 
-    eprintln!("== 3. the holder session on a ends");
-    p.homes[a].session(HOLDER, &repo, false, false);
-    let r = p.homes[b].tool("gruntas_lists", serde_json::json!({}));
-    let read = ok(&r);
-    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["name"] == "a").unwrap_or_else(|| panic!("a's lists: {read}"));
-    assert_eq!((on_a["lists"][0]["holder"]["health"].as_str(), on_a["lists"][0]["state"].as_str()), (Some("NOT_SERVING"), Some("working")), "b sees the holder gone, the list's state unchanged: {read}");
-    assert!(r["content"][0]["text"].as_str().unwrap().contains(&format!("holder {HOLDER} gone")), "{r}");
-
+/// Steps 4–6: b answers while a's holder is gone; a new session on a
+/// claims the list, receives the answer and applies it; a second,
+/// different answer is refused.
+fn ld08_answered_from_b_and_claimed_on_a(p: &Person, repo: &std::path::Path, decision: &str) {
+    let (a, b) = (A, B);
     eprintln!("== 4. b answers while a's holder is gone");
     let answered = ok(&p.homes[b].tool("gruntas_decide", serde_json::json!({ "decision": decision, "option": "b" })));
     assert_eq!((answered["machine"].as_str(), answered["state"].as_str()), (Some("a"), Some("answered")), "{answered}");
@@ -1100,13 +1136,13 @@ fn ld08_lists_and_decisions_across_two_machines() {
     assert_eq!(by["user"].as_str(), Some(p.client(a).user_id().unwrap().as_str()));
 
     eprintln!("== 5. a new session on a claims the list, receives the answer and applies it");
-    p.homes[a].session(CLAIMER, &repo, true, false);
+    p.homes[a].session(CLAIMER, repo, true, false);
     let claimed = p.homes[a].tool("gruntas_list", serde_json::json!({ "key": KEY, "title": "Lists and decisions" }));
     let c = ok(&claimed);
     assert_eq!(c["list"]["holder"]["session"], CLAIMER, "{c}");
     assert_eq!(c["list"]["tasks"].as_array().map(Vec::len), Some(3), "everything on it kept: {c}");
     let handed = c["answered"].as_array().unwrap_or_else(|| panic!("the answer comes with the claim: {c}"));
-    assert_eq!((handed.len(), handed[0]["id"].as_str(), handed[0]["answer"]["choice"]["option"].as_str()), (1, Some(decision.as_str()), Some("b")), "{c}");
+    assert_eq!((handed.len(), handed[0]["id"].as_str(), handed[0]["answer"]["choice"]["option"].as_str()), (1, Some(decision), Some("b")), "{c}");
     let applied = ok(&p.homes[a].tool("gruntas_resolve", serde_json::json!({ "decision": decision, "outcome": "applied" })));
     assert_eq!(applied["decision"]["state"], "applied");
     ok(&p.homes[a].tool("gruntas_list_task", serde_json::json!({ "list": KEY, "task": "LD08", "state": "working" })));
@@ -1116,13 +1152,19 @@ fn ld08_lists_and_decisions_across_two_machines() {
     assert_eq!(code, "already_answered", "{why}");
     assert!(why.contains("\"b\""), "it names the answer that won: {why}");
 
+}
+
+/// Step 7: under `decide: children` on a, set on a terminal, an unrelated
+/// agent's answer from b is refused and nothing is recorded.
+fn ld08_refused_under_children(p: &Person, decision: &str) {
+    let (a, b) = (A, B);
     eprintln!("== 7. under decide: children on a, an unrelated agent's answer is refused");
     let mut t = pty::Pty::spawn(p.homes[a].command(&["config", "set", "decide", "children"]), 120, 40);
     assert!(t.wait_for("Set decide to children? [y/N]", std::time::Duration::from_secs(20)).is_some(), "{:?}", t.text());
     t.write(b"y\r");
     assert!(t.wait(std::time::Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
     eprintln!("[a] $ gruntas config set decide children   (on a terminal, answered y)\n{}", t.text().trim());
-    let (_, out, _) = run(&p, a, &["config", "get", "decide", "--format", "human"]);
+    let (_, out, _) = run(p, a, &["config", "get", "decide", "--format", "human"]);
     eprintln!("[a] $ gruntas config get decide --format human\n{out}");
     assert!(out.contains("children"), "{out}");
     let second = ok(&p.homes[a].tool("gruntas_ask", serde_json::json!({ "list": KEY, "key": "name", "question": "Name the setting?", "options": ["decide", "answer"] })));
@@ -1132,5 +1174,5 @@ fn ld08_lists_and_decisions_across_two_machines() {
     assert!(why.contains("decide setting is children"), "{why}");
     let s = gruntas_harness::daemon::lists::Store::load(&p.homes[a].dir(), jiff::Timestamp::now()).unwrap();
     assert!(s.decision(&second).unwrap().answer.is_none(), "nothing was recorded");
-    assert_eq!(s.decision(&decision).unwrap().state, gruntas_client::lists::DecisionState::Applied);
+    assert_eq!(s.decision(decision).unwrap().state, gruntas_client::lists::DecisionState::Applied);
 }
