@@ -33,9 +33,18 @@ pub fn machines() -> Result<Value, String> {
 /// One invocation of the command line, with this process's environment:
 /// its exit code, stdout and stderr.
 fn run(args: &[&str]) -> (i32, String, String) {
+    run_as(args, None)
+}
+
+/// `run`, its `-p` session started by `started_by` (lists-and-decisions D3):
+/// never one this process's own environment names.
+fn run_as(args: &[&str], started_by: Option<&str>) -> (i32, String, String) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let env = |k: &str| match k {
+        super::prompt::STARTED_BY => started_by.unwrap_or_default().to_string(),
+        _ => std::env::var(k).unwrap_or_default(),
+    };
     let code = {
         let mut io = Io { stdout: &mut out, stderr: &mut err, env: &env, tty: false, err_tty: false, stdin_tty: false };
         super::run(&args, &mut io)
@@ -94,7 +103,9 @@ pub fn run_local() -> RunLocal {
         args.push("--".into());
         args.push(spec.prompt.clone());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (code, out, err) = run(&args);
+        // The session that delegated it starts it, as a remote child's start
+        // record names the run's sending session.
+        let (code, out, err) = run_as(&args, spec.sending_session.as_deref());
         let result: Option<RunResult> = out.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok());
         let Some(result) = result.filter(|r| code == 0 && r.status == TurnStatus::Completed) else {
             // Its stderr, which says what stopped it and, when it left edits

@@ -22,6 +22,12 @@ use crate::osc7501::{self, Report, State};
 use std::io::{IsTerminal, Read};
 use std::sync::Arc;
 
+/// The environment variable naming the session a new `-p` session was
+/// started by: set by gruntas-mcp's `gruntas_delegate` for a task it runs on
+/// this machine (`delegate::run_local`). A local process could name any
+/// starter over the daemon's socket already, so it grants nothing new.
+pub(super) const STARTED_BY: &str = "GRUNTAS_STARTED_BY";
+
 pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     sessions::check_os()?;
     if ctx.filter.is_some() || !ctx.f.format.is_empty() || ctx.f.json {
@@ -167,7 +173,10 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     report(ctx, State::Working, &topic);
     // D5: `-p` with no terminal on its input is nobody's session to watch.
     let attendance = if std::io::stdin().is_terminal() { gruntas_harness::protocol::Attendance::Attended } else { gruntas_harness::protocol::Attendance::Unattended };
-    let opts = headless::Options { prompt, images, resume, model, permission_mode, toolset, effort, rollover, budget, attendance, format, worktree };
+    // lists-and-decisions D3: a task gruntas-mcp delegates to this machine
+    // runs here, and its session records the delegating one as its starter.
+    let started_by = Some(ctx.env(STARTED_BY)).filter(|s| gruntas_harness::handoff::valid_session_id(s));
+    let opts = headless::Options { prompt, images, resume, model, permission_mode, toolset, effort, rollover, budget, attendance, started_by, format, worktree };
     let ran = turn(ctx, cfg, opts);
     match &ran {
         Ok(()) => report(ctx, State::Done, &topic),

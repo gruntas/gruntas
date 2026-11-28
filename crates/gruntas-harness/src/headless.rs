@@ -59,6 +59,11 @@ pub struct Options {
     /// Whether a person is at this run, recorded in the start record of a
     /// session it starts: attended with a terminal, unattended without one.
     pub attendance: crate::protocol::Attendance,
+    /// The session that started a session this run starts, recorded in its
+    /// start record (`startedBySessionId`): the session that delegated it,
+    /// when gruntas-mcp runs a task on this machine (lists-and-decisions D3).
+    /// Ignored when resuming, whose start record is already written.
+    pub started_by: Option<String>,
     pub format: OutputFormat,
     /// `--worktree` (WT6): the worktree the session works in, finished
     /// once the run is over (`worktree::InUse::finish`) and before the
@@ -198,7 +203,10 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
     // A resumed session's id is known up front; a new one's arrives with
     // its root event.
     let mut session_id: Option<String> = opts.resume.clone();
-    let cmd = Command::Prompt { session_id: opts.resume, text: opts.prompt, images: opts.images, model: opts.model, permission_mode: opts.permission_mode, toolset: opts.toolset, effort: opts.effort, rollover: opts.rollover, budget: opts.budget, attendance: Some(opts.attendance), fenced: false, origin: None };
+    // The starter rides as the prompt's agent origin, which is what the host
+    // records for a new session; on a resumed one it would be judged as a steer.
+    let origin = opts.started_by.filter(|_| opts.resume.is_none()).map(|s| Box::new(crate::protocol::Origin { kind: crate::protocol::OriginKind::Agent, session_id: Some(s), device: None, attendance: None, via: None }));
+    let cmd = Command::Prompt { session_id: opts.resume, text: opts.prompt, images: opts.images, model: opts.model, permission_mode: opts.permission_mode, toolset: opts.toolset, effort: opts.effort, rollover: opts.rollover, budget: opts.budget, attendance: Some(opts.attendance), fenced: false, origin };
     let remote = host.remote();
     let sink = tx.clone();
     let exec = async {

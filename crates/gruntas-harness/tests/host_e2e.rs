@@ -93,6 +93,7 @@ impl Home {
             effort: None,
             budget: None,
             attendance: gruntas_harness::protocol::Attendance::Attended,
+            started_by: None,
             format: OutputFormat::StreamJson,
             worktree: None,
         };

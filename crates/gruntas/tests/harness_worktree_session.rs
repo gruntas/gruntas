@@ -51,9 +51,15 @@ impl Sandbox {
     }
 
     fn gruntas_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.gruntas_with(dir, args, &[])
+    }
+
+    /// `gruntas_in`, with `extra` in its environment too.
+    fn gruntas_with(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_gruntas"))
             .args(args)
             .env_clear()
+            .envs(extra.iter().copied())
             .env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
             .env("HOME", self.root.join("home"))
             .env("XDG_DATA_HOME", self.root.join("data"))
@@ -90,6 +96,14 @@ impl Sandbox {
         let events = gruntas_harness::log::sessions_dir(&env).unwrap().join(id).join("events.jsonl");
         let first: Value = serde_json::from_str(std::fs::read_to_string(events).unwrap().lines().next().unwrap()).unwrap();
         first["cwd"].as_str().unwrap().to_string()
+    }
+
+    fn sessions(&self) -> PathBuf {
+        let env = |k: &str| match k {
+            "HOME" => self.root.join("home").display().to_string(),
+            _ => String::new(),
+        };
+        gruntas_harness::log::sessions_dir(&env).unwrap()
     }
 
     /// The worktree directories under the root, of every repository.
@@ -276,4 +290,73 @@ fn wt6_help_lists_the_flag_and_sessions_keeps_its_own() {
     // Anywhere else, it is named as the flag of what takes it.
     let o = b.gruntas_in(&b.repo(), &["worktrees", "list", "--worktree"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("`gruntas -p`"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// lists-and-decisions D3, R-LIST-2, D9: a task gruntas-mcp delegates to
+/// this machine runs as `gruntas -p --worktree` with the delegating session
+/// in `GRUNTAS_STARTED_BY` (`delegate::run_local`). The session it starts
+/// records it as its starter, so the daemon lets it write to the holder's
+/// list, a stranger still refused; the holder may steer it under
+/// `children`, and it answers none of the decisions the holder opened.
+/// Resumed, nothing about its start changes.
+#[test]
+fn ld_a_session_the_holder_delegated_here_writes_to_its_list() {
+    use gruntas_client::host_command::DecideRequest;
+    use gruntas_client::lists::{Choice, ListTaskState, NewDecision, NewTask, Refusal};
+    use gruntas_client::protocol::{Activity, Origin, OriginKind, PluginHarness, Registration};
+    use gruntas_harness::daemon::{lists, registry, tasks};
+    if !has_git() {
+        return;
+    }
+    // A Claude Code session's id, as its SessionStart hook registers it.
+    const HOLDER: &str = "6f1c2b9e-4d3a-4e8b-9c1d-2a3b4c5d6e7f";
+    const STRANGER: &str = "01a0ec7b-0000-7000-8000-0000000000e1";
+    let b = Sandbox::new("delegated");
+    let args = ["-p", "--worktree", "--output-format", "json", "--model", "claude/sonnet", "--permission-mode", "acceptEdits", "--", "make a file"];
+    let o = b.gruntas_with(&b.repo(), &args, &[("GRUNTAS_STARTED_BY", HOLDER)]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    let result: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    let child = result["sessionId"].as_str().unwrap().to_string();
+    let sessions = b.sessions();
+    let start = gruntas_harness::steer::start_of(&sessions, &child).expect("the child's start record");
+    assert_eq!((start.parent.as_deref(), start.subagent_of.as_deref()), (Some(HOLDER), None), "started by the holder, not its subagent");
+
+    // The daemon's own reading of the caller: the holder's list, written to.
+    let dir = b.root.join("run/lists");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut reg = registry::Registry::default();
+    for s in [HOLDER, child.as_str(), STRANGER] {
+        reg.apply(&Activity::Register(Registration { session_id: s.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: Some("https://github.com/acme/app".into()), transcript_path: None, attendance: None }));
+    }
+    let tasks = tasks::Tasks::default();
+    let now = jiff::Timestamp::now();
+    let take = |a: &Activity| lists::take(&dir, a, &reg, &tasks, Some(&sessions), now);
+    let claim = Activity::List { session_id: HOLDER.into(), key: "train".into(), title: "Train".into(), reference: None, tasks: vec![NewTask { id: "t1".into(), title: "one".into(), ..NewTask::default() }], state: None, pr: None };
+    take(&claim).unwrap();
+    let update = |by: &str| Activity::ListTask { session_id: by.into(), key: "train".into(), task: "t1".into(), state: Some(ListTaskState::Done), pr: None, note: Some("done here".into()), evidence: None };
+    let (l, _) = take(&update(&child)).unwrap_or_else(|r| panic!("the delegated session is refused: {r}"));
+    assert_eq!((l.holder.session.as_str(), l.tasks[0].state), (HOLDER, ListTaskState::Done));
+    assert_eq!(take(&update(STRANGER)).unwrap_err(), Refusal::NotHolder { holder: HOLDER.into() });
+
+    // `steer` and `decide` read the same start record: its starter is the
+    // holder, which steers it under `children`; a stranger does not.
+    let agent = |s: &str| Origin { kind: OriginKind::Agent, session_id: Some(s.into()), device: None, attendance: None, via: None };
+    let parent = start.parent.as_deref();
+    assert!(gruntas_harness::steer::judge(gruntas_harness::steer::Setting::Children, "steer", "steer it", Some(&agent(HOLDER)), parent, &sessions).is_ok());
+    assert!(gruntas_harness::steer::judge(gruntas_harness::steer::Setting::Children, "steer", "steer it", Some(&agent(STRANGER)), parent, &sessions).is_err());
+
+    // D9: a decision the holder opened is the holder's own, so the session
+    // it delegated never answers it; a stranger's answer is judged by
+    // `decide` (`attended`, the default, lets an attended one through).
+    let project = "github.com/acme/app";
+    let opened = lists::Store::update(&dir, now, |s| s.ask(project, "train", NewDecision { key: "which".into(), question: "Which?".into(), options: vec!["x".into(), "y".into()], ..NewDecision::default() }, HOLDER, now, || "0190f3c2-0000-7000-8000-0000000000d1".into()).map(|d| d.id.clone())).unwrap().unwrap();
+    let answer = |by: &str| gruntas_harness::sync::lists::answer(&dir, &sessions, "usr_1", "0a0b", &DecideRequest { decision: opened.clone(), choice: Choice::Option("a".into()), origin: agent(by) }, now).unwrap();
+    assert_eq!(answer(&child).unwrap_err().code(), "not_permitted");
+    assert!(answer(STRANGER).is_ok());
+
+    // Resumed with another starter named, its start record stays its own.
+    let o = b.gruntas_with(&b.repo(), &["-p", "--model", "claude/sonnet", "--resume", &child, "anything else?"], &[("GRUNTAS_STARTED_BY", STRANGER)]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(gruntas_harness::steer::start_of(&sessions, &child).and_then(|s| s.parent).as_deref(), Some(HOLDER));
 }

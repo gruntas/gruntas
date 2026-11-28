@@ -813,6 +813,13 @@ mod delegation {
         fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas sync init` on this machine, `gruntas sync join` on your others")
     }
 
+    /// The session delegating: the one this server runs in, as its list
+    /// tools know it (lists-and-decisions D3), else `GRUNTAS_SESSION`'s.
+    fn sending_session() -> Option<String> {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        this_session(&env).map(|r| r.session_id).or_else(|| Some(env("GRUNTAS_SESSION"))).filter(|s| gruntas_harness::handoff::valid_session_id(s))
+    }
+
     pub fn delegate(args: &Value) -> Outcome {
         let a: DelegateArgs = arguments(args, "gruntas_delegate takes a task, and optionally a host and a model")?;
         if a.task.trim().is_empty() {
@@ -826,7 +833,7 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)) };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: sending_session() };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
     }

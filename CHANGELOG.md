@@ -40,7 +40,8 @@ breaking changes may affect it without notice.
   session (after a restart or rollover, once the old one has ended), it
   takes the list over with everything on it. `gruntas_list_task` reports
   each task's state, pull request, note and evidence. Only the list's
-  holder and the sessions it started write to it, and an unknown task, an
+  holder and the sessions it started write to it, including a task it
+  hands to `gruntas_delegate` that runs on the same machine, and an unknown task, an
   unknown dependency or a dependency cycle is refused naming which.
   `gruntas_lists` and, on a terminal, `gruntas lists [project] [list] [page]` read
   every machine's lists: each one's state, counts (done, total, blocked,
