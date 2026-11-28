@@ -522,7 +522,7 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     let via = gruntas_client::protocol::Origin { via: Some("chat".into()), ..agent() };
     let commands = [
         HostCommand::Lists(ListsQuery::default()),
-        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some(2) }),
+        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()) }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: agent() }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Text("both, json first".into()), origin: via.clone() }),
     ];
@@ -550,7 +550,7 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
         HostCommand::Lists(ListsQuery { key: Some("k".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None }),
-        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(0) }),
+        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()) }),
         decide("../d", Choice::Option("a".into()), agent()),
         decide(DECISION, Choice::Option("g".into()), agent()),
         decide(DECISION, Choice::Text(" ".into()), agent()),
@@ -576,7 +576,7 @@ fn ld01_lists_answers_go_in_the_answer_record_when_over_4_kb() {
     let (sealed, record) = host_command::seal_answer_or_record(&decided, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
     assert!(record.is_none());
     assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), decided);
-    let page = HostAnswer::Lists(Box::new(ListsPage { at: "2026-11-28T10:06:00Z".into(), lists: Vec::new(), tasks: None, decisions: vec![a_decision(); 20] }));
+    let page = HostAnswer::Lists(Box::new(ListsPage { at: "2026-11-28T10:06:00Z".into(), lists: Vec::new(), tasks: None, decisions: vec![a_decision(); 20], next: None }));
     let (sealed, record) = host_command::seal_answer_or_record(&page, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), HostAnswer::Recorded);
     assert_eq!(host_command::open_record(&record.unwrap(), ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), page);
@@ -626,4 +626,61 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
     let mut d = serde_json::to_value(a_decision()).unwrap();
     d["answeredInThread"] = serde_json::json!("t-1");
     assert_eq!(serde_json::from_value::<gruntas_client::lists::Decision>(d).unwrap(), a_decision());
+}
+
+/// LD01 (D11, D12): one list, one task and one decision at their caps, in
+/// the widest characters, fit a `lists` page together, and a page filled to
+/// its budget fits the answer record once sealed.
+#[test]
+fn ld01_a_page_at_its_budget_fits_the_answer_record() {
+    use gruntas_client::lists::*;
+    let w = world();
+    let wide = |n: usize| "𝄞".repeat(n);
+    let t = ListTask {
+        id: wide(MAX_NAME),
+        title: wide(MAX_TITLE),
+        reference: Some(wide(MAX_NOTE)),
+        depends_on: vec![wide(MAX_NAME); MAX_DEPENDS],
+        state: ListTaskState::Blocked,
+        estimate_minutes: Some(u32::MAX),
+        started_at: Some("2026-11-28T10:00:00.123456789Z".into()),
+        finished_at: Some("2026-11-28T10:00:00.123456789Z".into()),
+        pr: Some(wide(MAX_NAME)),
+        note: Some(wide(MAX_NOTE)),
+        evidence: vec![format!("art_{}", "x".repeat(60)); MAX_EVIDENCE],
+        decision: Some(DECISION.into()),
+    };
+    let mut d = a_decision();
+    (d.key, d.project, d.list, d.question, d.context) = (wide(MAX_NAME), wide(MAX_NOTE), wide(MAX_NAME), wide(MAX_QUESTION), Some(wide(MAX_CONTEXT)));
+    d.options = OPTION_IDS.iter().map(|id| DecisionOption { id: id.to_string(), label: wide(MAX_OPTION) }).collect();
+    d.recommendation = Some(Recommendation { option: "a".into(), why: wide(MAX_NOTE) });
+    (d.evidence, d.blocks, d.task) = (t.evidence.clone(), vec![wide(MAX_NAME); MAX_DEPENDS], Some(wide(MAX_NAME)));
+    let holder = Holder { session: GOD_SESSION.into(), started_by: Some(GOD_SESSION.into()), since: "2026-11-28T10:00:00Z".into(), health: Some(gruntas_client::status::Health::Serving), last_activity: Some("2026-11-28T10:00:00Z".into()) };
+    let summary = ListSummary { project: wide(MAX_NOTE), key: wide(MAX_NAME), title: wide(MAX_TITLE), reference: Some(wide(MAX_NOTE)), state: ListState::Waiting, holder, pr: Some(wide(MAX_NAME)), counts: ListCounts::default(), open_decisions: 9, updated_at: "2026-11-28T10:00:00Z".into(), finished_at: None };
+    let one = ListsPage { at: "2026-11-28T10:00:00Z".into(), lists: vec![summary.clone()], tasks: Some(TaskPage { project: wide(MAX_NOTE), key: wide(MAX_NAME), from: 0, total: 200, tasks: vec![t.clone()] }), decisions: vec![d.clone()], next: Some("x".repeat(host_command::MAX_CURSOR)) };
+    let size = |p: &ListsPage| serde_json::to_vec(&HostAnswer::Lists(Box::new(p.clone()))).unwrap().len();
+    assert!(size(&one) <= PAGE_BUDGET, "one of each is {} bytes", size(&one));
+    // Filled to the budget, sealed, within the record.
+    let mut full = one.clone();
+    while size(&full) + serde_json::to_vec(&t).unwrap().len() < PAGE_BUDGET {
+        full.tasks.as_mut().unwrap().tasks.push(t.clone());
+    }
+    let sealed = host_command::seal_record(&HostAnswer::Lists(Box::new(full)), ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
+    assert!(sealed.len() <= host_command::MAX_RECORD, "{} bytes sealed", sealed.len());
+}
+
+/// LD01 (D11): untrusted text loses its control characters and the
+/// characters that reorder or hide text on a terminal.
+#[test]
+fn ld01_untrusted_text_is_cleaned() {
+    use gruntas_client::lists::{capped, clean, Choice, DecisionOption};
+    assert_eq!(clean("  a\tb\nc\u{1b}[2J\u{7}  "), "a b c[2J");
+    assert_eq!(clean("pay \u{202e}gnp.exe\u{202c} now\u{200b}\u{2066}!\u{2069}\u{feff}"), "pay gnp.exe now!");
+    assert_eq!(capped("the title", &"é".repeat(121), 120).unwrap_err().to_string(), "the title (121 characters) is over its cap of 120");
+    let options = [DecisionOption { id: "a".into(), label: "x".into() }, DecisionOption { id: "b".into(), label: "y".into() }];
+    assert_eq!(Choice::Option("b".into()).cleaned(&options).unwrap(), Choice::Option("b".into()));
+    assert_eq!(Choice::Option("c".into()).cleaned(&options).unwrap_err().code(), "bad_arguments");
+    assert_eq!(Choice::Text(" yes,\u{1b} json ".into()).cleaned(&options).unwrap(), Choice::Text("yes, json".into()));
+    assert_eq!(Choice::Text("x".repeat(1001)).cleaned(&options).unwrap_err().code(), "over_cap");
+    assert_eq!(Choice::Text("\u{7}".into()).cleaned(&options).unwrap_err().code(), "bad_arguments");
 }

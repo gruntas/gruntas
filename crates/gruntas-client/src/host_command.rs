@@ -120,8 +120,9 @@ pub enum HostCommand {
     Decide(DecideRequest),
 }
 
-/// What a `lists` asks: every list, a project's, or one list's page of
-/// tasks, with the decisions of what it names.
+/// What a `lists` asks: every list, a project's, or one list with its
+/// tasks, with the decisions of what it names; `page` reads on from where
+/// the answer before stopped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListsQuery {
@@ -131,9 +132,9 @@ pub struct ListsQuery {
     /// One list, by its key: needs `project`. Its tasks come back too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// That list's page of tasks, from 1 (default 1).
+    /// The `next` of the answer before, to read on; none for the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page: Option<u32>,
+    pub page: Option<String>,
 }
 
 /// What a `decide` carries: the decision, the answer, and the `Origin` it
@@ -568,7 +569,7 @@ fn lists_unfit(q: &ListsQuery) -> Option<String> {
     q.project.as_deref().and_then(|p| name_unfit("project", p, MAX_NOTE))
         .or_else(|| q.key.as_deref().and_then(|k| name_unfit("list's key", k, MAX_NAME)))
         .or_else(|| (q.key.is_some() && q.project.is_none()).then(|| "a list is named by its project and its key".into()))
-        .or_else(|| (q.page == Some(0)).then(|| "pages count from 1".into()))
+        .or_else(|| q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the lists command names no page cursor this host takes".into()))
 }
 
 fn decide_unfit(d: &DecideRequest) -> Option<String> {

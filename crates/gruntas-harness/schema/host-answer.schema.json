@@ -441,6 +441,17 @@
         "session": {
           "type": "string"
         },
+        "startedBy": {
+          "description": "The session that started the holder, if one did, as the owning\ndaemon knew it when the holder claimed the list: what the `decide`\nsetting judges by once the holder's own records are gone (D9).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When it claimed the list, RFC 3339, the owning machine's clock: how\nlong a gone holder has gone unreplaced (D13).",
+          "type": "string"
+        },
         "health": {
           "description": "Filled in as the list is read, never kept.",
           "anyOf": [
@@ -461,7 +472,8 @@
         }
       },
       "required": [
-        "session"
+        "session",
+        "since"
       ]
     },
     "ListCounts": {
@@ -497,7 +509,7 @@
       ]
     },
     "TaskPage": {
-      "description": "One page of a list's tasks, `TASKS_PAGE` to a page (D12).",
+      "description": "Some of one list's tasks, in the list's order: at most `TASKS_PAGE`,\nfewer when a page would be over `PAGE_BUDGET` (D12).",
       "type": "object",
       "properties": {
         "project": {
@@ -506,13 +518,14 @@
         "key": {
           "type": "string"
         },
-        "page": {
-          "description": "From 1.",
+        "from": {
+          "description": "The index of the first task here, from 0.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
-        "pages": {
+        "total": {
+          "description": "How many tasks the list has.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -527,8 +540,8 @@
       "required": [
         "project",
         "key",
-        "page",
-        "pages",
+        "from",
+        "total",
         "tasks"
       ]
     },
@@ -878,7 +891,7 @@
       ]
     },
     "ListsPage": {
-      "description": "A machine's answer to a `lists` host command (R-LIST-4, R-DEC-2): its\nlists, one list's page of tasks when one was asked for, and its open\nand answered decisions, of that list alone when one was.",
+      "description": "A machine's answer to a `lists` host command (R-LIST-4, R-DEC-2): its\nlists, one list's tasks when one was asked for, and its open and\nanswered decisions, of that list alone when one was; filled up to\n`PAGE_BUDGET`, in that order, `next` saying where the rest starts.",
       "type": "object",
       "properties": {
         "at": {
@@ -908,6 +921,13 @@
             "$ref": "#/$defs/Decision"
           },
           "default": []
+        },
+        "next": {
+          "description": "The cursor a `lists` names for the rest, the owning daemon's own,\nat most `host_command::MAX_CURSOR` bytes; none when this is all.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

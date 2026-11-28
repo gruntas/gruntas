@@ -87,6 +87,17 @@
         "session": {
           "type": "string"
         },
+        "startedBy": {
+          "description": "The session that started the holder, if one did, as the owning\ndaemon knew it when the holder claimed the list: what the `decide`\nsetting judges by once the holder's own records are gone (D9).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When it claimed the list, RFC 3339, the owning machine's clock: how\nlong a gone holder has gone unreplaced (D13).",
+          "type": "string"
+        },
         "health": {
           "description": "Filled in as the list is read, never kept.",
           "anyOf": [
@@ -107,7 +118,8 @@
         }
       },
       "required": [
-        "session"
+        "session",
+        "since"
       ]
     },
     "Health": {

@@ -406,7 +406,7 @@
       ]
     },
     "ListsQuery": {
-      "description": "What a `lists` asks: every list, a project's, or one list's page of\ntasks, with the decisions of what it names.",
+      "description": "What a `lists` asks: every list, a project's, or one list with its\ntasks, with the decisions of what it names; `page` reads on from where\nthe answer before stopped.",
       "type": "object",
       "properties": {
         "project": {
@@ -424,13 +424,11 @@
           ]
         },
         "page": {
-          "description": "That list's page of tasks, from 1 (default 1).",
+          "description": "The `next` of the answer before, to read on; none for the start.",
           "type": [
-            "integer",
+            "string",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         }
       }
     },

@@ -49,6 +49,16 @@ pub const MAX_EVIDENCE: usize = 8;
 pub const MAX_NAME: usize = MAX_TITLE;
 /// An answer's channel (`via`), in characters.
 pub const MAX_VIA: usize = 64;
+/// The tasks one task depends on, and one decision blocks: with every
+/// other cap, what keeps the biggest task or decision within a page
+/// (`PAGE_BUDGET`).
+pub const MAX_DEPENDS: usize = 20;
+/// The most JSON bytes one answer to a `lists` holds, so that, sealed, it
+/// fits a command's answer record (`host_command::MAX_RECORD`, 64 KB) with
+/// room. The owning daemon fills a page up to it, at most `TASKS_PAGE`
+/// tasks, and says where the next one starts (`ListsPage::next`). Any one
+/// list, task or decision at its caps fits well within it.
+pub const PAGE_BUDGET: usize = 48 * 1024;
 /// The fewest and most options a decision has; their ids are `OPTION_IDS`.
 pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 6;
@@ -59,7 +69,8 @@ pub const MAX_UNFINISHED_LISTS: usize = 32;
 pub const MAX_TASKS: usize = 200;
 /// How long a finished list, with its decisions, is kept (D13), in seconds.
 pub const FINISHED_KEPT_SECONDS: i64 = 7 * 24 * 60 * 60;
-/// The tasks one page of a list's read holds (D12).
+/// The most tasks one page of a list's read holds (D12): fewer when they
+/// would not fit `PAGE_BUDGET`.
 pub const TASKS_PAGE: usize = 50;
 /// The longest a `gruntas_decisions` call waits for an answer (D12).
 pub const MAX_WAIT_SECONDS: u64 = 600;
@@ -103,6 +114,14 @@ pub enum ListTaskState {
 #[serde(rename_all = "camelCase")]
 pub struct Holder {
     pub session: String,
+    /// The session that started the holder, if one did, as the owning
+    /// daemon knew it when the holder claimed the list: what the `decide`
+    /// setting judges by once the holder's own records are gone (D9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// When it claimed the list, RFC 3339, the owning machine's clock: how
+    /// long a gone holder has gone unreplaced (D13).
+    pub since: String,
     /// Filled in as the list is read, never kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
@@ -242,6 +261,19 @@ pub enum Choice {
     Text(String),
 }
 
+impl Choice {
+    /// The answer as the owning daemon takes it, on every path: an option
+    /// among `options`' ids, or text cleaned, not empty and within
+    /// `MAX_ANSWER_TEXT`.
+    pub fn cleaned(&self, options: &[DecisionOption]) -> Result<Choice, Refusal> {
+        match self {
+            Choice::Option(o) if options.iter().any(|x| x.id == *o) => Ok(Choice::Option(o.clone())),
+            Choice::Option(o) => Err(Refusal::Invalid(format!("the decision has no option {:?}", clean(o)))),
+            Choice::Text(t) => Ok(Choice::Text(required("the answer", t, MAX_ANSWER_TEXT)?)),
+        }
+    }
+}
+
 /// Who answered a decision (D10): the person and the device, never just a
 /// device name, so several people answering the same list later needs no
 /// new record. The owning daemon fills `user` and `device` from the
@@ -317,6 +349,8 @@ pub struct Decision {
 }
 
 /// A task as the agent gives it, creating or claiming a list (R-LIST-1).
+/// On a claim, a field left out keeps what the task had (D2); a reference
+/// given empty clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTask {
@@ -324,8 +358,8 @@ pub struct NewTask {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_minutes: Option<u32>,
 }
@@ -368,6 +402,9 @@ pub enum Refusal {
     LiveHolder { holder: String },
     /// A different answer after the first; the one that won.
     AlreadyAnswered { answer: Choice },
+    /// A decision already applied or withdrawn; for one withdrawn, the
+    /// decision that asks again, if one does.
+    Closed { state: DecisionState, asked_again: Option<String> },
     /// A machine setting (`decide`, `steer`) did not let the caller.
     NotPermitted { why: String },
     /// The machine that owns the list is on an older gruntas.
@@ -391,6 +428,7 @@ impl Refusal {
             Refusal::NotHolder { .. } => "not_holder",
             Refusal::LiveHolder { .. } => "live_holder",
             Refusal::AlreadyAnswered { .. } => "already_answered",
+            Refusal::Closed { .. } => "decision_closed",
             Refusal::NotPermitted { .. } => "not_permitted",
             Refusal::NeedsUpdating { .. } => "needs_updating",
             Refusal::UnknownList(_) => "unknown_list",
@@ -413,6 +451,10 @@ impl std::fmt::Display for Refusal {
                 Choice::Option(o) => write!(f, "already answered: option {}", q(o)),
                 Choice::Text(t) => write!(f, "already answered: {}", q(t)),
             },
+            Refusal::Closed { state, asked_again } => match asked_again {
+                Some(again) => write!(f, "the decision is {}; decision {again} asks again", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),
+                None => write!(f, "the decision is {}", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),
+            },
             Refusal::NotPermitted { why } => write!(f, "not permitted: {why}"),
             Refusal::NeedsUpdating { machine } => write!(f, "{machine}: {}", crate::host_command::NEEDS_UPDATING),
             Refusal::UnknownList(key) => write!(f, "no list {} on this machine", q(key)),
@@ -423,9 +465,12 @@ impl std::fmt::Display for Refusal {
 }
 
 /// `s` as untrusted text is kept (D11): line breaks and tabs made spaces,
-/// every other control character removed, then trimmed.
+/// every other control character removed, and with them the format
+/// characters that reorder or hide text on a terminal (bidirectional
+/// overrides and isolates, zero-width ones), then trimmed.
 pub fn clean(s: &str) -> String {
-    let kept: String = s.chars().filter_map(|c| if matches!(c, '\n' | '\r' | '\t') { Some(' ') } else { (!c.is_control()).then_some(c) }).collect();
+    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}');
+    let kept: String = s.chars().filter_map(|c| if matches!(c, '\n' | '\r' | '\t') { Some(' ') } else { (!c.is_control() && !hidden(c)).then_some(c) }).collect();
     kept.trim().to_string()
 }
 
@@ -470,7 +515,7 @@ pub fn evidence(given: &[String]) -> Result<Vec<String>, Refusal> {
 impl NewTask {
     /// The task as a list keeps it, `pending`, its text held to D11.
     pub fn into_task(self) -> Result<ListTask, Refusal> {
-        let depends_on = self.depends_on.iter().map(|d| required("a dependency's task id", d, MAX_NAME)).collect::<Result<_, _>>()?;
+        let depends_on = self.depends_on.as_deref().map(dependencies).transpose()?.unwrap_or_default();
         Ok(ListTask {
             id: required("a task id", &self.id, MAX_NAME)?,
             title: required("a task's title", &self.title, MAX_TITLE)?,
@@ -488,19 +533,34 @@ impl NewTask {
     }
 }
 
-/// `given` merged into `tasks` by id (D2): a new id is added at the end, a
-/// given one has its title, reference, dependencies and estimate updated,
-/// the others are kept. Then held to `check_tasks`.
+fn dependencies(given: &[String]) -> Result<Vec<String>, Refusal> {
+    if given.len() > MAX_DEPENDS {
+        return Err(Refusal::Cap { what: format!("a task's dependencies ({})", given.len()), most: MAX_DEPENDS });
+    }
+    given.iter().map(|d| required("a dependency's task id", d, MAX_NAME)).collect()
+}
+
+/// `given` merged into `tasks` by id (D2): a new id is added at the end; a
+/// given one has its title updated, and its reference, dependencies and
+/// estimate where they are given; the others are kept. Then held to
+/// `check_tasks`.
 pub fn merge_tasks(tasks: &mut Vec<ListTask>, given: Vec<NewTask>) -> Result<(), Refusal> {
     let mut merged = tasks.clone();
     for t in given {
+        let (reference, depends_on, estimate) = (t.reference.is_some(), t.depends_on.is_some(), t.estimate_minutes.is_some());
         let t = t.into_task()?;
         match merged.iter_mut().find(|m| m.id == t.id) {
             Some(m) => {
                 m.title = t.title;
-                m.reference = t.reference;
-                m.depends_on = t.depends_on;
-                m.estimate_minutes = t.estimate_minutes;
+                if reference {
+                    m.reference = t.reference;
+                }
+                if depends_on {
+                    m.depends_on = t.depends_on;
+                }
+                if estimate {
+                    m.estimate_minutes = t.estimate_minutes;
+                }
             }
             None => merged.push(t),
         }
@@ -583,6 +643,9 @@ impl NewDecision {
         };
         let on_list = |id: &str| list.task(id).map(|_| id.to_string()).ok_or_else(|| Refusal::UnknownTask(clean(id)));
         let task = self.task.as_deref().map(on_list).transpose()?;
+        if self.blocks.len() > MAX_DEPENDS {
+            return Err(Refusal::Cap { what: format!("the tasks it blocks ({})", self.blocks.len()), most: MAX_DEPENDS });
+        }
         let blocks = self.blocks.iter().map(|b| on_list(b)).collect::<Result<Vec<_>, _>>()?;
         Ok(Decision {
             id,
@@ -648,21 +711,24 @@ impl ListSummary {
     }
 }
 
-/// One page of a list's tasks, `TASKS_PAGE` to a page (D12).
+/// Some of one list's tasks, in the list's order: at most `TASKS_PAGE`,
+/// fewer when a page would be over `PAGE_BUDGET` (D12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPage {
     pub project: String,
     pub key: String,
-    /// From 1.
-    pub page: u32,
-    pub pages: u32,
+    /// The index of the first task here, from 0.
+    pub from: u32,
+    /// How many tasks the list has.
+    pub total: u32,
     pub tasks: Vec<ListTask>,
 }
 
 /// A machine's answer to a `lists` host command (R-LIST-4, R-DEC-2): its
-/// lists, one list's page of tasks when one was asked for, and its open
-/// and answered decisions, of that list alone when one was.
+/// lists, one list's tasks when one was asked for, and its open and
+/// answered decisions, of that list alone when one was; filled up to
+/// `PAGE_BUDGET`, in that order, `next` saying where the rest starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListsPage {
@@ -674,4 +740,8 @@ pub struct ListsPage {
     pub tasks: Option<TaskPage>,
     #[serde(default)]
     pub decisions: Vec<Decision>,
+    /// The cursor a `lists` names for the rest, the owning daemon's own,
+    /// at most `host_command::MAX_CURSOR` bytes; none when this is all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
