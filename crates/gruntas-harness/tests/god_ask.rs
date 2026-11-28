@@ -199,3 +199,68 @@ fn ld04_an_answer_from_another_machine_lands_once_within_the_decide_setting() {
     assert_eq!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(d2).unwrap().state, DecisionState::Open);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// LD05 (lists-and-decisions R-CHG-1): a phone's agent asks the host what
+/// changed since a time before its lists' events, and gets each once, with
+/// its list's key and title, through the host's sealed answer; asked again
+/// from that answer's `at`, nothing.
+#[test]
+fn ld05_list_events_reach_another_machine_once() {
+    use gruntas_client::host_command::ListEvent;
+    use gruntas_client::lists::{ListState, NewDecision};
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::god::changes::{since_in, Watch};
+    let dir = std::env::temp_dir().join(format!("gruntas-god-changes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let t0: jiff::Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+    let mut watch = Watch::default();
+    watch.observe(&dir, &[], t0);
+    let t1 = t0 + jiff::SignedDuration::from_secs(5);
+    Store::update(&dir, t1, |s| {
+        s.put("github.com/acme/app", "train", Claim { title: "Train".into(), holder: SESSION.into(), ..Claim::default() }, t1)?;
+        let ask = NewDecision { key: "store".into(), question: "Which?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+        s.ask("github.com/acme/app", "train", ask, SESSION, t1, || "dec-1".into())?;
+        s.set_state("github.com/acme/app", "train", ListState::Failed, t1).map(|_| ())
+    })
+    .unwrap()
+    .unwrap();
+    watch.observe(&dir, &[], t1);
+
+    let (_registry, host, phone) = person();
+    let to = host.device;
+    let served = {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let mut answered = 0;
+            for _ in 0..400 {
+                for c in host.api.put_presence(b"announcement", 30).unwrap().commands {
+                    let from = DeviceId::parse(&c.from).unwrap();
+                    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap() {
+                        Ok(HostCommand::Changes { since }) => HostAnswer::Changes(since_in(&dir, &since)),
+                        Ok(other) => panic!("not a changes: {other:?}"),
+                        Err(refused) => refused,
+                    };
+                    let (sealed, _) = host_command::seal_answer_or_record(&answer, &c.id, &host.device, &from, &host.keys, host.chain.generation()).unwrap();
+                    host.api.answer_host_command(&c.id, &sealed).unwrap();
+                    answered += 1;
+                }
+                if answered == 2 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("only {answered} changes came");
+        })
+    };
+    let ask = |since: &str| match god::ask(&phone, &to, "host", &HostCommand::Changes { since: since.into() }, Duration::from_secs(20)).unwrap() {
+        HostAnswer::Changes(c) => c,
+        other => panic!("{other:?}"),
+    };
+    let first = ask("2026-11-28T09:00:00Z");
+    let said: Vec<(ListEvent, &str, &str, Option<&str>)> = first.changes.iter().filter_map(|c| c.list.as_ref()).map(|l| (l.event, l.key.as_str(), l.title.as_str(), l.decision.as_deref())).collect();
+    assert_eq!(said, [(ListEvent::DecisionOpened, "train", "Train", Some("dec-1")), (ListEvent::ListFailed, "train", "Train", None)]);
+    assert!(ask(&first.at).changes.is_empty(), "each event once");
+    served.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

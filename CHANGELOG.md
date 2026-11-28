@@ -65,6 +65,13 @@ breaking changes may affect it without notice.
   reminder (one block, never two in a row), and an idle holder gets a
   one-line nudge. A `gruntas_report` of `input-required` with no decision
   open now hints at `gruntas_ask`; the report is kept as before.
+- **`gruntas_changes` reports what happens on your lists.** Besides
+  sessions' transitions and reports, it now says when a decision was opened
+  or answered, when a list finished or failed, and when a list's holder
+  session is gone while the list isn't finished (once no session has
+  claimed the list for 2 minutes), each with the list's key and title. An
+  agent catching up notices a question waiting, or work left behind,
+  without reading every list.
 
 ### Removed
 

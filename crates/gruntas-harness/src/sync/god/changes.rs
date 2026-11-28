@@ -9,10 +9,21 @@
 //! time is later than every one before it, so an answer's `at`, the last
 //! change it holds, is a `since` that skips nothing: neither a change
 //! logged as the answer was read nor one an answer cut for size left out.
+//!
+//! The same look logs this machine's lists' events (R-CHG-1, D13), each
+//! with its list's project, key and title (`Change::list`), from what
+//! `lists.json` holds against what the log last saw of it: a decision
+//! opened, a decision answered, a list finished (completed or canceled) or
+//! failed, and a holder gone: an unfinished list's holder session the
+//! daemon has deregistered (not in `registrations.json`), with no session
+//! claiming the list for `HOLDER_GONE_AFTER`. The log's first look at the
+//! lists logs none of what is already there.
 
 use super::super::auto::Config;
-use crate::daemon::registry::write_private;
-use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, MAX_RECORD};
+use crate::daemon::lists::Store;
+use crate::daemon::registry::{write_private, Registry};
+use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, MAX_RECORD};
+use gruntas_client::lists::{List, ListState};
 use gruntas_client::status::{Task, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,6 +38,9 @@ const MAX_CHANGES: usize = 5000;
 /// room for its sealing. One change is far less (a summary is at most
 /// `registry::SUMMARY_MOST` characters).
 const MOST: usize = MAX_RECORD * 3 / 4;
+/// How long an unfinished list's holder is gone, unclaimed, before it is
+/// logged (D13).
+const HOLDER_GONE_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
 
 /// What a session was last seen as: its state and its summary.
 type Seen = (TaskState, String);
@@ -38,6 +52,34 @@ struct Log {
     /// Oldest first, each later than the one before.
     #[serde(default)]
     changes: Vec<Change>,
+    /// What the lists were last seen as; none before the first look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lists: Option<ListsSeen>,
+}
+
+/// What this machine's lists and decisions were last seen as.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct ListsSeen {
+    #[serde(default)]
+    lists: Vec<ListSeen>,
+    /// Each decision, by id: whether it was answered.
+    #[serde(default)]
+    decisions: BTreeMap<String, bool>,
+}
+
+/// A list as last seen: its state and holder, since when that holder has
+/// been deregistered, and whether its going was logged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListSeen {
+    project: String,
+    key: String,
+    state: ListState,
+    holder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gone_since: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gone_logged: bool,
 }
 
 impl Log {
@@ -46,17 +88,25 @@ impl Log {
     }
 }
 
-/// The publisher's log of the changes, loaded at its first look and kept.
+/// The publisher's log of the changes, loaded at its first look and kept;
+/// and the lists as `lists.json` last read, with which file it was.
 #[derive(Debug, Default)]
 pub struct Watch {
     log: Option<Log>,
+    store: Option<(Stamp, Store)>,
 }
+
+/// Which `lists.json` was read: each save puts a new file in place, so its
+/// inode tells one from the next, its time as well.
+type Stamp = (u64, std::time::SystemTime);
 
 impl Watch {
     /// `tasks`, as the daemon's board has them `now`: each session's change
-    /// since the last look added to `dir`'s log, the log cut to 24 hours
-    /// and `MAX_CHANGES`. Written only when something changed.
+    /// since the last look added to `dir`'s log, and each of its lists'
+    /// events; the log cut to 24 hours and `MAX_CHANGES`. Written only
+    /// when something changed.
     pub fn observe(&mut self, dir: &Path, tasks: &[Task], now: jiff::Timestamp) {
+        let store = read_lists(&mut self.store, dir);
         let log = self.log.get_or_insert_with(|| Log::load(dir));
         let mut at = log.changes.last().and_then(|c| c.at.parse::<jiff::Timestamp>().ok()).map_or(now, |last| now.max(last));
         let mut changed = false;
@@ -82,6 +132,9 @@ impl Watch {
         if !tasks.is_empty() {
             log.seen.retain(|id, _| tasks.iter().any(|t| t.id == *id));
         }
+        if let Some(store) = store {
+            changed |= log.observe_lists(dir, store, now, &mut at);
+        }
         if !changed && log.seen.len() == before {
             return;
         }
@@ -95,6 +148,93 @@ impl Watch {
     }
 }
 
+/// `dir`'s lists, read again into `kept` only when `lists.json` changed;
+/// none when it can't be read (no file is no lists).
+fn read_lists<'a>(kept: &'a mut Option<(Stamp, Store)>, dir: &Path) -> Option<&'a Store> {
+    use std::os::unix::fs::MetadataExt;
+    let path = dir.join(crate::daemon::lists::FILE);
+    let stamp = match std::fs::metadata(&path) {
+        Ok(m) => (m.ino(), m.modified().ok()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, std::time::SystemTime::UNIX_EPOCH),
+        Err(_) => return None,
+    };
+    if kept.as_ref().is_none_or(|(at, _)| *at != stamp) {
+        let store = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
+            Err(_) => return None,
+        };
+        *kept = Some((stamp, store));
+    }
+    kept.as_ref().map(|(_, s)| s)
+}
+
+impl Log {
+    /// `store`'s events since the last look logged, each at the next
+    /// nanosecond from `at`; whether the log changed. The first look logs
+    /// none: what is there already happened.
+    fn observe_lists(&mut self, dir: &Path, store: &Store, now: jiff::Timestamp, at: &mut jiff::Timestamp) -> bool {
+        let first = self.lists.is_none();
+        let was = self.lists.take().unwrap_or_default();
+        let mut seen = ListsSeen::default();
+        let mut events: Vec<(String, ListChange)> = Vec::new();
+        let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange { event, project: l.project.clone(), key: l.key.clone(), title: l.title.clone(), decision: decision.map(str::to_string) };
+        let list_of = |project: &str, key: &str| store.lists().iter().find(|l| l.project == project && l.key == key);
+        for d in store.decisions() {
+            let answered = d.answer.is_some();
+            let before = was.decisions.get(&d.id).copied();
+            if let Some(l) = list_of(&d.project, &d.list).filter(|_| !first) {
+                if before.is_none() {
+                    events.push((d.opened_by.clone(), event(l, ListEvent::DecisionOpened, Some(&d.id))));
+                }
+                if answered && before != Some(true) {
+                    events.push((l.holder.session.clone(), event(l, ListEvent::DecisionAnswered, Some(&d.id))));
+                }
+            }
+            seen.decisions.insert(d.id.clone(), answered);
+        }
+        // Read once, at the first unfinished list; none when it doesn't read.
+        let mut registry: Option<Option<Registry>> = None;
+        for l in store.lists() {
+            let before = was.lists.iter().find(|s| s.project == l.project && s.key == l.key);
+            // Only a list that moves to finished: from one finished state
+            // to another is no news.
+            if !first && l.state.is_finished() && before.is_none_or(|b| !b.state.is_finished()) {
+                let e = if l.state == ListState::Failed { ListEvent::ListFailed } else { ListEvent::ListFinished };
+                events.push((l.holder.session.clone(), event(l, e, None)));
+            }
+            // A finished list's holder is never gone; one reopened is
+            // judged anew.
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since: None, gone_logged: false };
+            if !l.state.is_finished() {
+                let kept = before.filter(|b| b.holder == l.holder.session && !b.state.is_finished()).map(|b| (b.gone_since.clone(), b.gone_logged)).unwrap_or_default();
+                match registry.get_or_insert_with(|| Registry::try_read(dir)).as_ref().map(|r| r.get(&l.holder.session).is_some()) {
+                    // Unread: judged at the next look, as it stood.
+                    None => (s.gone_since, s.gone_logged) = kept,
+                    Some(true) => {}
+                    Some(false) => {
+                        let since = kept.0.unwrap_or_else(|| now.to_string());
+                        s.gone_logged = kept.1;
+                        if !s.gone_logged && since.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER) {
+                            events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
+                            s.gone_logged = true;
+                        }
+                        s.gone_since = Some(since);
+                    }
+                }
+            }
+            seen.lists.push(s);
+        }
+        let changed = !events.is_empty() || first || seen != was;
+        for (session, list) in events {
+            *at += jiff::SignedDuration::from_nanos(1);
+            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list) });
+        }
+        self.lists = Some(seen);
+        changed
+    }
+}
+
 /// The answer to `changes { since }`: `HostAnswer::Changes`, oldest first.
 pub(crate) fn answer(c: &Config, since: &str) -> HostAnswer {
     let dir = c.socket.parent().unwrap_or(Path::new("/"));
@@ -104,7 +244,7 @@ pub(crate) fn answer(c: &Config, since: &str) -> HostAnswer {
 /// `dir`'s logged changes after `since`, oldest first, as many as an answer
 /// record holds; `at`, the next `since`, the last of them (`since` itself
 /// when there are none).
-fn since_in(dir: &Path, since: &str) -> ChangesSince {
+pub fn since_in(dir: &Path, since: &str) -> ChangesSince {
     let from = since.parse::<jiff::Timestamp>().ok();
     let mut changes: Vec<Change> = Vec::new();
     let mut size = 0;
@@ -127,16 +267,157 @@ mod tests {
     use super::*;
     use gruntas_client::status::{Message, TaskMetadata, TaskStatus};
 
-    #[test]
-    #[ignore = "LD05: changes reports decision opened, decision answered, list finished and list failed, each with the list's key and title (Change.list)"]
-    fn ld05_changes_report_list_and_decision_events() {
-        unimplemented!("LD05")
+    const PROJECT: &str = "github.com/acme/app";
+    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-ld05-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
 
+    /// `sessions` registered with the daemon in `dir`, and no others.
+    fn registered(dir: &Path, sessions: &[&str]) {
+        use crate::protocol::{Activity, PluginHarness, Registration};
+        let mut r = Registry::default();
+        for s in sessions {
+            r.apply(&Activity::Register(Registration { session_id: s.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
+        }
+        r.save(dir).unwrap();
+    }
+
+    /// `change` made to `dir`'s lists at `now`.
+    fn lists<T>(dir: &Path, now: jiff::Timestamp, change: impl FnOnce(&mut Store) -> Result<T, gruntas_client::lists::Refusal>) {
+        Store::update(dir, now, change).unwrap().unwrap();
+    }
+
+    fn claim(title: &str, holder: &str) -> crate::daemon::lists::Claim {
+        crate::daemon::lists::Claim { title: title.into(), holder: holder.into(), ..Default::default() }
+    }
+
+    fn plus(t: jiff::Timestamp, secs: i64) -> jiff::Timestamp {
+        t + jiff::SignedDuration::from_secs(secs)
+    }
+
+    /// The list events logged, as (session, event, key, title, decision).
+    fn events(dir: &Path, since: &str) -> Vec<(String, ListEvent, String, String, Option<String>)> {
+        since_in(dir, since).changes.into_iter().filter_map(|c| c.list.map(|l| (c.session, l.event, l.key, l.title, l.decision))).collect()
+    }
+
+    /// R-CHG-1: a decision opened, a decision answered, a list finished and
+    /// a list failed are each logged once, with the list's key and title,
+    /// for a reader asking since a time before them; what the first look
+    /// found is not, and a restarted watch logs none again.
     #[test]
-    #[ignore = "LD05: changes reports an unfinished list's holder gone once its session is deregistered and no session claimed the list within 2 minutes"]
+    fn ld05_changes_report_list_and_decision_events() {
+        use gruntas_client::lists::{Answerer, Choice, NewDecision};
+        use gruntas_client::protocol::OriginKind;
+        let dir = scratch("events");
+        let d = dir.as_path();
+        let t0 = at("2026-11-28T10:00:00Z");
+        registered(d, &[HOLDER, "asker"]);
+        lists(d, t0, |s| s.put(PROJECT, "old", claim("Old work", HOLDER), t0).map(|_| ()));
+        lists(d, t0, |s| s.set_state(PROJECT, "old", ListState::Completed, t0).map(|_| ()));
+        let mut w = Watch::default();
+        w.observe(d, &[], t0);
+        assert!(events(d, "2026-11-28T00:00:00Z").is_empty(), "the first look logs what is already there as nothing new");
+
+        let t1 = plus(t0, 60);
+        lists(d, t1, |s| s.put(PROJECT, "train", claim("Lists and decisions", HOLDER), t1).map(|_| ()));
+        lists(d, t1, |s| s.put(PROJECT, "other", claim("Other work", HOLDER), t1).map(|_| ()));
+        let ask = NewDecision { key: "store".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+        lists(d, t1, |s| s.ask(PROJECT, "train", ask, "asker", t1, || "dec-1".into()).map(|_| ()));
+        w.observe(d, &[], t1);
+        let t2 = plus(t1, 1);
+        let by = Answerer { user: "usr_1".into(), device: "dev".into(), kind: OriginKind::Person, session: None, via: None };
+        lists(d, t2, |s| s.answer("dec-1", &Choice::Option("a".into()), by, t2).map(|_| ()));
+        w.observe(d, &[], t2);
+        let t3 = plus(t2, 1);
+        lists(d, t3, |s| s.set_state(PROJECT, "train", ListState::Completed, t3).map(|_| ()));
+        lists(d, t3, |s| s.set_state(PROJECT, "other", ListState::Failed, t3).map(|_| ()));
+        w.observe(d, &[], t3);
+        // From one finished state to another is no news.
+        lists(d, plus(t3, 1), |s| s.set_state(PROJECT, "train", ListState::Canceled, plus(t3, 1)).map(|_| ()));
+        w.observe(d, &[], plus(t3, 1));
+        Watch::default().observe(d, &[], plus(t3, 2));
+
+        let s = |x: &str| x.to_string();
+        let want = vec![
+            (s("asker"), ListEvent::DecisionOpened, s("train"), s("Lists and decisions"), Some(s("dec-1"))),
+            (s(HOLDER), ListEvent::DecisionAnswered, s("train"), s("Lists and decisions"), Some(s("dec-1"))),
+            (s(HOLDER), ListEvent::ListFinished, s("train"), s("Lists and decisions"), None),
+            (s(HOLDER), ListEvent::ListFailed, s("other"), s("Other work"), None),
+        ];
+        assert_eq!(events(d, "2026-11-28T00:00:00Z"), want);
+        // Each carries its project, and none a session's state or summary.
+        let all = since_in(d, "2026-11-28T00:00:00Z");
+        assert!(all.changes.iter().all(|c| c.list.as_ref().is_some_and(|l| l.project == PROJECT) && c.state.is_none() && c.summary.is_none()));
+        // Asked since the answer, only what came after it.
+        assert_eq!(events(d, &all.changes[1].at), want[2..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D13: an unfinished list's holder deregistered is logged gone once,
+    /// 2 minutes on, when no session claimed the list in between; the 2
+    /// minutes start again for a new holder; never for a list finished
+    /// before or during them; and once more for a list reopened with its
+    /// holder still gone.
+    #[test]
     fn ld05_a_gone_holder_is_reported_after_two_minutes_unclaimed() {
-        unimplemented!("LD05")
+        let dir = scratch("gone");
+        let d = dir.as_path();
+        let t0 = at("2026-11-28T10:00:00Z");
+        registered(d, &["h1", "h2", "h3", "h5"]);
+        for (key, title, holder) in [("left", "Left behind", "h1"), ("taken", "Taken over", "h2"), ("done", "Done work", "h3"), ("ending", "Ending", "h5")] {
+            lists(d, t0, |s| s.put(PROJECT, key, claim(title, holder), t0).map(|_| ()));
+        }
+        lists(d, t0, |s| s.set_state(PROJECT, "done", ListState::Completed, t0).map(|_| ()));
+        let mut w = Watch::default();
+        w.observe(d, &[], t0);
+
+        // Every holder's session ends.
+        let t1 = plus(t0, 10);
+        registered(d, &[]);
+        w.observe(d, &[], t1);
+        // Within the 2 minutes, another session claims one (and is gone
+        // by the next look), and another list is finished.
+        let t2 = plus(t1, 60);
+        lists(d, t2, |s| s.put(PROJECT, "taken", claim("Taken over", "h4"), t2).map(|_| ()));
+        lists(d, t2, |s| s.set_state(PROJECT, "ending", ListState::Completed, t2).map(|_| ()));
+        w.observe(d, &[], t2);
+        let gone = |since: &str| events(d, since).into_iter().filter(|e| e.1 == ListEvent::HolderGone).map(|e| (e.0, e.2)).collect::<Vec<_>>();
+        w.observe(d, &[], plus(t1, 119));
+        assert!(gone("2026-11-28T00:00:00Z").is_empty(), "not gone 2 minutes yet");
+        w.observe(d, &[], plus(t1, 120));
+        let s = |x: &str| x.to_string();
+        assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left"))]);
+        // The new holder has its own 2 minutes.
+        w.observe(d, &[], plus(t2, 119));
+        assert_eq!(gone("2026-11-28T00:00:00Z").len(), 1);
+        w.observe(d, &[], plus(t2, 120));
+        // A restarted watch, later, logs neither a second time.
+        Watch::default().observe(d, &[], plus(t1, 600));
+        assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left")), (s("h4"), s("taken"))]);
+        // Reopened with its holder still gone, it is gone anew.
+        let t4 = plus(t1, 700);
+        lists(d, t4, |s| s.set_state(PROJECT, "done", ListState::Working, t4).map(|_| ()));
+        w.observe(d, &[], t4);
+        w.observe(d, &[], plus(t4, 120));
+        assert_eq!(gone(&plus(t1, 600).to_string()), [(s("h3"), s("done"))]);
+        // A registry that doesn't read judges no holder; read again, the
+        // time a holder has been gone still counts.
+        let t5 = plus(t4, 200);
+        let mark = since_in(d, "2026-11-28T00:00:00Z").at;
+        lists(d, t5, |s| s.put(PROJECT, "stuck", claim("Stuck", "h6"), t5).map(|_| ()));
+        w.observe(d, &[], t5);
+        std::fs::write(d.join(crate::daemon::registry::FILE), b"{not json").unwrap();
+        w.observe(d, &[], plus(t5, 300));
+        assert!(gone(&mark).is_empty(), "an unread registry is no holder gone");
+        registered(d, &[]);
+        w.observe(d, &[], plus(t5, 301));
+        assert_eq!(gone(&mark), [(s("h6"), s("stuck"))]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn task(id: &str, state: TaskState, summary: &str) -> Task {
