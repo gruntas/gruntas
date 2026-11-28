@@ -405,6 +405,18 @@ mod tests {
         w.observe(d, &[], t4);
         w.observe(d, &[], plus(t4, 120));
         assert_eq!(gone(&plus(t1, 600).to_string()), [(s("h3"), s("done"))]);
+        // A registry that doesn't read judges no holder; read again, the
+        // time a holder has been gone still counts.
+        let t5 = plus(t4, 200);
+        let mark = since_in(d, "2026-11-28T00:00:00Z").at;
+        lists(d, t5, |s| s.put(PROJECT, "stuck", claim("Stuck", "h6"), t5).map(|_| ()));
+        w.observe(d, &[], t5);
+        std::fs::write(d.join(crate::daemon::registry::FILE), b"{not json").unwrap();
+        w.observe(d, &[], plus(t5, 300));
+        assert!(gone(&mark).is_empty(), "an unread registry is no holder gone");
+        registered(d, &[]);
+        w.observe(d, &[], plus(t5, 301));
+        assert_eq!(gone(&mark), [(s("h6"), s("stuck"))]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
