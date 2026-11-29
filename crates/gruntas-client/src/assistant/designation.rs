@@ -226,6 +226,7 @@ pub fn turn_off(record: &AssistantRecord) -> Result<(AssistantRecord, Turned), D
     let mut next = record.clone();
     next.epoch += 1;
     next.plans.clear();
+    next.brief_asked = None;
     Ok((next, Turned::Off))
 }
 
@@ -244,6 +245,8 @@ pub fn move_to(record: &AssistantRecord, want: &Designate, seen: u64, now: jiff:
     next.epoch = record.epoch + 1;
     next.designation = Some(designation(want, next.epoch, Some(d), now));
     next.plans.clear();
+    // An ask the old machine took is not the new one's to start again.
+    next.brief_asked = None;
     Ok((next, Turned::Moved))
 }
 

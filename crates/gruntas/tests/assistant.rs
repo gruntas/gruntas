@@ -799,6 +799,13 @@ fn as14_gruntas_brief_shows_numbered_decisions_the_score_and_its_id_and_refresh_
         triggers.asked(jiff::Timestamp::now(), Some(&asked), &mut runs);
     }
     assert_eq!(runs.0, [Trigger::Asked { gaps: Vec::new() }], "one brief for one ask");
+    // Asks are told apart, not ordered (another device's clock may be
+    // behind); one older than a day starts nothing.
+    let behind = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_mins(30)).unwrap().to_string();
+    triggers.asked(jiff::Timestamp::now(), Some(&behind), &mut runs);
+    assert_eq!(runs.0.len(), 2, "a second ask, from a clock behind, starts a second brief");
+    triggers.asked(jiff::Timestamp::now(), Some("2026-01-01T00:00:00Z"), &mut runs);
+    assert_eq!(runs.0.len(), 2, "a stale ask starts none");
     as14::brief(&w, "b-2", "Nothing new since this morning.");
     let (said, _, ok) = as14::out(&w, "desktop", &["brief"]);
     assert!(ok && said.contains("Brief b-2 · ") && said.contains("Nothing new since this morning.") && !said.contains("b-1"), "{said}");
@@ -819,11 +826,19 @@ fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal(
     let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
     assert!(ok && !said.contains("Keep it on"), "a fresh lease asks nothing: {said}");
 
-    // 28 days into the lease.
-    let started = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(28 * 24)).unwrap().to_string();
-    as14::as_machine(&w, "laptop", |k, store, reader, signing| {
-        k.update_assistant(store, reader, signing, |r| r.designation.as_mut().unwrap().lease_start = started.clone()).unwrap()
-    });
+    let lease_started = |days: i64| {
+        let started = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(days * 24)).unwrap().to_string();
+        as14::as_machine(&w, "laptop", |k, store, reader, signing| {
+            k.update_assistant(store, reader, signing, |r| r.designation.as_mut().unwrap().lease_start = started.clone()).unwrap()
+        });
+        started
+    };
+    // 26 days in: 4 days left, no question yet.
+    lease_started(26);
+    let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
+    assert!(ok && !said.contains("Keep it on"), "before the last 3 days it asks nothing: {said}");
+    // 28 days in.
+    let started = lease_started(28);
     let (_, revision) = w.record().unwrap();
     let (said, err, ok) = as14::out(&w, "laptop", &["brief"]);
     assert!(ok && !said.contains("Keep it on") && !err.contains("Keep it on"), "off a terminal it never asks: {said}{err}");
@@ -880,9 +895,9 @@ fn as14_focus_writes_on_a_terminal_only_and_the_status_line_shows_the_segment_an
     assert_eq!((s.text.as_str(), s.tone), ("2 waiting on you · 3 answered by rules · paused", status::Tone::Warning));
     let dir = w.home("desktop").join("daemon");
     std::fs::create_dir_all(&dir).unwrap();
-    status::keep(&dir, Some(&s));
+    status::keep(&dir, Some(&s), jiff::Timestamp::now());
     let held: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(status::FILE)).unwrap()).unwrap();
-    assert_eq!(held, serde_json::json!({ "text": "2 waiting on you · 3 answered by rules · paused", "tone": "warning" }));
+    assert_eq!((&held["text"], &held["tone"]), (&serde_json::json!("2 waiting on you · 3 answered by rules · paused"), &serde_json::json!("warning")));
 
     let resumed = w.gruntas("desktop", &["assistant", "resume"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
     assert!(resumed.status.success(), "{resumed:?}");

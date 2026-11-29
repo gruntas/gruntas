@@ -435,9 +435,12 @@ pub enum Kept {
 /// The run's output as the daemon keeps it (D2). A brief run's becomes
 /// brief `id` in `notebook`, its open decisions numbered from 1 in the
 /// inputs' order with their fingerprints, questions and options, with the
-/// inputs' gaps, the oldest brief dropped past `MAX_BRIEFS`; the status
-/// counts start again from it (D15: open decisions now, rule answers and
-/// failed lists since this brief). A request run's is the reply. Both are model-written text:
+/// inputs' gaps, the oldest brief dropped past `MAX_BRIEFS`. The status
+/// counts start again from it (D15: the open decisions it numbered, and no
+/// rule answers or failed lists since); between briefs the daemon keeps
+/// them current, `caps::rule_answer` counting an answer and
+/// `status::changed` the decisions opened and closed and the lists failed.
+/// A request run's is the reply. Both are model-written text:
 /// kept without control or bidirectional characters (line breaks stay),
 /// within `MAX_BRIEF_TEXT` characters.
 pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, notebook: &mut Notebook) -> Kept {

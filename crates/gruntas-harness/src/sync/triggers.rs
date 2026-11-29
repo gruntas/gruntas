@@ -218,12 +218,15 @@ impl Triggers {
     }
 
     /// The person's ask for a brief (`AssistantRecord::brief_asked`, as
-    /// the record read at `now` holds it): a brief started for each newer
-    /// one, once, at most `KEPT` old, so a daemon back after a day away
-    /// starts it, and one that never saw the ask starts no stale one.
+    /// the record read at `now` holds it): a brief started for each ask
+    /// other than the last one started, once, while it is at most `KEPT`
+    /// old by this machine's clock, so a daemon back after a day away
+    /// starts it. Asks are told apart by value, never ordered: they are
+    /// stamped by the clocks of different devices. `move` and `off` clear
+    /// the ask, so a new designated machine starts none it never saw.
     pub fn asked(&mut self, now: Timestamp, asked: Option<&str>, starter: &mut dyn Starter) {
         let Some(at) = asked.and_then(|a| a.parse::<Timestamp>().ok()) else { return };
-        if time(&self.state.asked).is_some_and(|last| at <= last) {
+        if time(&self.state.asked) == Some(at) {
             return;
         }
         self.state.asked = Some(at.to_string());

@@ -506,7 +506,7 @@ pub struct RuleProposal {
 /// One open decision as a brief numbers it (D2, D15): what `gruntas decide
 /// --brief` answers, only while the decision is open and its
 /// `fingerprint` unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefItem {
     /// From 1, in the brief's order.
@@ -536,7 +536,7 @@ pub struct Gap {
 
 /// A brief as the daemon kept it (D2): the run's final output, the
 /// decisions it numbered itself, and the gaps it was handed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Brief {
     pub id: String,

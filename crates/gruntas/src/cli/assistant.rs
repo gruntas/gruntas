@@ -44,6 +44,9 @@ struct World {
     seen: u64,
     /// The devices with a presence up, loaded with `steer`: those online.
     online: Vec<String>,
+    /// The highest notebook revision this machine accepted: the floor a
+    /// notebook read here is held to.
+    seen_notebook: u64,
 }
 
 impl World {
@@ -80,8 +83,10 @@ impl World {
                 Machine { device, name: d.name.clone(), steer }
             })
             .collect();
-        let seen = super::chain::home(ctx).map(|h| gruntas_harness::sync::records::seen_assistant(&h, &person, &k.device)).unwrap_or(0);
-        Ok(World { k, person, machines, api, seen, online })
+        let home = super::chain::home(ctx).ok();
+        let seen = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant(h, &person, &k.device));
+        let seen_notebook = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_notebook(h, &person, &k.device));
+        Ok(World { k, person, machines, api, seen, online, seen_notebook })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -377,18 +382,23 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
 
 /// The notebook as the designated device wrote it under `r`'s current
 /// epoch (with `adopting`, or the one before's, which a new writer takes
-/// over): none before it was written, or when it does not open here. The
-/// floor `seen` is the assistant record's revision, not the notebook's.
-fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Option<gruntas_client::assistant::Notebook> {
-    let Ok(Fetched::Record(row)) = w.store().get(RecordKind::Notebook, 0) else { return None };
-    let at = OpenRecord { seen: None, ..w.at() };
-    open_notebook(&row, &at, r, adopting).ok().map(|o| o.record)
+/// over): none before it was written; why, when it does not open here. It
+/// is held to the notebook revision this machine accepted, not the
+/// assistant record's.
+fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Result<Option<gruntas_client::assistant::Notebook>, Error> {
+    let row = match w.store().get(RecordKind::Notebook, 0) {
+        Ok(Fetched::Record(row)) => row,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(fail("records_unreachable", format!("the assistant's notebook could not be read: {}: {}", e.code, e.message))),
+    };
+    let at = OpenRecord { seen: Some(w.seen_notebook).filter(|&s| s > 0), ..w.at() };
+    open_notebook(&row, &at, r, adopting).map(|o| Some(o.record)).map_err(|why| fail(why.code(), format!("the assistant's notebook does not open here: {why}")))
 }
 
 /// The notebook's pause, if the designated device wrote one under the
 /// current epoch and no `resume` since lifted it.
 fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pause> {
-    notebook(w, r, false)?.pause.filter(|p| !designation::pause_lifted(p, r))
+    notebook(w, r, false).ok()??.pause.filter(|p| !designation::pause_lifted(p, r))
 }
 
 /// `gruntas assistant`: the assistant's state.

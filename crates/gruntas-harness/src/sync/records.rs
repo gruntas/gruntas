@@ -526,6 +526,14 @@ pub fn seen_assistant(home: &std::path::Path, person: &str, device: &DeviceId) -
     seen.assistant
 }
 
+/// The highest notebook revision `device` accepted for `person`, kept as
+/// `seen_assistant`'s: the floor a terminal reads the notebook to.
+pub fn seen_notebook(home: &std::path::Path, person: &str, device: &DeviceId) -> u64 {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.notebook
+}
+
 fn read_seen(home: &std::path::Path) -> Seen {
     std::fs::read(home.join(SEEN_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }

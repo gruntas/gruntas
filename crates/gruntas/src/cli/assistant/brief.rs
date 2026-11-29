@@ -31,7 +31,7 @@ use serde_json::json;
 /// `gruntas brief [--refresh]`.
 pub(in crate::cli) fn brief(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(extra) = args.first() {
-        return Err(fail("bad_argument", format!("`gruntas brief` takes no {:?}: `gruntas decide --brief <id> …` answers a brief", extra.escape_debug().to_string())));
+        return Err(fail("bad_argument", format!("`gruntas brief` takes no {:?}: `gruntas decide --brief <id> …` answers a brief", clean(extra))));
     }
     if ctx.f.refresh {
         crate::cli::chain::need_person(ctx, "`gruntas brief --refresh` writes the assistant record", false)?;
@@ -44,9 +44,11 @@ pub(in crate::cli) fn brief(ctx: &mut Ctx, args: &[String]) -> Result<(), Error>
         return refresh(ctx, &w, &record, waits);
     }
     let now = jiff::Timestamp::now();
-    let notebook = super::notebook(&w, &record, true).unwrap_or_default();
+    // The notebook a new machine takes over shows its briefs until it writes
+    // its own.
+    let notebook = super::notebook(&w, &record, true)?.unwrap_or_default();
     show(ctx, &w, &record, d, &notebook, waits.as_deref(), now)?;
-    if designation::renewal_due(d, now) && crate::cli::chain::attended(ctx) {
+    if designation::renewal_due(d, now) && ctx.format == Format::Human && crate::cli::chain::attended(ctx) {
         renewal(ctx, &w, &record, d)?;
     }
     Ok(())
@@ -66,7 +68,7 @@ fn refresh(ctx: &mut Ctx, w: &World, record: &AssistantRecord, waits: Option<Str
     let machine = written.current().map_or_else(|| w.name(&record.current().map(|d| d.device.clone()).unwrap_or_default()), |d| w.name(&d.device));
     let text = match &waits {
         Some(offline) => format!("Asked for a new brief. {offline} `gruntas brief` shows it once it is written."),
-        None => format!("Asked {machine} for a new brief: `gruntas brief` shows it once its run ends, within a few minutes."),
+        None => format!("Asked {machine} for a new brief: `gruntas brief` shows it once {machine} has written it."),
     };
     say(ctx, &text, json!({ "asked": now.to_string(), "machine": machine, "online": waits.is_none() }))
 }
@@ -76,7 +78,9 @@ fn refresh(ctx: &mut Ctx, w: &World, record: &AssistantRecord, waits: Option<Str
 fn show(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation, notebook: &Notebook, waits: Option<&str>, now: jiff::Timestamp) -> Result<(), Error> {
     let latest = notebook.briefs.last();
     let score = shadow::score(notebook, now);
-    let paused = notebook.pause.as_ref().filter(|p| !designation::pause_lifted(p, record));
+    // A pause is the current machine's: one in a notebook taken over from
+    // the machine before is not.
+    let paused = notebook.pause.as_ref().filter(|p| notebook.epoch == record.epoch && !designation::pause_lifted(p, record));
     if ctx.format != Format::Human {
         let data = json!({
             "brief": latest.map(|b| brief_json(w, notebook, b)),
@@ -166,7 +170,9 @@ fn when(at: &str) -> String {
 /// else leaves it.
 fn renewal(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation) -> Result<(), Error> {
     let since = d.lease_start.parse::<jiff::Timestamp>().map_or_else(|_| clean(&d.lease_start), |t| t.strftime("%Y-%m-%d").to_string());
-    let question = format!("The assistant has been on since {since} on {}, its lease ending {}. Keep it on for 30 more days? [y/N]", w.name(&d.device), lease_end(d));
+    let lapsed = designation::lease_lapses(d).is_none_or(|t| t <= jiff::Timestamp::now());
+    let lease = if lapsed { format!("its lease ended {}", lease_end(d)) } else { format!("its lease ending {}", lease_end(d)) };
+    let question = format!("The assistant has been on since {since} on {}, {lease}. Keep it on for 30 more days? [y/N]", w.name(&d.device));
     if !matches!(crate::cli::chain::ask_key(ctx, &question, &[]).as_str(), "y" | "yes") {
         let _ = writeln!(ctx.io.stderr, "Not renewed: the assistant stops when its lease ends, {}. `gruntas brief` or `gruntas assistant on` there asks again.", lease_end(d));
         return Ok(());

@@ -8,18 +8,30 @@
 //! No draw makes a network call: every machine's daemon reads both records
 //! at its presence refresh, when their revisions changed
 //! (`sync::records::Keeper`), and keeps the segment in `FILE` in its own
-//! directory, beside the steer inboxes (`sync::god::inbox::DIR`), only when
-//! it changed; the plugin reads that file with no process spawned. With
-//! the assistant off, or no notebook read yet, there is no file and no
-//! segment.
+//! directory, beside the steer inboxes (`sync::god::inbox::DIR`), stamped
+//! with when it was kept: written when it changed and at least every
+//! `FRESH`; the plugin reads that file with no process spawned, and draws
+//! nothing from one older than `STALE` (a daemon that stopped). With the
+//! assistant off, or no notebook read yet, there is no file.
+//!
+//! Between briefs the designated daemon keeps the counts current from the
+//! changes it collects (`changed`); a brief starts them again
+//! (`super::keep`).
 
 use gruntas_client::assistant::designation::pause_lifted;
 use gruntas_client::assistant::{AssistantRecord, Notebook};
+use gruntas_client::host_command::{Change, ListEvent};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The segment's file, in the daemon's directory.
 pub const FILE: &str = "assistant-status.json";
+/// How often the file is written again while nothing changes.
+pub const FRESH: SignedDuration = SignedDuration::from_mins(1);
+/// How old a file the plugin still draws (its `STALE_MS`): a daemon that
+/// stopped leaves one that soon reads as nothing.
+pub const STALE: SignedDuration = SignedDuration::from_mins(5);
 
 /// How the plugin draws the segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,11 +46,33 @@ pub enum Tone {
     Error,
 }
 
-/// The segment, as `FILE` holds it.
+/// The segment, as `FILE` holds it with `at`, when it was kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub text: String,
     pub tone: Tone,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    text: String,
+    tone: Tone,
+    at: String,
+}
+
+/// The counts after `changes`, collected from the person's machines: a
+/// decision opened is one more waiting, one answered one fewer, a list
+/// failed one more failure since the brief.
+pub fn changed(n: &mut Notebook, changes: &[Change]) {
+    for l in changes.iter().filter_map(|c| c.list.as_ref()) {
+        let c = &mut n.counts;
+        match l.event {
+            ListEvent::DecisionOpened => c.open_decisions = c.open_decisions.saturating_add(1),
+            ListEvent::DecisionAnswered => c.open_decisions = c.open_decisions.saturating_sub(1),
+            ListEvent::ListFailed => c.failed_lists = c.failed_lists.saturating_add(1),
+            _ => {}
+        }
+    }
 }
 
 /// The segment for the assistant record and the notebook as this machine
@@ -63,18 +97,21 @@ pub fn segment(record: Option<&AssistantRecord>, notebook: Option<&Notebook>) ->
     Some(Segment { text, tone })
 }
 
-/// `segment` kept in `dir`'s `FILE`: written when it changed, removed when
-/// there is none. A failure is the next refresh's to try again.
-pub fn keep(dir: &Path, segment: Option<&Segment>) {
+/// `segment` kept in `dir`'s `FILE` at `now`: written when it changed or
+/// was kept `FRESH` ago, removed when there is none. A failure is the next
+/// refresh's to try again.
+pub fn keep(dir: &Path, segment: Option<&Segment>, now: Timestamp) {
     let path = dir.join(FILE);
     let Some(s) = segment else {
         let _ = std::fs::remove_file(&path);
         return;
     };
-    let Ok(json) = serde_json::to_vec(s) else { return };
-    if std::fs::read(&path).is_ok_and(|held| held == json) {
+    let held = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+    let fresh = |k: &Kept| k.at.parse::<Timestamp>().is_ok_and(|at| at <= now && now.duration_since(at) < FRESH);
+    if held.is_some_and(|k| k.text == s.text && k.tone == s.tone && fresh(&k)) {
         return;
     }
+    let Ok(json) = serde_json::to_vec(&Kept { text: s.text.clone(), tone: s.tone, at: now.to_string() }) else { return };
     let _ = crate::daemon::registry::write_private(dir, FILE, &json);
 }
 
@@ -114,15 +151,29 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_written_when_it_changes_and_removed_with_no_segment() {
+    fn changes_keep_the_counts_between_briefs() {
+        use gruntas_client::host_command::ListChange;
+        let change = |event| Change { session: "s".into(), at: "2026-11-29T09:00:00Z".into(), state: None, summary: None, list: Some(ListChange { event, project: "p".into(), key: "k".into(), title: "t".into(), decision: None }) };
+        let mut n = counted(1, 0, 0);
+        changed(&mut n, &[change(ListEvent::DecisionOpened), change(ListEvent::DecisionOpened), change(ListEvent::DecisionAnswered), change(ListEvent::ListFailed), change(ListEvent::ListFinished)]);
+        assert_eq!((n.counts.open_decisions, n.counts.failed_lists), (2, 1));
+        changed(&mut n, &[change(ListEvent::DecisionAnswered), change(ListEvent::DecisionAnswered), change(ListEvent::DecisionAnswered)]);
+        assert_eq!(n.counts.open_decisions, 0, "never below none");
+    }
+
+    #[test]
+    fn the_file_is_written_when_it_changes_or_ages_and_removed_with_no_segment() {
         let dir = std::env::temp_dir().join(format!("gruntas-assistant-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let s = Segment { text: "1 waiting on you · 0 answered by rules".into(), tone: Tone::Plain };
-        keep(&dir, Some(&s));
-        let held: Segment = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
-        assert_eq!(held, s);
-        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), r#"{"text":"1 waiting on you · 0 answered by rules","tone":"plain"}"#);
-        keep(&dir, None);
+        let t0: Timestamp = "2026-11-29T09:00:00Z".parse().unwrap();
+        keep(&dir, Some(&s), t0);
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), r#"{"text":"1 waiting on you · 0 answered by rules","tone":"plain","at":"2026-11-29T09:00:00Z"}"#);
+        keep(&dir, Some(&s), t0 + SignedDuration::from_secs(30));
+        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("09:00:00Z"), "unchanged and fresh: not written");
+        keep(&dir, Some(&s), t0 + FRESH);
+        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("09:01:00Z"), "written again once it ages");
+        keep(&dir, None, t0);
         assert!(!dir.join(FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

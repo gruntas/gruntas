@@ -23,8 +23,9 @@
 // status line: `2 waiting on you · 3 answered by rules`, with `paused` or the
 // lists failed when so. Each machine's daemon keeps it in
 // `assistant-status.json` beside the steer inboxes, from the records it reads
-// at its presence refresh; the mod reads that file every 2 seconds with
-// $.fs.read, so no draw spawns a process or reaches the network.
+// at its presence refresh, stamped with when it kept it; the mod reads that
+// file every 2 seconds with $.fs.read, so no draw spawns a process or reaches
+// the network, and draws nothing from one a stopped daemon left behind.
 //
 // It answers `/gruntas:account` itself (D8), so the command costs no turn and
 // leaves nothing to the model: the plugin's `commands/account.md` gives the
@@ -374,11 +375,16 @@ export function assistantFile(inboxDir: string): string {
 /** The most of the segment the line shows. */
 const ASSISTANT_MOST = 120
 
-/** The segment `raw` (the file's text) holds, or none: well formed, one line, a tone the line knows. */
-export function assistantSegment(raw: string): Segment | undefined {
+/** How old a segment file is still drawn (`assistant::status::STALE`): the daemon writes it again every minute. */
+export const ASSISTANT_STALE_MS = 5 * 60_000
+
+/** The segment `raw` (the file's text) holds at `now`, or none: well formed, kept in the last `ASSISTANT_STALE_MS`, a tone the line knows. */
+export function assistantSegment(raw: string, now: number): Segment | undefined {
   try {
-    const s = JSON.parse(raw) as { text?: unknown; tone?: unknown }
+    const s = JSON.parse(raw) as { text?: unknown; tone?: unknown; at?: unknown }
     if (typeof s?.text !== 'string' || !['dim', 'plain', 'warning', 'error'].includes(s.tone as string)) return undefined
+    const age = now - Date.parse(typeof s.at === 'string' ? s.at : '')
+    if (!(age >= -ASSISTANT_STALE_MS && age <= ASSISTANT_STALE_MS)) return undefined
     const text = s.text.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, ASSISTANT_MOST)
     return text === '' ? undefined : { text, tone: s.tone as Segment['tone'] }
   } catch {
@@ -423,7 +429,7 @@ export function statusSegments(account: string | null | undefined, device: strin
     return out
   }
   const bare = [build(true, true, true), build(false, true, true), build(false, false, true), build(false, false, false)]
-  const tries = [...bare.map(withAssistant), ...bare]
+  const tries = [withAssistant(bare[0]), ...bare]
   const fits = tries.find(t => t.length > 0 && width(t) <= columns) ?? bare[bare.length - 1]
   return fits.length === 0 ? undefined : fits
 }
@@ -440,7 +446,7 @@ async function readAssistant($: EngineInterface, file: string): Promise<void> {
   reading = true
   try {
     const raw = await $.fs.read(file).catch(() => '')
-    const next = typeof raw === 'string' && raw !== '' ? assistantSegment(raw) : undefined
+    const next = typeof raw === 'string' && raw !== '' ? assistantSegment(raw, await $.clock.now()) : undefined
     if (next?.text !== shown.assistant?.text || next?.tone !== shown.assistant?.tone) {
       shown.assistant = next
       redraw($)
