@@ -24,7 +24,7 @@
 
 use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
-use gruntas_client::assistant::AssistantRecord;
+use gruntas_client::assistant::{open_stored, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordRefusal, RecordStore};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{refusal, HostAnswer, HostCommand, RuleAnswerRequest};
 use std::path::Path;
@@ -104,20 +104,41 @@ fn rule_answer(c: &Config, from: &DeviceId, r: &RuleAnswerRequest) -> HostAnswer
 
 /// The assistant record as this machine follows it, read again from the
 /// registry now (D11: re-read before judging), with this machine's device
-/// and the person. A registry that can't be reached, or an assistant record
-/// it holds that this machine refuses, refuses: an `off` or a deleted rule
-/// must not be missed.
+/// and the person. It is held to the highest revision this machine
+/// accepted (`records::seen_assistant`), so nothing is judged under a
+/// record the registry rolled back (`reread`). A registry that can't be
+/// reached, or an assistant record it holds that this machine refuses,
+/// refuses: an `off` or a deleted rule must not be missed. Read only: the
+/// presence refresh's `Keeper` keeps what was accepted, so no two writers
+/// of its files race.
 pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String), HostAnswer> {
-    let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant record again before judging: {why}"));
     let Some(o) = c.announce.as_ref() else { return Err(HostAnswer::refused("host_failed", "this host takes no commands")) };
-    let a = (o.keys)(false).map_err(|(_, why)| unreachable(why))?;
-    let person = a.api.user_id().map_err(|e| unreachable(e.fix()))?;
-    let mut keeper = super::records::Keeper::new(a.device, c.gruntas_home.clone());
-    let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person: &person, keys: &a.keys, chain: &a.chain });
-    if let Some(p) = unjudgeable(&problems) {
-        return Err(unreachable(p.to_string()));
+    let a = (o.keys)(false).map_err(|(_, why)| unread("records_unreachable", why))?;
+    let person = a.api.user_id().map_err(|e| unread("records_unreachable", e.fix()))?;
+    let floor = c.gruntas_home.as_deref().map_or(0, |h| super::records::seen_assistant(h, &person, &a.device));
+    let at = OpenRecord { person: &person, keys: &a.keys, chain: &a.chain, seen: (floor > 0).then_some(floor) };
+    let record = reread(&super::records::Registry(&a.api), &at)?;
+    Ok((record, a.device, person))
+}
+
+/// The assistant record in `store`, opened and held to `at` (its `seen`,
+/// the highest revision this machine accepted). A store that cannot be
+/// read, a record refused, and none at all after one was accepted, each
+/// refuse; none ever written is the default record, which refuses every
+/// action.
+pub fn reread(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<AssistantRecord, HostAnswer> {
+    match store.get(RecordKind::Assistant, 0) {
+        Err(r) => Err(unread(&r.code, format!("{}: {}", r.code, r.message))),
+        Ok(Fetched::Record(row)) => open_stored(&row, at).map(|o| o.record).map_err(|r| unread(r.code(), r.to_string())),
+        Ok(Fetched::Absent) if at.seen.is_none() => Ok(AssistantRecord::default()),
+        Ok(_) => Err(unread(RecordRefusal::LowerRevision { seen: at.seen.unwrap_or_default(), got: 0 }.code(), format!("the registry holds no assistant record, though this machine accepted revision {}", at.seen.unwrap_or_default()))),
     }
-    Ok((keeper.assistant().map(|o| o.record.clone()).unwrap_or_default(), a.device, person))
+}
+
+/// The refusal of an action this machine could not judge: the record did
+/// not read again (`code` says why).
+fn unread(code: &str, why: String) -> HostAnswer {
+    HostAnswer::refused(code, format!("this machine could not read the assistant record again before judging, so it took nothing: {why}"))
 }
 
 /// The first of a refresh's `problems` that leaves the assistant record in

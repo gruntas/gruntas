@@ -465,15 +465,11 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
 /// step's repository, the account here, ready, of the step's harness.
 fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, request: gruntas_client::host_command::PlanStepRequest, tell: &dyn Fn(HostAnswer)) {
     use gruntas_client::assistant::Step;
-    let me = match (o.keys)(false) {
-        Ok(a) => a.device,
-        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
-    };
-    let (record, setting) = match super::assistant::followed(c) {
+    let (record, me, _) = match super::assistant::followed(c) {
         Ok(held) => held,
         Err(refused) => return tell(refused),
     };
-    let target = gruntas_client::assistant::basis::Target { record: &record, machine: me, setting, now: jiff::Timestamp::now() };
+    let target = super::assistant::target(Some(&record), me, super::assistant::setting(&c.sessions), jiff::Timestamp::now());
     let mut ready = None;
     // Each step's own conditions here, before it is used up: a session
     // this machine holds and can steer, or what a start needs.

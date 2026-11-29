@@ -2620,6 +2620,35 @@ mod as12 {
         assert_eq!(plans::proposed(&notebook, "p1", mins(60)), Err(plans::ApproveRefusal::NoPlan { plan: "p1".into() }));
     }
 
+    /// D11: a target re-reads the record before judging, held to the
+    /// highest revision it accepted: a rolled-back record, none after one,
+    /// and a registry that does not answer each refuse the step.
+    #[test]
+    fn as12_a_target_rereads_the_record_and_refuses_a_rollback() {
+        use gruntas_harness::sync::assistant::reread;
+        let mut w = World::new();
+        let first = w.registry.row(RecordKind::Assistant).unwrap();
+        w.approved("p1", vec![message(&w.p, "desktop", S1, "Go.")]);
+        let store = w.registry.as_device(w.p.device("desktop").id());
+        let reader = |seen| w.p.reader(seen);
+        let got = reread(&store, &reader(Some(2))).unwrap();
+        assert_eq!(got.plans.len(), 1, "the latest record, approval and all");
+        let code = |a: HostAnswer| match a {
+            HostAnswer::Refused { code, .. } => code,
+            other => panic!("not refused: {other:?}"),
+        };
+        // The registry serves revision 1 again, before the approval.
+        w.registry.set_row(RecordKind::Assistant, first);
+        assert_eq!(code(reread(&store, &reader(Some(2))).unwrap_err()), "lower_revision");
+        // Or no record at all.
+        let empty = MemoryRegistry::new();
+        assert_eq!(code(reread(&empty.as_device(w.p.device("desktop").id()), &reader(Some(2))).unwrap_err()), "lower_revision");
+        assert_eq!(reread(&empty.as_device(w.p.device("desktop").id()), &reader(None)).unwrap(), AssistantRecord::default());
+        // Or does not answer.
+        w.registry.revoke(w.p.device("desktop").id());
+        assert_eq!(code(reread(&store, &reader(Some(2))).unwrap_err()), "device_revoked");
+    }
+
     #[test]
     fn as12_a_step_replayed_after_a_restart_and_one_approved_before_off_then_on_are_refused() {
         let mut w = World::new();
