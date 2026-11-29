@@ -23,15 +23,19 @@
 //!   tools exactly the assistant's (`RunTools`), every call written to the
 //!   ledger (`Ledgered`); after it, the brief kept (`keep`), the follow-up
 //!   that started it dropped, and the ledger's head written into the
-//!   notebook.
+//!   notebook;
+//! - each plan the person approved with `gruntas ok`, in force, carried out
+//!   step by step (`sync::plans::carry_out`, AS12), each step written to the
+//!   ledger.
 //!
 //! The machines are reached through `Fleet`: on a running daemon, this
 //! machine's own handlers for itself and host commands through the registry
-//! for the others (`Daemon`); in a test, whatever answers.
+//! for the others (`Daemon`; a plan step goes through the registry even to
+//! this machine, as its target's handler needs the command's own path); in
+//! a test, whatever answers.
 //!
-//! Seams left for the slices still open: `assistant_propose_plan` and the
-//! approved plans' steps (AS12), and the person's `/gruntas` request run
-//! (AS15), which takes `TURN` so it never runs beside one of these.
+//! The seam left for the slice still open: the person's `/gruntas` request
+//! run (AS15), which takes `TURN` so it never runs beside one of these.
 
 use super::records::{Keeper, Reader};
 use super::triggers::{Machines, Starter, Trigger, Triggers};
@@ -42,7 +46,7 @@ use crate::assistant::shadow::{Shadow, Writer};
 use crate::assistant::{caps, keep, status, Adapter, Inputs, OpenDecision, RunError, RunKind, Runner, Tools, RUN_LIMIT};
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::designation::{lease_lapses, pause_lifted};
-use gruntas_client::assistant::{tool, AssistantRecord, Designation, FollowUp, FollowUpOn, Notebook, RecordStore, MAX_FOLLOW_UPS};
+use gruntas_client::assistant::{plans, tool, AssistantRecord, Designation, FollowUp, FollowUpOn, Notebook, RecordStore, Step, MAX_FOLLOW_UPS};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
@@ -131,6 +135,8 @@ pub struct Designated {
     /// The previous designation's ledger head adopted last.
     adopted: Option<String>,
     limit: Duration,
+    /// The approved plans this daemon carried out.
+    carried: HashSet<String>,
     /// Set when the daemon stops: no further run of a look starts.
     stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What host.log was told since, so a repeat is said once.
@@ -141,7 +147,7 @@ impl Designated {
     /// For the device `me`, its records kept in `home` (`Keeper::new`),
     /// telling the time in `tz` (the system's).
     pub fn new(me: DeviceId, home: Option<PathBuf>, tz: TimeZone) -> Designated {
-        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, stop: None, said: HashSet::new() }
+        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, carried: HashSet::new(), stop: None, said: HashSet::new() }
     }
 
     /// Stopping when `stop` is set, between one run and the next.
@@ -204,6 +210,7 @@ impl Designated {
                 }
             });
         }
+        self.carry_out(w, &record, now);
         let mut online = w.fleet.online();
         online.iter_mut().for_each(|m| m.make_ascii_lowercase());
         online.sort();
@@ -234,7 +241,7 @@ impl Designated {
             if nth > 0 {
                 let stopped = self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst));
                 let _ = self.keeper.refresh(w.store, &w.reader());
-                let still = self.keeper.assistant().and_then(|o| designated(&o.record, &self.me, Timestamp::now().max(now)));
+                let still = self.keeper.assistant().and_then(|o| designated(&o.record, &self.me, now));
                 if stopped || still.is_none() {
                     break;
                 }
@@ -242,6 +249,48 @@ impl Designated {
             ran.push(self.run(w, &record, &d, t, nth, &reach, now));
         }
         ran
+    }
+
+    /// Each plan the person approved, in force and not yet carried out by
+    /// this daemon, carried out (`sync::plans::carry_out`): each step sent
+    /// to the machine it names, the plan judged in force again before each
+    /// (a move or an `off` stops it), each sent step written to the ledger.
+    /// A target runs a step at most once, so one sent again after a restart
+    /// is refused there.
+    fn carry_out(&mut self, w: &World<'_>, record: &AssistantRecord, now: Timestamp) {
+        let notebook = self.notebook();
+        let due: Vec<_> = record.plans.iter().filter(|a| plans::in_force(record, &a.plan, now).is_some() && !self.carried.contains(&a.plan)).filter_map(|a| notebook.plans.iter().find(|p| p.id == a.plan).cloned()).collect();
+        for plan in due {
+            self.carried.insert(plan.id.clone());
+            let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+            let ledger = match Ledger::open(w.dir, now) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.say(format!("plan {} was not carried out: this machine's ledger could not be opened: {e}", clean(&plan.id)));
+                    continue;
+                }
+            };
+            let (me, keeper) = (self.me, &mut self.keeper);
+            let mut in_force = || {
+                let _ = keeper.refresh(w.store, &w.reader());
+                keeper.assistant().is_some_and(|o| designated(&o.record, &me, now).is_some() && plans::in_force(&o.record, &plan.id, now).is_some())
+            };
+            let mut send = |to: &DeviceId, c: HostCommand| w.fleet.ask(to, &c);
+            let sent = super::plans::carry_out(&plan, record.epoch, &mut in_force, &mut send);
+            let run = format!("plan-{}", clean(&plan.id));
+            for s in &sent {
+                let outcome = match &s.answer {
+                    Ok(HostAnswer::Refused { code, .. }) => format!("refused: {code}"),
+                    Ok(_) => "ok".to_string(),
+                    Err((code, _)) => format!("not answered: {code}"),
+                };
+                if let Err(e) = ledger.record(&run, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
+                    self.say(format!("a plan step's entry could not be written to the ledger: {e}"));
+                }
+            }
+            let head = ledger.head();
+            self.write(w, now, |n| n.ledger_head = head.clone());
+        }
     }
 
     fn notebook(&self) -> Notebook {
@@ -367,7 +416,7 @@ impl Designated {
             shadow: Shadow::new(&inputs.decisions, writer(&mut ks)),
             rules: Rules::new(self.me, &inputs.decisions, writer(&mut kr), send).clocked(Timestamp::now, self.tz.clone()),
             repository: Repository { ask },
-            follow_ups: Mutex::new(writer(&mut kf)),
+            own: Mutex::new(writer(&mut kf)),
             reads: Reads { reach, chain: w.chain, ledger_dir: w.dir, record, notebook, decisions: &inputs.decisions },
         };
         let ledgered = Ledgered { ledger, run: run.to_string(), tools: &tools };
@@ -499,7 +548,8 @@ struct RunTools<'a> {
     shadow: Shadow<'a>,
     rules: Rules<'a>,
     repository: Repository<'a>,
-    follow_ups: Mutex<Writer<'a>>,
+    /// The notebook written for the follow-ups and plans.
+    own: Mutex<Writer<'a>>,
     reads: Reads<'a>,
 }
 
@@ -511,8 +561,7 @@ impl Tools for RunTools<'_> {
                 tool::PROPOSE_RULE | tool::ANSWER => self.rules.call(name, arguments).await,
                 tool::REPOSITORY => self.repository.call(name, arguments).await,
                 tool::FOLLOW_UP => self.follow_up(arguments),
-                // AS12's: a plan proposed into the notebook.
-                tool::PROPOSE_PLAN => Err("plans are not proposed by this machine's gruntas yet (AS12)".into()),
+                tool::PROPOSE_PLAN => self.propose_plan(arguments),
                 other => self.reads.read(other, arguments),
             }
         })
@@ -520,6 +569,20 @@ impl Tools for RunTools<'_> {
 }
 
 impl RunTools<'_> {
+    /// `assistant_propose_plan`: the plan's steps, cleaned and checked, kept
+    /// in the notebook under an id the daemon mints (`plans::propose`), for
+    /// the person to approve with `gruntas ok <id>` on a terminal (D11).
+    fn propose_plan(&self, arguments: &Value) -> Result<Value, String> {
+        let steps: Vec<Step> = serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null)).map_err(|e| format!("{} takes steps, each a message, an interrupt or a delegate: {e}", tool::PROPOSE_PLAN))?;
+        let id = format!("plan-{}", gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>()));
+        let mut proposed = Err(String::new());
+        let mut w = self.own.lock().unwrap_or_else(|p| p.into_inner());
+        w.update(Timestamp::now(), |n| proposed = plans::propose(n, self.reads.record, &id, steps.clone(), Timestamp::now()).map_err(|r| r.to_string()))
+            .map_err(|p| format!("the plan was not kept: {p}"))?;
+        let plan = proposed?;
+        Ok(json!({ "plan": plan.id, "steps": plan.steps.len(), "approve": format!("gruntas ok {}", plan.id) }))
+    }
+
     /// `assistant_follow_up`: a follow-up kept in the notebook, which
     /// starts a run when it comes due (`Triggers`), up to `MAX_FOLLOW_UPS`.
     /// Its time is `FOLLOW_UP_SOONEST` after the run's limit (when it can
@@ -548,7 +611,7 @@ impl RunTools<'_> {
         };
         let f = FollowUp { at: at.to_string(), on, kind: f.kind };
         let mut refused = None;
-        let mut w = self.follow_ups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut w = self.own.lock().unwrap_or_else(|p| p.into_inner());
         w.update(Timestamp::now(), |n| {
             refused = None;
             if n.follow_ups.contains(&f) {

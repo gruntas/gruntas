@@ -46,7 +46,9 @@ breaking changes may affect it without notice.
   day's 100 (a pause waits for the next day or `gruntas assistant resume`).
   A run has exactly the assistant's tools, and every call it makes is written
   to the ledger. Its recommendations, rule proposals, rule answers and
-  follow-ups land in the notebook, and so does the ledger's latest hash. The
+  follow-ups land in the notebook, and so does the ledger's latest hash. A
+  plan you approve with `gruntas ok` is carried out by that machine, step by
+  step, each step in the ledger, and stops at a move or `off`. The
   decisions it sees answered count toward shadow mode's score, and the
   status line's counts follow the changes it collects. After `gruntas
   assistant move`, the new machine's ledger carries on from the old one's.
