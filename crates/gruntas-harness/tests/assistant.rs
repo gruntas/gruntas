@@ -1003,6 +1003,31 @@ mod as09 {
         );
         assert_eq!(score(&nb, now()), Score { matched: 1, answered: 2 });
         assert_eq!(score(&nb, now()).to_string(), "Gruntas recommended what you chose 1 of 2 times in the last 30 days.");
+
+        // A run that started before the answer still lists d-1 as open: its
+        // late recommendation is refused, so it can't score after the fact.
+        {
+            let shadow = Shadow::clocked(&open, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            let late = serve(&shadow, tool::RECOMMEND, &json!({"decision": "d-1", "option": "a", "why": "Merge."})).await.unwrap_err();
+            assert!(late.contains("already answered"), "{late}");
+        }
+        assert!(laptop.notebook().unwrap().record.recommendations.is_empty());
+
+        // Taken in again by a keeper that held an older notebook, which
+        // reads the newer one and applies the change to it, twice here, the
+        // answers still count once.
+        let mut restarted = keeper(&p, "laptop", None);
+        restarted.refresh(&laptop_store, &reader(&p));
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.update(now(), |n| n.follow_ups.clear()).unwrap();
+        restarted
+            .update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| {
+                for d in seen.iter().chain(&seen) {
+                    gruntas_harness::assistant::shadow::observe(n, &d.machine, &d.decision);
+                }
+            })
+            .unwrap();
+        assert_eq!(score(&restarted.notebook().unwrap().record, now()), Score { matched: 1, answered: 2 });
     }
 
     #[tokio::test]
@@ -1012,7 +1037,7 @@ mod as09 {
         turned_on(&p, &r, "desktop");
         let mut laptop = keeper(&p, "laptop", None);
         laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
-        let ds: Vec<Decision> = (1..=7).map(|i| decision(&format!("d-{i}"), "github.com/acme/app", "billing", Some("merge-order"), &["Merge", "Wait"])).collect();
+        let ds: Vec<Decision> = (1..=8).map(|i| decision(&format!("d-{i}"), "github.com/acme/app", "billing", Some("merge-order"), &["Merge", "Wait"])).collect();
         let open: Vec<OpenDecision> = ds.iter().map(|d| on("laptop", d.clone())).collect();
         let laptop_store = store(&p, &r, "laptop");
         {
@@ -1023,10 +1048,13 @@ mod as09 {
         }
         let mut withdrawn = ds[6].clone();
         withdrawn.state = DecisionState::Withdrawn;
+        let ahead = (now() + SignedDuration::from_mins(1)).to_string();
         let seen = vec![
-            // Counted: a match a day ago, a miss 29 days ago.
+            // Counted: a match a day ago, a miss 29 days ago, and a match
+            // the owning machine's clock, a minute ahead, put after now.
             on("laptop", by_person(&ds[0], "a", &ago(1))),
             on("laptop", by_person(&ds[1], "b", &ago(29))),
+            on("laptop", by_person(&ds[7], "a", &ahead)),
             // Not counted: 31 days ago, free text, an agent's answer, a rule
             // answer, a withdrawn decision.
             on("laptop", by_person(&ds[2], "a", &ago(31))),
@@ -1038,13 +1066,20 @@ mod as09 {
         let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
         w.observe(now(), &seen).unwrap();
         let nb = laptop.notebook().unwrap().record.clone();
-        assert_eq!(score(&nb, now()), Score { matched: 1, answered: 2 });
+        assert_eq!(score(&nb, now()), Score { matched: 2, answered: 3 });
         let kept: Vec<&str> = nb.matches.iter().map(|m| m.decision.as_str()).collect();
-        assert_eq!(kept, ["d-1", "d-2"], "the 31-day-old one is not kept");
+        assert_eq!(kept, ["d-1", "d-2", "d-8"], "the 31-day-old one is not kept");
         assert!(nb.recommendations.is_empty(), "every closed decision's recommendation dropped");
         // A day later the 29-day-old miss is still in; two days later it is not.
-        assert_eq!(score(&nb, now() + SignedDuration::from_hours(24)), Score { matched: 1, answered: 2 });
-        assert_eq!(score(&nb, now() + SignedDuration::from_hours(48)), Score { matched: 1, answered: 1 });
+        assert_eq!(score(&nb, now() + SignedDuration::from_hours(24)), Score { matched: 2, answered: 3 });
+        assert_eq!(score(&nb, now() + SignedDuration::from_hours(48)), Score { matched: 2, answered: 2 });
+        // A decision withdrawn after its answer was seen takes its match back.
+        let mut gone = by_person(&ds[0], "a", &ago(1));
+        gone.state = DecisionState::Withdrawn;
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.observe(now(), &[on("laptop", gone)]).unwrap();
+        let nb = laptop.notebook().unwrap().record.clone();
+        assert_eq!(score(&nb, now()), Score { matched: 1, answered: 2 });
         assert_eq!(score(&nb, now() + SignedDuration::from_hours(24 * 40)).to_string(), "Gruntas has no answers of yours to compare with in the last 30 days.");
     }
 }

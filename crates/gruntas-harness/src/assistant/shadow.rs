@@ -21,7 +21,7 @@ use crate::sync::records::{Keeper, Problem, Reader};
 use gruntas_client::assistant::{self, label_set, Answered, Match, Notebook, RecordStore, StoredRecommendation, MAX_WHY};
 use gruntas_client::e2e::SigningKey;
 use gruntas_client::lists::{self, Choice, Decision, DecisionState};
-use gruntas_client::protocol::{OriginKind, OriginRole};
+use gruntas_client::protocol::OriginKind;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,6 +30,13 @@ use std::sync::Mutex;
 /// How far back the match score looks (D7), and how long matches and
 /// answered decisions are kept.
 pub const SCORE_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
+
+/// The recommendations a notebook holds, one per open decision: a new one
+/// past this is refused, so the notebook stays sealable (D3's 256 KB).
+pub const MAX_RECOMMENDATIONS: usize = 100;
+/// The matches and the answered decisions a notebook keeps, newest kept.
+pub const MAX_MATCHES: usize = 500;
+pub const MAX_ANSWERED: usize = 200;
 
 /// What a run gives `assistant_recommend`: the decision by its id, one of
 /// its option ids, why in a sentence, and evidence artifact ids.
@@ -65,16 +72,27 @@ pub fn recommendation(open: &[OpenDecision], arguments: &Value) -> Result<Stored
 }
 
 /// `rec` stored in `notebook`, replacing the decision's earlier one.
-pub fn store(notebook: &mut Notebook, rec: StoredRecommendation) {
+/// Refused for a decision the daemon has already seen the person answer
+/// (the run's decisions are as they were when it started), and past
+/// `MAX_RECOMMENDATIONS`.
+pub fn store(notebook: &mut Notebook, rec: StoredRecommendation) -> Result<(), String> {
+    if notebook.matches.iter().any(|m| m.decision == rec.decision) || notebook.answered.iter().any(|a| a.decision == rec.decision) {
+        return Err(format!("decision {:?} is already answered", rec.decision));
+    }
     notebook.recommendations.retain(|r| !(r.machine == rec.machine && r.decision == rec.decision));
+    if notebook.recommendations.len() >= MAX_RECOMMENDATIONS {
+        return Err(format!("the notebook holds {MAX_RECOMMENDATIONS} recommendations, the most it takes"));
+    }
     notebook.recommendations.push(rec);
+    Ok(())
 }
 
 /// The person's own option answer to `d`, if it has one: an option chosen
-/// by the person, not by an agent and not by the assistant under a rule.
+/// by the person, not by an agent and not by the assistant under a rule
+/// (nor under any role a later build gives).
 fn persons_option(d: &Decision) -> Option<(&str, &str)> {
     let a = d.answer.as_ref()?;
-    let person = a.by.kind == OriginKind::Person && a.by.role != Some(OriginRole::Assistant);
+    let person = a.by.kind == OriginKind::Person && a.by.role.is_none();
     match &a.choice {
         Choice::Option(o) if person => Some((o.as_str(), a.at.as_str())),
         _ => None,
@@ -117,15 +135,23 @@ pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision) {
 }
 
 /// Matches and answered decisions from before `SCORE_WINDOW` dropped, and
-/// any whose time does not read.
+/// any whose time does not read; past `MAX_MATCHES` and `MAX_ANSWERED`,
+/// the oldest.
 pub fn prune(notebook: &mut Notebook, now: Timestamp) {
     let recent = |at: &str| within(at, now);
     notebook.matches.retain(|m| recent(&m.at));
     notebook.answered.retain(|a| recent(&a.at));
+    let over = notebook.matches.len().saturating_sub(MAX_MATCHES);
+    notebook.matches.drain(..over);
+    let over = notebook.answered.len().saturating_sub(MAX_ANSWERED);
+    notebook.answered.drain(..over);
 }
 
+/// Whether `at` is within `SCORE_WINDOW` of `now`. An answer's time is the
+/// owning machine's clock, which may run ahead of this one's: a time after
+/// `now` is within it.
 fn within(at: &str, now: Timestamp) -> bool {
-    at.parse::<Timestamp>().is_ok_and(|t| t <= now && now.duration_since(t) <= SCORE_WINDOW)
+    at.parse::<Timestamp>().is_ok_and(|t| now.duration_since(t) <= SCORE_WINDOW)
 }
 
 /// The match score (D7): of the person's option answers in the last 30
@@ -179,13 +205,12 @@ impl Writer<'_> {
                 observe(n, &d.machine, &d.decision);
             }
         };
-        if let Some(held) = self.keeper.notebook() {
-            let mut next = held.record.clone();
-            apply(&mut next);
-            prune(&mut next, now);
-            if next == held.record {
-                return Ok(None);
-            }
+        let held = self.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
+        let mut next = held.clone();
+        apply(&mut next);
+        prune(&mut next, now);
+        if next == held {
+            return Ok(None);
         }
         self.update(now, apply).map(Some)
     }
@@ -215,9 +240,13 @@ impl<'a> Shadow<'a> {
     pub fn recommend(&self, arguments: &Value) -> Result<Value, String> {
         let rec = recommendation(self.open, arguments)?;
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let (decision, option) = (rec.decision.clone(), rec.option.clone());
-        w.update((self.clock)(), |n| store(n, rec.clone())).map_err(|p| format!("the recommendation was not stored: {}", p.code()))?;
-        Ok(json!({"stored": {"decision": decision, "option": option}}))
+        // Refused before anything is written; judged again on what the
+        // write re-reads.
+        store(&mut w.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default(), rec.clone())?;
+        let mut refused = Ok(());
+        w.update((self.clock)(), |n| refused = store(n, rec.clone())).map_err(|p| format!("the recommendation was not stored: {}", p.code()))?;
+        refused?;
+        Ok(json!({"stored": {"decision": rec.decision, "option": rec.option}}))
     }
 }
 
