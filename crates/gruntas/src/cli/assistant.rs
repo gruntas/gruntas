@@ -192,7 +192,8 @@ fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str) -> Result<(), E
     use gruntas_harness::assistant::Harness;
     let local = || {
         let cfg = gruntas_harness::instances::from_config_json(&super::prompt::config_json().ok()?).ok()?;
-        gruntas_harness::instances::Registry::resolve(&cfg, ctx.io.env).instances.get(account).map(|r| r.kind.to_string())
+        let reg = gruntas_harness::instances::Registry::resolve(&cfg, ctx.io.env);
+        reg.instances.get(&reg.current(account)).map(|r| r.kind.to_string())
     };
     let kind = if device == w.me() { local() } else { None };
     let kind = kind.or_else(|| w.announced.iter().find(|(d, _)| d == device)?.1.iter().find(|i| i.name == account).map(|i| i.kind.clone()));

@@ -61,7 +61,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer) };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer) };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
@@ -183,6 +183,14 @@ mod as08 {
     impl Drop for World {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The accounts a machine announces: the desktop has a Codex one.
+    fn announced(machine: &str) -> Vec<presence::AnnouncedInstance> {
+        match machine {
+            "desktop" => vec![presence::AnnouncedInstance { name: "codex:desk".into(), kind: "codex-app-server".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None }],
+            _ => Vec::new(),
         }
     }
 
@@ -358,6 +366,8 @@ fn as08b_on_and_move_refuse_a_harness_that_cant_run_the_assistant_naming_why() {
     let on = answered("laptop", &["assistant", "on", "--account", "claude:work"]);
     assert!(on.status.success(), "{on:?}");
     refused("laptop", &["assistant", "move", "desktop", "--harness", "codex"], codex);
+    // The desktop's own Codex account, known from what it announced.
+    refused("laptop", &["assistant", "move", "desktop", "--account", "codex:desk"], codex);
     assert_eq!(w.record().unwrap().0.epoch, 1, "nothing was moved");
 }
 
