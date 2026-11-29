@@ -18,8 +18,16 @@
 //! answers any call, and stops a run whose tools are not the allow-list,
 //! naming the difference; the harness is then refused for the assistant,
 //! never run with a weaker sandbox. Codex and pi are AS06's.
+//!
+//! Every call a run makes is written to the ledger by the daemon
+//! (`ledger`, through `ledger::Ledgered`), and the runs and rule answers a
+//! day are capped (`caps`).
 
+pub mod caps;
 pub mod claude;
+// The designated daemon's, as `daemon` and `sync` are.
+#[cfg(unix)]
+pub mod ledger;
 
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
