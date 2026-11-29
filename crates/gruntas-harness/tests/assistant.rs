@@ -2576,9 +2576,12 @@ mod as12 {
         assert!(matches!(judge(&t, &laptop, &to_s2, &steps, &mut held), Err(HostAnswer::Refused { code, .. }) if code == "no_session"));
         let kept: gruntas_harness::sync::plans::Kept = serde_json::from_slice(&std::fs::read(steps.join(gruntas_harness::sync::plans::FILE)).unwrap()).unwrap();
         assert!(!kept.used.contains_key(&other.hashes()[0]) && !kept.messages.contains_key(S2), "{kept:?}");
+        as12_the_11th_plan_message_to_one_session_in_a_day_is_refused();
+    }
 
-        // The day's cap: a session's 11th plan message is refused, counted
-        // by the target across plans; another session's still runs.
+    /// D14: a session's 11th plan message in a day is refused, counted by
+    /// the target across plans; another session's still runs.
+    fn as12_the_11th_plan_message_to_one_session_in_a_day_is_refused() {
         let mut w = World::new();
         let ten: Vec<Step> = (0..MESSAGES_PER_DAY).map(|i| message(&w.p, "desktop", S1, &format!("Note {i}."))).collect();
         let first = w.approved("p10", ten);

@@ -168,8 +168,11 @@ mod as08 {
             gruntas_api::Client::new(&self.api, &device_list::key(TOKEN, machine)).signed_by(signer)
         }
 
-        pub fn person(&self) -> String {
-            self.person.clone()
+        /// `sealed` written as the notebook at revision 1 by the laptop, as
+        /// its daemon writes it when designated.
+        pub fn put_notebook(&self, sealed: &[u8]) {
+            use gruntas_client::assistant::{RecordKind, RecordStore};
+            gruntas_harness::sync::records::Registry(&self.laptop).put(RecordKind::Notebook, sealed, 1, 0).unwrap();
         }
 
         pub fn global(&self, machine: &str) -> PathBuf {
@@ -666,9 +669,8 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     let plan = plans::propose(&mut notebook, &record, "p1", steps, jiff::Timestamp::now()).unwrap();
     let ks = Keystore::new(&w.home("laptop").join(".gruntas"));
     let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
-    let sealed = seal_record(&notebook, &w.person(), 1, &w.device("laptop"), &ks.signing_key().unwrap(), &keys, chain.generation()).unwrap();
-    let row = serde_json::json!({ "revision": 1, "device": w.device("laptop").to_string(), "sealed": gruntas_client::e2e::hex(&sealed) });
-    std::fs::write(w.records().join("notebook.json"), row.to_string()).unwrap();
+    let sealed = seal_record(&notebook, w.person(), 1, &w.device("laptop"), &ks.signing_key().unwrap(), &keys, chain.generation()).unwrap();
+    w.put_notebook(&sealed);
 
     as08::refused_off_a_terminal(&w, "desktop", &["ok", "p1"]);
     let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "n");
