@@ -76,13 +76,19 @@ impl Asked {
     }
 }
 
+/// How long past its 30 minutes a proposal is kept before `store` drops
+/// it: `record`, by which an approval is judged, may be as old as a
+/// request (10 minutes), and the approving device's clock may differ.
+const KEPT_PAST: i64 = 10 * 60 + assistant::CLOCK_SKEW_SECONDS;
+
 /// `plan`, proposed by a request's run, stored in `notebook` at `at`: the
 /// proposals that lapsed first dropped (D3: 30 minutes after they were
-/// proposed, unless `record` approved them), and a plan by an id the
-/// notebook or `record` already holds never stored over it.
+/// proposed, unless `record` approved them; kept `KEPT_PAST` longer, so one
+/// approved since `record` was read is not dropped), and a plan by an id
+/// the notebook or `record` already holds never stored over it.
 pub fn store(notebook: &mut Notebook, record: &AssistantRecord, plan: Option<&Plan>, at: jiff::Timestamp) {
     let approved = |id: &str| record.plans.iter().any(|a| a.plan == id);
-    let live = |p: &Plan| p.proposed_at.parse::<jiff::Timestamp>().ok().and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(assistant::PLAN_SECONDS)).ok()).is_some_and(|until| at <= until);
+    let live = |p: &Plan| p.proposed_at.parse::<jiff::Timestamp>().ok().and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(assistant::PLAN_SECONDS + KEPT_PAST)).ok()).is_some_and(|until| at <= until);
     notebook.plans.retain(|p| live(p) || approved(&p.id));
     if let Some(p) = plan.filter(|p| !approved(&p.id) && !notebook.plans.iter().any(|q| q.id == p.id)) {
         notebook.plans.push(p.clone());
@@ -155,5 +161,39 @@ mod tests {
         }
         // The tools a request run answers are the assistant's own.
         assert!([tool::RECORDS, tool::DECISIONS, tool::LEDGER, tool::PROPOSE_PLAN].iter().all(|t| gruntas_client::assistant::TOOLS.contains(t)));
+    }
+
+    fn plan(id: &str, at: &str) -> Plan {
+        Plan { id: id.into(), steps: vec![Step::Interrupt { machine: "00".repeat(16), session: "01a0ec7b-0000-7000-8000-0000000000b2".into() }], proposed_at: at.into() }
+    }
+
+    #[test]
+    fn store_drops_lapsed_proposals_keeps_approved_ones_and_never_overwrites() {
+        let at: jiff::Timestamp = "2026-11-29T12:00:00Z".parse().unwrap();
+        let mut n = Notebook { plans: vec![plan("old", "2026-11-29T11:00:00Z"), plan("approved", "2026-11-29T11:00:00Z"), plan("recent", "2026-11-29T11:25:00Z")], ..Notebook::default() };
+        let record = AssistantRecord { plans: vec![gruntas_client::assistant::ApprovedPlan { plan: "approved".into(), steps: Vec::new(), approved_at: "2026-11-29T11:01:00Z".into(), epoch: 1, device: "00".repeat(16) }], ..AssistantRecord::default() };
+        let mut same = plan("recent", "2026-11-29T11:59:00Z");
+        same.steps.clear();
+        store(&mut n, &record, Some(&same), at);
+        assert_eq!(n.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["approved", "recent"]);
+        assert_eq!(n.plans[1].steps.len(), 1, "a plan by an id already held is not stored over it");
+        store(&mut n, &record, Some(&plan("plan-1", "2026-11-29T12:00:00Z")), at);
+        assert_eq!(n.plans.last().map(|p| p.id.as_str()), Some("plan-1"));
+        store(&mut n, &record, Some(&plan("approved", "2026-11-29T12:00:00Z")), at);
+        assert_eq!(n.plans.iter().filter(|p| p.id == "approved").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_run_proposes_one_plan_and_reads_nothing_else_than_its_tools() {
+        let dir = std::env::temp_dir().join(format!("gruntas-as15-asked-{}", std::process::id()));
+        let asked = Asked::new(AssistantRecord::default(), Notebook::default(), Vec::new(), dir, "plan-ab12".into());
+        let steps = json!({ "steps": [{ "type": "interrupt", "machine": "00".repeat(16), "session": "01a0ec7b-0000-7000-8000-0000000000b2" }] });
+        assert_eq!(asked.call(tool::PROPOSE_PLAN, &steps).await.unwrap()["approve"], "gruntas ok plan-ab12");
+        assert!(asked.call(tool::PROPOSE_PLAN, &steps).await.unwrap_err().contains("one plan"));
+        assert!(asked.call(tool::PROPOSE_PLAN, &json!({ "steps": [] })).await.is_err());
+        for t in [tool::ANSWER, tool::RECOMMEND, tool::FOLLOW_UP, tool::PROPOSE_RULE] {
+            assert!(asked.call(t, &json!({})).await.is_err(), "{t}");
+        }
+        assert_eq!(asked.proposed().map(|p| p.id), Some("plan-ab12".into()));
     }
 }

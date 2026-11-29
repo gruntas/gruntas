@@ -38,10 +38,11 @@ use gruntas_harness::sync::records::{Keeper, Reader, Registry};
 use serde_json::json;
 use std::time::Duration;
 
-/// How long the answer is waited for: as long as the registry holds the
-/// command, 10 minutes, within which the designated machine answers
-/// (`sync::assistant::REQUEST_BUDGET`).
-const WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long the answer is waited for: about as long as the registry holds
+/// the command (10 minutes), within which the designated machine answers
+/// (`sync::assistant::REQUEST_BUDGET`); less than the mod's 10 minutes, so
+/// this says why it stopped, not the mod.
+const WAIT: Duration = Duration::from_secs(9 * 60 + 30);
 
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let text = args.join(" ").trim().to_string();
@@ -85,7 +86,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
 
     let a = super::synced::announcer(ctx, false)?;
-    if ctx.format == Format::Human {
+    if ctx.format == Format::Human && ctx.io.err_tty {
         let _ = writeln!(ctx.io.stderr, "gruntas: asked Gruntas on {name} — it answers when its run ends, within about 10 minutes…");
     }
     let command = HostCommand::AssistantRequest(AssistantAsk { text, origin });

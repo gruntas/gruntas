@@ -1198,7 +1198,7 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
 
     let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me", "--format", "human"]);
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
-    assert!(err.contains("asked Gruntas on desk"), "{err}");
+    assert!(!err.contains("asked Gruntas"), "the progress line is for a terminal: {err}");
     let nb = w.notebook();
     let brief = nb.briefs.last().expect("the brief is kept in the notebook");
     assert_eq!((brief.text.as_str(), brief.decisions.len()), ("Morning. Billing waits on you; the rest moves.", 1));

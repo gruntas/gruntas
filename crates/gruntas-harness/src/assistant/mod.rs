@@ -413,7 +413,8 @@ impl<A: Adapter> Runner<A> {
         Runner::limited(adapter, RUN_LIMIT)
     }
 
-    /// With another limit than `RUN_LIMIT`: for tests.
+    /// With another limit than `RUN_LIMIT`: a request's, cut to what the
+    /// registry leaves it, and tests'.
     pub fn limited(adapter: A, limit: Duration) -> Runner<A> {
         Runner { adapter, turn: tokio::sync::Mutex::new(()), limit }
     }

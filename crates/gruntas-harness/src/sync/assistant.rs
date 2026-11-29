@@ -68,7 +68,8 @@ pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, settin
 }
 
 /// The answer to one of the assistant's commands from the device `from`.
-pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostAnswer {
+/// `sent` is when the command was sent, by which a request times itself.
+pub(crate) fn answer(c: &Config, from: &DeviceId, sent: std::time::Instant, command: HostCommand) -> HostAnswer {
     match command {
         HostCommand::RepoRead(r) => match c.socket.parent() {
             Some(dir) => crate::assistant::repo::answer(dir, &c.sessions, &r),
@@ -79,7 +80,7 @@ pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostA
             None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),
         },
         HostCommand::RuleAnswer(r) => rule_answer(c, from, &r),
-        HostCommand::AssistantRequest(a) => request(c, &a),
+        HostCommand::AssistantRequest(a) => request(c, sent, &a),
         _ => HostAnswer::refused("bad_command", "not one of the assistant's commands"),
     }
 }
@@ -151,14 +152,17 @@ pub fn unjudgeable(problems: &[super::records::Problem]) -> Option<&super::recor
 }
 
 /// One run of the person's requests at a time on this machine (D2); the
-/// rest wait their turn, in the order they came.
+/// rest wait their turn, taking it as it frees.
 static REQUEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// How long a request may take on this machine, its wait for the turn and
-/// its run together: the registry drops a command it holds 10 minutes after
-/// it was sent, and with it any answer later, so the run is cut to what is
-/// left of that, less room to deliver and to answer.
+/// How long after it was sent a request is answered at the latest, its
+/// delivery, its wait for the turn and its run together: the registry
+/// drops a command it holds 10 minutes after it was sent, and with it any
+/// answer later, so the run is cut to what is left of that.
 pub const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(9 * 60);
+
+/// What a run leaves of the budget for the notebook's write and the answer.
+const ANSWER_ROOM: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The least a run is started with: a request that waited longer for its
 /// turn is refused `busy`, uncounted, to be asked again.
@@ -190,14 +194,18 @@ impl Designated {
             return Err(unreachable(p.to_string()));
         }
         let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
-        let Some(designation) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
-        if !designation.device.eq_ignore_ascii_case(&a.device.to_string()) {
-            return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
-        }
-        if gruntas_client::assistant::designation::lease_lapses(&designation).is_none_or(|at| now > at) {
-            return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it"));
-        }
+        let designation = designated(&record, &a.device, now)?;
         Ok(Designated { a, person, signing, keeper, record, designation })
+    }
+
+    /// The record as the keeper holds it now (read again by every write),
+    /// judged again: an `off`, a `move` or a lapse while a request waited
+    /// refuses it as at the start.
+    fn again(&mut self, now: jiff::Timestamp) -> Result<(), HostAnswer> {
+        let record = self.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
+        self.designation = designated(&record, &self.a.device, now)?;
+        self.record = record;
+        Ok(())
     }
 
     /// The notebook changed by `change`, written as this machine, the
@@ -206,6 +214,19 @@ impl Designated {
         let reader = super::records::Reader { person: &self.person, keys: &self.a.keys, chain: &self.a.chain };
         self.keeper.update_notebook(&super::records::Registry(&self.a.api), &reader, &self.signing, change)
     }
+}
+
+/// The designation in `record` if it is this machine's (`me`) and its
+/// lease runs at `now`; refused naming which it isn't.
+fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> Result<gruntas_client::assistant::Designation, HostAnswer> {
+    let Some(d) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
+    if !d.device.eq_ignore_ascii_case(&me.to_string()) {
+        return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
+    }
+    if gruntas_client::assistant::designation::lease_lapses(&d).is_none_or(|at| now > at) {
+        return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it"));
+    }
+    Ok(d)
 }
 
 /// The adapter for the designated `account` on this machine (its
@@ -225,16 +246,16 @@ fn request_adapter(home: &Path, dir: &Path, account: &str) -> Result<Box<dyn cra
 }
 
 /// The request turn, waited for until `until`: none once less than
-/// `LEAST_RUN` would be left after it.
+/// `LEAST_RUN` would be left with it, taken or not.
 fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'static, ()>> {
     loop {
+        if until.saturating_duration_since(std::time::Instant::now()) < LEAST_RUN {
+            return None;
+        }
         match REQUEST_TURN.try_lock() {
             Ok(g) => return Some(g),
             Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => {}
-        }
-        if until.saturating_duration_since(std::time::Instant::now()) < LEAST_RUN {
-            return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -249,9 +270,9 @@ fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'stat
 /// `caps::REQUESTS` are used; `busy` when the runs before it leave too
 /// little of `REQUEST_BUDGET`. Counted once its turn came, a run that then
 /// fails counted too.
-fn request(c: &Config, ask: &AssistantAsk) -> HostAnswer {
+fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnswer {
     use gruntas_client::protocol::Attendance;
-    let received = std::time::Instant::now();
+    let until = sent + REQUEST_BUDGET;
     let unattended_here = ask.origin.session_id.as_deref().is_some_and(|s| crate::steer::unattended_here(&c.sessions, s));
     if ask.origin.attendance == Some(Attendance::Unattended) || unattended_here {
         return HostAnswer::refused("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended");
@@ -265,7 +286,7 @@ fn request(c: &Config, ask: &AssistantAsk) -> HostAnswer {
         Ok(a) => a,
         Err(refused) => return refused,
     };
-    let Some(_turn) = request_turn(received + REQUEST_BUDGET) else {
+    let Some(_turn) = request_turn(until) else {
         return HostAnswer::refused("busy", "Gruntas is still answering requests before this one: ask again in a few minutes (this one was not counted)");
     };
     let now = jiff::Timestamp::now();
@@ -277,17 +298,20 @@ fn request(c: &Config, ask: &AssistantAsk) -> HostAnswer {
     if let Some(u) = used {
         return HostAnswer::refused("requests_used", u.to_string());
     }
-    let limit = (received + REQUEST_BUDGET).saturating_duration_since(std::time::Instant::now());
-    run_request(&mut d, dir, adapter, &ask.text, limit)
+    run_request(&mut d, dir, adapter, &ask.text, until)
 }
 
-/// The request's run, within `limit`, on `inputs` read now, and what it
-/// kept: the brief, or the plan it proposed (one at most), and the ledger's
-/// head, written in the notebook; the reply.
-fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, limit: std::time::Duration) -> HostAnswer {
+/// The request's run, ending by `until` with `ANSWER_ROOM` left, on
+/// inputs read now under the record judged again, and what it kept: the
+/// brief, or the plan it proposed (one at most), and the ledger's head,
+/// written in the notebook; the reply.
+fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, until: std::time::Instant) -> HostAnswer {
     use crate::assistant::{ledger, request as asked, Inputs, RunError, Runner};
     let failed = |why: String| HostAnswer::refused("host_failed", why);
     let now = jiff::Timestamp::now();
+    if let Err(refused) = d.again(now) {
+        return refused;
+    }
     let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
     let kind = asked::kind(text);
     let decisions = open_decisions(&d.a, &d.designation.reach, dir, now);
@@ -303,6 +327,7 @@ fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant
     let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
     let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
     let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: &tools };
+    let limit = until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
         Err(e) => return failed(format!("the request's run could not start: {e}")),
