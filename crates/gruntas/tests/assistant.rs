@@ -592,6 +592,10 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     let out = run(&["decide", &ids[5], "b", "--format", "human"]);
     assert!(out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("is answered: option b (Wait), replacing Gruntas's answer under a rule (option a): the agent is handed yours to apply instead"), "{}", said(&out));
+    // Applied, the same answer again says no more that it will be handed.
+    Store::update(&dir, jiff::Timestamp::now(), |s| s.resolve(&ids[5], gruntas_client::lists::Resolution::Applied, None, jiff::Timestamp::now()).map(drop)).unwrap().unwrap();
+    let out = run(&["decide", &ids[5], "b", "--format", "human"]);
+    assert!(out.status.success() && !said(&out).contains("replacing"), "{}", said(&out));
 
     // Wrong words, too many answers and an unknown brief are refused, answering nothing.
     for (args, code) in [(&["decide", "--brief", "b-1", "c", "x"][..], "bad_arguments"), (&["decide", "--brief", "b-1", "-", "-", "-", "-", "-", "-"], "bad_arguments"), (&["decide", "--brief", "b-9", "a"], "unknown_brief")] {

@@ -343,6 +343,13 @@ fn as11_a_replaced_rule_answer_blocks_even_right_after_a_block_once() {
     let renewed = reason(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })));
     assert!(renewed.contains(&id) && renewed.contains("option b (\"sqlite\") by a person, replacing the answer under a rule (option a)"), "{renewed}");
     assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "", "handed once");
+    // A store that can't be read for a turn's end forgets nothing handed.
+    let file = m.dir().join("lists.json");
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{").unwrap();
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "");
+    std::fs::write(&file, &kept).unwrap();
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "", "not handed twice");
     // A turn's end not following a block hands it as every answer is.
     assert!(reason(m.hook("Stop", HOLDER, json!({}))).contains("replacing"));
     // Applied, nothing more; and the person can no longer replace it.
