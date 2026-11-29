@@ -471,7 +471,7 @@
           "type": "string"
         },
         "fingerprint": {
-          "description": "`basis::fingerprint` of the decision as the brief showed it.",
+          "description": "`fingerprint` of the decision as the brief showed it.",
           "type": "string"
         }
       },
