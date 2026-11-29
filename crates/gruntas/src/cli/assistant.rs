@@ -382,9 +382,10 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
 
 /// The notebook as the designated device wrote it under `r`'s current
 /// epoch (with `adopting`, or the one before's, which a new writer takes
-/// over): none before it was written; why, when it does not open here. It
-/// is held to the notebook revision this machine accepted, not the
-/// assistant record's.
+/// over): none before it was written, or when the only one is a
+/// superseded designation's (signed, but not the writer's now); why, when
+/// it does not open here. It is held to the notebook revision this machine
+/// accepted, not the assistant record's.
 fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Result<Option<gruntas_client::assistant::Notebook>, Error> {
     let row = match w.store().get(RecordKind::Notebook, 0) {
         Ok(Fetched::Record(row)) => row,
@@ -392,7 +393,11 @@ fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Result<Option<gru
         Err(e) => return Err(fail("records_unreachable", format!("the assistant's notebook could not be read: {}: {}", e.code, e.message))),
     };
     let at = OpenRecord { seen: Some(w.seen_notebook).filter(|&s| s > 0), ..w.at() };
-    open_notebook(&row, &at, r, adopting).map(|o| Some(o.record)).map_err(|why| fail(why.code(), format!("the assistant's notebook does not open here: {why}")))
+    match open_notebook(&row, &at, r, adopting) {
+        Ok(o) => Ok(Some(o.record)),
+        Err(gruntas_client::assistant::RecordRefusal::WrongSigner { .. }) => Ok(None),
+        Err(why) => Err(fail(why.code(), format!("the assistant's notebook does not open here: {why}"))),
+    }
 }
 
 /// The notebook's pause, if the designated device wrote one under the

@@ -442,6 +442,8 @@ test('the assistant\'s segment file is beside the inboxes, and only a well-forme
   expect(assistantSegment(kept('"text":"x","tone":"loud"'), now)).toBeUndefined()
   expect(assistantSegment(kept('"text":"","tone":"dim"'), now)).toBeUndefined()
   expect(assistantSegment('not json', now)).toBeUndefined()
+  // The daemon's own stamp, to the nanosecond.
+  expect(assistantSegment('{"text":"x","tone":"dim","at":"2026-11-29T09:00:00.123456789Z"}', now)).toEqual({ text: 'x', tone: 'dim' })
   // A file a stopped daemon left, or one with no time: nothing.
   expect(assistantSegment(kept('"text":"1 waiting on you · 0 answered by rules","tone":"plain"'), now + 10 * 60_000)).toBeUndefined()
   expect(assistantSegment('{"text":"1 waiting on you","tone":"plain"}', now)).toBeUndefined()

@@ -78,9 +78,9 @@ fn refresh(ctx: &mut Ctx, w: &World, record: &AssistantRecord, waits: Option<Str
 fn show(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation, notebook: &Notebook, waits: Option<&str>, now: jiff::Timestamp) -> Result<(), Error> {
     let latest = notebook.briefs.last();
     let score = shadow::score(notebook, now);
-    // A pause is the current machine's: one in a notebook taken over from
-    // the machine before is not.
-    let paused = notebook.pause.as_ref().filter(|p| notebook.epoch == record.epoch && !designation::pause_lifted(p, record));
+    // A pause carries over with the notebook a new machine takes over, as
+    // the status line shows it.
+    let paused = notebook.pause.as_ref().filter(|p| !designation::pause_lifted(p, record));
     if ctx.format != Format::Human {
         let data = json!({
             "brief": latest.map(|b| brief_json(w, notebook, b)),
@@ -174,7 +174,8 @@ fn renewal(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation) 
     let lease = if lapsed { format!("its lease ended {}", lease_end(d)) } else { format!("its lease ending {}", lease_end(d)) };
     let question = format!("The assistant has been on since {since} on {}, {lease}. Keep it on for 30 more days? [y/N]", w.name(&d.device));
     if !matches!(crate::cli::chain::ask_key(ctx, &question, &[]).as_str(), "y" | "yes") {
-        let _ = writeln!(ctx.io.stderr, "Not renewed: the assistant stops when its lease ends, {}. `gruntas brief` or `gruntas assistant on` there asks again.", lease_end(d));
+        let when = if lapsed { "Its lease ended" } else { "The assistant stops when its lease ends," };
+        let _ = writeln!(ctx.io.stderr, "Not renewed. {when} {}. `gruntas brief` or `gruntas assistant on` there asks again.", lease_end(d));
         return Ok(());
     }
     let now = jiff::Timestamp::now();

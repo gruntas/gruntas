@@ -437,9 +437,8 @@ pub enum Kept {
 /// inputs' order with their fingerprints, questions and options, with the
 /// inputs' gaps, the oldest brief dropped past `MAX_BRIEFS`. The status
 /// counts start again from it (D15: the open decisions it numbered, and no
-/// rule answers or failed lists since); between briefs the daemon keeps
-/// them current, `caps::rule_answer` counting an answer and
-/// `status::changed` the decisions opened and closed and the lists failed.
+/// rule answers or failed lists since); between briefs `caps::rule_answer`
+/// counts an answer, and `status::changed` takes list changes in.
 /// A request run's is the reply. Both are model-written text:
 /// kept without control or bidirectional characters (line breaks stay),
 /// within `MAX_BRIEF_TEXT` characters.

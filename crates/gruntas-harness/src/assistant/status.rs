@@ -14,9 +14,11 @@
 //! nothing from one older than `STALE` (a daemon that stopped). With the
 //! assistant off, or no notebook read yet, there is no file.
 //!
-//! Between briefs the designated daemon keeps the counts current from the
-//! changes it collects (`changed`); a brief starts them again
-//! (`super::keep`).
+//! A brief starts the counts again (`super::keep`). Between briefs,
+//! `changed` takes them forward from list changes: the designated daemon's
+//! loop, not wired yet, is to call it with every list change it collects
+//! (not only those that start a run, `sync::triggers::starts_a_run`), and
+//! write the result through `Keeper::update_notebook`.
 
 use gruntas_client::assistant::designation::pause_lifted;
 use gruntas_client::assistant::{AssistantRecord, Notebook};
@@ -61,8 +63,9 @@ struct Kept {
 }
 
 /// The counts after `changes`, collected from the person's machines: a
-/// decision opened is one more waiting, one answered one fewer, a list
-/// failed one more failure since the brief.
+/// decision opened is one more waiting, one answered one fewer (a decision
+/// withdrawn is counted out at the next brief), a list failed one more
+/// failure since the brief.
 pub fn changed(n: &mut Notebook, changes: &[Change]) {
     for l in changes.iter().filter_map(|c| c.list.as_ref()) {
         let c = &mut n.counts;
