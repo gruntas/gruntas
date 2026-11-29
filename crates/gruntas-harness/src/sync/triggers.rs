@@ -39,7 +39,10 @@
 //! in between starts it again rather than never. The run itself is the
 //! `Starter`'s, one at a time, queued, timed out and on the right model
 //! (AS04's runner), and asking a machine is `Machines`', so this module is
-//! the schedule alone.
+//! the schedule alone; `super::designated` is the daemon that ticks it and
+//! runs what it starts. Every list change collected, whether it starts a
+//! run or not, is handed to it too (`take_seen`), for the status line and
+//! shadow mode.
 
 use crate::daemon::registry::write_private;
 use gruntas_client::assistant::FollowUp;
@@ -173,18 +176,29 @@ pub struct Triggers {
     state: State,
     /// A presence changed since the last collection.
     presence: bool,
+    /// Every list change collected since `take_seen`, whether or not it
+    /// starts a run: what the daemon counts for the status line and
+    /// watches decisions close by. Not kept across a restart.
+    seen: Vec<Collected>,
 }
 
 impl Triggers {
     /// The schedule kept in `dir`, telling the time in `tz` (the system's).
     pub fn load(dir: &Path, tz: TimeZone) -> Triggers {
         let state = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Triggers { dir: dir.to_path_buf(), tz, state, presence: false }
+        Triggers { dir: dir.to_path_buf(), tz, state, presence: false, seen: Vec::new() }
     }
 
     /// A machine came or went: every machine is asked at the next tick.
     pub fn presence_changed(&mut self) {
         self.presence = true;
+    }
+
+    /// The list changes collected since the last call, oldest first per
+    /// machine: those a machine first seen already held are not among
+    /// them, as they start no run.
+    pub fn take_seen(&mut self) -> Vec<Collected> {
+        std::mem::take(&mut self.seen)
     }
 
     /// The gaps the next brief will report.
@@ -256,7 +270,9 @@ impl Triggers {
                 self.state.gaps.push(Gap { machine: m.clone(), from: last.to_string(), to: (now - KEPT).to_string() });
             }
             let after = |c: &Change| starting.is_none_or(|first| c.at.parse::<Timestamp>().is_ok_and(|at| at > first));
-            let new: Vec<Collected> = changes.into_iter().filter(|c| starts_a_run(c) && after(c)).map(|change| Collected { machine: m.clone(), change }).collect();
+            let listed: Vec<Collected> = changes.into_iter().filter(|c| c.list.is_some() && after(c)).map(|change| Collected { machine: m.clone(), change }).collect();
+            let new: Vec<Collected> = listed.iter().filter(|c| starts_a_run(&c.change)).cloned().collect();
+            self.seen.extend(listed);
             if !new.is_empty() {
                 joined = true;
                 self.state.batch_at.get_or_insert_with(|| before.clone());

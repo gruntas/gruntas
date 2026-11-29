@@ -3146,3 +3146,302 @@ mod as13 {
         }
     }
 }
+
+// AS05b: the designated daemon runs the assistant: the schedule, the cap,
+// the run on the designation's account with the assistant's tools, the
+// ledger and the notebook, together.
+
+#[cfg(unix)]
+mod as05b {
+    use super::{keeper, reader, store, LEASE};
+    use gruntas_client::assistant::fake::{MemoryRegistry, Person, ScriptedRun};
+    use gruntas_client::assistant::{tool, Designation};
+    use gruntas_client::e2e::DeviceId;
+    use gruntas_client::host_command::{HostAnswer, HostCommand};
+    use gruntas_client::lists::NewDecision;
+    use gruntas_harness::assistant::ledger::Ledger;
+    use gruntas_harness::assistant::{Adapter, Run, RunEnd, RunError, RunKind, Tools};
+    use gruntas_harness::daemon::lists::{read_page, Claim, Store};
+    use gruntas_harness::engine::BoxFuture;
+    use gruntas_harness::sync::designated::{Designated, Fleet, World};
+    use gruntas_harness::sync::god::changes::{since_in, Watch};
+    use gruntas_harness::sync::triggers::Trigger;
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    const PROJECT: &str = "github.com/acme/app";
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000bb";
+    const DECISION: &str = "0190f3c2-0000-7000-8000-000000000001";
+
+    fn t0() -> Timestamp {
+        "2026-11-29T10:00:00Z".parse().unwrap()
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-as05b-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The person's machines as the laptop's daemon reaches them: each
+    /// answers from its own daemon directory, through the handlers a
+    /// daemon answers `changes` and `lists` with.
+    struct Machines {
+        dirs: Vec<(DeviceId, PathBuf)>,
+        now: Mutex<Timestamp>,
+        /// The plan steps sent, each answered as delivered.
+        steps: Mutex<Vec<(DeviceId, HostCommand)>>,
+        /// Machines announced offline now.
+        down: Mutex<Vec<DeviceId>>,
+    }
+
+    impl Fleet for Machines {
+        fn online(&self) -> Vec<String> {
+            let down = self.down.lock().unwrap();
+            self.dirs.iter().filter(|(d, _)| !down.contains(d)).map(|(d, _)| d.to_string()).collect()
+        }
+
+        fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)> {
+            let (_, dir) = self.dirs.iter().find(|(d, _)| d == to).ok_or(("host_silent".to_string(), "not one of the person's".to_string()))?;
+            Ok(match command {
+                HostCommand::Changes { since } => HostAnswer::Changes(since_in(dir, since)),
+                HostCommand::Lists(q) => HostAnswer::Lists(Box::new(read_page(dir, q, *self.now.lock().unwrap()).unwrap())),
+                HostCommand::PlanStep(req) => {
+                    self.steps.lock().unwrap().push((*to, command.clone()));
+                    HostAnswer::Delivered { session: match &req.step { gruntas_client::assistant::Step::Message { session, .. } => session.clone(), _ => String::new() } }
+                }
+                other => HostAnswer::refused("bad_command", format!("not this test's: {other:?}")),
+            })
+        }
+    }
+
+    /// The designation's harness, fed AS01's scripted run: its calls go to
+    /// the tools the runner hands it (the daemon's, through the ledger).
+    struct Scripted {
+        script: ScriptedRun,
+        runs: Arc<Mutex<Vec<RunKind>>>,
+    }
+
+    impl Adapter for Scripted {
+        fn harness(&self) -> &'static str {
+            "scripted"
+        }
+        fn model(&self, _kind: RunKind) -> Option<String> {
+            None
+        }
+        fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+            Box::pin(async move {
+                self.runs.lock().unwrap().push(run.kind);
+                // The daemon's tools answer at once: each call polled once.
+                let ran = self.script.run(&mut |name, args| {
+                    let mut call = tools.call(name, args);
+                    match std::future::Future::poll(call.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                        std::task::Poll::Ready(r) => r,
+                        std::task::Poll::Pending => Err("the tool did not answer at once".into()),
+                    }
+                });
+                Ok(RunEnd { tools: self.script.tools(), output: ran.output })
+            })
+        }
+    }
+
+    /// The desktop's daemon directory: a list held there, its change log
+    /// watching it.
+    fn desktop_lists(d: &Path, watch: &mut Watch, now: Timestamp) {
+        Store::update(d, now, |s| s.put(PROJECT, "billing", Claim { title: "Billing".into(), holder: HOLDER.into(), ..Claim::default() }, now).map(|_| ())).unwrap().unwrap();
+        watch.observe(d, &[], now);
+    }
+
+    #[test]
+    fn as05b_a_decision_opened_on_another_machine_starts_one_triage_run_ledgered_and_its_recommendation_lands_in_the_notebook() {
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("laptop"), dir("desktop"));
+        let mut watch = Watch::default();
+        desktop_lists(&desktop_dir, &mut watch, t0());
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+
+        let desktop = p.device("desktop").id().to_string();
+        let script = ScriptedRun::new()
+            .call(tool::STATUS, json!({}))
+            .call(tool::RECOMMEND, json!({"decision": DECISION, "option": "a", "why": "Postgres is what the other services run.", "machine": desktop}))
+            .call(tool::FOLLOW_UP, json!({"at": "2026-11-29T12:00:00Z", "on": {"list": {"project": PROJECT, "key": "billing"}}, "kind": "check-ci"}))
+            // Due before the run even started: refused, so a run can't chain runs.
+            .call(tool::FOLLOW_UP, json!({"at": "2026-11-29T09:00:00Z", "on": {"list": {"project": PROJECT, "key": "billing"}}, "kind": "check-ci"}))
+            .call(tool::PROPOSE_PLAN, json!({"steps": [{"type": "message", "machine": desktop, "session": HOLDER, "text": "Use Postgres for billing."}]}))
+            .call("Bash", json!({"command": "id"}))
+            .saying("Recommended Postgres for billing's database.");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let made = Mutex::new(Vec::new());
+        let adapter = |d: &Designation| -> Result<Box<dyn Adapter>, RunError> {
+            made.lock().unwrap().push(d.account.clone());
+            Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() }))
+        };
+        let laptop_store = store(&p, &r, "laptop");
+        let signing = &p.device("laptop").signing;
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+
+        // A look every 10 s; the decision opens on the desktop 15 s in.
+        let opened = t0() + SignedDuration::from_secs(15);
+        let mut ran = Vec::new();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(10) {
+            if now == opened - SignedDuration::from_secs(5) {
+                Store::update(&desktop_dir, opened, |s| {
+                    let new = NewDecision { key: "db".into(), kind: Some("pick-db".into()), question: "Which database for billing?".into(), options: vec!["Postgres".into(), "SQLite".into()], reversible: true, ..NewDecision::default() };
+                    s.ask(PROJECT, "billing", new, HOLDER, opened, || DECISION.into()).map(|_| ())
+                })
+                .unwrap()
+                .unwrap();
+                watch.observe(&desktop_dir, &[], opened);
+            }
+            *fleet.now.lock().unwrap() = now;
+            let started = daemon.look(&w, now);
+            if ran.is_empty() && !started.is_empty() {
+                assert!(now.duration_since(opened) <= SignedDuration::from_mins(3), "the run started within 3 minutes of the decision");
+            }
+            ran.extend(started);
+            now += SignedDuration::from_secs(10);
+        }
+
+        // One triage run, for that decision, on the designation's account.
+        let [run] = &ran[..] else { panic!("one run: {ran:?}") };
+        let Trigger::Changes(batch) = &run.trigger else { panic!("a triage run: {run:?}") };
+        assert_eq!(batch.iter().map(|c| (c.machine.as_str(), c.change.list.as_ref().and_then(|l| l.decision.as_deref()))).collect::<Vec<_>>(), [(desktop.as_str(), Some(DECISION))]);
+        assert_eq!(run.kind, RunKind::Triage);
+        assert_eq!(run.ended.as_deref(), Ok("Recommended Postgres for billing's database."));
+        assert_eq!(*runs.lock().unwrap(), [RunKind::Triage]);
+        assert_eq!(*made.lock().unwrap(), ["claude:work"]);
+
+        // Every call it made is in the ledger, as the daemon saw it; the
+        // one the run was never given never reached the daemon.
+        let ledger = Ledger::read(&laptop_dir).unwrap();
+        let calls: Vec<(String, String, String)> = ledger.entries().iter().map(|e| (e.run.clone(), e.tool.clone(), e.outcome.clone())).collect();
+        let ok = |t: &str| (run.run.clone(), t.to_string(), "ok".to_string());
+        let refused = (run.run.clone(), tool::FOLLOW_UP.to_string(), "refused".to_string());
+        assert_eq!(calls, [ok(tool::STATUS), ok(tool::RECOMMEND), ok(tool::FOLLOW_UP), refused, ok(tool::PROPOSE_PLAN)], "Bash, never one of the run's tools, never reached the daemon");
+
+        // The recommendation, the follow-up, the run counted and the
+        // ledger's head are in the notebook, as another device reads it.
+        let mut phone = keeper(&p, "desktop", None);
+        assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let nb = phone.notebook().unwrap().record.clone();
+        let recs: Vec<(&str, &str, &str)> = nb.recommendations.iter().map(|r| (r.machine.as_str(), r.decision.as_str(), r.option.as_str())).collect();
+        assert_eq!(recs, [(desktop.as_str(), DECISION, "a")]);
+        assert_eq!(nb.follow_ups.len(), 1);
+        assert_eq!(nb.caps.runs, 1);
+        assert_eq!(nb.counts.open_decisions, 1, "the status line counts the decision opened");
+        assert_eq!(nb.ledger_head, ledger.head());
+        ledger.check(nb.ledger_head.as_deref(), now).unwrap();
+
+        // The plan it proposed, approved on a terminal (`gruntas ok`), is
+        // carried out.
+        the_approved_plan_is_carried_out(&p, &r, &fleet, &mut daemon, &w, &laptop_dir, now);
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// The plan the run proposed, approved on a terminal (`gruntas ok`), is
+    /// carried out at the next look: its step sent to the desktop once it is
+    /// online, once, and written to the ledger, its entry the notebook's head.
+    fn the_approved_plan_is_carried_out(p: &Person, r: &MemoryRegistry, fleet: &Machines, daemon: &mut Designated, w: &World<'_>, laptop_dir: &Path, mut now: Timestamp) {
+        let mut phone = keeper(p, "desktop", None);
+        assert!(phone.refresh(&store(p, r, "desktop"), &reader(p)).is_empty());
+        let nb = phone.notebook().unwrap().record.clone();
+        let ledger = Ledger::read(laptop_dir).unwrap();
+        let [plan] = &nb.plans[..] else { panic!("one plan proposed: {:?}", nb.plans) };
+        assert!(fleet.steps.lock().unwrap().is_empty(), "nothing sent before the person approves");
+        let record = phone.assistant().unwrap().record.clone();
+        let approved = gruntas_client::assistant::plans::approve(&record, plan, &p.device("desktop").id(), now).unwrap();
+        keeper(p, "desktop", None).update_assistant(&store(p, r, "desktop"), &reader(p), &p.device("desktop").signing, |rec| *rec = approved.clone()).unwrap();
+        // The desktop offline: its step waits, unsent and unledgered.
+        fleet.down.lock().unwrap().push(p.device("desktop").id());
+        now += SignedDuration::from_secs(10);
+        daemon.look(w, now);
+        assert!(fleet.steps.lock().unwrap().is_empty(), "nothing sent to a machine offline");
+        assert_eq!(Ledger::read(laptop_dir).unwrap().entries().len(), ledger.entries().len());
+        fleet.down.lock().unwrap().clear();
+        for _ in 0..3 {
+            now += SignedDuration::from_secs(10);
+            assert!(daemon.look(w, now).is_empty());
+        }
+        let steps = fleet.steps.lock().unwrap().clone();
+        let [(to, HostCommand::PlanStep(req))] = &steps[..] else { panic!("one step sent: {steps:?}") };
+        assert_eq!((to, &req.step), (&p.device("desktop").id(), &plan.steps[0]));
+        let last = Ledger::read(laptop_dir).unwrap().entries().last().cloned().unwrap();
+        assert_eq!((last.run.as_str(), last.tool.as_str(), last.outcome.as_str()), (plan.id.as_str(), "planStep", "ok"));
+        assert_eq!(phone.refresh(&store(p, r, "desktop"), &reader(p)), Vec::new());
+        assert_eq!(phone.notebook().unwrap().record.ledger_head, Some(last.hash()), "the step's entry is the notebook's head");
+        assert_eq!(serde_json::to_value(&req.basis).unwrap(), json!({"epoch": 1, "cites": {"type": "step", "plan": plan.id, "index": 0}}));
+    }
+
+    #[test]
+    fn as05b_only_the_designated_machine_runs_a_resumed_pause_lifts_and_a_move_continues_the_ledger() {
+        use gruntas_client::assistant::{FollowUp, FollowUpOn, Pause, PauseReason, PreviousDesignation};
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        let terminal = |change: &dyn Fn(&mut gruntas_client::assistant::AssistantRecord)| {
+            keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| change(rec)).unwrap();
+        };
+        terminal(&|rec| *rec = on.clone());
+        let (laptop_dir, desktop_dir) = (dir("only-laptop"), dir("only-desktop"));
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let never = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { panic!("nothing runs") };
+        let (laptop_store, desktop_store) = (store(&p, &r, "laptop"), store(&p, &r, "desktop"));
+        let laptop_w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &never };
+        let desktop_w = World { me: p.device("desktop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("desktop").signing, store: &desktop_store, fleet: &fleet, dir: &desktop_dir, adapter: &never };
+        let (mut laptop, mut desktop) = (Designated::new(p.device("laptop").id(), None, TimeZone::UTC), Designated::new(p.device("desktop").id(), None, TimeZone::UTC));
+
+        // Not the designated machine: it reads the records and nothing more.
+        assert!(desktop.look(&desktop_w, t0()).is_empty());
+        assert!(!desktop_dir.join(gruntas_harness::sync::triggers::FILE).exists(), "no schedule kept off the designated machine");
+
+        // Paused at the cap; `gruntas assistant resume` on a terminal lifts it.
+        assert!(laptop.look(&laptop_w, t0()).is_empty());
+        let ledger = Ledger::open(&laptop_dir, t0()).unwrap();
+        ledger.record("triage-1", tool::STATUS, &json!({}), "ok", t0()).unwrap();
+        let head = ledger.head();
+        let mut k = keeper(&p, "laptop", None);
+        k.update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| {
+            n.caps.day = "2026-11-29".into();
+            n.caps.runs = gruntas_harness::assistant::caps::RUNS;
+            n.pause = Some(Pause { reason: PauseReason::Runs, since: t0().to_string() });
+            n.ledger_head = head.clone();
+            n.follow_ups = vec![FollowUp { at: t0().to_string(), on: FollowUpOn::List { project: PROJECT.into(), key: "billing".into() }, kind: "check-ci".into() }];
+        })
+        .unwrap();
+        let later = t0() + SignedDuration::from_mins(1);
+        // A follow-up due while paused starts no run (the adapter would
+        // panic), counts nothing, and is dropped.
+        let ran = laptop.look(&laptop_w, later);
+        assert!(matches!(&ran[..], [r] if matches!(r.trigger, Trigger::FollowUp(_)) && r.ended.as_ref().is_err_and(|e| e.contains("paused"))), "{ran:?}");
+        let nb = laptop.keeper().notebook().unwrap().record.clone();
+        assert!(nb.pause.is_some(), "still paused: not resumed");
+        assert_eq!((nb.caps.runs, nb.follow_ups.len()), (gruntas_harness::assistant::caps::RUNS, 0));
+        terminal(&|rec| rec.resumed_at = Some(later.to_string()));
+        laptop.look(&laptop_w, later + SignedDuration::from_secs(10));
+        let nb = laptop.keeper().notebook().unwrap().record.clone();
+        assert_eq!((nb.pause.clone(), nb.caps.runs), (None, 0), "resumed: the pause lifted, the day's counts started again");
+
+        // Moved to the desktop: the laptop stops, and the desktop's ledger
+        // starts by citing the laptop's last hash.
+        terminal(&|rec| {
+            rec.epoch = 2;
+            rec.designation = Some(Designation { device: p.device("desktop").id().to_string(), epoch: 2, previous: Some(PreviousDesignation { device: p.device("laptop").id().to_string(), epoch: 1 }), ..on.designation.clone().unwrap() });
+        });
+        let moved = later + SignedDuration::from_mins(1);
+        assert!(laptop.look(&laptop_w, moved).is_empty());
+        assert!(desktop.look(&desktop_w, moved).is_empty());
+        let continued = Ledger::read(&desktop_dir).unwrap();
+        assert!(continued.entries().is_empty());
+        assert_eq!(continued.head(), head, "the new machine's ledger starts at the old one's last hash");
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+}

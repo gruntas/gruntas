@@ -15,10 +15,10 @@
 //! assistant off, or no notebook read yet, there is no file.
 //!
 //! A brief starts the counts again (`super::keep`). Between briefs,
-//! `changed` takes them forward from list changes: the designated daemon's
-//! loop, not wired yet, is to call it with every list change it collects
-//! (not only those that start a run, `sync::triggers::starts_a_run`), and
-//! write the result through `Keeper::update_notebook`.
+//! `changed` takes them forward from list changes: the designated daemon
+//! (`sync::designated`) calls it with every list change it collects (not
+//! only those that start a run, `sync::triggers::Triggers::take_seen`), and
+//! writes the result through `Keeper::update_notebook`.
 
 use gruntas_client::assistant::designation::pause_lifted;
 use gruntas_client::assistant::{AssistantRecord, Notebook};
