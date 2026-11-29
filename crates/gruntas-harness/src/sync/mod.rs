@@ -23,6 +23,7 @@ pub mod lists;
 pub mod mdns;
 pub mod placement;
 pub mod records;
+pub mod rules;
 pub mod store;
 pub mod tailscale;
 pub mod triggers;
