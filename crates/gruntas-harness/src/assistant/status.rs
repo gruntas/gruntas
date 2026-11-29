@@ -1,7 +1,7 @@
 //! The assistant's segment of the status line the gruntas plugin draws
 //! under every prompt (the assistant's spec, D15): `N waiting on you · M
 //! answered by rules`, and `paused` or the lists failed when so. N is the
-//! open decisions across the person's machines, M the rule answers since
+//! open decisions across the machines in the designation's reach, M the rule answers since
 //! the last brief, the failures the lists failed since then, all from the
 //! notebook's status counts (`Notebook::counts`).
 //!
