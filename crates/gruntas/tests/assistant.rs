@@ -333,6 +333,34 @@ fn as08_a_steer_children_machine_not_named_at_on_refuses() {
     w.judged("server", "desktop").expect("the moved assistant still reaches the server");
 }
 
+/// D2 (AS08b): `on` and `move` refuse an account whose harness can't run
+/// the assistant (a Codex account, or pi named with `--harness`), naming
+/// why, before they list the reach or ask, and write nothing.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn as08b_on_and_move_refuse_a_harness_that_cant_run_the_assistant_naming_why() {
+    use gruntas_harness::assistant::Harness;
+    let w = as08::World::new("harness");
+    std::fs::write(w.global("laptop"), r#"{"instances": {"codex:team": {"kind": "codex-app-server"}}}"#).unwrap();
+    let answered = |machine: &str, args: &[&str]| w.gruntas(machine, args).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    let refused = |machine: &str, args: &[&str], why: &str| {
+        let out = answered(machine, args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("the assistant can't run on account") && err.contains(why), "{args:?}: {err}");
+        assert!(!err.contains("Gruntas will be able to act") && !err.contains("[y/N]"), "refused before the reach or the question: {err}");
+    };
+    let codex = Harness::Codex.refusal().unwrap();
+    refused("laptop", &["assistant", "on", "--account", "codex:team"], codex);
+    refused("laptop", &["assistant", "on", "--account", "claude:work", "--harness", "pi"], Harness::Pi.refusal().unwrap());
+    refused("laptop", &["assistant", "on", "--account", "codex:team", "--harness", "claude"], "not a Claude Code account");
+    assert!(w.record().is_none(), "nothing was written");
+
+    let on = answered("laptop", &["assistant", "on", "--account", "claude:work"]);
+    assert!(on.status.success(), "{on:?}");
+    refused("laptop", &["assistant", "move", "desktop", "--harness", "codex"], codex);
+    assert_eq!(w.record().unwrap().0.epoch, 1, "nothing was moved");
+}
+
 /// AS10 (D8, R-AST-7): `gruntas rules` against the stand-in registry, as
 /// the person's laptop, the designated machine, whose daemon proposed a
 /// rule in the notebook.

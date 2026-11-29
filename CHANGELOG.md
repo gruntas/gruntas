@@ -155,6 +155,9 @@ breaking changes may affect it without notice.
   JavaScript that calls Codex's other tools, and subagents. pi can't either:
   its Claude turns go through gruntas's pi extension, which brings
   gruntas's hooks into the run.
+  `gruntas assistant on` and `gruntas assistant move` refuse such an
+  account up front, saying why, before they ask for a yes: a Codex account,
+  or any account with `--harness codex` or `--harness pi`.
 
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>

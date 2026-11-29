@@ -47,6 +47,9 @@ struct World {
     /// The highest notebook revision this machine accepted: the floor a
     /// notebook read here is held to.
     seen_notebook: u64,
+    /// Each device's announced accounts, by name and kind (loaded with
+    /// `steer`): what says another machine's account's harness.
+    announced: Vec<(String, Vec<gruntas_client::presence::AnnouncedInstance>)>,
 }
 
 impl World {
@@ -65,13 +68,15 @@ impl World {
             Err(e) => return Err(e),
         };
         let online = presences.iter().map(|p| p.device.to_ascii_lowercase()).collect();
-        let steer: Vec<(String, Option<gruntas_client::presence::Steer>)> = presences
+        let announced: Vec<gruntas_client::presence::Announcement> = presences
             .into_iter()
             .filter_map(|p| {
                 let d = DeviceId::parse(&p.device)?;
-                gruntas_client::presence::open(&p.sealed, &d, &k.user, &k.chain).ok().map(|a| (a.device, a.steer))
+                gruntas_client::presence::open(&p.sealed, &d, &k.user, &k.chain).ok()
             })
             .collect();
+        let steer: Vec<(String, Option<gruntas_client::presence::Steer>)> = announced.iter().map(|a| (a.device.clone(), a.steer)).collect();
+        let announced = announced.into_iter().map(|a| (a.device, a.instances)).collect();
         let machines = k
             .chain
             .devices()
@@ -86,7 +91,7 @@ impl World {
         let home = super::chain::home(ctx).ok();
         let seen = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant(h, &person, &k.device));
         let seen_notebook = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_notebook(h, &person, &k.device));
-        Ok(World { k, person, machines, api, seen, online, seen_notebook })
+        Ok(World { k, person, machines, api, seen, online, seen_notebook, announced })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -176,6 +181,37 @@ fn lease_end(d: &gruntas_client::assistant::Designation) -> String {
     designation::lease_lapses(d).map_or_else(|| "now (its start does not read)".into(), |t| t.strftime("%Y-%m-%d %H:%M UTC").to_string())
 }
 
+/// Refused before the yes when the assistant can't run on `account` on
+/// `device` (D2, as `assistant::adapter` refuses it where a run starts):
+/// the harness `--harness` names (pi is only ever named), else the one the
+/// account's kind runs — this machine's own config, read without changing
+/// it, for itself, else what `device` announced. An account of no
+/// harness's kind here (an API key's, which becomes one on first use), or
+/// unknown here, is left to the run's own check.
+fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str) -> Result<(), Error> {
+    use gruntas_harness::assistant::Harness;
+    let local = || {
+        let cfg = gruntas_harness::instances::from_config_json(&super::prompt::config_json().ok()?).ok()?;
+        gruntas_harness::instances::Registry::resolve(&cfg, ctx.io.env).instances.get(account).map(|r| r.kind.to_string())
+    };
+    let kind = if device == w.me() { local() } else { None };
+    let kind = kind.or_else(|| w.announced.iter().find(|(d, _)| d == device)?.1.iter().find(|i| i.name == account).map(|i| i.kind.clone()));
+    let of_kind = kind.as_deref().and_then(Harness::of_kind);
+    let named = match ctx.f.harness.trim() {
+        "" => None,
+        h => Some(Harness::parse(h).map_err(|e| fail("bad_argument", e))?),
+    };
+    let refused = |why: String| fail("assistant_harness_refused", format!("the assistant can't run on account {} on {}: {why}", super::sync::printable(account), w.name(device)));
+    let Some(harness) = named.or(of_kind) else { return Ok(()) };
+    if let Some(why) = harness.refusal() {
+        return Err(refused(why.to_string()));
+    }
+    match of_kind {
+        Some(k) if k != harness => Err(refused(format!("it is not a {} account", harness.name()))),
+        _ => Ok(()),
+    }
+}
+
 /// The reach as `on` and `move` show it before asking.
 fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account: &str) {
     let me = w.me();
@@ -229,6 +265,7 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         b => b.to_string(),
     };
     designation::brief_time(&brief).map_err(|r| fail(r.code(), r.to_string()))?;
+    runs_there(ctx, &w, &host, &account)?;
     // A renewal keeps every machine in the reach now: it never shrinks it.
     let mut named = named(ctx, &w, &host)?;
     named.extend(current.filter(|_| renewing).map(|d| d.reach.clone()).unwrap_or_default());
@@ -292,6 +329,7 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "" => d.account.clone(),
         a => a.to_string(),
     };
+    runs_there(ctx, &w, &to, &account)?;
     // Every machine in the reach now stays in it.
     let mut named = named(ctx, &w, &to)?;
     named.extend(d.reach.iter().cloned());

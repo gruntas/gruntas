@@ -748,6 +748,14 @@ const ALL_OWNERS: &str = "`gruntas sessions` and `gruntas help`";
 #[cfg(not(feature = "sessions"))]
 const ALL_OWNERS: &str = "`gruntas help`";
 
+/// Who takes `--harness`: `sessions`, which filters by it, and in the
+/// agent's build `assistant on` and `move`, which refuse one that can't run
+/// the assistant.
+#[cfg(all(feature = "harness", unix))]
+const HARNESS_OWNERS: &str = "`gruntas sessions`, `gruntas assistant on` and `gruntas assistant move`";
+#[cfg(not(all(feature = "harness", unix)))]
+const HARNESS_OWNERS: &str = "`gruntas sessions`";
+
 /// Who takes `--worktree`: `sessions`, whose `--worktree <path>` filters
 /// the listing, and in the agent's build a new session, which starts in a
 /// worktree of its own.
@@ -770,7 +778,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
     let owners = [
         ("dry-run", "`gruntas sessions import`", import),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
-        ("harness", "`gruntas sessions`", list),
+        ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
         ("all", ALL_OWNERS, list),
         ("thinking", "`gruntas sessions show`", show),
