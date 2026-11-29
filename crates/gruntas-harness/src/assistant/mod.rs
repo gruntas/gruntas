@@ -28,6 +28,8 @@ pub mod claude;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
 pub mod ledger;
+#[cfg(unix)]
+pub mod shadow;
 
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
