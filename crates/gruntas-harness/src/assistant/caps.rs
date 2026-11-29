@@ -2,8 +2,9 @@
 //! notebook (`Notebook::caps`) by the designated daemon: per day, from
 //! midnight in this machine's local time, `RUNS` runs started by changes,
 //! the schedule and follow-ups, and `RULE_ANSWERS` answers under a rule.
-//! The person's own requests are not counted and still run. (Plan
-//! messages are counted by each target, AS12's.)
+//! The person's own requests are not counted against these and still run
+//! while paused; they have their own cap (below). (Plan messages are
+//! counted by each target, AS12's.)
 //!
 //! A breach pauses (`Notebook::pause`): the runs the caps count, and
 //! answers under a rule, are refused until the next local day or until
