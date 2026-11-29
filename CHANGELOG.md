@@ -21,6 +21,17 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Everything the assistant does is in a ledger, and its day is capped.**
+  The designated machine's daemon writes each call an assistant run makes
+  to a ledger kept 30 days, each entry chained to the one before by hash,
+  so an entry edited or dropped is detected; the run never writes it. A
+  run's short "why" note (up to 300 characters) is shown as the run's own,
+  untrusted text. Any of your devices can page through the ledger. Each day,
+  from midnight on the designated machine, Gruntas starts at most 100 runs
+  for changes, the brief and follow-ups, and answers at most 50 decisions
+  under your rules. Past either cap it pauses those until the next day or
+  `gruntas assistant resume`. Your own requests are never counted and still
+  run.
 - **Decisions can say what kind of question they are.** `gruntas_ask` takes
   an optional `kind`, a short slug such as `merge-order` or
   `deploy-target`, the same for questions alike; `gruntas_decisions` and

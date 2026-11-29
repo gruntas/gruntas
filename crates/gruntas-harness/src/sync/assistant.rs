@@ -7,7 +7,8 @@
 //! (`super::commands`), each told `from`, the device that sent it as the
 //! command opened.
 //!
-//! Each slice fills its own: `repoRead` (AS13), `ledger` (AS07),
+//! Each slice fills its own: `repoRead` (AS13), `ledger` (AS07, a page
+//! of `crate::assistant::ledger`),
 //! `planStep` (AS12), `ruleAnswer` (AS10), `assistantRequest` (AS15).
 //! Until a slice lands, its answer is `not_yet`, naming the ticket.
 
@@ -16,10 +17,13 @@ use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{refusal, HostAnswer, HostCommand};
 
 /// The answer to one of the assistant's commands from the device `from`.
-pub(crate) fn answer(_c: &Config, _from: &DeviceId, command: HostCommand) -> HostAnswer {
+pub(crate) fn answer(c: &Config, _from: &DeviceId, command: HostCommand) -> HostAnswer {
     match command {
         HostCommand::RepoRead(_) => not_yet("repository reads", "AS13"),
-        HostCommand::Ledger(_) => not_yet("the ledger", "AS07"),
+        HostCommand::Ledger(q) => match c.socket.parent() {
+            Some(dir) => crate::assistant::ledger::answer(dir, &q),
+            None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),
+        },
         HostCommand::PlanStep(_) => not_yet("plan steps", "AS12"),
         HostCommand::RuleAnswer(_) => not_yet("rule answers", "AS10"),
         HostCommand::AssistantRequest(_) => not_yet("the assistant's requests", "AS15"),
