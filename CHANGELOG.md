@@ -59,6 +59,17 @@ breaking changes may affect it without notice.
   draws in Claude Code ends with `N waiting on you · M answered by rules`,
   and `paused` or the lists that failed when so. It is read from a file the
   daemon keeps, so drawing it makes no network call.
+- **Approve a plan Gruntas proposed, with `gruntas ok <plan>`.** It
+  prints the plan's stored steps: each message with its session and
+  machine, each interrupt, and each new piece of work with its
+  repository, directory, harness, account and model. Text the model wrote
+  has control and bidirectional characters removed. Then it asks for a
+  yes, on a terminal only. Approved, each step runs once, on the machine
+  it names, within 30 minutes. That machine checks the step against your
+  approval itself and refuses one that is altered, expired, replayed (even
+  after it restarts) or approved before an `assistant off`, naming why. A
+  session takes at most 10 plan messages a day. Plans come from the
+  assistant's runs, which arrive in the releases ahead.
 - **Turn the assistant on, off and move it, from a terminal.** `gruntas
   assistant on --account <account>` lists every machine Gruntas will be
   able to act on, says whose usage its runs use, and asks for a yes. A

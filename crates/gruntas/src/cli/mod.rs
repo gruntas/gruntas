@@ -449,6 +449,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["focus", ..] => assistant::focus(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
+        ["ok", ..] => assistant::ok(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
         ["lists", ..] => agents::lists(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["rules"] => rules::list(ctx),

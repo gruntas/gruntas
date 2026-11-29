@@ -168,6 +168,10 @@ mod as08 {
             gruntas_api::Client::new(&self.api, &device_list::key(TOKEN, machine)).signed_by(signer)
         }
 
+        pub fn person(&self) -> String {
+            self.person.clone()
+        }
+
         pub fn global(&self, machine: &str) -> PathBuf {
             self.home(machine).join(".gruntas").join("config.json")
         }
@@ -636,10 +640,56 @@ fn as11_the_skill_covers_rule_answers_and_decision_kinds() {
     }
 }
 
+/// D11, R-AST-10: `gruntas ok <plan>` refuses off a terminal before it
+/// reads anything; on one it prints the plan's stored steps, control and
+/// bidirectional characters removed (when stored, and again when printed),
+/// asks, writes nothing on a no, and on a yes writes the steps' hashes, the
+/// time and the current epoch into the assistant record, signed there.
 #[test]
-#[ignore = "AS12: `gruntas ok <plan>` shows the stored steps with control and bidirectional characters removed and refuses off a terminal"]
+#[cfg(all(feature = "harness", unix))]
 fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
-    unimplemented!("AS12")
+    use gruntas_client::assistant::{plans, seal_record, Notebook, Step};
+    use gruntas_client::keystore::Keystore;
+    let w = as08::World::new("ok");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (record, _) = w.record().unwrap();
+    // The designated laptop's daemon stores the plan a run proposed, with
+    // a text that would reorder the line and colour the terminal.
+    let desktop = w.device("desktop").to_string();
+    let steps = vec![
+        Step::Message { machine: desktop.clone(), session: "01a0ec7b-0000-7000-8000-0000000000a1".into(), text: "Ship billing\u{202e}gnillib pihs\u{202c} today\x1b[31m; the rest waits.".into() },
+        Step::Interrupt { machine: desktop.clone(), session: "01a0ec7b-0000-7000-8000-0000000000a2".into() },
+        Step::Delegate { machine: desktop, repository: "github.com/acme/app".into(), directory: "/src/app".into(), harness: "claude".into(), account: "claude:work".into(), model: "claude-opus-5-5".into(), text: "Write the release notes.\u{200b}".into() },
+    ];
+    let mut notebook = Notebook { epoch: record.epoch, ..Notebook::default() };
+    let plan = plans::propose(&mut notebook, "p1", steps, jiff::Timestamp::now()).unwrap();
+    let ks = Keystore::new(&w.home("laptop").join(".gruntas"));
+    let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
+    let sealed = seal_record(&notebook, &w.person(), 1, &w.device("laptop"), &ks.signing_key().unwrap(), &keys, chain.generation()).unwrap();
+    let row = serde_json::json!({ "revision": 1, "device": w.device("laptop").to_string(), "sealed": gruntas_client::e2e::hex(&sealed) });
+    std::fs::write(w.records().join("notebook.json"), row.to_string()).unwrap();
+
+    as08::refused_off_a_terminal(&w, "desktop", &["ok", "p1"]);
+    let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "n");
+    assert!(!ok && w.record().unwrap().0.plans.is_empty(), "a no approves nothing: {said}");
+    for line in ["Plan p1 — 3 steps:", "1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 on desktop:", "Ship billinggnillib pihs today[31m; the rest waits.", "2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 on desktop", "3. Start new work on desktop", "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."] {
+        assert!(said.contains(line), "{line:?} in {said}");
+    }
+    let shown = &said[..said.find("Run these steps?").unwrap()];
+    for c in ['\u{202e}', '\u{202c}', '\x1b', '\u{200b}'] {
+        assert!(!shown.contains(c), "{c:?} printed: {shown:?}");
+    }
+    let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "[y/N]", "y");
+    assert!(ok && said.contains("Plan p1 is approved: Gruntas runs its 3 steps once each"), "{said}");
+    let (r, _) = w.record().unwrap();
+    let [a] = r.plans.as_slice() else { panic!("one approval: {r:?}") };
+    assert_eq!((a.plan.as_str(), &a.steps, a.epoch, a.device.clone()), ("p1", &plan.hashes(), 1, w.device("desktop").to_string()));
+    assert!(plans::in_force(&r, "p1", jiff::Timestamp::now()).is_some());
+
+    // A plan Gruntas never proposed is refused, naming it.
+    let (said, ok) = w.on_terminal("desktop", &["ok", "p2"], "", "");
+    assert!(!ok && said.contains("Gruntas proposed no plan \"p2\""), "{said}");
 }
 
 /// AS14's world: AS08's, with the assistant on the laptop, and the
