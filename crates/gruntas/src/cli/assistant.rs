@@ -340,10 +340,13 @@ pub(super) fn ok(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Ok(_) => return Err(refused(plans::ApproveRefusal::NoPlan { plan: plan.clone() })),
         Err(e) => return Err(fail("records_unreachable", format!("the notebook could not be read: {}", e.message))),
     };
-    let now = jiff::Timestamp::now();
-    let shown = plans::proposed(&notebook, plan, now).map_err(refused)?.clone();
+    let shown = plans::proposed(&notebook, plan, jiff::Timestamp::now()).map_err(refused)?.clone();
     let _ = write!(ctx.io.stderr, "{}", plans::show(&shown, &|d| w.name(d)));
     yes(ctx, "Run these steps? Each runs once, within 30 minutes.")?;
+    // The yes is what starts the 30 minutes, and a proposal that lapsed
+    // while the question waited is approved by none.
+    let now = jiff::Timestamp::now();
+    plans::proposed(&notebook, plan, now).map_err(refused)?;
     let seen = record.epoch;
     let me = w.k.device;
     let signing = w.k.signing()?;

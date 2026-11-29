@@ -663,7 +663,7 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
         Step::Delegate { machine: desktop, repository: "github.com/acme/app".into(), directory: "/src/app".into(), harness: "claude".into(), account: "claude:work".into(), model: "claude-opus-5-5".into(), text: "Write the release notes.\u{200b}".into() },
     ];
     let mut notebook = Notebook { epoch: record.epoch, ..Notebook::default() };
-    let plan = plans::propose(&mut notebook, "p1", steps, jiff::Timestamp::now()).unwrap();
+    let plan = plans::propose(&mut notebook, &record, "p1", steps, jiff::Timestamp::now()).unwrap();
     let ks = Keystore::new(&w.home("laptop").join(".gruntas"));
     let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
     let sealed = seal_record(&notebook, &w.person(), 1, &w.device("laptop"), &ks.signing_key().unwrap(), &keys, chain.generation()).unwrap();
@@ -673,7 +673,9 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     as08::refused_off_a_terminal(&w, "desktop", &["ok", "p1"]);
     let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "n");
     assert!(!ok && w.record().unwrap().0.plans.is_empty(), "a no approves nothing: {said}");
-    for line in ["Plan p1 — 3 steps:", "1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 on desktop:", "Ship billinggnillib pihs today[31m; the rest waits.", "2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 on desktop", "3. Start new work on desktop", "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."] {
+    let on = format!("on desktop ({})", &w.device("desktop").to_string()[..8]);
+    let lines: [&str; 9] = ["Plan p1 — 3 steps:", &format!("1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 {on}:"), "Ship billinggnillib pihs today[31m; the rest waits.", &format!("2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 {on}"), &format!("3. Start new work {on}"), "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."];
+    for line in lines {
         assert!(said.contains(line), "{line:?} in {said}");
     }
     let shown = &said[..said.find("Run these steps?").unwrap()];
