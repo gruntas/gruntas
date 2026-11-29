@@ -18,7 +18,7 @@
 use super::{OpenDecision, Tools};
 use crate::engine::BoxFuture;
 use crate::sync::records::{Keeper, Problem, Reader};
-use gruntas_client::assistant::{self, label_set, Answered, Match, Notebook, RecordStore, StoredRecommendation, MAX_WHY};
+use gruntas_client::assistant::{self, label_set, Answered, Closed, Match, Notebook, RecordStore, StoredRecommendation, MAX_WHY};
 use gruntas_client::e2e::SigningKey;
 use gruntas_client::lists::{self, Choice, Decision, DecisionState};
 use gruntas_client::protocol::OriginKind;
@@ -34,7 +34,8 @@ pub const SCORE_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// The recommendations a notebook holds, one per open decision: a new one
 /// past this is refused, so the notebook stays sealable (D3's 256 KB).
 pub const MAX_RECOMMENDATIONS: usize = 100;
-/// The matches and the answered decisions a notebook keeps, newest kept.
+/// The matches, the decisions seen answered and the answered decisions a
+/// notebook keeps, newest kept.
 pub const MAX_MATCHES: usize = 500;
 pub const MAX_ANSWERED: usize = 200;
 
@@ -76,7 +77,7 @@ pub fn recommendation(open: &[OpenDecision], arguments: &Value) -> Result<Stored
 /// (the run's decisions are as they were when it started), and past
 /// `MAX_RECOMMENDATIONS`.
 pub fn store(notebook: &mut Notebook, rec: StoredRecommendation) -> Result<(), String> {
-    if notebook.matches.iter().any(|m| m.decision == rec.decision) || notebook.answered.iter().any(|a| a.decision == rec.decision) {
+    if notebook.closed.iter().any(|c| c.decision == rec.decision) {
         return Err(format!("decision {:?} is already answered", rec.decision));
     }
     notebook.recommendations.retain(|r| !(r.machine == rec.machine && r.decision == rec.decision));
@@ -105,8 +106,9 @@ fn persons_option(d: &Decision) -> Option<(&str, &str)> {
 /// recommendation, and, when the decision has a kind and distinct labels,
 /// the answered decision rules are learned from (D8). A withdrawn decision
 /// counts for nothing, and takes back any match it had. Seeing the same
-/// decision again changes nothing.
-pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision) {
+/// decision again changes nothing. An answer's time is the owning
+/// machine's clock: one after `now` is kept as `now`.
+pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision, now: Timestamp) {
     match d.state {
         DecisionState::Open => return,
         DecisionState::Withdrawn => {
@@ -114,18 +116,22 @@ pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision) {
             notebook.answered.retain(|a| a.decision != d.id);
         }
         DecisionState::Answered | DecisionState::Applied => {
-            if let Some((chosen, at)) = persons_option(d) {
+            if let Some((chosen, at)) = persons_option(d)
+                && !notebook.closed.iter().any(|c| c.decision == d.id)
+            {
+                let at = match at.parse::<Timestamp>() {
+                    Ok(t) if t > now => now.to_string(),
+                    _ => at.to_string(),
+                };
+                let at = at.as_str();
+                notebook.closed.push(Closed { decision: d.id.clone(), at: at.into() });
                 let rec = notebook.recommendations.iter().find(|r| r.machine == machine && r.decision == d.id);
-                if let Some(rec) = rec
-                    && !notebook.matches.iter().any(|m| m.decision == d.id)
-                {
+                if let Some(rec) = rec {
                     let matched = rec.option == chosen;
                     notebook.matches.push(Match { decision: d.id.clone(), at: at.into(), matched });
                 }
                 let label = d.options.iter().find(|o| o.id == chosen).map(|o| o.label.clone());
-                if let (Some(kind), Some(labels), Some(chosen)) = (&d.kind, label_set(&d.options), label)
-                    && !notebook.answered.iter().any(|a| a.decision == d.id)
-                {
+                if let (Some(kind), Some(labels), Some(chosen)) = (&d.kind, label_set(&d.options), label) {
                     notebook.answered.push(Answered { decision: d.id.clone(), project: d.project.clone(), kind: kind.clone(), list: Some(d.list.clone()), labels, chosen, at: at.into() });
                 }
             }
@@ -140,16 +146,18 @@ pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision) {
 pub fn prune(notebook: &mut Notebook, now: Timestamp) {
     let recent = |at: &str| within(at, now);
     notebook.matches.retain(|m| recent(&m.at));
+    notebook.closed.retain(|c| recent(&c.at));
     notebook.answered.retain(|a| recent(&a.at));
     let over = notebook.matches.len().saturating_sub(MAX_MATCHES);
     notebook.matches.drain(..over);
+    let over = notebook.closed.len().saturating_sub(MAX_MATCHES);
+    notebook.closed.drain(..over);
     let over = notebook.answered.len().saturating_sub(MAX_ANSWERED);
     notebook.answered.drain(..over);
 }
 
-/// Whether `at` is within `SCORE_WINDOW` of `now`. An answer's time is the
-/// owning machine's clock, which may run ahead of this one's: a time after
-/// `now` is within it.
+/// Whether `at` is within `SCORE_WINDOW` before `now`, or after it (a
+/// clock ahead; `observe` keeps no time past its own `now`).
 fn within(at: &str, now: Timestamp) -> bool {
     at.parse::<Timestamp>().is_ok_and(|t| now.duration_since(t) <= SCORE_WINDOW)
 }
@@ -202,7 +210,7 @@ impl Writer<'_> {
     pub fn observe(&mut self, now: Timestamp, seen: &[OpenDecision]) -> Result<Option<u64>, Problem> {
         let apply = |n: &mut Notebook| {
             for d in seen {
-                observe(n, &d.machine, &d.decision);
+                observe(n, &d.machine, &d.decision, now);
             }
         };
         let held = self.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();

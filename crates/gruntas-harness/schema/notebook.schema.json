@@ -29,6 +29,13 @@
         "$ref": "#/$defs/Match"
       }
     },
+    "closed": {
+      "description": "The decisions seen answered with an option, for 30 days.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Closed"
+      }
+    },
     "answered": {
       "type": "array",
       "items": {
@@ -219,6 +226,23 @@
         "decision",
         "at",
         "matched"
+      ]
+    },
+    "Closed": {
+      "description": "A decision the daemon saw the person answer with an option (D7), with\nor without a recommendation to compare: no recommendation is taken for\nit after.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "at": {
+          "description": "When the person answered, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "at"
       ]
     },
     "Answered": {

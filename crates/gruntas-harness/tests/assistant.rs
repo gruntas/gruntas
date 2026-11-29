@@ -1012,6 +1012,20 @@ mod as09 {
             assert!(late.contains("already answered"), "{late}");
         }
         assert!(laptop.notebook().unwrap().record.recommendations.is_empty());
+        // So is one on a decision with no kind the person answered before
+        // any recommendation: seen again, it does not score.
+        let plain = decision("d-3", "github.com/acme/web", "landing", None, &["Now", "Later"]);
+        let open3 = vec![on("desktop", plain.clone())];
+        let answered3 = [on("desktop", by_person(&plain, "a", &ago(0)))];
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.observe(now(), &answered3).unwrap();
+        {
+            let shadow = Shadow::clocked(&open3, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            let late = serve(&shadow, tool::RECOMMEND, &json!({"decision": "d-3", "option": "a", "why": "Now."})).await.unwrap_err();
+            assert!(late.contains("already answered"), "{late}");
+        }
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        assert_eq!(w.observe(now(), &answered3), Ok(None));
 
         // Taken in again by a keeper that held an older notebook, which
         // reads the newer one and applies the change to it, twice here, the
@@ -1023,7 +1037,7 @@ mod as09 {
         restarted
             .update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| {
                 for d in seen.iter().chain(&seen) {
-                    gruntas_harness::assistant::shadow::observe(n, &d.machine, &d.decision);
+                    gruntas_harness::assistant::shadow::observe(n, &d.machine, &d.decision, now());
                 }
             })
             .unwrap();
@@ -1069,6 +1083,7 @@ mod as09 {
         assert_eq!(score(&nb, now()), Score { matched: 2, answered: 3 });
         let kept: Vec<&str> = nb.matches.iter().map(|m| m.decision.as_str()).collect();
         assert_eq!(kept, ["d-1", "d-2", "d-8"], "the 31-day-old one is not kept");
+        assert_eq!(nb.matches[2].at, NOW, "a time ahead of this clock kept as now");
         assert!(nb.recommendations.is_empty(), "every closed decision's recommendation dropped");
         // A day later the 29-day-old miss is still in; two days later it is not.
         assert_eq!(score(&nb, now() + SignedDuration::from_hours(24)), Score { matched: 2, answered: 3 });

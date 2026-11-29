@@ -443,6 +443,17 @@ pub struct Match {
     pub matched: bool,
 }
 
+/// A decision the daemon saw the person answer with an option (D7), with
+/// or without a recommendation to compare: no recommendation is taken for
+/// it after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Closed {
+    pub decision: String,
+    /// When the person answered, RFC 3339.
+    pub at: String,
+}
+
 /// A decision the person answered with an option, as rules are learned
 /// from it (D8): the daemon's own record, never the run's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -600,6 +611,9 @@ pub struct Notebook {
     pub recommendations: Vec<StoredRecommendation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<Match>,
+    /// The decisions seen answered with an option, for 30 days.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<Closed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<Answered>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
