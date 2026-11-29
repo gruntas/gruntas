@@ -1796,7 +1796,7 @@ mod as09 {
     fn answered(d: &Decision, choice: Choice, at: &str, kind: OriginKind, role: Option<OriginRole>) -> Decision {
         let mut d = d.clone();
         d.state = DecisionState::Answered;
-        d.answer = Some(Answer { choice, by: Answerer { user: "person-1".into(), device: "00".repeat(16), kind, session: None, via: None, role }, at: at.into() });
+        d.answer = Some(Answer { choice, by: Answerer { user: "person-1".into(), device: "00".repeat(16), kind, session: None, via: None, role }, at: at.into(), replaced: None });
         d
     }
 
@@ -2287,10 +2287,82 @@ mod as10 {
     }
 }
 
+/// AS11 (D10, R-AST-9): an answer under a rule is a decision answer with
+/// the origin role `assistant` (what AS10's `ruleAnswer` keeps); here it is
+/// written as that fixture, then answered as a `gruntas decide` and a
+/// `decide` from another device are, through `sync::lists::answer`.
+#[cfg(unix)]
 #[test]
-#[ignore = "AS11: a person's answer replaces a rule answer before it is applied and reaches the holder; after, it is refused as already applied; an agent can't override"]
 fn as11_a_persons_answer_replaces_a_rule_answer_until_applied_and_an_agent_cant_override() {
-    unimplemented!("AS11")
+    use gruntas_client::host_command::DecideRequest;
+    use gruntas_client::lists::{answer_line, delivery, Answerer, Choice, DecisionState, NewDecision, Resolution};
+    use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use std::collections::HashSet;
+
+    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000b2";
+    const OTHER: &str = "01a0ec7b-0000-7000-8000-0000000000c3";
+    const PROJECT: &str = "github.com/someone/billing";
+    let root = home("as11-override");
+    let (dir, sessions) = (root.join("daemon"), root.join("sessions"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    // Any session may answer here, so an agent's refusal is the override's.
+    std::fs::write(root.join(gruntas_api::home::CONFIG), r#"{"decide":"any","steer":"any"}"#).unwrap();
+    let now = jiff::Timestamp::now();
+    let ask = |key: &str| NewDecision { key: key.into(), kind: Some("merge-order".into()), question: "Merge now?".into(), options: vec!["Merge".into(), "Wait".into()], reversible: true, ..NewDecision::default() };
+    let (d1, d2) = ("0190f3c2-0000-4000-8000-0000000000d1", "0190f3c2-0000-4000-8000-0000000000d2");
+    let assistant = Answerer { user: "person-1".into(), device: "00".repeat(16), kind: OriginKind::Agent, session: None, via: None, role: Some(OriginRole::Assistant) };
+    Store::update(&dir, now, |s| {
+        s.put(PROJECT, "train", Claim { title: "Train".into(), holder: HOLDER.into(), ..Claim::default() }, now)?;
+        s.ask(PROJECT, "train", ask("one"), HOLDER, now, || d1.into())?;
+        s.ask(PROJECT, "train", ask("two"), HOLDER, now, || d2.into())?;
+        // Both answered under the rule: "Merge".
+        s.answer(d1, &Choice::Option("a".into()), assistant.clone(), now)?;
+        s.answer(d2, &Choice::Option("a".into()), assistant.clone(), now).map(drop)
+    })
+    .unwrap()
+    .unwrap();
+    let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
+    let agent = Origin { role: None, kind: OriginKind::Agent, session_id: Some(OTHER.into()), device: None, attendance: None, via: None };
+    let give = |d: &str, o: &str, origin: &Origin| gruntas_harness::sync::lists::answer(&dir, &sessions, "person-1", "desk", &DecideRequest { decision: d.into(), choice: Choice::Option(o.into()), origin: origin.clone() }, jiff::Timestamp::now()).unwrap();
+    let held = || Store::read(&dir, jiff::Timestamp::now()).unwrap();
+
+    // The holder is handed the rule answer as Gruntas's, the person's standing answer.
+    let line = answer_line(held().decision(d1).unwrap());
+    assert!(line.contains("by Gruntas under a rule") && line.contains("standing answer") && !line.contains("replacing"), "{line}");
+
+    // An agent can't override it.
+    let refused = give(d1, "b", &agent).unwrap_err();
+    assert_eq!((refused.code(), refused.to_string()), ("already_answered", r#"already answered: option "a""#.to_string()));
+
+    // The person's answer replaces it, and the decision stays answered for
+    // the holder to apply the new one.
+    let d = give(d1, "b", &person).unwrap();
+    let a = d.answer.clone().unwrap();
+    assert_eq!((d.state, &a.choice, &a.replaced, a.by.kind, a.by.role), (DecisionState::Answered, &Choice::Option("b".into()), &Some(Choice::Option("a".into())), OriginKind::Person, None));
+    // It reaches the holder: what its turn's end hands it, saying to apply this one.
+    let handed = held().answered_for(HOLDER);
+    let replaced = handed.iter().find(|d| d.id == d1).unwrap();
+    assert_eq!(replaced.answer.as_ref().unwrap().choice, Choice::Option("b".into()));
+    let said = delivery(&handed);
+    assert!(said.contains(r#"option b ("Wait") by a person, replacing the answer under a rule (option a): apply this one instead"#), "{said}");
+    // A Stop-hook block for it counts as new once, even right after another.
+    let mut seen = HashSet::new();
+    assert!(Store::renewed(&mut seen, &handed), "a replacement not handed yet");
+    assert!(!Store::renewed(&mut seen, &handed), "handed once");
+    // The replacement is the person's answer now: neither an agent nor the
+    // person again replaces it.
+    assert_eq!(give(d1, "a", &agent).unwrap_err().code(), "already_answered");
+    assert_eq!(give(d1, "a", &person).unwrap_err().code(), "already_answered");
+
+    // Applied, a rule answer is too late to replace.
+    Store::update(&dir, jiff::Timestamp::now(), |s| s.resolve(d2, Resolution::Applied, None, jiff::Timestamp::now()).map(drop)).unwrap().unwrap();
+    let late = give(d2, "b", &person).unwrap_err();
+    assert_eq!(late.code(), "already_applied");
+    assert!(late.to_string().starts_with("already applied"), "{late}");
+    assert_eq!(held().decision(d2).unwrap().answer.as_ref().unwrap().choice, Choice::Option("a".into()), "kept as applied");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -237,6 +237,9 @@ pub(super) struct State {
     /// the old one's late `SessionEnd` ends nothing; only a move under way
     /// keeps it from being moved again.
     moving: HashMap<String, (String, Instant, bool)>,
+    /// By session: the replacements of rule answers its turn ends were
+    /// handed (`lists::Store::renewed`), dropped as it deregisters.
+    handed: HashMap<String, std::collections::HashSet<(String, String)>>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -418,6 +421,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         tasks_written: std::sync::Arc::default(),
         git,
         moving: HashMap::new(),
+        handed: HashMap::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -981,7 +985,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         }
         ClientFrame::Activity { id: cmd_id, activity } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due, mut list, mut answered) = (None, false, None, Vec::new());
+            let (mut task, mut report_due, mut list, mut answered, mut renewed) = (None, false, None, Vec::new(), false);
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
@@ -1015,7 +1019,13 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         if !s.tasks.is_capped(session_id) {
                             // blocking: a small file, read as the registry is.
                             answered = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id)).unwrap_or_default();
+                            // A person's answer replacing a rule answer
+                            // blocks even right after another block, once.
+                            renewed = super::lists::Store::renewed(s.handed.entry(session_id.clone()).or_default(), &answered);
                         }
+                    }
+                    if let Activity::Deregister { session_id } = &activity {
+                        s.handed.remove(session_id);
                     }
                     let blocked = report_due || !answered.is_empty();
                     s.activity(&activity, blocked);
@@ -1031,7 +1041,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered }));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered, renewed }));
         }
         ClientFrame::Lists { id: cmd_id, call } => {
             let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);

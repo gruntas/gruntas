@@ -100,8 +100,9 @@ pub struct Flags {
     /// there.
     #[cfg(feature = "harness")]
     pub host: String,
-    /// `assistant on`: the brief's time; `assistant on` and `move`: the
-    /// machines named into the reach.
+    /// `assistant on`: the brief's time; `decide --brief`: the brief whose
+    /// decisions are answered. `assistant on` and `move`: the machines
+    /// named into the reach.
     #[cfg(feature = "harness")]
     pub brief: String,
     #[cfg(feature = "harness")]

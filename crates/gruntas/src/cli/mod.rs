@@ -784,8 +784,8 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         }
         let assistant_on = words.starts_with(&["assistant", "on"]);
         let assistant_move = words.starts_with(&["assistant", "move"]);
-        if f.given.contains("brief") && !assistant_on {
-            return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on`"));
+        if f.given.contains("brief") && !assistant_on && words.first() != Some(&"decide") {
+            return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on` and `gruntas decide`"));
         }
         if f.given.contains("include") && !assistant_on && !assistant_move {
             return Err(fail("bad_flag", "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`"));

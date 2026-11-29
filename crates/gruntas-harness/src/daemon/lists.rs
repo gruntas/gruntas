@@ -27,6 +27,7 @@
 
 use gruntas_client::host_command::ListsQuery;
 use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
+use gruntas_client::protocol::{OriginKind, OriginRole};
 use gruntas_client::status::Health;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -131,17 +132,31 @@ impl Store {
     /// `already_answered`, naming the answer that won; a decision withdrawn
     /// unanswered is refused as closed. Who may answer is the caller's to
     /// check first (D9).
+    ///
+    /// One exception (the assistant's D10): a person's answer (person
+    /// origin, no role) replaces an answer under a rule (role `assistant`)
+    /// until the holder applies it, the rule answer's choice kept as
+    /// `replaced`, the decision answered still, for the holder to apply the
+    /// new one. Once applied, it is refused `already_applied`. An agent's
+    /// answer never replaces one, nor does a person's replace a person's.
     pub fn answer(&mut self, id: &str, choice: &Choice, by: Answerer, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
         self.prune(now);
         let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
+        let person = by.kind == OriginKind::Person && by.role.is_none();
+        let mut replaced = None;
         match &d.answer {
             Some(won) if won.choice == choice => return Ok(d),
+            Some(won) if person && won.by.role == Some(OriginRole::Assistant) => match d.state {
+                DecisionState::Answered => replaced = Some(won.choice.clone()),
+                DecisionState::Applied => return Err(Refusal::AlreadyApplied { answer: won.choice.clone() }),
+                _ => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            },
             Some(won) => return Err(Refusal::AlreadyAnswered { answer: won.choice.clone() }),
             None if d.state != DecisionState::Open => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
             None => {}
         }
-        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string() }), DecisionState::Answered);
+        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string(), replaced }), DecisionState::Answered);
         Ok(d)
     }
 
@@ -343,6 +358,21 @@ impl Store {
     /// (D7): what its claim, its wait and its turn's end hand it.
     pub fn answered_for(&self, session: &str) -> Vec<Decision> {
         self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).cloned().collect()
+    }
+
+    /// Whether `answered` (what a turn's end hands its session) holds a
+    /// person's answer that replaced a rule answer and that `handed`, the
+    /// replacements this session's turn ends were handed already, doesn't
+    /// (the assistant's D10): a Stop-hook block for it counts as new even
+    /// right after another. Each is handed once; `handed` keeps them.
+    pub fn renewed(handed: &mut std::collections::HashSet<(String, String)>, answered: &[Decision]) -> bool {
+        let mut new = false;
+        for d in answered {
+            if let Some(a) = d.answer.as_ref().filter(|a| a.replaced.is_some()) {
+                new |= handed.insert((d.id.clone(), a.at.clone()));
+            }
+        }
+        new
     }
 
     /// Whether `session` has a decision open on a list it holds (R-DEC-7).
