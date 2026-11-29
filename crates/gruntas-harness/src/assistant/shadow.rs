@@ -7,8 +7,9 @@
 //!
 //! The match score (`score`) covers the last 30 days of option answers the
 //! person gave: free-text answers, answers by an agent or under a rule, and
-//! withdrawn decisions don't count. Matches and answered decisions older
-//! than that are dropped when the notebook is next written.
+//! withdrawn decisions don't count. Matches, the decisions seen answered
+//! and the answered decisions older than that are dropped when the notebook
+//! is next written.
 //!
 //! `Shadow` is the daemon's side of the tool, writing through
 //! `Keeper::update_notebook`, which re-reads and reapplies on a conflict:
@@ -27,8 +28,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-/// How far back the match score looks (D7), and how long matches and
-/// answered decisions are kept.
+/// How far back the match score looks (D7), and how long matches, the
+/// decisions seen answered and the answered decisions are kept.
 pub const SCORE_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// The recommendations a notebook holds, one per open decision: a new one
@@ -77,7 +78,7 @@ pub fn recommendation(open: &[OpenDecision], arguments: &Value) -> Result<Stored
 /// (the run's decisions are as they were when it started), and past
 /// `MAX_RECOMMENDATIONS`.
 pub fn store(notebook: &mut Notebook, rec: StoredRecommendation) -> Result<(), String> {
-    if notebook.closed.iter().any(|c| c.decision == rec.decision) {
+    if seen_answered(notebook, &rec.decision) {
         return Err(format!("decision {:?} is already answered", rec.decision));
     }
     notebook.recommendations.retain(|r| !(r.machine == rec.machine && r.decision == rec.decision));
@@ -86,6 +87,20 @@ pub fn store(notebook: &mut Notebook, rec: StoredRecommendation) -> Result<(), S
     }
     notebook.recommendations.push(rec);
     Ok(())
+}
+
+/// Whether the daemon has seen the person answer `decision`: in `closed`,
+/// or in the match history or the answered decisions a notebook may keep
+/// without it (one a build before `closed` wrote, or past its cap).
+fn seen_answered(notebook: &Notebook, decision: &str) -> bool {
+    notebook.closed.iter().any(|c| c.decision == decision) || notebook.matches.iter().any(|m| m.decision == decision) || notebook.answered.iter().any(|a| a.decision == decision)
+}
+
+/// Whether an answer at `at` is older than every one `closed` keeps when
+/// it is full: one that would only push out a newer one, so taking it
+/// would change the notebook each time it is seen.
+fn older_than_kept(notebook: &Notebook, at: &str) -> bool {
+    notebook.closed.len() >= MAX_MATCHES && notebook.closed.first().is_some_and(|c| at.parse::<Timestamp>().ok() < c.at.parse().ok())
 }
 
 /// The person's own option answer to `d`, if it has one: an option chosen
@@ -117,7 +132,8 @@ pub fn observe(notebook: &mut Notebook, machine: &str, d: &Decision, now: Timest
         }
         DecisionState::Answered | DecisionState::Applied => {
             if let Some((chosen, at)) = persons_option(d)
-                && !notebook.closed.iter().any(|c| c.decision == d.id)
+                && !seen_answered(notebook, &d.id)
+                && !older_than_kept(notebook, at)
             {
                 let at = match at.parse::<Timestamp>() {
                     Ok(t) if t > now => now.to_string(),
@@ -266,5 +282,54 @@ impl Tools for Shadow<'_> {
                 other => Err(format!("{other} is not served here")),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruntas_client::lists::{Answer, Answerer, DecisionOption};
+
+    fn answered(id: &str, at: &str) -> Decision {
+        Decision {
+            id: id.into(),
+            key: id.into(),
+            project: "github.com/acme/app".into(),
+            list: "billing".into(),
+            task: None,
+            kind: None,
+            question: "Which one?".into(),
+            context: None,
+            options: vec![DecisionOption { id: "a".into(), label: "Now".into() }, DecisionOption { id: "b".into(), label: "Later".into() }],
+            recommendation: None,
+            reversible: true,
+            evidence: Vec::new(),
+            blocks: Vec::new(),
+            opened_by: "s".into(),
+            opened_at: at.into(),
+            state: DecisionState::Answered,
+            answer: Some(Answer { choice: Choice::Option("a".into()), by: Answerer { user: "p".into(), device: "00".into(), kind: OriginKind::Person, session: None, via: None, role: None }, at: at.into() }),
+            resolved_at: None,
+            asked_again: None,
+        }
+    }
+
+    #[test]
+    fn a_decision_seen_answered_is_taken_once_past_the_cap_and_from_an_older_notebook() {
+        let now: Timestamp = "2026-11-29T12:00:00Z".parse().unwrap();
+        // Full: an answer older than every one kept changes nothing.
+        let mut n = Notebook { closed: (0..MAX_MATCHES).map(|i| Closed { decision: format!("c-{i}"), at: "2026-11-28T12:00:00Z".into() }).collect(), ..Notebook::default() };
+        let before = n.clone();
+        observe(&mut n, "m", &answered("old", "2026-11-27T12:00:00Z"), now);
+        prune(&mut n, now);
+        assert_eq!(n, before);
+        // A notebook with a match but no `closed` (an older build's) neither
+        // scores it again nor takes a recommendation for it.
+        let mut n = Notebook { matches: vec![Match { decision: "d".into(), at: "2026-11-28T12:00:00Z".into(), matched: true }], ..Notebook::default() };
+        let rec = StoredRecommendation { machine: "m".into(), decision: "d".into(), option: "a".into(), why: "x".into(), evidence: Vec::new() };
+        assert!(store(&mut n, rec).is_err());
+        n.recommendations.push(StoredRecommendation { machine: "m".into(), decision: "d".into(), option: "a".into(), why: "x".into(), evidence: Vec::new() });
+        observe(&mut n, "m", &answered("d", "2026-11-28T12:00:00Z"), now);
+        assert_eq!((n.matches.len(), n.recommendations.len()), (1, 0));
     }
 }
