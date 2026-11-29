@@ -941,22 +941,186 @@ mod as05 {
     }
 }
 
-#[test]
-#[ignore = "AS06: Codex: a test asserts the run's tools equal the allow-list, or `gruntas assistant on` with a Codex account is refused naming why"]
-fn as06_codex_runs_with_exactly_the_allow_list_or_is_refused_naming_why() {
-    unimplemented!("AS06")
-}
+// AS06: Codex and pi can't prove a run has only the assistant's tools, so
+// either is refused naming why, and nothing of theirs starts.
 
-#[test]
-#[ignore = "AS06: pi: a test asserts the run's tools equal the allow-list, or `gruntas assistant on` with a pi account is refused naming why"]
-fn as06_pi_runs_with_exactly_the_allow_list_or_is_refused_naming_why() {
-    unimplemented!("AS06")
-}
+#[cfg(unix)]
+mod as06 {
+    use gruntas_client::assistant::{self, TOOLS};
+    use gruntas_harness::assistant::{adapter, Harness, RunError};
+    use gruntas_harness::instances::{from_config_json, Registry};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
 
-#[test]
-#[ignore = "AS06: a refused harness never starts a run, and never falls back to a weaker sandbox"]
-fn as06_a_refused_harness_never_starts_a_run() {
-    unimplemented!("AS06")
+    /// A fresh directory only this user can enter, never one found there,
+    /// removed when the test lets go of it.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir(name: &str) -> Scratch {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gruntas-as06-{name}-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    /// A binary that leaves `started` beside it when anything runs it.
+    fn tripwire(dir: &Path, binary: &str) -> String {
+        let path = dir.join(binary);
+        std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" > '{}'\n", dir.join("started").display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    /// The person's accounts, every one's binary a tripwire: two Claude Code
+    /// accounts, a Codex one, and one named as Claude Code's that is Codex's.
+    fn accounts(d: &Path) -> Registry {
+        let (claude, codex) = (tripwire(d, "claude"), tripwire(d, "codex"));
+        let raw = serde_json::json!({"instances": {
+            "claude": {"kind": "claude-code", "binary": claude},
+            "claude:work": {"kind": "claude-code", "binary": claude},
+            "codex:team": {"kind": "codex-app-server", "binary": codex},
+            "claude:x": {"kind": "codex-app-server", "binary": codex},
+        }});
+        let home = d.display().to_string();
+        Registry::resolve(&from_config_json(&raw).unwrap(), &move |k: &str| if k == "HOME" { home.clone() } else { String::new() })
+    }
+
+    /// `harness` on `account` refused, naming why, with nothing started and
+    /// no run's directory made.
+    fn refused(d: &Path, registry: &Registry, harness: Harness, account: &str) -> String {
+        let run = d.join(format!("run-{account}"));
+        let why = match adapter(harness, registry.get(account).unwrap(), run.clone()) {
+            Err(RunError::Refused(why)) => why,
+            Err(other) => panic!("{harness:?} on {account}: {other:?}"),
+            Ok(a) => panic!("{harness:?} on {account}: an adapter for {}", a.harness()),
+        };
+        assert!(!d.join("started").exists(), "{harness:?} on {account}: nothing started");
+        assert!(!run.exists(), "{harness:?} on {account}: no run's directory");
+        why
+    }
+
+    #[test]
+    fn as06_codex_runs_with_exactly_the_allow_list_or_is_refused_naming_why() {
+        let d = dir("codex");
+        let registry = accounts(&d);
+        assert_eq!(Harness::parse("codex"), Ok(Harness::Codex));
+        assert_eq!(Harness::of_kind(registry.get("codex:team").unwrap().kind), Some(Harness::Codex));
+        // On its own account, and on any other: refused for what Codex is.
+        for account in ["codex:team", "claude:x", "claude:work"] {
+            let why = refused(&d, &registry, Harness::Codex, account);
+            assert_eq!(Some(why.as_str()), Harness::Codex.refusal());
+            for named in ["Codex", "only the assistant's tools", "`exec`", "subagents", "doesn't report a run's tools"] {
+                assert!(why.contains(named), "{named} in {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn as06_pi_runs_with_exactly_the_allow_list_or_is_refused_naming_why() {
+        // pi runs on a Claude Code account, so it is refused by name, even
+        // on an account Claude Code itself would run on.
+        let d = dir("pi");
+        let registry = accounts(&d);
+        assert_eq!(Harness::parse("pi"), Ok(Harness::Pi));
+        for account in ["claude:work", "claude"] {
+            assert_eq!(Harness::of_kind(registry.get(account).unwrap().kind), Some(Harness::ClaudeCode), "pi is never found from an account");
+            let why = refused(&d, &registry, Harness::Pi, account);
+            assert_eq!(Some(why.as_str()), Harness::Pi.refusal());
+            for named in ["pi", "only the assistant's tools", "hooks", "Claude Code"] {
+                assert!(why.contains(named), "{named} in {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn as06_a_refused_harness_never_starts_a_run() {
+        // Refused, not run with less: no adapter at all, so no run starts.
+        // Claude Code's adapter goes only to an account whose kind is
+        // Claude Code's, never to one that is only named like it.
+        let d = dir("refused");
+        let registry = accounts(&d);
+        let why = refused(&d, &registry, Harness::ClaudeCode, "claude:x");
+        assert_eq!(why, "\"claude:x\" is not a Claude Code account");
+        let why = refused(&d, &registry, Harness::ClaudeCode, "codex:team");
+        assert_eq!(why, "\"codex:team\" is not a Claude Code account");
+        for word in ["gemini", "", "Claude", "claude:work"] {
+            assert!(Harness::parse(word).unwrap_err().contains("harness is claude, codex or pi"), "{word:?}");
+        }
+
+        // Claude Code proves its allow-list on every run (AS04): on its own
+        // accounts it gets its adapter, and making one starts nothing.
+        for account in ["claude", "claude:work"] {
+            let a = adapter(Harness::ClaudeCode, registry.get(account).unwrap(), d.join("run")).expect("Claude Code's adapter");
+            assert_eq!(a.harness(), "Claude Code");
+            assert!(!d.join("started").exists(), "making an adapter starts nothing");
+        }
+        assert_eq!(Harness::ClaudeCode.refusal(), None);
+    }
+
+    /// The real `codex`, on an empty Codex home (no login needed): with
+    /// every feature that can be turned off turned off (but those that only
+    /// say where the tools are declared), the tools it declares to the
+    /// model are still not the allow-list, and include `exec` — so the
+    /// refusal still holds. Run with `GRUNTAS_LIVE_CODEX=1 cargo nextest run
+    /// -p gruntas-harness --run-ignored all -E 'test(as06_live)'`.
+    #[test]
+    #[ignore = "runs the real codex"]
+    fn as06_live_codex_still_has_tools_past_the_allow_list_with_everything_off() {
+        if std::env::var("GRUNTAS_LIVE_CODEX").is_err() {
+            return;
+        }
+        let d = dir("live-codex");
+        std::fs::DirBuilder::new().mode(0o700).create(d.join("home")).unwrap();
+        let codex = |args: &[&str]| {
+            let out = std::process::Command::new("codex").args(args).current_dir(&*d).env("CODEX_HOME", d.join("home")).output().expect("codex runs");
+            assert!(out.status.success(), "codex {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let features = codex(&["features", "list"]);
+        let mut args = vec!["debug".to_string(), "prompt-input".into(), "-c".into(), "web_search=\"disabled\"".into()];
+        for line in features.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if let [name, .., stage, "true"] = cols.as_slice() {
+                // `incremental_tools*` off moves the declarations out of the
+                // prompt input into the request's own tool list, out of
+                // sight here, and takes none away: they stay on.
+                if *stage != "removed" && !name.starts_with("incremental_tools") {
+                    args.extend(["--disable".into(), name.to_string()]);
+                }
+            }
+        }
+        args.push("hi".into());
+        let input: serde_json::Value = serde_json::from_str(&codex(&args.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+        fn names(tools: &serde_json::Value, out: &mut Vec<String>) {
+            for t in tools.as_array().into_iter().flatten() {
+                match t["type"].as_str() {
+                    Some("namespace") => names(&t["tools"], out),
+                    _ => out.push(t["name"].as_str().or(t["type"].as_str()).unwrap_or_default().to_string()),
+                }
+            }
+        }
+        let mut declared = Vec::new();
+        for item in input.as_array().into_iter().flatten().filter(|i| i["type"] == "additional_tools") {
+            names(&item["tools"], &mut declared);
+        }
+        eprintln!("live: codex declares {declared:?} with {args:?}");
+        assert!(declared.iter().any(|t| t == "exec"), "{declared:?}");
+        assert!(assistant::exactly_allowed(declared.iter().map(String::as_str)).is_err());
+        assert!(!declared.iter().any(|t| TOOLS.contains(&t.as_str())));
+    }
 }
 
 // AS07: the ledger the daemon writes from a run's calls, paged to other

@@ -50,6 +50,15 @@ breaking changes may affect it without notice.
   answered (project, kind, options and your choice) for 30 days, which is
   what it will learn your standing answers from.
 
+- **The assistant runs on Claude Code; Codex and pi are refused for now,
+  naming why.** Gruntas starts the assistant only on a harness that proves
+  each run has exactly the assistant's tools and nothing else, and never
+  runs one with a weaker sandbox instead. Codex can't prove it yet: with
+  every feature turned off, a Codex run still has `exec`, which runs
+  JavaScript that calls Codex's other tools, and subagents. pi can't either:
+  its Claude turns go through gruntas's pi extension, which brings
+  gruntas's hooks into the run.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the
