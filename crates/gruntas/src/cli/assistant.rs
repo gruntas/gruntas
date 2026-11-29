@@ -14,10 +14,9 @@
 //! raises the epoch at once, with no question: stopping is never the risky
 //! way. `resume` lifts a cap pause and keeps the epoch.
 //!
-//! The record is read and written through `gruntas_client::assistant`'s
-//! `RecordStore`: the registry's person-scoped records once this build
-//! reaches them (AS03), and in the debug build's tests a directory
-//! (`GRUNTAS_TEST_RECORDS`).
+//! The record is read and written on the registry's person-scoped records
+//! (`sync::records::Registry`), with signed calls from this device; every
+//! machine's daemon follows it at its presence refresh (`sync::records`).
 
 use super::synced::{keys, signed, Keys};
 use super::Ctx;
@@ -25,6 +24,7 @@ use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::assistant::designation::{self, Designate, DesignationRefusal, Machine, Reach, Turned, UpdateError, Writer};
 use gruntas_client::assistant::{open_notebook, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordStore, DEFAULT_BRIEF};
+use gruntas_harness::sync::records::Registry;
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::DeviceId;
 use serde_json::json;
@@ -35,7 +35,7 @@ struct World {
     k: Keys,
     person: String,
     machines: Vec<Machine>,
-    store: Box<dyn RecordStore>,
+    api: gruntas_api::Client,
 }
 
 impl World {
@@ -71,8 +71,11 @@ impl World {
                 Machine { device, name: d.name.clone(), steer }
             })
             .collect();
-        let store = store(ctx, &k)?;
-        Ok(World { k, person, machines, store })
+        Ok(World { k, person, machines, api })
+    }
+
+    fn store(&self) -> Registry<'_> {
+        Registry(&self.api)
     }
 
     fn me(&self) -> String {
@@ -102,7 +105,7 @@ impl World {
 
     /// The record, none when none was ever written.
     fn stored(&self) -> Result<Option<AssistantRecord>, Error> {
-        designation::read::<DesignationRefusal>(&*self.store, &self.at()).map(|o| o.map(|o| o.record)).map_err(update_error)
+        designation::read::<DesignationRefusal>(&self.store(), &self.at()).map(|o| o.map(|o| o.record)).map_err(update_error)
     }
 
     fn read(&self) -> Result<AssistantRecord, Error> {
@@ -112,7 +115,7 @@ impl World {
     fn write(&self, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, Turned), DesignationRefusal>) -> Result<(AssistantRecord, Turned), Error> {
         let signing = self.k.signing()?;
         let at = self.at();
-        designation::update(&Writer { store: &*self.store, at: &at, me: &self.k.device, signing: &signing }, change).map(|(o, t)| (o.record, t)).map_err(update_error)
+        designation::update(&Writer { store: &self.store(), at: &at, me: &self.k.device, signing: &signing }, change).map(|(o, t)| (o.record, t)).map_err(update_error)
     }
 }
 
@@ -123,25 +126,6 @@ fn update_error(e: UpdateError<DesignationRefusal>) -> Error {
         UpdateError::Store(_) => fail("records_unreachable", e.to_string()),
         UpdateError::Conflict { .. } => fail("record_conflict", e.to_string()),
     }
-}
-
-/// Whether `store` has somewhere to read: asked first where a failure
-/// would only cost calls for nothing.
-fn reachable(ctx: &Ctx) -> bool {
-    cfg!(debug_assertions) && !ctx.env("GRUNTAS_TEST_RECORDS").trim().is_empty()
-}
-
-/// Where the assistant record is kept, as this machine reaches it.
-fn store(ctx: &Ctx, k: &Keys) -> Result<Box<dyn RecordStore>, Error> {
-    #[cfg(debug_assertions)]
-    {
-        let dir = ctx.env("GRUNTAS_TEST_RECORDS");
-        if !dir.trim().is_empty() {
-            return Ok(Box::new(test_store::Dir { dir: dir.into(), device: k.device.to_string() }));
-        }
-    }
-    let _ = (ctx, k);
-    Err(fail("not_yet", "this gruntas cannot reach the assistant record on the registry yet (AS03)"))
 }
 
 /// Refused off a terminal (D13): nothing is read or written.
@@ -260,7 +244,7 @@ pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let w = World::load(ctx, "gruntas assistant off", false)?;
     let signing = w.k.signing()?;
     let at = w.at();
-    let writer = Writer { store: &*w.store, at: &at, me: &w.k.device, signing: &signing };
+    let writer = Writer { store: &w.store(), at: &at, me: &w.k.device, signing: &signing };
     match designation::update(&writer, designation::turn_off) {
         Ok((written, turned)) => report(ctx, &w, &written.record, turned),
         Err(UpdateError::Refused(DesignationRefusal::Off)) => match w.stored()? {
@@ -384,7 +368,7 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
 /// The notebook's pause, if the designated device wrote one under the
 /// current epoch and no `resume` since lifted it.
 fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pause> {
-    let Ok(Fetched::Record(row)) = w.store.get(RecordKind::Notebook, 0) else { return None };
+    let Ok(Fetched::Record(row)) = w.store().get(RecordKind::Notebook, 0) else { return None };
     let opened = open_notebook(&row, &w.at(), r, false).ok()?;
     opened.record.pause.filter(|p| !designation::pause_lifted(p, r))
 }
@@ -401,64 +385,8 @@ pub(super) fn show(ctx: &mut Ctx) -> Result<(), Error> {
 /// The line `gruntas status` adds, and its JSON, when the record can be
 /// read here.
 pub(super) fn status_line(ctx: &Ctx) -> Option<(String, serde_json::Value)> {
-    if !reachable(ctx) {
-        return None;
-    }
     let w = World::load(ctx, "gruntas status", false).ok()?;
     let r = w.read().ok()?;
     let p = pause(&w, &r);
     Some((line(&w, &r, p.as_ref()), view(&w, &r, p.as_ref())))
-}
-
-/// The debug build's stand-in for the registry's records: one file per
-/// kind in a directory, written only against the revision it holds, as
-/// the registry writes (`gruntas_client::assistant::wire`).
-#[cfg(debug_assertions)]
-mod test_store {
-    use gruntas_client::assistant::{Fetched, PutError, RecordKind, RecordStore, StoreRefusal, Stored};
-    use std::path::PathBuf;
-
-    pub(super) struct Dir {
-        pub(super) dir: PathBuf,
-        pub(super) device: String,
-    }
-
-    impl Dir {
-        fn file(&self, kind: RecordKind) -> PathBuf {
-            self.dir.join(format!("{}.json", kind.wire()))
-        }
-
-        fn row(&self, kind: RecordKind) -> Result<Option<Stored>, String> {
-            let raw = match std::fs::read(self.file(kind)) {
-                Ok(raw) => raw,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e.to_string()),
-            };
-            let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-            let sealed = gruntas_client::e2e::unhex(v["sealed"].as_str().unwrap_or_default()).ok_or("not hex")?;
-            Ok(Some(Stored { revision: v["revision"].as_u64().unwrap_or(0), device: v["device"].as_str().map(String::from), sealed }))
-        }
-    }
-
-    impl RecordStore for Dir {
-        fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError> {
-            let refused = |e: String| PutError::Refused(StoreRefusal { code: "io".into(), message: e });
-            let stored = self.row(kind).map_err(refused)?.map_or(0, |r| r.revision);
-            if stored != replaces {
-                return Err(PutError::Conflict { stored });
-            }
-            let row = serde_json::json!({ "revision": revision, "device": self.device, "sealed": gruntas_client::e2e::hex(sealed) });
-            std::fs::create_dir_all(&self.dir).map_err(|e| refused(e.to_string()))?;
-            std::fs::write(self.file(kind), row.to_string()).map_err(|e| refused(e.to_string()))?;
-            Ok(Stored { revision, device: Some(self.device.clone()), sealed: sealed.to_vec() })
-        }
-
-        fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal> {
-            Ok(match self.row(kind).map_err(|e| StoreRefusal { code: "io".into(), message: e })? {
-                None => Fetched::Absent,
-                Some(r) if r.revision <= known => Fetched::Unchanged,
-                Some(r) => Fetched::Record(r),
-            })
-        }
-    }
 }

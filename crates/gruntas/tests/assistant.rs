@@ -16,8 +16,8 @@ mod device_list;
 /// AS08's world: the stand-in registry, and three machines of one person's
 /// on its device list, each a home of its own that announced its `steer`
 /// setting (the laptop `attended`, the desktop `any`, the server
-/// `children`), and the directory the debug build keeps the assistant's
-/// records in (`GRUNTAS_TEST_RECORDS`).
+/// `children`). The assistant record lives on the registry stand-in
+/// (the person-scoped records AS03 serves).
 #[cfg(all(feature = "harness", unix))]
 mod as08 {
     use super::device_list::{self, People};
@@ -39,6 +39,8 @@ mod as08 {
         api: String,
         root: PathBuf,
         person: String,
+        /// The registry as the laptop calls it, signed by its device.
+        laptop: gruntas_api::Client,
     }
 
     impl World {
@@ -64,16 +66,13 @@ mod as08 {
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
             }
-            let person = people.client(&api, TOKEN, 0).user_id().unwrap();
-            World { _registry: registry, api, root, person }
+            let laptop = people.client(&api, TOKEN, 0);
+            let person = laptop.user_id().unwrap();
+            World { _registry: registry, api, root, person, laptop }
         }
 
         pub fn home(&self, machine: &str) -> PathBuf {
             self.root.join(machine)
-        }
-
-        pub fn records(&self) -> PathBuf {
-            self.root.join("records")
         }
 
         /// `gruntas <args>` on `machine`, with nothing of this machine's.
@@ -87,7 +86,6 @@ mod as08 {
                 .env("GRUNTAS_NO_UPDATE_CHECK", "1")
                 .env("GRUNTAS_API_URL", &self.api)
                 .env("GRUNTAS_TOKEN", device_list::key(TOKEN, machine))
-                .env("GRUNTAS_TEST_RECORDS", self.records())
                 .current_dir(&home)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -113,9 +111,9 @@ mod as08 {
         /// The assistant record as the registry stand-in holds it, opened
         /// on the laptop; none before one was written.
         pub fn record(&self) -> Option<(AssistantRecord, u64)> {
-            let raw = std::fs::read(self.records().join("assistant.json")).ok()?;
-            let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-            let sealed = gruntas_client::e2e::unhex(v["sealed"].as_str().unwrap()).unwrap();
+            use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
+            let Fetched::Record(row) = gruntas_harness::sync::records::Registry(&self.laptop).get(RecordKind::Assistant, 0).unwrap() else { return None };
+            let sealed = row.sealed;
             let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
             let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
             let opened = open_record::<AssistantRecord>(&sealed, &OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None }).unwrap();
@@ -193,7 +191,7 @@ fn as08_on_off_move_and_the_setting_refuse_off_a_terminal_and_on_lists_the_reach
     for args in [&["assistant", "on", "--account", "claude:work"][..], &["assistant", "off"], &["assistant", "move", "desktop"], &["assistant", "resume"], &["config", "set", "assistant", "off"]] {
         as08::refused_off_a_terminal(&w, "laptop", args);
     }
-    assert!(!as08::exists(&w.records()), "nothing was written");
+    assert!(w.record().is_none(), "nothing was written");
     assert!(!as08::exists(&w.global("laptop")), "nor the setting");
 
     let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "n");

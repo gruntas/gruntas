@@ -14,14 +14,14 @@
 //!
 //! What every target judges with (D12, D13): the machine's own
 //! `assistant` setting (`setting`), and the assistant record as this
-//! machine last read it (`Follower`), read again whenever its revision
-//! changed, at every presence refresh and before each judgement, so a
-//! machine follows an `off`, a `move` or a renewal within one refresh, and
-//! an offline one on its return.
+//! machine last read it (`super::records::Keeper`, read again whenever its
+//! revision changed, at every presence refresh), so a machine follows an
+//! `off`, a `move` or a renewal within one refresh, and an offline one on
+//! its return (`target`).
 
 use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
-use gruntas_client::assistant::{open_stored, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordRefusal, RecordStore};
+use gruntas_client::assistant::AssistantRecord;
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{refusal, HostAnswer, HostCommand};
 use std::path::Path;
@@ -52,74 +52,15 @@ pub fn setting(sessions: &Path) -> Setting {
     }
 }
 
-/// The assistant record as this machine follows it: the latest revision
-/// it opened, read again only when the store holds a higher one (D3). A
-/// record that does not open or check, or a lower revision, is refused and
-/// the one held kept; so is a store that says there is none after one was
-/// read, which only a hostile registry would.
-#[derive(Debug, Clone, Default)]
-pub struct Follower {
-    revision: u64,
-    record: AssistantRecord,
-}
-
-/// Why a refresh kept the record held.
-#[derive(Debug)]
-pub enum Unfollowed {
-    /// The store could not be reached.
-    Store(String),
-    /// What it held did not open or check.
-    Record(RecordRefusal),
-}
-
-impl std::fmt::Display for Unfollowed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unfollowed::Store(why) => write!(f, "the assistant record could not be read: {why}"),
-            Unfollowed::Record(r) => r.fmt(f),
-        }
-    }
-}
-
-impl Follower {
-    /// Following from `revision` of `record`, as kept across a restart.
-    pub fn from(record: AssistantRecord, revision: u64) -> Follower {
-        Follower { revision, record }
-    }
-
-    pub fn record(&self) -> &AssistantRecord {
-        &self.record
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// The record read again if its revision changed (`at.seen` is this
-    /// follower's own revision, whatever `at` says): whether it changed.
-    pub fn refresh(&mut self, store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<bool, Unfollowed> {
-        let row = match store.get(RecordKind::Assistant, self.revision).map_err(|r| Unfollowed::Store(format!("{}: {}", r.code, r.message)))? {
-            Fetched::Unchanged => return Ok(false),
-            Fetched::Absent if self.revision == 0 => return Ok(false),
-            Fetched::Absent => return Err(Unfollowed::Store(format!("the registry says there is no assistant record after this machine read revision {}", self.revision))),
-            Fetched::Record(row) => row,
-        };
-        let at = OpenRecord { seen: Some(self.revision).filter(|&r| r > 0), ..*at };
-        let opened = open_stored(&row, &at).map_err(Unfollowed::Record)?;
-        if opened.revision <= self.revision {
-            return Ok(false);
-        }
-        self.revision = opened.revision;
-        self.record = opened.record;
-        Ok(true)
-    }
-
-    /// The target this machine judges the assistant's actions as
-    /// (`basis::rule_answer`, `basis::plan_step`): the record held, its
-    /// `setting`, its clock `now`.
-    pub fn target(&self, machine: DeviceId, setting: Setting, now: jiff::Timestamp) -> Target<'_> {
-        Target { record: &self.record, machine, setting, now }
-    }
+/// The target this machine judges the assistant's actions as
+/// (`basis::rule_answer`, `basis::plan_step`): the assistant record it
+/// holds (`records::Keeper::assistant`, read again at every presence
+/// refresh and before judging), its own `setting`, its clock `now`. With no
+/// record held, the assistant was never on here: the default record, which
+/// refuses everything.
+pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, setting: Setting, now: jiff::Timestamp) -> Target<'a> {
+    static NEVER: std::sync::OnceLock<AssistantRecord> = std::sync::OnceLock::new();
+    Target { record: record.unwrap_or_else(|| NEVER.get_or_init(AssistantRecord::default)), machine, setting, now }
 }
 
 /// The answer to one of the assistant's commands from the device `from`.

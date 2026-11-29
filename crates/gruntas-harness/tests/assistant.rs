@@ -1356,7 +1356,57 @@ mod as08 {
     use gruntas_client::assistant::{AssistantRecord, RecordKind, Rule, LEASE_SECONDS};
     use gruntas_client::lists::Choice;
     use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
-    use gruntas_harness::sync::assistant::{setting, Follower};
+    use gruntas_harness::sync::assistant::{setting, target};
+    use gruntas_harness::sync::records::{Keeper, Problem, Reader};
+
+    /// A machine following the assistant record as its daemon does
+    /// (AS03's `Keeper`, at each presence refresh), or one pinned to a
+    /// record, for the basis check's own cases.
+    enum Follower {
+        Keeps(Box<Keeper>),
+        Pinned(Box<AssistantRecord>, u64),
+    }
+
+    impl Follower {
+        /// The desktop's daemon, before it read anything.
+        fn new(p: &Person) -> Follower {
+            Follower::Keeps(Box::new(Keeper::new(p.device("desktop").id(), None)))
+        }
+
+        fn from(record: AssistantRecord, revision: u64) -> Follower {
+            Follower::Pinned(Box::new(record), revision)
+        }
+
+        fn held(&self) -> Option<(&AssistantRecord, u64)> {
+            match self {
+                Follower::Keeps(k) => k.assistant().map(|o| (&o.record, o.revision)),
+                Follower::Pinned(r, n) => Some((r, *n)),
+            }
+        }
+
+        fn record(&self) -> &AssistantRecord {
+            self.held().expect("a record is held").0
+        }
+
+        fn revision(&self) -> u64 {
+            self.held().map_or(0, |(_, n)| n)
+        }
+
+        /// A presence refresh: whether a new revision was taken.
+        fn refresh(&mut self, p: &Person, registry: &MemoryRegistry) -> Result<bool, Vec<Problem>> {
+            let Follower::Keeps(k) = self else { unreachable!("a pinned record follows nothing") };
+            let before = k.assistant().map(|o| o.revision);
+            let problems = k.refresh(&registry.as_device(p.device("desktop").id()), &Reader { person: &p.id, keys: &p.keys, chain: &p.chain });
+            if !problems.is_empty() {
+                return Err(problems);
+            }
+            Ok(k.assistant().map(|o| o.revision) != before)
+        }
+
+        fn target(&self, machine: gruntas_client::e2e::DeviceId, setting: Setting, now: jiff::Timestamp) -> basis::Target<'_> {
+            target(self.held().map(|(r, _)| r), machine, setting, now)
+        }
+    }
 
     const T0: &str = "2026-11-29T09:00:00Z";
 
@@ -1406,14 +1456,14 @@ mod as08 {
 
     /// The desktop following the record at a presence refresh.
     fn refresh(p: &Person, registry: &MemoryRegistry, follower: &mut Follower) -> bool {
-        follower.refresh(&registry.as_device(p.device("desktop").id()), &p.reader(None)).unwrap()
+        follower.refresh(p, registry).unwrap()
     }
 
     #[test]
     fn as08_a_machine_refuses_a_non_designated_device_an_older_epoch_and_a_lapsed_lease() {
         let p = Person::new("0190f3c2-0000-7000-8000-00000000a508", &["laptop", "desktop", "server"]);
         let registry = MemoryRegistry::new();
-        let mut desktop = Follower::default();
+        let mut desktop = Follower::new(&p);
         assert!(!refresh(&p, &registry, &mut desktop), "nothing to follow before the assistant was ever on");
 
         // `on` from the laptop's terminal: the laptop, reaching itself and the desktop.
@@ -1496,7 +1546,7 @@ mod as08 {
         let mut replay = first.clone();
         replay.revision = 99;
         registry.set_row(RecordKind::Assistant, replay);
-        assert!(desktop.refresh(&registry.as_device(p.device("desktop").id()), &p.reader(None)).is_err());
+        assert!(desktop.refresh(p, registry).is_err(), "the replay is refused");
         assert_eq!(desktop.record().epoch, 4);
     }
 
@@ -1510,7 +1560,7 @@ mod as08 {
             next.rules.push(rule());
             Ok((next, t))
         });
-        let mut desktop = Follower::default();
+        let mut desktop = Follower::new(&p);
         assert!(refresh(&p, &registry, &mut desktop));
 
         // The setting as the desktop's global config names it.
@@ -1587,7 +1637,7 @@ mod as08 {
         };
         let refused = racing(&p, &registry, "laptop", off, |r| designation::turn_on(r, &want, 1, at("2026-12-21T09:00:00Z"))).unwrap_err();
         assert!(matches!(refused, designation::UpdateError::Refused(designation::DesignationRefusal::Changed { shown: 1, now: 2 })), "{refused}");
-        let mut desktop = Follower::default();
+        let mut desktop = Follower::new(&p);
         assert!(refresh(&p, &registry, &mut desktop));
         assert_eq!((desktop.record().epoch, desktop.record().current()), (2, None), "it stays off");
         // `move` against an epoch moved on is refused too.
