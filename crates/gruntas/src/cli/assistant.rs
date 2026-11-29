@@ -345,7 +345,7 @@ pub(super) fn ok(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = write!(ctx.io.stderr, "{}", plans::show(&shown, &|d| w.name(d)));
     yes(ctx, "Run these steps? Each runs once, within 30 minutes.")?;
     let seen = record.epoch;
-    let me = w.k.device.clone();
+    let me = w.k.device;
     let signing = w.k.signing()?;
     let at = w.at();
     let store = w.store();

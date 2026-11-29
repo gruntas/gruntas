@@ -161,13 +161,17 @@ pub fn origin() -> Origin {
     Origin { kind: OriginKind::Agent, session_id: None, device: None, attendance: None, via: None, role: Some(OriginRole::Assistant) }
 }
 
+/// A machine's answer to a command, or why it gave none (`(code,
+/// message)`, as `super::god::ask` says it).
+pub type Answered = Result<HostAnswer, (String, String)>;
+
 /// What came of one step `carry_out` sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepSent {
     pub index: u32,
     /// The target's answer, or why it was not asked or did not answer
     /// (`(code, message)`).
-    pub answer: Result<HostAnswer, (String, String)>,
+    pub answer: Answered,
 }
 
 /// The approved `plan` carried out from the designated machine under
@@ -176,7 +180,7 @@ pub struct StepSent {
 /// record re-read): when the plan no longer is, after a `move` or an `off`
 /// say, the rest is not sent. Every step is tried, a refusal of one
 /// stopping none of the others.
-pub fn carry_out(plan: &Plan, epoch: u64, in_force: &mut dyn FnMut() -> bool, send: &mut dyn FnMut(&DeviceId, HostCommand) -> Result<HostAnswer, (String, String)>) -> Vec<StepSent> {
+pub fn carry_out(plan: &Plan, epoch: u64, in_force: &mut dyn FnMut() -> bool, send: &mut dyn FnMut(&DeviceId, HostCommand) -> Answered) -> Vec<StepSent> {
     let mut out = Vec::new();
     for (i, step) in plan.steps.iter().enumerate() {
         let index = i as u32;
