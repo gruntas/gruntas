@@ -1762,6 +1762,19 @@ stdout:
       "hidden": true
     },
     {
+      "name": "ok",
+      "usage": "gruntas ok <plan>",
+      "summary": "Approve a plan Gruntas proposed, on a terminal",
+      "args": [
+        {
+          "name": "plan",
+          "summary": "The plan's id, as Gruntas gave it",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sync",
       "summary": "Sync sessions between your machines, end-to-end encrypted",
       "subcommands": [
@@ -4160,6 +4173,19 @@ tty:
           "name": "text",
           "summary": "What matters now, in your words; \"\" clears it",
           "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "ok",
+      "usage": "gruntas ok <plan>",
+      "summary": "Approve a plan Gruntas proposed, on a terminal",
+      "args": [
+        {
+          "name": "plan",
+          "summary": "The plan's id, as Gruntas gave it",
+          "required": true
         }
       ],
       "hidden": true
