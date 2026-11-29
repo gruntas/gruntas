@@ -22,6 +22,7 @@ pub mod introduce;
 pub mod lists;
 pub mod mdns;
 pub mod placement;
+pub mod records;
 pub mod store;
 pub mod tailscale;
 pub mod viewer;

@@ -225,6 +225,9 @@ pub struct SyncStore {
     /// Device id → its latest sealed status board (R-STA-5). Dropped with
     /// its presence when the device is revoked.
     pub status_boards: HashMap<String, crate::status::Board>,
+    /// (Person, kind) → the person's sealed record of that kind (the
+    /// assistant's spec, D3), latest only.
+    pub person_records: HashMap<(String, String), crate::records::PersonRecord>,
     /// (Person, statistics id) → a machine's latest counts (R-STA-6).
     pub statistics: HashMap<(String, String), crate::status::Statistics>,
     /// Command id → the command one of a person's devices sent another
