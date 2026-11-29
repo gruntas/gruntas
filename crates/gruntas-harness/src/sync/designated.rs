@@ -76,6 +76,9 @@ pub trait Fleet: Sync {
     fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)>;
 }
 
+/// How a run's adapter is made for the designation (`account_adapter`).
+pub type MakeAdapter<'a> = dyn Fn(&Designation) -> Result<Box<dyn Adapter>, RunError> + Sync + 'a;
+
 /// What one look works with: this device and the person's keys, the
 /// registry the records are on, the machines, this daemon's directory
 /// (the schedule, the ledger and the runs' directory are kept there) and
@@ -89,7 +92,7 @@ pub struct World<'a> {
     pub store: &'a (dyn RecordStore + Sync),
     pub fleet: &'a dyn Fleet,
     pub dir: &'a Path,
-    pub adapter: &'a (dyn Fn(&Designation) -> Result<Box<dyn Adapter>, RunError> + Sync),
+    pub adapter: &'a MakeAdapter<'a>,
 }
 
 impl<'a> World<'a> {

@@ -36,6 +36,20 @@ breaking changes may affect it without notice.
   says so at once. `gruntas assistant ask <words…>` is the command behind
   it. Codex has no `/gruntas`, because its plugins carry no slash commands:
   ask from Claude Code, or read `gruntas brief` on a terminal.
+- **The designated machine runs the assistant.** With the assistant on, the
+  daemon of the machine `gruntas assistant on` designated — and no other —
+  asks each machine in its reach for its changes every 2 minutes and after a
+  machine comes or goes. When a decision opens, a list finishes or fails, or
+  a holder goes, it starts a short triage run of the designated account's
+  harness; it also starts the brief at its time, the brief you asked for and
+  the follow-ups a run scheduled. One run at a time, each counted against the
+  day's 100 (a pause waits for the next day or `gruntas assistant resume`).
+  A run has exactly the assistant's tools, and every call it makes is written
+  to the ledger. Its recommendations, rule proposals, rule answers and
+  follow-ups land in the notebook, and so does the ledger's latest hash. The
+  decisions it sees answered count toward shadow mode's score, and the
+  status line's counts follow the changes it collects. After `gruntas
+  assistant move`, the new machine's ledger carries on from the old one's.
 - **The assistant can read a list's repository, read-only and safely.** An
   assistant run can read a file, `git log` (the newest 50 commits) or
   `git diff` of a list's worktree, served by the machine that owns the list.

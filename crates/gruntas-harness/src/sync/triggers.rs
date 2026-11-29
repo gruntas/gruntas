@@ -39,7 +39,10 @@
 //! in between starts it again rather than never. The run itself is the
 //! `Starter`'s, one at a time, queued, timed out and on the right model
 //! (AS04's runner), and asking a machine is `Machines`', so this module is
-//! the schedule alone.
+//! the schedule alone; `super::designated` is the daemon that ticks it and
+//! runs what it starts. Every list change collected, whether it starts a
+//! run or not, is handed to it too (`take_seen`), for the status line and
+//! shadow mode.
 
 use crate::daemon::registry::write_private;
 use gruntas_client::assistant::FollowUp;

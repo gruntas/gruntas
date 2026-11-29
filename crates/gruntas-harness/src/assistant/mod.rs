@@ -39,6 +39,10 @@
 //! answers a decision under an accepted rule (`rules`).
 //!
 //! The person's own requests (`/gruntas`) run as `request` says.
+//!
+//! The designated machine's daemon puts these together: it schedules the
+//! runs, counts them, runs them with these tools through the ledger and
+//! writes what they did into the notebook (`crate::sync::designated`).
 
 pub mod caps;
 pub mod claude;
