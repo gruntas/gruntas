@@ -379,6 +379,12 @@ impl AssistantRecord {
                 return Err(Refusal::Cap { what: format!("an approved plan's steps ({})", p.steps.len()), most: MAX_STEPS });
             }
         }
+        // One approval per plan: a re-approval replaces the old one, so a
+        // step is never judged against a stale epoch or time.
+        let mut plans = BTreeSet::new();
+        if let Some(p) = self.plans.iter().find(|p| !plans.insert(p.plan.as_str())) {
+            return Err(Refusal::Invalid(format!("plan {:?} is approved twice", clean(&p.plan))));
+        }
         Ok(())
     }
 }
@@ -882,6 +888,18 @@ pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened
     let record: T = serde_json::from_str(&signed.body).map_err(|e| unreadable(format!("its body does not decode: {}", e.to_string().escape_debug())))?;
     record.check().map_err(RecordRefusal::Content)?;
     Ok(Opened { record, revision: signed.revision, signer })
+}
+
+/// The record `row`, as the registry answered it, opened by `open_record`
+/// and held to the revision the registry gave it: a registry that relabels
+/// an old record with a higher revision would otherwise have the device
+/// take later real revisions for unchanged.
+pub fn open_stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
+    let opened = open_record::<T>(&row.sealed, at)?;
+    if opened.revision != row.revision {
+        return Err(RecordRefusal::Unreadable(format!("it is signed at revision {} but the registry holds it as revision {}", opened.revision, row.revision)));
+    }
+    Ok(opened)
 }
 
 /// Whether `notebook`, opened, was written by its one writer (D3): the

@@ -164,6 +164,11 @@ fn as01_a_lower_revision_is_refused() {
     assert_eq!(refused, RecordRefusal::LowerRevision { seen: 5, got: 4 });
     assert_eq!(refused.to_string(), "the record is at revision 4, lower than revision 5 this device has seen");
     assert!(opened::<AssistantRecord>(&p, &sealed, Some(4)).is_ok());
+    // A registry that relabels the record with another revision is caught.
+    let row = |revision| assistant::Stored { revision, device: p.device("phone").id().to_string(), sealed: sealed.clone() };
+    assert!(assistant::open_stored::<AssistantRecord>(&row(4), &p.reader(None)).is_ok());
+    let relabelled = assistant::open_stored::<AssistantRecord>(&row(9), &p.reader(None)).unwrap_err();
+    assert_eq!(relabelled.to_string(), "the record does not read: it is signed at revision 4 but the registry holds it as revision 9");
 }
 
 /// AS01 (D3): 201 rules, 101 follow-ups and a record that seals to more
@@ -194,6 +199,10 @@ fn as01_content_over_a_cap_is_refused_naming_it() {
     assert!(p.seal("studio", &plan(vec![msg("go".into()); 11]), 1).unwrap_err().to_string().contains("cap of 10"));
     assert!(p.seal("studio", &plan(vec![msg("é".repeat(2001))]), 1).unwrap_err().to_string().contains("cap of 2000"));
     assert!(p.seal("studio", &plan(vec![msg("é".repeat(2000))]), 1).is_ok());
+    // A plan approved twice in one record.
+    let a = ApprovedPlan { plan: "plan-1".into(), steps: vec!["h".into()], approved_at: NOW.into(), epoch: 1, device: p.device("phone").id().to_string() };
+    let twice = AssistantRecord { plans: vec![a.clone(), ApprovedPlan { epoch: 2, ..a }], ..record(&p) };
+    assert!(p.seal("phone", &twice, 1).unwrap_err().to_string().contains("approved twice"));
 }
 
 fn target<'a>(r: &'a AssistantRecord, p: &'a Person, machine: &str) -> (Target<'a>, gruntas_client::e2e::DeviceId) {

@@ -763,6 +763,14 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { basis: rule.basis.clone(), ..step.clone() }));
     let long = gruntas_client::assistant::Step::Message { machine: "m".into(), session: "s".into(), text: "x".repeat(2001) };
     bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { step: long, ..step.clone() }));
+    // An origin naming a session, attendance or relay of its own: none of
+    // it is in the step's hash or the rule.
+    let mut via = step.clone();
+    via.origin.via = Some("0190f3c2-0000-7000-8000-0000000000b1".into());
+    bad.push(HostCommand::PlanStep(via));
+    let mut session = rule.clone();
+    session.origin.session_id = Some("0190f3c2-0000-7000-8000-0000000000b1".into());
+    bad.push(HostCommand::RuleAnswer(session));
     bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { origin: agent(), ..rule.clone() }));
     bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { basis: step.basis.clone(), ..rule.clone() }));
     bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { choice: gruntas_client::lists::Choice::Text("merge".into()), ..rule.clone() }));

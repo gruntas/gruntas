@@ -780,8 +780,14 @@ fn repo_unfit(r: &RepoReadRequest) -> Option<String> {
 
 /// An action of the assistant's: from an agent, the role `assistant`. Its
 /// basis is the target's to judge.
+/// The assistant's actions come from an agent with the role assistant and
+/// carry nothing the approved step's hash or the rule doesn't cover: no
+/// session, attendance or relay of their own.
 fn assistant_origin(o: &Origin) -> Option<String> {
-    (o.kind != crate::protocol::OriginKind::Agent || o.role != Some(crate::protocol::OriginRole::Assistant)).then(|| "the assistant's actions come from an agent with the role assistant".into())
+    if o.kind != crate::protocol::OriginKind::Agent || o.role != Some(crate::protocol::OriginRole::Assistant) {
+        return Some("the assistant's actions come from an agent with the role assistant".into());
+    }
+    (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some()).then(|| "the assistant's actions name no session, attendance or relay of their own".into())
 }
 
 fn agent_origin(o: &Origin) -> Option<String> {
