@@ -45,6 +45,7 @@ use crate::assistant::rules::Rules;
 use crate::assistant::shadow::{Shadow, Writer};
 use crate::assistant::{caps, keep, status, Adapter, Inputs, OpenDecision, RunError, RunKind, Runner, Tools, RUN_LIMIT};
 use crate::engine::BoxFuture;
+use gruntas_client::assistant::basis::Cites;
 use gruntas_client::assistant::designation::{lease_lapses, pause_lifted};
 use gruntas_client::assistant::{plans, tool, AssistantRecord, Designation, FollowUp, FollowUpOn, Notebook, RecordStore, Step, MAX_FOLLOW_UPS};
 use gruntas_client::device_chain::Chain;
@@ -71,6 +72,11 @@ pub const FOLLOW_UP_LATEST: jiff::SignedDuration = jiff::SignedDuration::from_ho
 /// How much of the notebook the follow-ups may take, as JSON: well inside
 /// D3's 256 KB, beside the briefs' room (`assistant::keep`).
 pub const FOLLOW_UPS_ROOM: usize = 32 * 1024;
+
+/// Why a plan step was not sent this time (`Designated::carry_out`).
+const ANSWERED: &str = "step_answered";
+const OFFLINE: &str = "host_offline";
+const NOT_IN_REACH: &str = "not_in_reach";
 
 /// The most pages of one machine's lists read for one look.
 const LIST_PAGES: usize = 16;
@@ -135,8 +141,9 @@ pub struct Designated {
     /// The previous designation's ledger head adopted last.
     adopted: Option<String>,
     limit: Duration,
-    /// The approved plans this daemon carried out.
-    carried: HashSet<String>,
+    /// The approved plans' steps a target answered (or that can't be
+    /// sent): never sent again by this daemon.
+    answered: HashSet<(String, u32)>,
     /// Set when the daemon stops: no further run of a look starts.
     stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What host.log was told since, so a repeat is said once.
@@ -147,7 +154,7 @@ impl Designated {
     /// For the device `me`, its records kept in `home` (`Keeper::new`),
     /// telling the time in `tz` (the system's).
     pub fn new(me: DeviceId, home: Option<PathBuf>, tz: TimeZone) -> Designated {
-        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, carried: HashSet::new(), stop: None, said: HashSet::new() }
+        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, answered: HashSet::new(), stop: None, said: HashSet::new() }
     }
 
     /// Stopping when `stop` is set, between one run and the next.
@@ -210,11 +217,11 @@ impl Designated {
                 }
             });
         }
-        self.carry_out(w, &record, now);
         let mut online = w.fleet.online();
         online.iter_mut().for_each(|m| m.make_ascii_lowercase());
         online.sort();
-        let reach = Reach { fleet: w.fleet, reach: d.reach.clone(), online: online.clone(), me: self.me.to_string() };
+        let mut reach = Reach { fleet: w.fleet, reach: d.reach.clone(), online: online.clone(), me: self.me.to_string() };
+        self.carry_out(w, &record, &reach, now);
         let triggers = self.triggers.get_or_insert_with(|| Triggers::load(w.dir, self.tz.clone()));
         if self.online.as_ref().is_some_and(|o| *o != online) {
             triggers.presence_changed();
@@ -234,34 +241,59 @@ impl Designated {
                 self.observe(w, now, &all);
             }
         }
+        let (mut record, mut d) = (record, d);
         let mut ran = Vec::new();
         for (nth, t) in queue.0.into_iter().enumerate() {
-            // Each run judged again: a stop, a move, an `off` or a lapsed
-            // lease since the look began starts nothing more.
+            // Each run judged again, on the records read again: a stop, a
+            // move, an `off`, a lapsed lease or records that did not read
+            // start nothing more; a plan approved meanwhile is carried out.
             if nth > 0 {
-                let stopped = self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst));
-                let _ = self.keeper.refresh(w.store, &w.reader());
-                let still = self.keeper.assistant().and_then(|o| designated(&o.record, &self.me, now));
-                if stopped || still.is_none() {
-                    break;
-                }
+                let Some((r, nd)) = self.rejudge(w, now) else { break };
+                (record, d) = (r, nd);
+                reach.reach = d.reach.clone();
+                self.carry_out(w, &record, &reach, now);
             }
             ran.push(self.run(w, &record, &d, t, nth, &reach, now));
+        }
+        if !ran.is_empty()
+            && let Some((r, _)) = self.rejudge(w, now)
+        {
+            self.carry_out(w, &r, &reach, now);
         }
         ran
     }
 
-    /// Each plan the person approved, in force and not yet carried out by
-    /// this daemon, carried out (`sync::plans::carry_out`): each step sent
+    /// The records read again and the designation judged again: none when
+    /// the daemon is stopping, they did not read, or this machine is no
+    /// longer the designated one.
+    fn rejudge(&mut self, w: &World<'_>, now: Timestamp) -> Option<(AssistantRecord, Designation)> {
+        if self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) || !self.keeper.refresh(w.store, &w.reader()).is_empty() {
+            return None;
+        }
+        let record = self.keeper.assistant()?.record.clone();
+        let d = designated(&record, &self.me, now)?.clone();
+        Some((record, d))
+    }
+
+    /// Each plan the person approved and in force carried out
+    /// (`sync::plans::carry_out`): each of its steps not yet answered sent
     /// to the machine it names, the plan judged in force again before each
-    /// (a move or an `off` stops it), each sent step written to the ledger.
-    /// A target runs a step at most once, so one sent again after a restart
-    /// is refused there.
-    fn carry_out(&mut self, w: &World<'_>, record: &AssistantRecord, now: Timestamp) {
+    /// (a move or an `off` stops it), each step sent written to the ledger.
+    /// A step to a machine offline now waits for a later look, and one that
+    /// got no answer is sent again while the approval is in force: a target
+    /// runs a step at most once, so one sent again is refused there, as is
+    /// one sent again after a restart.
+    fn carry_out(&mut self, w: &World<'_>, record: &AssistantRecord, reach: &Reach<'_>, now: Timestamp) {
+        self.answered.retain(|(p, _)| record.plans.iter().any(|a| a.plan == *p));
         let notebook = self.notebook();
-        let due: Vec<_> = record.plans.iter().filter(|a| plans::in_force(record, &a.plan, now).is_some() && !self.carried.contains(&a.plan)).filter_map(|a| notebook.plans.iter().find(|p| p.id == a.plan).cloned()).collect();
+        let due: Vec<_> = record
+            .plans
+            .iter()
+            .filter(|a| plans::in_force(record, &a.plan, now).is_some())
+            .filter_map(|a| notebook.plans.iter().find(|p| p.id == a.plan).cloned())
+            .filter(|p| (0..p.steps.len() as u32).any(|i| !self.answered.contains(&(p.id.clone(), i))))
+            .collect();
         for plan in due {
-            self.carried.insert(plan.id.clone());
             let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
             let ledger = match Ledger::open(w.dir, now) {
                 Ok(l) => l,
@@ -270,21 +302,44 @@ impl Designated {
                     continue;
                 }
             };
-            let (me, keeper) = (self.me, &mut self.keeper);
+            let (me, keeper, answered) = (self.me, &mut self.keeper, &self.answered);
             let mut in_force = || {
                 let _ = keeper.refresh(w.store, &w.reader());
                 keeper.assistant().is_some_and(|o| designated(&o.record, &me, now).is_some() && plans::in_force(&o.record, &plan.id, now).is_some())
             };
-            let mut send = |to: &DeviceId, c: HostCommand| w.fleet.ask(to, &c);
+            let mut send = |to: &DeviceId, c: HostCommand| -> super::plans::Answered {
+                let index = match &c {
+                    HostCommand::PlanStep(r) => match r.basis.cites {
+                        Cites::Step { index, .. } => index,
+                        _ => u32::MAX,
+                    },
+                    _ => u32::MAX,
+                };
+                let m = to.to_string();
+                if answered.contains(&(plan.id.clone(), index)) {
+                    Err((ANSWERED.into(), String::new()))
+                } else if !reach.reach.iter().any(|r| r.eq_ignore_ascii_case(&m)) {
+                    Err((NOT_IN_REACH.into(), format!("machine {m} is not one the assistant reaches")))
+                } else if !reach.up(&m) {
+                    Err((OFFLINE.into(), format!("machine {m} is offline")))
+                } else {
+                    w.fleet.ask(to, &c)
+                }
+            };
             let sent = super::plans::carry_out(&plan, record.epoch, &mut in_force, &mut send);
-            let run = format!("plan-{}", clean(&plan.id));
             for s in &sent {
                 let outcome = match &s.answer {
+                    Err((code, _)) if code == ANSWERED || code == OFFLINE => continue,
                     Ok(HostAnswer::Refused { code, .. }) => format!("refused: {code}"),
                     Ok(_) => "ok".to_string(),
+                    Err((code, _)) if code == NOT_IN_REACH => format!("refused: {code}"),
                     Err((code, _)) => format!("not answered: {code}"),
                 };
-                if let Err(e) = ledger.record(&run, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
+                // Answered (or never sendable): not sent again.
+                if !outcome.starts_with("not answered") {
+                    self.answered.insert((plan.id.clone(), s.index));
+                }
+                if let Err(e) = ledger.record(&plan.id, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
                     self.say(format!("a plan step's entry could not be written to the ledger: {e}"));
                 }
             }
@@ -577,7 +632,14 @@ impl RunTools<'_> {
         let id = format!("plan-{}", gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>()));
         let mut proposed = Err(String::new());
         let mut w = self.own.lock().unwrap_or_else(|p| p.into_inner());
-        w.update(Timestamp::now(), |n| proposed = plans::propose(n, self.reads.record, &id, steps.clone(), Timestamp::now()).map_err(|r| r.to_string()))
+        // The record as it is now: an approval since the run started keeps
+        // its plan, which `propose` would otherwise drop as lapsed.
+        let record = {
+            let Writer { keeper, store, reader, .. } = &mut *w;
+            let _ = keeper.refresh(*store, reader);
+            keeper.assistant().map_or_else(|| self.reads.record.clone(), |o| o.record.clone())
+        };
+        w.update(Timestamp::now(), |n| proposed = plans::propose(n, &record, &id, steps.clone(), Timestamp::now()).map_err(|r| r.to_string()))
             .map_err(|p| format!("the plan was not kept: {p}"))?;
         let plan = proposed?;
         Ok(json!({ "plan": plan.id, "steps": plan.steps.len(), "approve": format!("gruntas ok {}", plan.id) }))
@@ -596,7 +658,7 @@ impl RunTools<'_> {
         let at = f.at.parse::<Timestamp>().map_err(|_| format!("a follow-up's time {:?} is not an RFC 3339 time", clean(&f.at)))?;
         let soonest = self.started + self.limit + FOLLOW_UP_SOONEST;
         if at < soonest || at > self.started + FOLLOW_UP_LATEST {
-            return Err(format!("a follow-up is due from {soonest} (5 minutes after this run's own limit) to {} days from now", FOLLOW_UP_LATEST.as_hours() / 24));
+            return Err(format!("a follow-up is due from {soonest} (5 minutes after this run's own limit) to {} days after it started", FOLLOW_UP_LATEST.as_hours() / 24));
         }
         if !kind_shaped(&f.kind) {
             return Err(format!("a follow-up's kind {:?} is not a kind", clean(&f.kind)));
