@@ -21,6 +21,25 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Turn the assistant on, off and move it, from a terminal.** `gruntas
+  assistant on --account <account>` lists every machine Gruntas will be
+  able to act on, says whose usage its runs use, and asks for a yes. A
+  machine set to `steer: children` is left out unless you add it with
+  `--include <machine>`. The assistant starts in shadow mode, and its
+  lease lasts 30 days. It renews only when you say yes on a terminal:
+  run `gruntas assistant on` again on its machine, or with `--host <its
+  machine>` from another. `gruntas assistant off`,
+  from any of your machines, stops it everywhere. Each machine refuses
+  what the assistant sends once it reads the change, or on its return if
+  it was offline. `gruntas assistant move <machine>` puts it on another
+  machine and cancels plans in flight. `gruntas assistant resume` lifts a
+  daily cap's pause. `gruntas assistant` and `gruntas status` show its
+  machine, account, mode, lease and pause. A machine's own `gruntas
+  config set assistant off` refuses everything the assistant sends it.
+  Every one of these needs you at a terminal. Machines now announce their
+  `steer` setting to your other machines so `on` can weigh it. The
+  assistant's runs arrive in the releases ahead.
+
 - **Everything the assistant does is in a ledger, and its day is capped.**
   The designated machine's daemon writes each call an assistant run makes
   to a ledger kept 30 days, each entry chained to the one before by hash,
@@ -32,6 +51,7 @@ breaking changes may affect it without notice.
   under your rules. Past either cap it pauses those until the next day or
   `gruntas assistant resume`. Your own requests are never counted and still
   run.
+
 - **Decisions can say what kind of question they are.** `gruntas_ask` takes
   an optional `kind`, a short slug such as `merge-order` or
   `deploy-target`, the same for questions alike; `gruntas_decisions` and

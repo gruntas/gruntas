@@ -99,6 +99,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "steer" || key == "decide" {
         return config_set_setting(ctx, key, value);
     }
+    if key == "assistant" {
+        return config_set_assistant(ctx, value);
+    }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
         return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
@@ -193,6 +196,36 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
     ctx.emit(&rendered)
 }
 
+/// `config set assistant on|off` (the assistant's D12, R-AST-11): whether
+/// this machine takes the assistant's answers and plan steps. Only a
+/// person writes it, a yes typed at a terminal, as `steer`: no agent turns
+/// the assistant back on where the person turned it off.
+#[cfg(feature = "harness")]
+fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    let Some(value) = value else {
+        return Err(fail("missing_argument", "pass the value: `gruntas config set assistant <on|off>`"));
+    };
+    let on = match value.trim() {
+        "on" => true,
+        "off" => false,
+        other => return Err(fail("bad_config_value", format!("{:?} is not an assistant setting — use on or off", other.escape_debug().to_string()))),
+    };
+    super::chain::need_person(ctx, "`gruntas config set assistant` sets whether this machine takes the assistant's actions", false)?;
+    let name = if on { "on" } else { "off" };
+    let lets = if on { "this machine take the assistant's rule answers and plan steps, when it is in the assistant's reach" } else { "this machine refuse every answer and plan step the assistant sends it, naming this setting" };
+    let _ = writeln!(ctx.io.stderr, "assistant {name} lets {lets}.");
+    if !matches!(super::chain::ask_key(ctx, &format!("Set assistant to {name}? [y/N]"), &[]).as_str(), "y" | "yes") {
+        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    }
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert("assistant".into(), serde_json::Value::String(name.into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote("assistant", name, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
 /// `config get <key>`: the effective value and the layer it came from.
 pub(crate) fn config_get(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(key) = args.first() else {
@@ -222,6 +255,16 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
     use std::sync::Arc;
     let config = super::prompt::config_json()?;
     let raw = config.as_object().cloned().unwrap_or_default();
+    if key == "assistant" {
+        // As the daemon reads it (`sync::assistant::setting`): a value it
+        // cannot read is off.
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
+            None => ("on".into(), "default".into()),
+            Some(v) if v.as_str() == Some("on") => ("on".into(), "global".into()),
+            Some(v) if v.as_str() == Some("off") => ("off".into(), "global".into()),
+            Some(_) => return Err(fail("bad_config", format!("{}: assistant is neither on nor off, so this machine refuses the assistant's actions", config::global_text()))),
+        });
+    }
     if key == "steer" || key == "decide" {
         // Global only: no repository or environment layer names it.
         return Ok(match raw.get(key).filter(|v| !v.is_null()) {

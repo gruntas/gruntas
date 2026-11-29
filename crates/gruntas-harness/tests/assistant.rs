@@ -1349,16 +1349,416 @@ mod as07 {
     }
 }
 
-#[test]
-#[ignore = "AS08: a machine refuses an action from a non-designated device, an older epoch and a lapsed lease, naming which, following the record within a presence refresh"]
-fn as08_a_machine_refuses_a_non_designated_device_an_older_epoch_and_a_lapsed_lease() {
-    unimplemented!("AS08")
-}
+mod as08 {
+    use gruntas_client::assistant::basis::{self, Basis, BasisRefusal, Cites, Sent, Setting};
+    use gruntas_client::assistant::designation::{self, Designate, Turned, Writer};
+    use gruntas_client::assistant::fake::{decision, MemoryRegistry, Person};
+    use gruntas_client::assistant::{AssistantRecord, RecordKind, Rule, LEASE_SECONDS};
+    use gruntas_client::lists::Choice;
+    use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
+    use gruntas_harness::sync::assistant::{setting, target};
+    use gruntas_harness::sync::records::{Keeper, Problem, Reader};
 
-#[test]
-#[ignore = "AS08: the machine setting `assistant off` refuses the assistant's actions there, naming the setting"]
-fn as08_assistant_off_on_a_machine_refuses_there() {
-    unimplemented!("AS08")
+    /// A machine following the assistant record as its daemon does
+    /// (AS03's `Keeper`, at each presence refresh), or one pinned to a
+    /// record, for the basis check's own cases.
+    enum Follower {
+        Keeps(Box<Keeper>),
+        Pinned(Box<AssistantRecord>, u64),
+    }
+
+    impl Follower {
+        /// The desktop's daemon, before it read anything.
+        fn new(p: &Person) -> Follower {
+            Follower::Keeps(Box::new(Keeper::new(p.device("desktop").id(), None)))
+        }
+
+        fn from(record: AssistantRecord, revision: u64) -> Follower {
+            Follower::Pinned(Box::new(record), revision)
+        }
+
+        fn held(&self) -> Option<(&AssistantRecord, u64)> {
+            match self {
+                Follower::Keeps(k) => k.assistant().map(|o| (&o.record, o.revision)),
+                Follower::Pinned(r, n) => Some((r, *n)),
+            }
+        }
+
+        fn record(&self) -> &AssistantRecord {
+            self.held().expect("a record is held").0
+        }
+
+        fn revision(&self) -> u64 {
+            self.held().map_or(0, |(_, n)| n)
+        }
+
+        /// A presence refresh: whether a new revision was taken.
+        fn refresh(&mut self, p: &Person, registry: &MemoryRegistry) -> Result<bool, Vec<Problem>> {
+            let Follower::Keeps(k) = self else { unreachable!("a pinned record follows nothing") };
+            let before = k.assistant().map(|o| o.revision);
+            let problems = k.refresh(&registry.as_device(p.device("desktop").id()), &Reader { person: &p.id, keys: &p.keys, chain: &p.chain });
+            if !problems.is_empty() {
+                return Err(problems);
+            }
+            Ok(k.assistant().map(|o| o.revision) != before)
+        }
+
+        fn target(&self, machine: gruntas_client::e2e::DeviceId, setting: Setting, now: jiff::Timestamp) -> basis::Target<'_> {
+            target(self.held().map(|(r, _)| r), machine, setting, now)
+        }
+    }
+
+    const T0: &str = "2026-11-29T09:00:00Z";
+
+    fn at(s: &str) -> jiff::Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn assistant() -> Origin {
+        Origin { kind: OriginKind::Agent, session_id: None, device: None, attendance: None, via: None, role: Some(OriginRole::Assistant) }
+    }
+
+    fn rule() -> Rule {
+        Rule {
+            id: "r1".into(),
+            project: "github.com/acme/app".into(),
+            kind: "merge-order".into(),
+            list: None,
+            labels: vec!["merge".into(), "wait".into()],
+            answer: "merge".into(),
+            statement: "Merge when the gate is green.".into(),
+            accepted_at: T0.into(),
+        }
+    }
+
+    /// The person's device `by` changing the assistant record on the
+    /// registry, as its terminal does.
+    fn write(p: &Person, registry: &MemoryRegistry, by: &str, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, Turned), designation::DesignationRefusal>) -> (AssistantRecord, Turned) {
+        let d = p.device(by);
+        let store = registry.as_device(d.id());
+        let at = p.reader(None);
+        let (opened, turned) = designation::update(&Writer { store: &store, at: &at, me: &d.id(), signing: &d.signing }, change).unwrap();
+        (opened.record, turned)
+    }
+
+    fn designate(p: &Person, on: &str, reach: &[&str]) -> Designate {
+        Designate { device: p.device(on).id().to_string(), account: "claude:work".into(), reach: reach.iter().map(|r| p.device(r).id().to_string()).collect(), brief: "08:30".into() }
+    }
+
+    /// A rule answer sent by `from` under `epoch`, judged by `follower` on
+    /// `machine` at `now`.
+    fn judge(p: &Person, follower: &Follower, machine: &str, from: &str, epoch: u64, setting: Setting, now: &str) -> Result<(), BasisRefusal> {
+        let d = decision("0190f3c2-0000-7000-8000-000000000001", "github.com/acme/app", "train", Some("merge-order"), &["merge", "wait"]);
+        let (origin, basis) = (assistant(), Basis { epoch, cites: Cites::Rule { rule: "r1".into() } });
+        let target = follower.target(p.device(machine).id(), setting, at(now));
+        basis::rule_answer(&target, &Sent { from: &p.device(from).id(), origin: &origin, basis: &basis }, &d, &Choice::Option("a".into())).map(|_| ())
+    }
+
+    /// The desktop following the record at a presence refresh.
+    fn refresh(p: &Person, registry: &MemoryRegistry, follower: &mut Follower) -> bool {
+        follower.refresh(p, registry).unwrap()
+    }
+
+    #[test]
+    fn as08_a_machine_refuses_a_non_designated_device_an_older_epoch_and_a_lapsed_lease() {
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a508", &["laptop", "desktop", "server"]);
+        let registry = MemoryRegistry::new();
+        let mut desktop = Follower::new(&p);
+        assert!(!refresh(&p, &registry, &mut desktop), "nothing to follow before the assistant was ever on");
+
+        // `on` from the laptop's terminal: the laptop, reaching itself and the desktop.
+        let want = designate(&p, "laptop", &["laptop", "desktop"]);
+        let laptop = p.device("laptop").id().to_string();
+        let (on, turned) = write(&p, &registry, "laptop", |r| {
+            let (mut next, t) = designation::turn_on(r, &want, r.epoch, at(T0))?;
+            next.rules.push(rule());
+            Ok((next, t))
+        });
+        assert_eq!((turned, on.epoch), (Turned::On, 1));
+        assert!(refresh(&p, &registry, &mut desktop), "the desktop follows the new revision at its next refresh");
+        let downloads = registry.downloads();
+        assert!(!refresh(&p, &registry, &mut desktop), "an unchanged record is not read again");
+        assert_eq!(registry.downloads(), downloads, "and costs no download");
+
+        // The designated laptop, under the current epoch, within the lease: accepted.
+        judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, "2026-11-30T09:00:00Z").unwrap();
+        // Each failing condition, named.
+        let server = judge(&p, &desktop, "desktop", "server", 1, Setting::On, "2026-11-30T09:00:00Z").unwrap_err();
+        assert_eq!(server, BasisRefusal::NotDesignated { designated: laptop.clone() });
+        assert!(server.to_string().contains("not designated") && server.to_string().contains(&laptop), "{server}");
+        let old = judge(&p, &desktop, "desktop", "laptop", 0, Setting::On, "2026-11-30T09:00:00Z").unwrap_err();
+        assert_eq!((old.code(), old.to_string().contains("epoch 0")), ("old_epoch", true), "{old}");
+        let lapsed_at = at(T0).checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS)).unwrap();
+        let lapsed = judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, &lapsed_at.to_string()).unwrap_err();
+        assert_eq!(lapsed.code(), "lease_lapsed");
+        assert!(lapsed.to_string().contains("lease lapsed") && lapsed.to_string().contains("terminal"), "{lapsed}");
+        // The server is not in the reach: it refuses even the designated laptop.
+        let server_follows = Follower::from(desktop.record().clone(), desktop.revision());
+        assert_eq!(judge(&p, &server_follows, "server", "laptop", 1, Setting::On, "2026-11-30T09:00:00Z").unwrap_err(), BasisRefusal::NotInReach);
+        renewal_and_resume_keep_the_epoch(&p, &registry, &mut desktop, &want, lapsed_at);
+        off_on_and_move_raise_it(&p, &registry, &mut desktop, &want);
+    }
+
+    /// A renewal, then `resume`: the epoch kept, the lease past its old end.
+    fn renewal_and_resume_keep_the_epoch(p: &Person, registry: &MemoryRegistry, desktop: &mut Follower, want: &Designate, lapsed_at: jiff::Timestamp) {
+        // A renewal, a yes on the laptop's terminal 29 days in: the epoch kept, the lease restarted.
+        let renewed_at = "2026-12-28T09:00:00Z";
+        let (renewed, turned) = write(p, registry, "laptop", |r| designation::turn_on(r, want, r.epoch, at(renewed_at)));
+        assert_eq!((turned, renewed.epoch), (Turned::Renewed, 1));
+        assert!(refresh(p, registry, desktop));
+        judge(p, desktop, "desktop", "laptop", 1, Setting::On, &lapsed_at.to_string()).expect("the renewed lease runs past the old one's end");
+        // `resume` keeps the epoch too.
+        let (resumed, turned) = write(p, registry, "server", |r| designation::resume(r, at(renewed_at)));
+        assert_eq!((turned, resumed.epoch, resumed.resumed_at.as_deref()), (Turned::Resumed, 1, Some(renewed_at)));
+        assert!(refresh(p, registry, desktop));
+        judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap();
+    }
+
+    /// `off`, `on` again and `move`, each raising the epoch, followed within
+    /// a refresh; and a replayed revision refused.
+    fn off_on_and_move_raise_it(p: &Person, registry: &MemoryRegistry, desktop: &mut Follower, want: &Designate) {
+        let laptop = p.device("laptop").id().to_string();
+        let renewed_at = "2026-12-28T09:00:00Z";
+        // `off` from the server's terminal, any paired device's: the epoch raised.
+        let (off, turned) = write(p, registry, "server", designation::turn_off);
+        assert_eq!((turned, off.epoch, off.current()), (Turned::Off, 2, None));
+        assert!(refresh(p, registry, desktop), "the desktop follows the off within a refresh");
+        assert_eq!(judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::Off);
+        // On again: a new epoch naming the last; what was sent under the old one is refused.
+        let (again, _) = write(p, registry, "laptop", |r| designation::turn_on(r, want, r.epoch, at(renewed_at)));
+        assert_eq!(again.epoch, 3);
+        assert_eq!(again.designation.as_ref().unwrap().previous.as_ref().map(|p| p.epoch), Some(1));
+        assert!(refresh(p, registry, desktop));
+        assert_eq!(judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::OldEpoch { sent: 1, current: 3 });
+        judge(p, desktop, "desktop", "laptop", 3, Setting::On, renewed_at).unwrap();
+
+        // `move` to the desktop: the old laptop stops on seeing the new epoch.
+        let to = designate(p, "desktop", &["laptop", "desktop"]);
+        let (moved, turned) = write(p, registry, "server", |r| designation::move_to(r, &to, r.epoch, at(renewed_at)));
+        assert_eq!((turned, moved.epoch), (Turned::Moved, 4));
+        assert_eq!(moved.designation.as_ref().unwrap().previous.as_ref().map(|p| (p.device.as_str(), p.epoch)), Some((laptop.as_str(), 3)));
+        assert!(refresh(p, registry, desktop));
+        assert!(matches!(judge(p, desktop, "desktop", "laptop", 4, Setting::On, renewed_at), Err(BasisRefusal::NotDesignated { .. })));
+        judge(p, desktop, "desktop", "desktop", 4, Setting::On, renewed_at).unwrap();
+
+        // A hostile registry replaying the first revision is refused, the record held kept.
+        let first = registry.row(RecordKind::Assistant).unwrap();
+        let mut replay = first.clone();
+        replay.revision = 99;
+        registry.set_row(RecordKind::Assistant, replay);
+        assert!(desktop.refresh(p, registry).is_err(), "the replay is refused");
+        assert_eq!(desktop.record().epoch, 4);
+    }
+
+    #[test]
+    fn as08_assistant_off_on_a_machine_refuses_there() {
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a518", &["laptop", "desktop"]);
+        let registry = MemoryRegistry::new();
+        let want = designate(&p, "laptop", &["laptop", "desktop"]);
+        write(&p, &registry, "laptop", |r| {
+            let (mut next, t) = designation::turn_on(r, &want, r.epoch, at(T0))?;
+            next.rules.push(rule());
+            Ok((next, t))
+        });
+        let mut desktop = Follower::new(&p);
+        assert!(refresh(&p, &registry, &mut desktop));
+
+        // The setting as the desktop's global config names it.
+        let home = std::env::temp_dir().join(format!("gruntas-as08-setting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        let sessions = home.join("sessions");
+        let config = home.join(gruntas_api::home::CONFIG);
+        assert_eq!(setting(&sessions), Setting::On, "none named is on");
+        for (text, want) in [(r#"{"assistant":"on"}"#, Setting::On), (r#"{"assistant":"off"}"#, Setting::Off), (r#"{"assistant":"maybe"}"#, Setting::Off), (r#"{"assistant":"#, Setting::Off), (r#"{"steer":"any"}"#, Setting::On)] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(setting(&sessions), want, "{text}");
+        }
+
+        std::fs::write(&config, r#"{"assistant":"off"}"#).unwrap();
+        let refused = judge(&p, &desktop, "desktop", "laptop", 1, setting(&sessions), "2026-11-30T09:00:00Z").unwrap_err();
+        assert_eq!(refused, BasisRefusal::SettingOff);
+        assert_eq!(refused.code(), "assistant_setting_off");
+        assert!(refused.to_string().contains("assistant setting is off"), "{refused}");
+        // The laptop, set on, takes the same answer.
+        judge(&p, &desktop, "laptop", "laptop", 1, Setting::On, "2026-11-30T09:00:00Z").unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The registry as `device` reaches it, with another write landing
+    /// just before this one's first put.
+    struct Racing<'a> {
+        inner: gruntas_client::assistant::fake::MemoryClient,
+        race: std::cell::RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+    }
+
+    impl gruntas_client::assistant::RecordStore for Racing<'_> {
+        fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<gruntas_client::assistant::Stored, gruntas_client::assistant::PutError> {
+            if let Some(race) = self.race.borrow_mut().take() {
+                race();
+            }
+            self.inner.put(kind, sealed, revision, replaces)
+        }
+
+        fn get(&self, kind: RecordKind, known: u64) -> Result<gruntas_client::assistant::Fetched, gruntas_client::assistant::StoreRefusal> {
+            self.inner.get(kind, known)
+        }
+    }
+
+    fn racing<'a, T>(p: &Person, registry: &MemoryRegistry, by: &str, race: impl FnOnce() + 'a, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, T), designation::DesignationRefusal>) -> Result<(AssistantRecord, T), designation::UpdateError<designation::DesignationRefusal>> {
+        let d = p.device(by);
+        let store = Racing { inner: registry.as_device(d.id()), race: std::cell::RefCell::new(Some(Box::new(race))) };
+        let at = p.reader(None);
+        designation::update(&Writer { store: &store, at: &at, me: &d.id(), signing: &d.signing }, change).map(|(o, t)| (o.record, t))
+    }
+
+    /// A yes stands for the record the person was shown: a renewal racing
+    /// an `off` is refused, never turning the assistant back on; a focus
+    /// written meanwhile at the same epoch is kept beside the renewal; and
+    /// `off` writes over a record that no longer opens.
+    #[test]
+    fn as08_a_yes_stands_for_the_record_shown_and_off_overwrites_one_that_does_not_open() {
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a528", &["laptop", "desktop", "server"]);
+        let registry = MemoryRegistry::new();
+        let want = designate(&p, "laptop", &["laptop", "desktop"]);
+        let (on, _) = write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
+
+        // Another terminal's focus lands first: it is re-read and both stand.
+        let focus = || {
+            write(&p, &registry, "desktop", |r| Ok((AssistantRecord { focus: Some("billing ships today".into()), ..r.clone() }, Turned::Resumed)));
+        };
+        let (renewed, turned) = racing(&p, &registry, "laptop", focus, |r| designation::renew(r, on.epoch, at("2026-12-20T09:00:00Z"))).unwrap();
+        assert_eq!((turned, renewed.epoch, renewed.focus.as_deref()), (Turned::Renewed, 1, Some("billing ships today")));
+        assert_eq!(renewed.current().unwrap().lease_start, "2026-12-20T09:00:00Z");
+
+        // An `off` lands while the renewal was asked: the yes no longer stands.
+        let off = || {
+            write(&p, &registry, "server", designation::turn_off);
+        };
+        let refused = racing(&p, &registry, "laptop", off, |r| designation::turn_on(r, &want, 1, at("2026-12-21T09:00:00Z"))).unwrap_err();
+        assert!(matches!(refused, designation::UpdateError::Refused(designation::DesignationRefusal::Changed { shown: 1, now: 2 })), "{refused}");
+        let mut desktop = Follower::new(&p);
+        assert!(refresh(&p, &registry, &mut desktop));
+        assert_eq!((desktop.record().epoch, desktop.record().current()), (2, None), "it stays off");
+        // `move` against an epoch moved on is refused too.
+        let to = designate(&p, "desktop", &["desktop"]);
+        let moved = racing(&p, &registry, "server", || {}, |r| designation::move_to(r, &to, 1, at(T0))).unwrap_err();
+        assert!(matches!(moved, designation::UpdateError::Refused(designation::DesignationRefusal::Changed { .. })), "{moved}");
+
+        // A record that does not open here: `off` refuses it, `overwrite_off` stops every machine.
+        write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 2, at(T0)));
+        assert!(refresh(&p, &registry, &mut desktop));
+        assert!(desktop.record().current().is_some());
+        let row = registry.row(RecordKind::Assistant).unwrap();
+        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { sealed: vec![0; 64], ..row.clone() });
+        let d = p.device("server");
+        let store = registry.as_device(d.id());
+        let at_ = p.reader(None);
+        let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
+        assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
+        let (written, replaced) = designation::overwrite_off(&w).unwrap();
+        assert_eq!((replaced, written.revision, written.record.epoch, written.record.current()), (row.revision, row.revision + 1, row.revision + 1, None));
+        assert!(written.record.epoch > desktop.record().epoch, "above any epoch the old record held");
+        assert!(refresh(&p, &registry, &mut desktop), "machines follow the overwrite");
+        assert_eq!(judge(&p, &desktop, "desktop", "laptop", 3, Setting::On, T0).unwrap_err(), BasisRefusal::Off);
+
+        // One the person's device signed that this build cannot take (a newer
+        // gruntas's): never overwritten, its rules kept for the build that reads them.
+        let body = r#"{"epoch":"a newer shape"}"#;
+        let laptop = p.device("laptop");
+        let revision = written.revision + 1;
+        let message = gruntas_client::assistant::signed_message(RecordKind::Assistant, &p.id, revision, &laptop.id(), body.as_bytes());
+        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::Assistant, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
+        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecord, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
+        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
+        assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
+        let kept = designation::overwrite_off(&w).unwrap_err();
+        assert!(kept.to_string().contains("not overwritten") && kept.to_string().contains("upgrade"), "{kept}");
+        assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, revision, "nothing was written");
+    }
+
+    /// After a device's removal rotates the user key: a record its writer,
+    /// still listed, sealed under the old generation opens, and `off` goes
+    /// the ordinary way, sealed under the new one. A record whose writer was
+    /// the device removed no longer opens: `off` writes over it.
+    #[test]
+    fn as08_off_works_across_a_key_rotation_and_over_a_removed_writers_record() {
+        use gruntas_client::device_chain::{Change, Kind, Subject};
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a548", &["laptop", "desktop", "server"]);
+        let rotate = |gone: &str| {
+            let (d, laptop) = (p.device(gone), p.device("laptop"));
+            let removed = Subject { kind: Kind::Device, name: gone.into(), os: "linux".into(), device: d.key.public(), signing: d.signing.public() };
+            let (chain, batch) = p.chain.batch(p.keys.newest(), vec![Change::Remove(removed)], laptop.id(), &laptop.signing, 1_790_000_100).unwrap();
+            assert!(chain.generation() > p.chain.generation(), "the removal rotates the key");
+            (chain, gruntas_client::user_key::UserKeys::new(batch.newest, batch.links).unwrap())
+        };
+        let want = designate(&p, "laptop", &["laptop", "desktop"]);
+        let d = p.device("desktop");
+
+        // The laptop wrote it and stays listed: `off` reads and raises it.
+        let registry = MemoryRegistry::new();
+        write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
+        let (chain, keys) = rotate("server");
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let store = registry.as_device(d.id());
+        let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
+        let (off, turned) = designation::update(&w, designation::turn_off).unwrap();
+        assert_eq!((turned, off.record.epoch, off.revision), (Turned::Off, 2, 2));
+        let row = registry.row(RecordKind::Assistant).unwrap();
+        assert_eq!(gruntas_client::e2e::person_generation(&row.sealed).unwrap(), chain.generation(), "sealed under the new generation");
+
+        // The server wrote it and is removed: no device vouches for it, so `off` writes over it.
+        let registry = MemoryRegistry::new();
+        let server_want = designate(&p, "server", &["server", "desktop"]);
+        write(&p, &registry, "server", |r| designation::turn_on(r, &server_want, 0, at(T0)));
+        let (chain, keys) = rotate("server");
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let store = registry.as_device(d.id());
+        let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
+        let refused = designation::update(&w, designation::turn_off).unwrap_err();
+        assert!(refused.to_string().contains("not on your device list"), "{refused}");
+        let (written, replaced) = designation::overwrite_off(&w).expect("no listed device vouches for it");
+        assert_eq!((replaced, written.record.epoch, written.record.current()), (1, 2, None));
+        let opened = gruntas_client::assistant::open_stored(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
+        assert_eq!((opened.revision, opened.record.epoch), (2, 2), "the new list opens the record that stops it");
+    }
+
+    /// The lease's window, the brief's time, `resume` against a pause, and
+    /// a lease that starts later than the target's clock allows.
+    #[test]
+    fn as08_the_lease_window_the_brief_time_and_resume() {
+        use gruntas_client::assistant::{Pause, PauseReason, CLOCK_SKEW_SECONDS};
+        for (t, ok) in [("08:30", true), ("00:00", true), ("23:59", true), ("24:00", false), ("23:60", false), ("9:30", false), ("ab:cd", false), ("08:30 ", false)] {
+            assert_eq!(designation::brief_time(t).is_ok(), ok, "{t}");
+        }
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a538", &["laptop", "desktop"]);
+        let mut r = p.designated("laptop", &["laptop", "desktop"], T0);
+        let d = r.current().unwrap().clone();
+        let ends = designation::lease_lapses(&d).unwrap();
+        assert_eq!(ends, at("2026-12-29T09:00:00Z"));
+        assert!(!designation::renewal_due(&d, at("2026-12-26T08:59:59Z")), "not before the last 3 days");
+        assert!(designation::renewal_due(&d, at("2026-12-26T09:00:00Z")), "from the last 3 days");
+        assert!(designation::renewal_due(&d, at("2027-01-05T09:00:00Z")), "and once lapsed");
+        assert!(designation::renewal_due(&gruntas_client::assistant::Designation { lease_start: "never".into(), ..d.clone() }, at(T0)), "a lease that does not read is due");
+
+        let pause = Pause { reason: PauseReason::Runs, since: "2026-11-30T10:00:00Z".into() };
+        assert!(!designation::pause_lifted(&pause, &r), "no resume yet");
+        r.resumed_at = Some("2026-11-30T09:59:59Z".into());
+        assert!(!designation::pause_lifted(&pause, &r), "a resume before the pause lifts nothing");
+        let (resumed, _) = designation::resume(&r, at("2026-11-30T10:00:00Z")).unwrap();
+        assert!(designation::pause_lifted(&pause, &resumed) && resumed.epoch == r.epoch);
+
+        // A designating clock ahead: refused past the clocks' allowed difference, not before.
+        let ahead = |secs: i64| AssistantRecord { designation: Some(gruntas_client::assistant::Designation { lease_start: at(T0).checked_add(jiff::SignedDuration::from_secs(secs)).unwrap().to_string(), ..d.clone() }), ..r.clone() };
+        let mut rule_record = ahead(CLOCK_SKEW_SECONDS);
+        rule_record.rules.push(rule());
+        let f = Follower::from(rule_record.clone(), 1);
+        judge(&p, &f, "desktop", "laptop", 1, Setting::On, T0).expect("within the allowed difference");
+        let mut far = ahead(CLOCK_SKEW_SECONDS + 1);
+        far.rules.push(rule());
+        let refused = judge(&p, &Follower::from(far, 1), "desktop", "laptop", 1, Setting::On, T0).unwrap_err();
+        assert_eq!(refused.code(), "lease_not_started", "{refused}");
+    }
 }
 
 // AS09: shadow mode. A run's recommendations land in the notebook through

@@ -156,7 +156,7 @@ mod tests {
     fn alloc_03_each_machine_is_ready_or_says_its_fix() {
         use gruntas_client::presence::{AnnouncedInstance, AnnouncedRepository};
         let ready = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None };
-        let a = Announcement { device: "d".into(), name: "desktop".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready.clone()], directories: vec!["/w/app".into()], sessions: Vec::new(), capacity: None, repositories: vec![AnnouncedRepository { directory: "/w/app".into(), origin: "github.com/acme/app".into() }], accepting: true };
+        let a = Announcement { device: "d".into(), name: "desktop".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready.clone()], directories: vec!["/w/app".into()], sessions: Vec::new(), capacity: None, repositories: vec![AnnouncedRepository { directory: "/w/app".into(), origin: "github.com/acme/app".into() }], accepting: true, steer: None };
         let (origin, url) = ("github.com/acme/app", "git@github.com:acme/app.git");
         assert_eq!(fix(&a, origin, url), None, "ready");
         let unclone = Announcement { repositories: Vec::new(), ..a.clone() };
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn a_fix_never_carries_a_credential_and_a_machine_with_no_account_says_so() {
         use gruntas_client::presence::AnnouncedRepository;
-        let a = Announcement { device: "d".into(), name: "desktop".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: vec![AnnouncedRepository { directory: "/w".into(), origin: "github.com/acme/app".into() }], accepting: true };
+        let a = Announcement { device: "d".into(), name: "desktop".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: vec![AnnouncedRepository { directory: "/w".into(), origin: "github.com/acme/app".into() }], accepting: true, steer: None };
         assert_eq!(fix(&a, "github.com/acme/app", "u").as_deref(), Some("sign in an account: run gruntas connect there"));
         for (url, shown) in [
             ("https://tok@github.com/acme/app.git", "https://github.com/acme/app.git"),
@@ -287,7 +287,7 @@ mod tests {
         assert!(got[0].peer.is_some() && !got[0].direct(), "on the tailnet, offline there");
     }
     fn announced(device: &str, online: bool) -> Announced {
-        let announcement = Announcement { device: device.into(), name: "claimed".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: Vec::new(), directories: vec!["/work".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false };
+        let announcement = Announcement { device: device.into(), name: "claimed".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: Vec::new(), directories: vec!["/work".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None };
         Announced { online, updated_at: "2026-10-25T10:00:00Z".into(), announcement }
     }
 
