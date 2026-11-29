@@ -547,7 +547,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)) };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     fill(&mut record, &policy, capacity(builds, agents));
     fit(&mut record);
@@ -593,6 +593,16 @@ fn pools_of(registry: &Registry) -> (crate::slots::Pool, crate::slots::Pool) {
 
 /// The sessions the daemon holds, asked over a background connection kept
 /// across ticks; none when it does not answer.
+/// This machine's `steer` setting as it announces it, for `gruntas
+/// assistant on` to weigh (the assistant's D13).
+fn steer_of(sessions: &Path) -> presence::Steer {
+    match crate::steer::read(sessions) {
+        crate::steer::Setting::Children => presence::Steer::Children,
+        crate::steer::Setting::Attended => presence::Steer::Attended,
+        crate::steer::Setting::Any => presence::Steer::Any,
+    }
+}
+
 fn daemon_sessions(c: &Config, rt: &tokio::runtime::Runtime, daemon: &mut Option<Daemon>) -> Option<Vec<String>> {
     rt.block_on(async {
         if daemon.as_ref().is_none_or(Daemon::closed) {
@@ -741,7 +751,7 @@ mod tests {
     use super::*;
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

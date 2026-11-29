@@ -32,6 +32,7 @@
 //! with.
 
 pub mod basis;
+pub mod designation;
 #[cfg(feature = "fakes")]
 pub mod fake;
 
@@ -345,6 +346,11 @@ pub struct AssistantRecord {
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<ApprovedPlan>,
+    /// When the person last ran `gruntas assistant resume`, RFC 3339: the
+    /// designated daemon lifts a cap pause that began before it (D14,
+    /// `designation::pause_lifted`). The epoch is untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_at: Option<String>,
 }
 
 impl AssistantRecord {

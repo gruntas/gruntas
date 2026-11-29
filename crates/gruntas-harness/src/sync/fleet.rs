@@ -162,6 +162,7 @@ impl Fleet for Registry {
             capacity: Some(announce::capacity(&self.builds, &self.agents)),
             repositories: Vec::new(),
             accepting: true,
+            steer: None,
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0 }
     }

@@ -1098,6 +1098,7 @@ mod tests {
             capacity: Some(capacity),
             repositories: vec![AnnouncedRepository { directory: format!("/home/ann/{name}/app"), origin: ORIGIN.into() }],
             accepting: true,
+            steer: None,
         };
         Candidate { announcement, online: true, here, placed_recently: 0 }
     }
