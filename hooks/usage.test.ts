@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code/testing'
-import { assistantFile, assistantSegment, cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
+import { asked, ASK_COMMAND, ASK_USAGE, assistantFile, assistantSegment, cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
 import type { Choices } from './usage'
 
 const LIMITS = [
@@ -476,4 +476,26 @@ test('the status line draws under the prompt from gruntas and Claude Code, a per
   const tight = await $.ui.mount({ plugin: 'gruntas', surface: 'terminal', component: 'StatusLine', props: { ...props, text: 'my line', maxRows: 1 } } as never)
   expect(await tight.find({ type: 'Text', text: /69% weekly/ })).toBeUndefined()
   await tight.unmount()
+})
+
+test('/gruntas hands what the person entered to `gruntas assistant ask` and shows its reply; any other run of it is the skill', async ($, on) => {
+  const argvs: string[][] = []
+  let answer = { exitCode: 0, stdout: 'Billing first.\n\nPlan p1-1, 2 steps: approve it on a terminal with `gruntas ok p1-1`.\n', stderr: '' }
+  on('process.run', (_, e) => {
+    argvs.push([...e.argv])
+    return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const entered = (args: string) => $.command.run({ command: ASK_COMMAND, args, origin: { kind: 'composer' } } as never)
+  const r = await entered('  billing ships today, the rest waits ')
+  expect(r).toEqual({ text: 'Billing first.\n\nPlan p1-1, 2 steps: approve it on a terminal with `gruntas ok p1-1`.', isTextDisplayOnly: true })
+  expect(argvs).toEqual([['gruntas', 'assistant', 'ask', '--', 'billing ships today, the rest waits']])
+  answer = { exitCode: 6, stdout: '', stderr: "gruntas: desk, the assistant's machine, is offline, so nothing was sent: ask again once it is back\n" }
+  expect((await entered('brief me')).text).toContain('is offline, so nothing was sent')
+  expect((await entered('   ')).text).toBe(ASK_USAGE)
+  expect(argvs).toHaveLength(2)
+  // Only the person's own entry is a request: a plugin's, the SDK's or a
+  // scheduled prompt's run of the command is the skill's, as before.
+  expect([{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'sdk' }, { kind: 'plugin', name: 'x' }, undefined].map(o => asked(o as never))).toEqual([true, true, false, false, false])
+  await $.command.run({ command: ASK_COMMAND, args: 'brief me' }).catch(() => undefined)
+  expect(argvs).toHaveLength(2)
 })
