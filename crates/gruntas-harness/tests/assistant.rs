@@ -167,11 +167,14 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     }
     assert_eq!(k.assistant().unwrap().revision, 3);
     drop(k);
+    // Even with the record it kept gone (a terminal's process shares the
+    // home, not the memory), what it saw is kept.
+    std::fs::remove_file(dir.join("assistant-assistant-record.json")).unwrap();
     let old = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
     r.set_row(RecordKind::Assistant, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
     let mut restarted = keeper(&p, "host", Some(dir.clone()));
     let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
-    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Assistant, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }]), "{problems:?}");
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Assistant, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }, ..]), "{problems:?}");
     assert!(problems[0].to_string().contains("lower_revision"), "{}", problems[0]);
     assert!(restarted.assistant().is_none(), "nothing older than seen is taken");
     // A device with nothing seen takes it: the check is this device's memory.
@@ -285,9 +288,19 @@ fn as03_after_a_move_the_new_machine_adopts_the_previous_notebook() {
     let mut restarted = keeper(&p, "host", Some(dir.clone()));
     let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
     assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 5, .. }]), "{problems:?}");
+    // The restarted writer holds what it wrote, kept sealed in its home,
+    // and writes over the stale one from it.
+    assert_eq!(restarted.notebook().map(|n| n.revision), Some(4));
+    assert_eq!(restarted.update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {}), Ok(6));
+    assert_eq!(restarted.notebook().unwrap().record.ledger_head, Some(head.clone()));
     // With nothing held to write over it from, it is reported, not wiped.
+    r.set_row(RecordKind::Notebook, Stored { revision: 7, device: None, sealed: p.seal("desktop", &stale, 7).unwrap() });
+    let written = keeper(&p, "host", None).update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {});
+    assert!(matches!(written, Err(Problem::Refused { kind: RecordKind::Notebook, revision: 7, .. })), "{written:?}");
+    // Nor over one a registry claims far past anything seen.
+    r.set_row(RecordKind::Notebook, Stored { revision: 1 << 40, device: None, sealed: p.seal("laptop", &stale, 1 << 40).unwrap() });
     let written = restarted.update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {});
-    assert!(matches!(written, Err(Problem::Refused { kind: RecordKind::Notebook, revision: 5, .. })), "{written:?}");
+    assert!(matches!(written, Err(Problem::Refused { kind: RecordKind::Notebook, .. })), "{written:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

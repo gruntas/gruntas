@@ -20,9 +20,14 @@
 //! the write conflicts; it is read again and the change applied again, up
 //! to `ATTEMPTS` times, then reported.
 //!
+//! A record refused because a device on the list that may not write it
+//! signed it (the previous writer, writing on after a move) is written
+//! over from the record held; any other refusal is reported.
+//!
 //! The highest revision accepted of each kind, and the epoch of the latest
 //! notebook, are kept in gruntas's home (`SEEN_FILE`), so a restart does not
-//! forget them.
+//! forget them; so is the last record accepted of each kind, sealed as it
+//! came, and opened again at the first call after a start.
 
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::assistant::{self, AssistantRecord, Body, Fetched, Notebook, OpenRecord, Opened, PutError, RecordKind, RecordRefusal, RecordStore, Stored, StoreRefusal};
@@ -39,6 +44,11 @@ pub const ATTEMPTS: usize = 3;
 /// The highest revision the registry stores: whole numbers a JSON client
 /// reads back exactly.
 pub const MOST_REVISION: u64 = (1 << 53) - 1;
+/// How far above what this device has seen a refused record's revision may
+/// be for a write to go over it: the registry's word for that revision is
+/// all there is, so a registry cannot push a record to the highest
+/// revision, where no write would land again.
+pub const OVER_WINDOW: u64 = 1 << 20;
 
 /// The registry, as one of the person's devices reaches it: signed calls
 /// through `api` (`gruntas_api::Client::person_record`).
@@ -185,6 +195,8 @@ pub struct Keeper {
     seen: Seen,
     /// The device list's head the records were last judged under.
     list: Option<[u8; 32]>,
+    /// Whose records kept in `home` were read back, at the first call.
+    loaded: bool,
     assistant: Slot<AssistantRecord>,
     notebook: Slot<Notebook>,
 }
@@ -194,7 +206,7 @@ impl Keeper {
     /// `home`'s `SEEN_FILE` (none without a home: a test's, or a terminal's
     /// that has none).
     pub fn new(device: DeviceId, home: Option<PathBuf>) -> Keeper {
-        Keeper { device, home, seen: Seen::default(), list: None, assistant: Slot::default(), notebook: Slot::default() }
+        Keeper { device, home, seen: Seen::default(), list: None, loaded: false, assistant: Slot::default(), notebook: Slot::default() }
     }
 
     /// The device it keeps them for.
@@ -239,11 +251,12 @@ impl Keeper {
             // A later revision refused before is read again.
             self.assistant.asked = self.assistant.revision();
             let fetched = self.fetch_assistant(store, r);
-            let replaces = over(fetched, self.assistant.held.is_some(), self.assistant.revision(), r)?;
+            let replaces = over(fetched, self.assistant.held.as_ref().map(|o| o.revision), self.seen.assistant, r)?;
             let mut next = self.assistant.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
             match self.write(store, r, signing, &next, replaces, self.seen.assistant) {
-                Ok(revision) => {
+                Ok((revision, sealed)) => {
+                    self.keep(r, RecordKind::Assistant, revision, &sealed);
                     let was = self.assistant.held.take();
                     self.assistant = Slot { held: Some(Opened { record: next, revision, signer: self.device }), asked: revision };
                     self.moved(was.as_ref());
@@ -269,12 +282,13 @@ impl Keeper {
             let epoch = self.writer()?;
             self.notebook.asked = self.notebook.revision();
             let fetched = self.fetch_notebook(store, r);
-            let replaces = over(fetched, self.notebook.held.is_some(), self.notebook.revision(), r)?;
+            let replaces = over(fetched, self.notebook.held.as_ref().map(|o| o.revision), self.seen.notebook, r)?;
             let mut next = self.notebook.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
             next.epoch = epoch;
             match self.write(store, r, signing, &next, replaces, self.seen.notebook) {
-                Ok(revision) => {
+                Ok((revision, sealed)) => {
+                    self.keep(r, RecordKind::Notebook, revision, &sealed);
                     self.notebook = Slot { held: Some(Opened { record: next, revision, signer: self.device }), asked: revision };
                     self.saw(r, |s| {
                         s.notebook = s.notebook.max(revision);
@@ -302,11 +316,14 @@ impl Keeper {
     /// `body` sealed by this device one revision above both `replaces` and
     /// `seen` (so every device, this one included, takes it) and written
     /// against `replaces`.
-    fn write<T: Body>(&self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, body: &T, replaces: u64, seen: u64) -> Result<u64, Written> {
-        let revision = replaces.max(seen).min(MOST_REVISION - 1) + 1;
+    fn write<T: Body>(&self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, body: &T, replaces: u64, seen: u64) -> Result<(u64, Vec<u8>), Written> {
+        let revision = replaces.max(seen) + 1;
+        if revision > MOST_REVISION {
+            return Err(Written::Problem(Problem::Store(StoreRefusal { code: assistant::wire::INVALID.into(), message: format!("the {} record is at the highest revision the registry stores", T::KIND.wire()) })));
+        }
         let sealed = assistant::seal_record(body, r.person, revision, &self.device, signing, r.keys, r.chain.generation()).map_err(|e| Written::Problem(Problem::Unsealed(e)))?;
         match store.put(T::KIND, &sealed, revision, replaces) {
-            Ok(_) => Ok(revision),
+            Ok(_) => Ok((revision, sealed)),
             Err(PutError::Conflict { stored }) => Err(Written::Conflict(stored)),
             Err(PutError::Refused(s)) => Err(Written::Problem(Problem::Store(s))),
         }
@@ -318,6 +335,7 @@ impl Keeper {
         let seen = self.seen_now(r).assistant;
         let opened = assistant::open_stored(&row, &reader(r, seen)).map_err(|why| Problem::Refused { kind: RecordKind::Assistant, revision: row.revision, why })?;
         let revision = opened.revision;
+        self.keep(r, RecordKind::Assistant, revision, &row.sealed);
         let was = self.assistant.held.replace(opened);
         self.moved(was.as_ref());
         self.saw(r, |s| s.assistant = s.assistant.max(revision));
@@ -340,6 +358,7 @@ impl Keeper {
     /// a record refused may be signed by a device it now lists, so it is
     /// asked for again.
     fn judged_under(&mut self, r: &Reader<'_>) {
+        self.load(r);
         let head = r.chain.head().hash;
         if self.list != Some(head) {
             self.list = Some(head);
@@ -358,12 +377,53 @@ impl Keeper {
         let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && notebook_epoch < d.epoch);
         let opened = assistant::open_notebook(&row, &reader(r, seen), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
         let (revision, epoch) = (opened.revision, opened.record.epoch);
+        self.keep(r, RecordKind::Notebook, revision, &row.sealed);
         self.notebook.held = Some(opened);
         self.saw(r, |s| {
             s.notebook = s.notebook.max(revision);
             s.notebook_epoch = s.notebook_epoch.max(epoch);
         });
         Ok(())
+    }
+
+    /// The records last accepted, read back from `home` (sealed, as they
+    /// came) and opened again, once: so a restart holds what it held, and
+    /// the designated device can still write over a stale writer's
+    /// notebook. One that no longer opens is left.
+    fn load(&mut self, r: &Reader<'_>) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        let Some(home) = self.home.clone() else { return };
+        let seen = self.seen_now(r).clone();
+        let kept = |kind: RecordKind| -> Option<Stored> {
+            let k: Kept = serde_json::from_slice(&std::fs::read(home.join(kept_file(kind))).ok()?).ok()?;
+            ((k.person.as_str(), k.device.as_str()) == (r.person, self.device.to_string().as_str())).then_some(Stored { revision: k.revision, device: None, sealed: gruntas_client::e2e::unhex(&k.sealed)? })
+        };
+        if let Some(row) = kept(RecordKind::Assistant)
+            && let Ok(opened) = assistant::open_stored(&row, &reader(r, seen.assistant))
+        {
+            self.assistant = Slot { asked: opened.revision, held: Some(opened) };
+        }
+        let Some(record) = self.assistant.held.as_ref().map(|o| o.record.clone()) else { return };
+        let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && seen.notebook_epoch < d.epoch);
+        if let Some(row) = kept(RecordKind::Notebook)
+            && let Ok(opened) = assistant::open_notebook(&row, &reader(r, seen.notebook), &record, adopting)
+        {
+            self.notebook = Slot { asked: opened.revision, held: Some(opened) };
+        }
+    }
+
+    /// `sealed`, the record of `kind` at `revision` just accepted, kept in
+    /// `home` for `load`.
+    fn keep(&self, r: &Reader<'_>, kind: RecordKind, revision: u64, sealed: &[u8]) {
+        let Some(home) = &self.home else { return };
+        let k = Kept { person: r.person.into(), device: self.device.to_string(), revision, sealed: gruntas_client::e2e::hex(sealed) };
+        if let Ok(json) = serde_json::to_vec(&k)
+            && let Err(e) = write_private_synced(home, &kept_file(kind), &json)
+        {
+            eprintln!("gruntas: the assistant's {} record could not be kept in {}: {e}", kind.wire(), home.display());
+        }
     }
 
     /// What this device has seen of `r`'s person, the file's included,
@@ -399,12 +459,33 @@ impl Keeper {
 /// Any other refusal may be this device's to mend (a list or keys behind,
 /// an older build) and is reported, as is one with nothing held to write
 /// over it from.
-fn over(fetched: Result<(), Problem>, held: bool, revision: u64, r: &Reader<'_>) -> Result<u64, Problem> {
+/// The refused revision is taken only within `OVER_WINDOW` of what this
+/// device has held or seen.
+fn over(fetched: Result<(), Problem>, held: Option<u64>, seen: u64, r: &Reader<'_>) -> Result<u64, Problem> {
+    let Some(held) = held else { return fetched.map(|()| 0) };
     match fetched {
-        Ok(()) => Ok(revision),
-        Err(Problem::Refused { revision, why: RecordRefusal::WrongSigner { signer, .. }, .. }) if held && r.chain.devices().iter().any(|d| d.id().to_string() == signer) => Ok(revision),
+        Ok(()) => Ok(held),
+        Err(Problem::Refused { revision, why: RecordRefusal::WrongSigner { signer, .. }, .. })
+            if revision <= held.max(seen).saturating_add(OVER_WINDOW) && r.chain.devices().iter().any(|d| d.id().to_string() == signer) =>
+        {
+            Ok(revision)
+        }
         Err(p) => Err(p),
     }
+}
+
+/// A record as `Keeper::keep` keeps it: sealed, for one person and device.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    person: String,
+    device: String,
+    revision: u64,
+    /// The sealed bytes, hex.
+    sealed: String,
+}
+
+fn kept_file(kind: RecordKind) -> String {
+    format!("assistant-{}-record.json", kind.wire())
 }
 
 /// How a write ended other than stored.
@@ -420,7 +501,11 @@ fn fetch<T>(slot: &mut Slot<T>, store: &dyn RecordStore, kind: RecordKind) -> Re
     match store.get(kind, slot.asked).map_err(Problem::Store)? {
         Fetched::Unchanged | Fetched::Absent => Ok(None),
         // Past what the registry stores, and past where `+ 1` is safe.
-        Fetched::Record(row) if row.revision > MOST_REVISION => Err(Problem::Refused { kind, revision: row.revision, why: RecordRefusal::Unreadable(format!("its revision is past {MOST_REVISION}")) }),
+        Fetched::Record(row) if row.revision > MOST_REVISION => {
+            // Not asked past again: no record is above it.
+            slot.asked = MOST_REVISION;
+            Err(Problem::Refused { kind, revision: row.revision, why: RecordRefusal::Unreadable(format!("its revision is past {MOST_REVISION}")) })
+        }
         Fetched::Record(row) => {
             slot.asked = slot.asked.max(row.revision);
             Ok(Some(row))
