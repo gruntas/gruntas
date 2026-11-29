@@ -395,15 +395,18 @@ fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Result<Option<gru
     let at = OpenRecord { seen: Some(w.seen_notebook).filter(|&s| s > 0), ..w.at() };
     match open_notebook(&row, &at, r, adopting) {
         Ok(o) => Ok(Some(o.record)),
-        Err(gruntas_client::assistant::RecordRefusal::WrongSigner { .. }) => Ok(None),
+        // Signed by one of the person's devices, but not by the writer now:
+        // no notebook yet. A forged or unverifiable one stays an error.
+        Err(gruntas_client::assistant::RecordRefusal::WrongSigner { .. }) if gruntas_client::assistant::open_record::<gruntas_client::assistant::Notebook>(&row.sealed, &at).is_ok() => Ok(None),
         Err(why) => Err(fail(why.code(), format!("the assistant's notebook does not open here: {why}"))),
     }
 }
 
-/// The notebook's pause, if the designated device wrote one under the
-/// current epoch and no `resume` since lifted it.
+/// The notebook's pause, if the designated device wrote one (or the one
+/// before it, in the notebook a new machine takes over, as `gruntas brief`
+/// reads it) and no `resume` since lifted it.
 fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pause> {
-    notebook(w, r, false).ok()??.pause.filter(|p| !designation::pause_lifted(p, r))
+    notebook(w, r, true).ok()??.pause.filter(|p| !designation::pause_lifted(p, r))
 }
 
 /// `gruntas assistant`: the assistant's state.
