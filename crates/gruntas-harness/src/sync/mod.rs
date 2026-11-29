@@ -25,6 +25,7 @@ pub mod placement;
 pub mod records;
 pub mod store;
 pub mod tailscale;
+pub mod triggers;
 pub mod viewer;
 
 use futures_util::{SinkExt, StreamExt};
