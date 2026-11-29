@@ -1623,8 +1623,36 @@ mod as08 {
         registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: laptop.id().to_string(), sealed });
         assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
         let kept = designation::overwrite_off(&w).unwrap_err();
-        assert!(kept.to_string().contains("upgrade gruntas"), "{kept}");
+        assert!(kept.to_string().contains("not overwritten") && kept.to_string().contains("upgrade"), "{kept}");
         assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, revision, "nothing was written");
+    }
+
+    /// After a device's removal rotates the user key, a record sealed under
+    /// the old generation, though its writer is still on the list, no longer
+    /// opens: `off` writes over it, and machines on the new list follow.
+    #[test]
+    fn as08_off_recovers_a_record_sealed_before_a_key_rotation() {
+        use gruntas_client::device_chain::{Change, Kind, Subject};
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a548", &["laptop", "desktop", "server"]);
+        let registry = MemoryRegistry::new();
+        let want = designate(&p, "laptop", &["laptop", "desktop"]);
+        write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
+
+        let (server, laptop) = (p.device("server"), p.device("laptop"));
+        let removed = Subject { kind: Kind::Device, name: "server".into(), os: "linux".into(), device: server.key.public(), signing: server.signing.public() };
+        let (chain, batch) = p.chain.batch(p.keys.newest(), vec![Change::Remove(removed)], laptop.id(), &laptop.signing, 1_790_000_100).unwrap();
+        assert!(chain.generation() > p.chain.generation(), "the removal rotates the key");
+        let keys = gruntas_client::user_key::UserKeys::new(batch.newest, batch.links).unwrap();
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let d = p.device("desktop");
+        let store = registry.as_device(d.id());
+        let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
+        let refused = designation::update(&w, designation::turn_off).unwrap_err();
+        assert!(refused.to_string().contains("older than the generation"), "{refused}");
+        let (written, replaced) = designation::overwrite_off(&w).expect("no device vouches for it under the current generation");
+        assert_eq!((replaced, written.record.epoch, written.record.current()), (1, 2, None));
+        let opened = gruntas_client::assistant::open_stored::<AssistantRecord>(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
+        assert_eq!((opened.revision, opened.record.epoch), (2, 2), "the new list opens the record that stops it");
     }
 
     /// The lease's window, the brief's time, `resume` against a pause, and

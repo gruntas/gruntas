@@ -257,14 +257,12 @@ pub fn resume(record: &AssistantRecord, now: jiff::Timestamp) -> Result<(Assista
     Ok((next, Turned::Resumed))
 }
 
-/// Whether `sealed` opens under the person's keys as an assistant record
-/// signed by a device on their list now, whatever its body says.
-fn vouched(sealed: &[u8], at: &OpenRecord<'_>) -> bool {
-    let Ok(plain) = crate::e2e::open_from_person(sealed, RecordKind::Assistant.label(), at.person.as_bytes(), at.keys) else { return false };
-    let Ok(signed) = serde_json::from_slice::<super::SignedRecord>(&plain) else { return false };
-    let Some(signer) = DeviceId::parse(&signed.signer) else { return false };
-    let (Some(listed), Some(signature)) = (at.chain.devices().iter().find(|d| d.id() == signer && d.kind != crate::device_chain::Kind::Recovery), crate::e2e::unhex(&signed.signature)) else { return false };
-    signed.kind == RecordKind::Assistant && signed.person == at.person && listed.signing.verify_record(&signature, &super::signed_message(RecordKind::Assistant, at.person, signed.revision, &signer, signed.body.as_bytes())).is_ok()
+/// Whether `sealed` must be kept: a device on the person's list now
+/// vouches for it (`super::authenticate`,
+/// `open_record`'s own check), or it is sealed in a format newer than this
+/// build reads, which a newer gruntas wrote.
+fn kept(sealed: &[u8], at: &OpenRecord<'_>) -> bool {
+    sealed.first().is_some_and(|&v| v > crate::e2e::PERSON_V1) || super::authenticate(sealed, RecordKind::Assistant, at).is_ok()
 }
 
 fn designation(want: &Designate, epoch: u64, before: Option<&Designation>, now: jiff::Timestamp) -> Designation {
@@ -363,8 +361,8 @@ pub fn update<T, E>(w: &Writer<'_>, mut change: impl FnMut(&AssistantRecord) -> 
 }
 
 /// `gruntas assistant off` when the stored record does not open here
-/// because no device of the person's can vouch for it any more (a device
-/// removed since rotated the key, or took its signer off the list): a
+/// because no device of the person's can vouch for it any more (its
+/// signer was removed from the list, or its seal does not open): a
 /// record with the assistant off written over it, its epoch above any the
 /// old one can hold (an epoch never passes the revision it was written
 /// at), so every machine stops. The old record's rules and focus, which no
@@ -380,8 +378,8 @@ pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), U
     };
     match open_stored::<AssistantRecord>(&row, w.at) {
         Ok(_) => return Err(UpdateError::Conflict { stored: row.revision }),
-        Err(why) if vouched(&row.sealed, w.at) => {
-            return Err(UpdateError::Record(RecordRefusal::Unreadable(format!("it is signed by one of your devices, but this gruntas cannot take it ({why}); upgrade gruntas here, or turn the assistant off from a machine that has"))));
+        Err(why) if kept(&row.sealed, w.at) => {
+            return Err(UpdateError::Record(RecordRefusal::Unreadable(format!("one of your devices vouches for it, so it was not overwritten ({why}); if a newer gruntas wrote it, upgrade here or turn the assistant off from a machine that has"))));
         }
         Err(_) => {}
     }

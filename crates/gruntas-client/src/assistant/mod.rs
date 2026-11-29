@@ -925,14 +925,29 @@ pub struct OpenRecord<'a> {
 /// of a device on the current list, which a removed device cannot make;
 /// writers always seal under the newest generation.
 pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
+    let (signed, signer) = authenticate(sealed, T::KIND, at)?;
+    if let Some(seen) = at.seen.filter(|&s| signed.revision < s) {
+        return Err(RecordRefusal::LowerRevision { seen, got: signed.revision });
+    }
+    let record: T = serde_json::from_str(&signed.body).map_err(|e| RecordRefusal::Unreadable(format!("its body does not decode: {}", e.to_string().escape_debug())))?;
+    record.check().map_err(RecordRefusal::Content)?;
+    Ok(Opened { record, revision: signed.revision, signer })
+}
+
+/// `sealed` opened as a record of `kind` and its signature checked, its
+/// body unread: within `MAX_SEALED`, of the kind and the person, signed by
+/// a device on the list that is not the recovery kit, under any user key
+/// generation this device holds (see `open_record`). What a device of the person's vouches for,
+/// whether or not this build can take its body.
+pub(crate) fn authenticate(sealed: &[u8], kind: RecordKind, at: &OpenRecord<'_>) -> Result<(SignedRecord, DeviceId), RecordRefusal> {
     let unreadable = |why: String| RecordRefusal::Unreadable(why);
     if sealed.len() > MAX_SEALED {
-        return Err(RecordRefusal::Content(Refusal::Cap { what: format!("the sealed {} record ({} bytes)", T::KIND.wire(), sealed.len()), most: MAX_SEALED }));
+        return Err(RecordRefusal::Content(Refusal::Cap { what: format!("the sealed {} record ({} bytes)", kind.wire(), sealed.len()), most: MAX_SEALED }));
     }
-    let plain = e2e::open_from_person(sealed, T::KIND.label(), at.person.as_bytes(), at.keys).map_err(|e| unreadable(e.0))?;
+    let plain = e2e::open_from_person(sealed, kind.label(), at.person.as_bytes(), at.keys).map_err(|e| unreadable(e.0))?;
     let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|e| unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;
-    if signed.kind != T::KIND || signed.person != at.person {
-        return Err(unreadable(format!("it is another record than the {} of this person", T::KIND.wire())));
+    if signed.kind != kind || signed.person != at.person {
+        return Err(unreadable(format!("it is another record than the {} of this person", kind.wire())));
     }
     let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| unreadable("its signer is not a device id".into()))?;
     let wrong = |why: &str| RecordRefusal::WrongSigner { signer: signer.to_string(), why: why.into() };
@@ -941,14 +956,9 @@ pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened
         return Err(wrong("it is your recovery kit, which writes nothing"));
     }
     let signature = e2e::unhex(&signed.signature).ok_or_else(|| unreadable("its signature is not hex".into()))?;
-    let message = signed_message(T::KIND, at.person, signed.revision, &signer, signed.body.as_bytes());
+    let message = signed_message(kind, at.person, signed.revision, &signer, signed.body.as_bytes());
     listed.signing.verify_record(&signature, &message).map_err(|_| wrong("its signature does not verify"))?;
-    if let Some(seen) = at.seen.filter(|&s| signed.revision < s) {
-        return Err(RecordRefusal::LowerRevision { seen, got: signed.revision });
-    }
-    let record: T = serde_json::from_str(&signed.body).map_err(|e| unreadable(format!("its body does not decode: {}", e.to_string().escape_debug())))?;
-    record.check().map_err(RecordRefusal::Content)?;
-    Ok(Opened { record, revision: signed.revision, signer })
+    Ok((signed, signer))
 }
 
 /// The assistant record `row`, as the registry answered it, opened by
