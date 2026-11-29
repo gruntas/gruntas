@@ -529,8 +529,8 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     let me = laptop.device().unwrap().unwrap().id();
     let there = desktop.device().unwrap().unwrap().id();
     let signing = laptop.signing_key().unwrap();
-    let mut items: Vec<BriefItem> = ids.iter().take(4).enumerate().map(|(n, id)| BriefItem { number: n as u32 + 1, machine: me.to_string(), decision: id.clone(), fingerprint: fingerprint(store.decision(id).unwrap()) }).collect();
-    items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32) });
+    let mut items: Vec<BriefItem> = ids.iter().take(4).enumerate().map(|(n, id)| BriefItem { number: n as u32 + 1, machine: me.to_string(), decision: id.clone(), fingerprint: fingerprint(store.decision(id).unwrap()), ..BriefItem::default() }).collect();
+    items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32), ..BriefItem::default() });
     let record = AssistantRecord {
         epoch: 1,
         designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string(), there.to_string()], lease_start: now.to_string(), brief: "08:30".into() }),
@@ -538,7 +538,7 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     };
     let mut k = Keeper::new(me, None);
     k.update_assistant(&Registry(&api), &reader, &signing, |r| *r = record.clone()).unwrap();
-    let brief = Brief { id: "b-1".into(), at: now.to_string(), text: "Five decisions wait on you.".into(), decisions: items };
+    let brief = Brief { id: "b-1".into(), at: now.to_string(), text: "Five decisions wait on you.".into(), decisions: items, ..Brief::default() };
     k.update_notebook(&Registry(&api), &reader, &signing, |n| n.briefs = vec![brief.clone()]).unwrap();
     // The fourth changed after the brief showed it.
     let mut changed: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("lists.json")).unwrap()).unwrap();

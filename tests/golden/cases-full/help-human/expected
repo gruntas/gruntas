@@ -163,6 +163,8 @@ More
   assistant resume    Lift a daily cap's pause on the assistant's runs
   rules accept        Accept a rule Gruntas proposed
   rules delete        Delete a rule
+  brief               Gruntas's latest brief: what changed and what waits on you
+  focus               What Gruntas should keep in mind: your focus
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 
