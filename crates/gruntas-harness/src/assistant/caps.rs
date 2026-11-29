@@ -57,10 +57,11 @@ pub fn day(now: Timestamp, tz: &TimeZone) -> String {
     now.to_zoned(tz.clone()).date().to_string()
 }
 
-/// A new day starts the counts again and lifts the pause.
+/// A new day starts the counts again and lifts the pause; a clock or time
+/// zone set back to an earlier day does not.
 fn roll(n: &mut Notebook, now: Timestamp, tz: &TimeZone) {
     let today = day(now, tz);
-    if n.caps.day != today {
+    if today > n.caps.day {
         n.caps = CapCounters { day: today, ..CapCounters::default() };
         n.pause = None;
     }

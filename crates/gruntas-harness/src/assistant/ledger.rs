@@ -4,7 +4,7 @@
 //! The daemon writes it, never the model: every call a run makes reaches
 //! the daemon's tools through `Ledgered`, which records the call as the
 //! daemon saw it (the tool, a summary of its arguments, how it ended) once
-//! it has been answered. A run may attach a "why" note, its call's `why`
+//! it has been answered, or as `stopped` when the run went before it was. A run may attach a "why" note, its call's `why`
 //! argument, cleaned and held to `MAX_WHY` characters; it is the run's own
 //! text, framed as untrusted whenever it is read (`framed`).
 //!
@@ -13,14 +13,16 @@
 //! notebook keeps the latest hash (`Notebook::ledger_head`), signed by the
 //! designated device, which is what a dropped last entry fails against.
 //! The first entry cites the last hash of the ledger before it: the old
-//! machine's after a move (`Ledger::open`'s `adopted`), or the last entry
-//! pruned.
+//! machine's after a move (`Ledger::adopt`, which the daemon calls when it
+//! adopts the previous designation's notebook, and only then), or the last
+//! entry pruned, which the start keeps so a dropped oldest entry is no
+//! prune.
 //!
 //! Kept in `FILE` beside the daemon's other state: a first line saying
 //! where the chain starts, then one entry a line, appended. Entries older
-//! than `KEPT` are pruned as the ledger opens and as it is written. Other
-//! devices read it in pages, newest first, through the `ledger` host
-//! command (`answer`); a page fits a command's answer record.
+//! than `KEPT` are pruned as the ledger opens and as it is written, and
+//! never served. Other devices read it in pages, newest first, through the
+//! `ledger` host command (`answer`); a page fits a command's answer record.
 
 use super::Tools;
 use crate::engine::BoxFuture;
@@ -47,13 +49,16 @@ const PAGE_BYTES: usize = 40 * 1024;
 /// The tag `framed` puts around the runs' own text.
 pub const FRAME: &str = "ledger-untrusted";
 
-/// Where the chain starts: the first entry's `seq` and `prev`.
+/// Where the chain starts: the first entry's `seq` and `prev`, and the
+/// last entry pruned, whose hash `prev` is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
     seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pruned: Option<LedgerEntry>,
 }
 
 #[derive(Debug, Default)]
@@ -81,24 +86,45 @@ impl Ledger {
     }
 
     /// The ledger the designated daemon writes, its entries older than
-    /// `KEPT` at `now` pruned. `adopted` is the notebook's ledger head:
-    /// a ledger that holds no entry of that hash is another machine's
-    /// continuation (a move), so this one is set aside as
-    /// `FILE.<time>.old` and the new one starts by citing it (D4).
-    pub fn open(dir: &Path, adopted: Option<&str>, now: Timestamp) -> std::io::Result<Ledger> {
+    /// `KEPT` at `now` pruned. A ledger that does not read is an error: it
+    /// is never set aside or started over here.
+    pub fn open(dir: &Path, now: Timestamp) -> std::io::Result<Ledger> {
         let ledger = Ledger::read(dir)?;
         {
             let mut h = ledger.held.lock().unwrap_or_else(|p| p.into_inner());
-            let ours = |hash: &str| h.start.prev.as_deref() == Some(hash) || h.entries.iter().any(|e| e.hash() == hash);
-            if let Some(head) = adopted.filter(|a| !ours(a)) {
-                if dir.join(FILE).exists() {
-                    std::fs::rename(dir.join(FILE), dir.join(format!("{FILE}.{}.old", now.as_second())))?;
-                }
-                *h = Held { start: Start { seq: 0, prev: Some(head.to_string()) }, ..Held::default() };
-            }
             ledger.prune(&mut h, now)?;
             // Written whole once: the file there, any line cut short gone.
             ledger.save(&h)?;
+        }
+        Ok(ledger)
+    }
+
+    /// The ledger continuing another's (D4): the daemon's, when it adopts
+    /// the notebook of the previous designation, whose ledger head is
+    /// `head`. Unless that head is this ledger's own (adopted already),
+    /// this machine's earlier ledger is set aside as `FILE.<time>.old` and
+    /// the new one starts by citing `head`. Set-aside ledgers older than
+    /// `KEPT` are removed.
+    pub fn adopt(dir: &Path, head: &str, now: Timestamp) -> std::io::Result<Ledger> {
+        let ledger = Ledger::read(dir)?;
+        {
+            let mut h = ledger.held.lock().unwrap_or_else(|p| p.into_inner());
+            let ours = h.start.prev.as_deref() == Some(head) || h.entries.iter().any(|e| e.hash() == head);
+            if !ours {
+                if dir.join(FILE).exists() {
+                    std::fs::rename(dir.join(FILE), dir.join(format!("{FILE}.{}.old", now.as_second())))?;
+                }
+                *h = Held { start: Start { seq: 0, prev: Some(head.to_string()), pruned: None }, ..Held::default() };
+            }
+            ledger.prune(&mut h, now)?;
+            ledger.save(&h)?;
+        }
+        let expired = std::time::SystemTime::from(now) - std::time::Duration::from_secs(KEPT.as_secs().unsigned_abs());
+        for f in std::fs::read_dir(dir)?.flatten() {
+            let old = f.file_name().to_str().is_some_and(|n| n.starts_with(&format!("{FILE}.")) && n.ends_with(".old"));
+            if old && f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < expired) {
+                let _ = std::fs::remove_file(f.path());
+            }
         }
         Ok(ledger)
     }
@@ -121,7 +147,10 @@ impl Ledger {
         if let Some(why) = &h.failed {
             return Err(std::io::Error::other(why.clone()));
         }
-        self.prune(&mut h, at)?;
+        if let Err(e) = self.prune(&mut h, at) {
+            h.failed = Some(format!("the ledger could not be written: {e}"));
+            return Err(e);
+        }
         let (seq, prev) = match h.entries.last() {
             Some(e) => (e.seq + 1, Some(e.hash())),
             None => (h.start.seq, h.start.prev.clone()),
@@ -142,12 +171,20 @@ impl Ledger {
         Ok(entry)
     }
 
-    /// Whether the chain holds: each entry numbered after the one before
-    /// and naming its hash, the first where the chain starts, and `head`
-    /// (the notebook's, written after a run) one of its hashes. `Err` names
-    /// the first entry that breaks it.
-    pub fn check(&self, head: Option<&str>) -> Result<(), String> {
+    /// Whether the chain holds at `now`: each entry numbered after the one
+    /// before and naming its hash; the first where the chain starts, which
+    /// is at 0 or after an entry pruned (one older than `KEPT`, whose hash
+    /// it cites); and `head` (the notebook's, written after a run) one of
+    /// its hashes. `Err` names the first entry that breaks it.
+    pub fn check(&self, head: Option<&str>, now: Timestamp) -> Result<(), String> {
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        match &h.start.pruned {
+            None if h.start.seq != 0 => return Err(format!("the ledger starts at entry {} with none pruned before it", h.start.seq)),
+            Some(p) if Some(p.hash()) != h.start.prev || p.seq + 1 != h.start.seq || p.at.parse::<Timestamp>().map_or(true, |at| at >= now - KEPT) => {
+                return Err(format!("the ledger starts at entry {} after an entry that is not the last one pruned", h.start.seq));
+            }
+            _ => {}
+        }
         let (mut seq, mut prev) = (h.start.seq, h.start.prev.clone());
         let mut found = head.is_none() || head == h.start.prev.as_deref();
         for e in &h.entries {
@@ -166,14 +203,16 @@ impl Ledger {
 
     /// A page of entries, newest first: from the newest, or those before
     /// `cursor` (a page's `next`). Bounded by `PAGE_MOST` entries and by
-    /// size, so it fits an answer record.
-    pub fn page(&self, cursor: Option<&str>) -> Result<LedgerPage, String> {
+    /// size, so it fits an answer record. Entries older than `KEPT` at
+    /// `now` are not served, pruned or not.
+    pub fn page(&self, cursor: Option<&str>, now: Timestamp) -> Result<LedgerPage, String> {
         let before = match cursor {
             None => u64::MAX,
             Some(c) => c.parse::<u64>().map_err(|_| format!("{:?} is not a page of the ledger", clean(c)))?,
         };
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
-        let mut older = h.entries.iter().rev().filter(|e| e.seq < before).peekable();
+        let cutoff = now - KEPT;
+        let mut older = h.entries.iter().rev().filter(|e| e.seq < before).take_while(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at >= cutoff)).peekable();
         let (mut entries, mut bytes) = (Vec::new(), 0);
         while let Some(e) = older.peek() {
             let size = serde_json::to_vec(e).map_or(usize::MAX, |v| v.len() + 1);
@@ -196,8 +235,8 @@ impl Ledger {
         if old == 0 {
             return Ok(());
         }
-        let last = &h.entries[old - 1];
-        h.start = Start { seq: last.seq + 1, prev: Some(last.hash()) };
+        let last = h.entries[old - 1].clone();
+        h.start = Start { seq: last.seq + 1, prev: Some(last.hash()), pruned: Some(last) };
         h.entries.drain(..old);
         self.save(h)
     }
@@ -273,7 +312,9 @@ impl Tools for Ledgered<'_> {
             if let Some(why) = self.ledger.held.lock().unwrap_or_else(|p| p.into_inner()).failed.clone() {
                 return Err(why);
             }
+            let mut call = Call { ledgered: self, name, arguments, ended: false };
             let answered = self.tools.call(name, arguments).await;
+            call.ended = true;
             let outcome = if answered.is_ok() { "ok" } else { "refused" };
             match self.ledger.record(&self.run, name, arguments, outcome, Timestamp::now()) {
                 Ok(_) => answered,
@@ -283,10 +324,27 @@ impl Tools for Ledgered<'_> {
     }
 }
 
+/// A call under way: one dropped before it ended (the run stopped, its
+/// connection gone) is recorded as `stopped`, since it may have acted.
+struct Call<'a> {
+    ledgered: &'a Ledgered<'a>,
+    name: &'a str,
+    arguments: &'a Value,
+    ended: bool,
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _ = self.ledgered.ledger.record(&self.ledgered.run, self.name, self.arguments, "stopped", Timestamp::now());
+        }
+    }
+}
+
 /// The answer to `ledger` on this machine: a page of the ledger in `dir`.
 pub fn answer(dir: &Path, query: &LedgerQuery) -> HostAnswer {
     match Ledger::read(dir) {
-        Ok(l) => match l.page(query.page.as_deref()) {
+        Ok(l) => match l.page(query.page.as_deref(), Timestamp::now()) {
             Ok(page) => HostAnswer::Ledger(Box::new(page)),
             Err(why) => HostAnswer::refused("bad_command", why),
         },
@@ -341,27 +399,47 @@ mod tests {
     #[test]
     fn entries_past_30_days_are_pruned_and_the_chain_starts_at_the_last_dropped() {
         let d = dir("prune");
-        let l = Ledger::open(&d, None, t("2026-10-01T00:00:00Z")).unwrap();
-        let old = l.record("r1", "assistant_status", &json!({}), "ok", t("2026-10-01T00:00:00Z")).unwrap();
-        l.record("r2", "assistant_status", &json!({}), "ok", t("2026-11-20T00:00:00Z")).unwrap();
-        let l = Ledger::open(&d, l.head().as_deref(), t("2026-11-29T00:00:00Z")).unwrap();
+        let l = Ledger::open(&d, t("2026-10-25T00:00:00Z")).unwrap();
+        let old = l.record("r1", "assistant_status", &json!({}), "ok", t("2026-10-25T00:00:00Z")).unwrap();
+        l.record("r2", "assistant_status", &json!({}), "ok", t("2026-11-05T00:00:00Z")).unwrap();
+        l.record("r3", "assistant_status", &json!({}), "ok", t("2026-11-20T00:00:00Z")).unwrap();
+        let now = t("2026-11-29T00:00:00Z");
+        // Not yet pruned, an expired entry is not served.
+        let seqs = |p: LedgerPage| p.entries.iter().map(|e| e.seq).collect::<Vec<_>>();
+        assert_eq!(seqs(Ledger::read(&d).unwrap().page(None, now).unwrap()), [2, 1]);
+        let l = Ledger::open(&d, now).unwrap();
         let kept = l.entries();
-        assert_eq!(kept.iter().map(|e| e.seq).collect::<Vec<_>>(), [1]);
+        assert_eq!(kept.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(kept[0].prev, Some(old.hash()));
-        l.check(l.head().as_deref()).unwrap();
-        Ledger::read(&d).unwrap().check(l.head().as_deref()).unwrap();
+        let head = l.head();
+        l.check(head.as_deref(), now).unwrap();
+        Ledger::read(&d).unwrap().check(head.as_deref(), now).unwrap();
+
+        // The oldest kept entry dropped as if pruned, citing its hash: no
+        // prune, since it is not 30 days old.
+        let text = std::fs::read_to_string(d.join(FILE)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let start = Start { seq: 2, prev: Some(kept[0].hash()), pruned: Some(kept[0].clone()) };
+        std::fs::write(d.join(FILE), format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2])).unwrap();
+        assert!(Ledger::read(&d).unwrap().check(head.as_deref(), now).unwrap_err().contains("not the last one pruned"));
+        let start = Start { seq: 2, prev: Some(kept[0].hash()), pruned: None };
+        std::fs::write(d.join(FILE), format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2])).unwrap();
+        assert!(Ledger::read(&d).unwrap().check(head.as_deref(), now).is_err());
     }
 
     #[test]
     fn a_ledger_adopting_another_machines_head_sets_its_own_aside() {
         let d = dir("adopt");
-        let l = Ledger::open(&d, None, t("2026-11-29T00:00:00Z")).unwrap();
+        let l = Ledger::open(&d, t("2026-11-29T00:00:00Z")).unwrap();
         l.record("r1", "assistant_status", &json!({}), "ok", t("2026-11-29T00:00:00Z")).unwrap();
-        let ours = l.head();
-        // Its own head, or none: kept.
-        assert_eq!(Ledger::open(&d, ours.as_deref(), t("2026-11-29T01:00:00Z")).unwrap().entries().len(), 1);
-        // Another machine's: a new chain citing it.
-        let l = Ledger::open(&d, Some("feed"), t("2026-11-29T02:00:00Z")).unwrap();
+        let ours = l.head().unwrap();
+        // Its own head: kept.
+        assert_eq!(Ledger::adopt(&d, &ours, t("2026-11-29T01:00:00Z")).unwrap().entries().len(), 1);
+        // A head it doesn't hold is no move by itself: opened, it fails
+        // the check rather than starting over.
+        assert!(Ledger::open(&d, t("2026-11-29T01:00:00Z")).unwrap().check(Some("feed"), t("2026-11-29T01:00:00Z")).is_err());
+        // Another machine's, adopted: a new chain citing it.
+        let l = Ledger::adopt(&d, "feed", t("2026-11-29T02:00:00Z")).unwrap();
         assert!(l.entries().is_empty());
         let e = l.record("r2", "assistant_status", &json!({}), "ok", t("2026-11-29T02:00:00Z")).unwrap();
         assert_eq!((e.seq, e.prev.as_deref()), (0, Some("feed")));
@@ -371,10 +449,30 @@ mod tests {
     #[test]
     fn a_cut_short_last_line_is_left_out() {
         let d = dir("cut");
-        let l = Ledger::open(&d, None, t("2026-11-29T00:00:00Z")).unwrap();
+        let l = Ledger::open(&d, t("2026-11-29T00:00:00Z")).unwrap();
         l.record("r1", "assistant_status", &json!({}), "ok", t("2026-11-29T00:00:00Z")).unwrap();
         let mut f = std::fs::OpenOptions::new().append(true).open(d.join(FILE)).unwrap();
         f.write_all(b"{\"seq\":1,").unwrap();
         assert_eq!(Ledger::read(&d).unwrap().entries().len(), 1);
+    }
+
+    /// A tool that never answers.
+    struct Hangs;
+
+    impl Tools for Hangs {
+        fn call<'a>(&'a self, _name: &'a str, _arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_stopped_before_it_ended_is_recorded_as_stopped() {
+        let d = dir("stopped");
+        let l = Ledger::open(&d, Timestamp::now()).unwrap();
+        let ledgered = Ledgered { ledger: &l, run: "run-1".into(), tools: &Hangs };
+        let args = json!({"decision": "d-1"});
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), ledgered.call("assistant_answer", &args)).await.is_err());
+        let e = l.entries();
+        assert_eq!((e.len(), e[0].tool.as_str(), e[0].outcome.as_str()), (1, "assistant_answer", "stopped"));
     }
 }
