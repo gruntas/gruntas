@@ -458,11 +458,13 @@ fn as01_the_fakes_stand_in_for_the_registry_and_a_run() {
     phone.put(RecordKind::Assistant, &two, 2, 1).unwrap();
     let mine = p.seal("laptop", &record(&p), 2).unwrap();
     assert_eq!(laptop.put(RecordKind::Assistant, &mine, 2, 1).unwrap_err(), assistant::PutError::Conflict { stored: 2 });
-    assert!(matches!(laptop.put(RecordKind::Assistant, &mine, 2, 2), Err(assistant::PutError::Refused { ref code, .. }) if code == "bad_revision"));
+    assert!(matches!(laptop.put(RecordKind::Assistant, &mine, 2, 2), Err(assistant::PutError::Refused { ref code, .. }) if code == "invalid"));
     assert_eq!(registry.downloads(), 0);
     let assistant::Fetched::Record(row) = laptop.get(RecordKind::Assistant, 1).unwrap() else { panic!("a changed record is sent") };
     assert_eq!((row.revision, row.device), (2, p.device("phone").id().to_string()));
     assert_eq!(laptop.get(RecordKind::Assistant, 2).unwrap(), assistant::Fetched::Unchanged);
+    // As the registry: a known revision above the stored one is "nothing newer".
+    assert_eq!(laptop.get(RecordKind::Assistant, 3).unwrap(), assistant::Fetched::Unchanged);
     assert_eq!(registry.downloads(), 1);
     assert_eq!(laptop.get(RecordKind::Notebook, 0).unwrap(), assistant::Fetched::Absent);
     let opened: Opened<AssistantRecord> = assistant::open_record(&row.sealed, &p.reader(Some(1))).unwrap();
@@ -498,4 +500,21 @@ fn as01_a_ledger_entrys_hash_covers_every_field() {
     for x in edited {
         assert!(hashes.insert(x.hash()), "{x:?}");
     }
+}
+
+/// AS01: the wire types are the registry's as `gruntas/cloud` landed them
+/// (AS02, gruntas/cloud#98): the path under the person, the `record`
+/// envelope both ways, and the error codes.
+#[test]
+fn as01_the_wire_shape_is_the_registrys() {
+    use assistant::wire;
+    assert_eq!(wire::path(RecordKind::Assistant), "/records/assistant");
+    assert_eq!(wire::path(RecordKind::Notebook), "/records/notebook");
+    let write = wire::RecordWrite { sealed: "00ff".into(), revision: 2, replaces: 1 };
+    assert_eq!(serde_json::to_value(json!({"record": write})).unwrap(), json!({"record": {"sealed": "00ff", "revision": 2, "replaces": 1}}));
+    let written: wire::Written = serde_json::from_value(json!({"kind": "assistant", "revision": 2, "device": "ab", "updated_at": "2026-11-29T09:00:00.000Z"})).unwrap();
+    assert_eq!(written.revision, 2);
+    let read: wire::Record = serde_json::from_value(json!({"kind": "notebook", "revision": 3, "device": null, "sealed": "00ff", "updated_at": "2026-11-29T09:00:00.000Z"})).unwrap();
+    assert_eq!((read.revision, read.device), (3, None));
+    assert_eq!([wire::CONFLICT, wire::TOO_LARGE, wire::INVALID, wire::NONE, wire::REVOKED], ["record_conflict", "record_too_large", "invalid", "no_record", "device_revoked"]);
 }

@@ -910,60 +910,80 @@ pub fn notebook_writer(notebook: &Opened<Notebook>, record: &AssistantRecord, ad
     }))
 }
 
-/// The registry's wire shape for the two records (the AS02 ticket in
-/// `gruntas/cloud`; the client calls are AS03's). One row per person and
-/// kind, latest only, opaque bytes the registry never opens, at most
-/// `MAX_SEALED`; signed device requests only.
+/// The registry's wire shape for the two records, as `gruntas/cloud` landed
+/// it (the AS02 ticket, gruntas/cloud#98; the client calls are AS03's). One
+/// row per person and kind, latest only, opaque bytes the registry never
+/// opens, at most `MAX_SEALED`. Both calls are signed device requests (the
+/// read signs its query string too); a revoked or removed device is refused
+/// with `403 device_revoked`, another person's id with a 404.
 ///
-/// - **Write**: `PUT /v1/key/device/person_records/{kind}` with
-///   `{"person_record": {"sealed": "<hex>", "revision": N, "replaces": M}}`,
-///   `M` the revision the writer read (0 when there was none) and `N`
-///   greater than `M`. Stored when the row's revision is `M` (or there is
-///   no row and `M` is 0), answered `200 {"person_record": PersonRecord}`;
-///   else `409 revision_conflict`, the error's `revision` the stored one.
-///   Over `MAX_SEALED`: `413 person_record_too_large`. `N` not above `M`:
-///   `422 bad_revision`.
-/// - **Read**: `GET /v1/key/device/person_records/{kind}?have=N`, `N` the
-///   revision the device has (absent or 0 for none): `200 {"person_record":
-///   PersonRecord}` when the stored revision differs from `N`, `204` with
-///   no body when it is `N`, `404 no_person_record` when there is no row.
+/// - **Write**: `PUT /v1/users/{user_id}/records/{kind}` with
+///   `{"record": {"sealed": "<hex>", "revision": N, "replaces": M}}`, `M`
+///   the revision the writer read (0 when there was none) and `N` above
+///   `M`. Stored when the row's revision is `M` (or there is no row and `M`
+///   is 0), answered `200 {"record": Written}`; else `409 record_conflict`,
+///   the error's `details.revision` the stored one (0: no row). Over
+///   `MAX_SEALED`: `413 record_too_large`. `N` not above `M`, or either not
+///   a whole number: `422 invalid`.
+/// - **Read**: `GET /v1/users/{user_id}/records/{kind}?known=N`, `N` the
+///   revision the device has (absent for none): `200 {"record": Record}`
+///   when the stored revision is above `N`, `204` with no body when it is
+///   not, `404 no_record` when there is no row.
 ///
-/// `{kind}` is `RecordKind::wire`. A revoked or removed device is refused
-/// both. The revision and signer checks on content are the clients'.
+/// `{kind}` is `RecordKind::wire`; any other is `404 unknown_record_kind`.
+/// The revision and signer checks on content are the clients'.
 pub mod wire {
     use serde::{Deserialize, Serialize};
 
-    /// The path of `kind`'s record, after `/v1`.
+    /// The path of `kind`'s record after the person's own
+    /// (`/v1/users/{user_id}`).
     pub fn path(kind: super::RecordKind) -> String {
-        format!("/key/device/person_records/{}", kind.wire())
+        format!("/records/{}", kind.wire())
     }
 
-    /// A write's body's `person_record`.
+    /// A write's body: `{"record": RecordWrite}`.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PersonRecordWrite {
+    pub struct RecordWrite {
         /// The sealed bytes, lowercase hex.
         pub sealed: String,
         pub revision: u64,
         pub replaces: u64,
     }
 
-    /// A record as the registry answers it.
+    /// A write's answer's `record`: what was stored, without the bytes.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PersonRecord {
+    pub struct Written {
         pub kind: String,
         pub revision: u64,
         /// The device that wrote it, in hex: the registry's own reading of
         /// the signed request.
         pub device: String,
+        pub updated_at: String,
+    }
+
+    /// A read's answer's `record`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Record {
+        pub kind: String,
+        pub revision: u64,
+        /// The device that wrote it, in hex; null once that device's row is
+        /// gone. Who signed the content is the plaintext's to say.
+        pub device: Option<String>,
         pub sealed: String,
         pub updated_at: String,
     }
 
-    /// The error code of a write against a revision that moved on.
-    pub const CONFLICT: &str = "revision_conflict";
-    pub const TOO_LARGE: &str = "person_record_too_large";
-    pub const BAD_REVISION: &str = "bad_revision";
-    pub const NONE: &str = "no_person_record";
+    /// A write against a revision that moved on (409); `details.revision`
+    /// is the stored one.
+    pub const CONFLICT: &str = "record_conflict";
+    /// Over `MAX_SEALED` sealed (413).
+    pub const TOO_LARGE: &str = "record_too_large";
+    /// A revision not above the one it replaces, or not a whole number (422).
+    pub const INVALID: &str = "invalid";
+    /// No record of the kind has been written (404).
+    pub const NONE: &str = "no_record";
+    /// The signing device is revoked or removed (403).
+    pub const REVOKED: &str = "device_revoked";
 }
 
 /// A record as the registry holds it: its revision, the device that wrote
@@ -978,7 +998,8 @@ pub struct Stored {
 /// A read's answer (`wire`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {
-    /// The stored revision is the one the device has: nothing was sent.
+    /// The stored revision is not above the one the device has: nothing
+    /// was sent.
     Unchanged,
     /// No such record.
     Absent,
@@ -1001,8 +1022,9 @@ pub trait RecordStore {
     /// `sealed` stored as `kind`'s record at `revision`, only if the stored
     /// one is `replaces` (0: none).
     fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError>;
-    /// `kind`'s record, unless its revision is `have` (0: none held).
-    fn get(&self, kind: RecordKind, have: u64) -> Result<Fetched, String>;
+    /// `kind`'s record, unless its revision is not above `known` (0: none
+    /// held).
+    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, String>;
 }
 
 /// A name a record carries, compared and shown: within `most` characters,

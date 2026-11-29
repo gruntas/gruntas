@@ -124,7 +124,7 @@ pub fn decision(id: &str, project: &str, list: &str, kind: Option<&str>, labels:
 
 /// The registry's person-scoped records (the AS02 ticket) in memory: one
 /// row per kind, latest only, written only against the revision it holds,
-/// read only when the revision asked differs. Shared by every device's
+/// read only when the stored revision is above the one asked. Shared by every device's
 /// handle (`as_device`), as the registry is.
 #[derive(Clone, Default)]
 pub struct MemoryRegistry {
@@ -172,7 +172,7 @@ impl RecordStore for MemoryClient {
             return Err(PutError::Refused { code: super::wire::TOO_LARGE.into(), message: format!("the record is over {} bytes", super::MAX_SEALED) });
         }
         if revision <= replaces {
-            return Err(PutError::Refused { code: super::wire::BAD_REVISION.into(), message: "the revision is not above the one it replaces".into() });
+            return Err(PutError::Refused { code: super::wire::INVALID.into(), message: "the revision is not above the one it replaces".into() });
         }
         let mut rows = self.registry.rows.lock().unwrap();
         let stored = rows.get(&kind).map_or(0, |r| r.revision);
@@ -184,11 +184,11 @@ impl RecordStore for MemoryClient {
         Ok(row)
     }
 
-    fn get(&self, kind: RecordKind, have: u64) -> Result<Fetched, String> {
+    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, String> {
         let row = self.registry.rows.lock().unwrap().get(&kind).cloned();
         Ok(match row {
             None => Fetched::Absent,
-            Some(r) if r.revision == have => Fetched::Unchanged,
+            Some(r) if r.revision <= known => Fetched::Unchanged,
             Some(r) => {
                 *self.registry.downloads.lock().unwrap() += 1;
                 Fetched::Record(r)
