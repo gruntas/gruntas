@@ -48,6 +48,8 @@
 //! before the answer that points at it (`host_command::seal_answer_or_record`).
 //! Lists and decisions' `lists` and `decide` are answered by
 //! `super::lists` the same way; a `decide` is told the device that sent it.
+//! The assistant's five (`repoRead`, `ledger`, `planStep`, `ruleAnswer`,
+//! `assistantRequest`) by `super::assistant`, told it too.
 //!
 //! **Run** (R-ALLOC-3, R-ALLOC-5): a task a supervisor hands this machine.
 //! A job named in no shape a stored job has is refused `bad_job` as the
@@ -321,7 +323,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Refused { code, message } => eprintln!("gruntas: device {from} asked something of this machine, refused: {} ({})", message.escape_debug(), code.escape_debug()),
         HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) => {}
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -414,6 +416,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
+        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::PlanStep(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
     };
     let policy = match (c.policy)() {
@@ -879,7 +882,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
 /// that is no session id is dropped, as a command from another device is
 /// not trusted to name what the log then records.
 fn sent_by(session: Option<&str>) -> Option<Box<crate::protocol::Origin>> {
-    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
+    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
 }
 
 async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: String, sending_session: Option<String>, mode: PermissionMode, tell: &dyn Fn(HostAnswer)) {

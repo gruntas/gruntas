@@ -21,6 +21,15 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Decisions can say what kind of question they are.** `gruntas_ask` takes
+  an optional `kind`, a short slug such as `merge-order` or
+  `deploy-target`, the same for questions alike; `gruntas_decisions` and
+  `gruntas lists` show it. It is what Gruntas will keep your standing
+  answers by, once the assistant comes in the releases ahead. The
+  `reversible` flag now decides one thing: only a decision marked
+  reversible will ever be answered by a standing answer of yours. Older
+  machines read a decision with a kind as before.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

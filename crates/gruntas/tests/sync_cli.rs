@@ -1518,7 +1518,7 @@ fn r_sec_4_a_take_is_held_to_the_steer_setting_of_the_host_that_takes() {
     use gruntas_client::protocol::{Attendance, Origin, OriginKind};
     let w = World::new("takesteer");
     let m = Moving::new(&w, |_| {});
-    let agent = |session: Option<&str>, attendance| Some(Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None });
+    let agent = |session: Option<&str>, attendance| Some(Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None });
     let other = "01a0ec7b-0000-7000-8000-0000000000b2";
     std::fs::write(m.b.home.join(".gruntas/config.json"), serde_json::json!({"steer": "attended"}).to_string()).unwrap();
     for (n, who, origin) in [(1, "an agent with no session", agent(None, None)), (2, "an unattended agent", agent(Some(other), Some(Attendance::Unattended)))] {

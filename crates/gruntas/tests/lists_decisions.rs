@@ -128,7 +128,7 @@ impl Machine {
     /// A person's answer to `decision`, as the owning machine records a
     /// `decide` from another device (LD04).
     fn answer(&self, decision: &str, option: &str) -> Result<Decision, Refusal> {
-        let origin = Origin { kind: OriginKind::Person, session_id: None, device: Some("phone".into()), attendance: None, via: None };
+        let origin = Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("phone".into()), attendance: None, via: None };
         let request = DecideRequest { decision: decision.into(), choice: Choice::Option(option.into()), origin };
         let sessions = gruntas_harness::log::sessions_dir(&self.env()).unwrap();
         gruntas_harness::sync::lists::answer(&self.dir(), &sessions, "usr_1", "0a0b", &request, now()).unwrap()

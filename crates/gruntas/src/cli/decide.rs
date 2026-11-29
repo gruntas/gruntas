@@ -37,8 +37,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => Choice::Text(words.join(" ")),
     };
     let origin = match crate::mcp::enclosing_session(ctx.io.env) {
-        Some(r) => Origin { kind: OriginKind::Agent, session_id: Some(r.session_id), device: None, attendance: r.attendance, via: None },
-        None => Origin { kind: if super::chain::attended(ctx) { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device: None, attendance: None, via: None },
+        Some(r) => Origin { role: None, kind: OriginKind::Agent, session_id: Some(r.session_id), device: None, attendance: r.attendance, via: None },
+        None => Origin { role: None, kind: if super::chain::attended(ctx) { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device: None, attendance: None, via: None },
     };
     let k = keys(ctx)?;
     let user = signed(ctx, &k, "gruntas decide")?.user_id()?;

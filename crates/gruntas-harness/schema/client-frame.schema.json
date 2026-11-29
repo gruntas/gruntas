@@ -953,6 +953,17 @@
             "string",
             "null"
           ]
+        },
+        "role": {
+          "description": "The part of gruntas an agent's command comes from, when it is not an\nordinary agent's: `assistant` for the assistant's answers and plan\nsteps (the assistant's D12), which carry their basis beside it and\nare judged by it, never by `decide` or `steer`. Absent: an ordinary\nagent's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -965,6 +976,22 @@
       "enum": [
         "person",
         "agent"
+      ]
+    },
+    "OriginRole": {
+      "description": "Who, within the agents, sent a command (`Origin::role`). A role this\nbuild does not know reads as `other`, which no basis check accepts.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "The assistant (the assistant's D12): the designated machine's\ndaemon, acting on a basis the person signed.",
+          "type": "string",
+          "const": "assistant"
+        }
       ]
     },
     "ApprovalDecision": {
@@ -1597,7 +1624,7 @@
       "description": "What a session on this machine asks of its own daemon's lists and\ndecisions, as a `lists` frame on the daemon's unix socket (R-DEC-1,\nR-DEC-3, R-DEC-4). `session` is the calling session, which the daemon\nholds to the list's holder and the sessions it started (D3).",
       "oneOf": [
         {
-          "description": "Open a decision on the list `list` (its key), answered with it.",
+          "description": "Open a decision on the list `list` (its key), answered with it.\nThe decision is boxed: it is far bigger than the other calls.",
           "type": "object",
           "properties": {
             "session": {
@@ -1690,6 +1717,13 @@
           "type": "string"
         },
         "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`Decision::kind`.",
           "type": [
             "string",
             "null"

@@ -1349,6 +1349,17 @@
             "string",
             "null"
           ]
+        },
+        "role": {
+          "description": "The part of gruntas an agent's command comes from, when it is not an\nordinary agent's: `assistant` for the assistant's answers and plan\nsteps (the assistant's D12), which carry their basis beside it and\nare judged by it, never by `decide` or `steer`. Absent: an ordinary\nagent's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1361,6 +1372,22 @@
       "enum": [
         "person",
         "agent"
+      ]
+    },
+    "OriginRole": {
+      "description": "Who, within the agents, sent a command (`Origin::role`). A role this\nbuild does not know reads as `other`, which no basis check accepts.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "The assistant (the assistant's D12): the designated machine's\ndaemon, acting on a basis the person signed.",
+          "type": "string",
+          "const": "assistant"
+        }
       ]
     },
     "ProviderBlob": {
@@ -3446,6 +3473,13 @@
             "null"
           ]
         },
+        "kind": {
+          "description": "The asking agent's slug for what sort of question it is\n(`kind_shaped`), the same for questions alike: what a rule names\n(the assistant's D8).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "question": {
           "type": "string"
         },
@@ -3472,7 +3506,7 @@
           ]
         },
         "reversible": {
-          "description": "Display only: never decides a permission (D11).",
+          "description": "Whether the asking agent says the choice is easy to undo. It\ndecides one thing: the assistant answers under a rule only a\ndecision marked reversible, absent counting as not (the assistant's\nD9); no other permission.",
           "type": "boolean"
         },
         "evidence": {
@@ -3656,6 +3690,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "role": {
+          "description": "`assistant` for an answer the assistant gave under a rule (the\nassistant's D10): the origin's role, as the basis check passed it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginRole"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },

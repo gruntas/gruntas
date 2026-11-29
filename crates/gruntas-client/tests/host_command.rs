@@ -373,7 +373,7 @@ fn r_sec_3_a_host_command_may_name_its_sending_session_and_origin() {
     let start = format!(r#"{{"type":"start","cwd":"/w","model":{{"instance":"anthropic","model":"m"}},"prompt":"hi","sendingSession":"{s}"}}"#);
     assert!(matches!(opened(&start), HostCommand::Start { sending_session: Some(ref x), .. } if x == s));
     let take = format!(r#"{{"type":"take","sessionId":"{s}","cwd":"/w","origin":{{"kind":"agent","sessionId":"{s}","device":"laptop"}}}}"#);
-    let want = Origin { kind: OriginKind::Agent, session_id: Some(s.into()), device: Some("laptop".into()), attendance: None, via: None };
+    let want = Origin { role: None, kind: OriginKind::Agent, session_id: Some(s.into()), device: Some("laptop".into()), attendance: None, via: None };
     assert!(matches!(opened(&take), HostCommand::Take { origin: Some(ref o), .. } if *o == want));
     let HostCommand::Run(mut task) = run(&w.phone.id()) else { unreachable!() };
     task.sending_session = Some(s.into());
@@ -387,7 +387,7 @@ fn r_sec_3_a_host_command_may_name_its_sending_session_and_origin() {
 
 fn agent() -> gruntas_client::protocol::Origin {
     use gruntas_client::protocol::{Origin, OriginKind};
-    Origin { kind: OriginKind::Agent, session_id: Some("0190f3c2-0000-7000-8000-0000000000aa".into()), device: Some("laptop".into()), attendance: None, via: None }
+    Origin { role: None, kind: OriginKind::Agent, session_id: Some("0190f3c2-0000-7000-8000-0000000000aa".into()), device: Some("laptop".into()), attendance: None, via: None }
 }
 
 const GOD_SESSION: &str = "0190f3c2-0000-7000-8000-000000000001";
@@ -489,7 +489,7 @@ const DECISION: &str = "0190f3c2-0000-4000-8000-0000000000d1";
 fn a_decision() -> gruntas_client::lists::Decision {
     use gruntas_client::lists::{Answer, Answerer, Choice, Decision, DecisionOption, DecisionState};
     use gruntas_client::protocol::OriginKind;
-    Decision {
+    Decision { kind: None,
         id: DECISION.into(),
         key: "store".into(),
         project: "github.com/acme/app".into(),
@@ -505,7 +505,7 @@ fn a_decision() -> gruntas_client::lists::Decision {
         opened_by: GOD_SESSION.into(),
         opened_at: "2026-11-28T10:00:00Z".into(),
         state: DecisionState::Answered,
-        answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into() }),
+        answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into() }),
         resolved_at: None,
         asked_again: None,
     }
@@ -696,4 +696,119 @@ fn ld01_untrusted_text_is_cleaned() {
     assert_eq!(Choice::Text(" yes,\u{1b} json ".into()).cleaned(&options).unwrap(), Choice::Text("yes, json".into()));
     assert_eq!(Choice::Text("x".repeat(1001)).cleaned(&options).unwrap_err().code(), "over_cap");
     assert_eq!(Choice::Text("\u{7}".into()).cleaned(&options).unwrap_err().code(), "bad_arguments");
+}
+
+fn the_assistant() -> gruntas_client::protocol::Origin {
+    gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), session_id: None, device: None, ..agent() }
+}
+
+fn assistant_commands() -> Vec<HostCommand> {
+    use gruntas_client::assistant::basis::{Basis, Cites};
+    use gruntas_client::assistant::Step;
+    use gruntas_client::host_command::{AssistantAsk, LedgerQuery, PlanStepRequest, RepoRead, RepoReadRequest, RuleAnswerRequest};
+    let step = Step::Message { machine: "00".repeat(16), session: GOD_SESSION.into(), text: "Ship billing first.".into() };
+    vec![
+        HostCommand::RepoRead(RepoReadRequest { project: "github.com/acme/app".into(), list: "integration/billing".into(), read: RepoRead::File { path: "src/lib.rs".into() } }),
+        HostCommand::RepoRead(RepoReadRequest { project: "github.com/acme/app".into(), list: "integration/billing".into(), read: RepoRead::Diff { revisions: Some("main..HEAD".into()), paths: vec!["src".into()] } }),
+        HostCommand::Ledger(LedgerQuery::default()),
+        HostCommand::PlanStep(PlanStepRequest { step, origin: the_assistant(), basis: Basis { epoch: 3, cites: Cites::Step { plan: "plan-1".into(), index: 0 } } }),
+        HostCommand::RuleAnswer(RuleAnswerRequest { decision: DECISION.into(), choice: gruntas_client::lists::Choice::Option("a".into()), origin: the_assistant(), basis: Basis { epoch: 3, cites: Cites::Rule { rule: "rule-1".into() } } }),
+        HostCommand::AssistantRequest(AssistantAsk { text: "brief me".into(), origin: agent() }),
+    ]
+}
+
+/// AS01: the assistant's five commands open on the other side as sent,
+/// under the wire names an older host refuses as unknown, which the asking
+/// side says as "that machine needs updating".
+#[test]
+fn as01_the_assistants_commands_open_and_older_hosts_refuse_them() {
+    let w = world();
+    let c = chain(&w);
+    let mut types = std::collections::BTreeSet::new();
+    for command in assistant_commands() {
+        types.insert(serde_json::to_value(&command).unwrap()["type"].as_str().unwrap().to_string());
+        let sealed = host_command::seal_command(&command, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
+        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(command));
+    }
+    assert_eq!(types, host_command::ASSISTANT_COMMANDS.iter().map(|t| t.to_string()).collect());
+    // The commands the host before them knew: each of the new ones is
+    // unknown there, refused as it refuses any it does not know.
+    let older = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide"];
+    assert!(host_command::ASSISTANT_COMMANDS.iter().all(|t| !older.contains(t)));
+    let unknown = {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), br#"{"type":"assistantMove"}"#).unwrap();
+        host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap().unwrap_err()
+    };
+    assert!(unknown.needs_updating());
+    assert!(unknown.refusal_line("studio").unwrap().starts_with("studio: that machine needs updating"));
+    let wire = serde_json::to_value(&assistant_commands()[4]).unwrap();
+    assert_eq!(wire, serde_json::json!({"type": "ruleAnswer", "decision": DECISION, "choice": {"option": "a"}, "origin": {"kind": "agent", "role": "assistant"}, "basis": {"epoch": 3, "cites": {"type": "rule", "rule": "rule-1"}}}));
+}
+
+/// AS01: what a host takes of the assistant's commands as they open: a
+/// plan step or a rule answer from the assistant's role only, each citing
+/// its own kind of basis, a rule answering with an option, a step within
+/// its bounds, a repository read's names and paths printable and bounded.
+#[test]
+fn as01_the_assistants_commands_are_held_to_their_shapes() {
+    use gruntas_client::assistant::basis::Cites;
+    use gruntas_client::host_command::{RepoRead, RepoReadRequest};
+    let w = world();
+    let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let all = assistant_commands();
+    let (HostCommand::PlanStep(step), HostCommand::RuleAnswer(rule)) = (all[3].clone(), all[4].clone()) else { unreachable!() };
+    let mut bad = Vec::new();
+    bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { origin: agent(), ..step.clone() }));
+    bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { basis: rule.basis.clone(), ..step.clone() }));
+    let long = gruntas_client::assistant::Step::Message { machine: "m".into(), session: GOD_SESSION.into(), text: "x".repeat(2001) };
+    bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { step: long, ..step.clone() }));
+    // An origin naming a session, attendance or relay of its own: none of
+    // it is in the step's hash or the rule.
+    let mut via = step.clone();
+    via.origin.via = Some("0190f3c2-0000-7000-8000-0000000000b1".into());
+    bad.push(HostCommand::PlanStep(via));
+    let mut session = rule.clone();
+    session.origin.session_id = Some("0190f3c2-0000-7000-8000-0000000000b1".into());
+    bad.push(HostCommand::RuleAnswer(session));
+    bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { origin: agent(), ..rule.clone() }));
+    bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { basis: step.basis.clone(), ..rule.clone() }));
+    bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { choice: gruntas_client::lists::Choice::Text("merge".into()), ..rule.clone() }));
+    bad.push(HostCommand::RuleAnswer(gruntas_client::host_command::RuleAnswerRequest { decision: "../d".into(), ..rule.clone() }));
+    let mut cited = rule.clone();
+    cited.basis.cites = Cites::Rule { rule: "r\u{1b}".into() };
+    bad.push(HostCommand::RuleAnswer(cited));
+    let read = |read| HostCommand::RepoRead(RepoReadRequest { project: "github.com/acme/app".into(), list: "integration/billing".into(), read });
+    bad.push(read(RepoRead::File { path: String::new() }));
+    bad.push(read(RepoRead::File { path: "a\nb".into() }));
+    bad.push(read(RepoRead::Log { revisions: None, paths: vec!["p".into(); 33] }));
+    bad.push(read(RepoRead::Diff { revisions: Some("r".repeat(1025)), paths: Vec::new() }));
+    bad.push(HostCommand::AssistantRequest(gruntas_client::host_command::AssistantAsk { text: " ".into(), origin: agent() }));
+    // An agent's own steer, answer or request labelled as the assistant's.
+    bad.push(HostCommand::AssistantRequest(gruntas_client::host_command::AssistantAsk { text: "brief me".into(), origin: the_assistant() }));
+    bad.push(HostCommand::Message { session: GOD_SESSION.into(), text: "go".into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
+    bad.push(HostCommand::Interrupt { session: GOD_SESSION.into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
+    bad.push(HostCommand::Take { session_id: GOD_SESSION.into(), cwd: "/w".into(), origin: Some(gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() }) });
+    bad.push(HostCommand::Ledger(gruntas_client::host_command::LedgerQuery { page: Some(String::new()) }));
+    for c in bad {
+        assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");
+    }
+}
+
+/// AS01: the assistant's answers seal as any answer does, the ledger's
+/// over 4 KB through the answer record.
+#[test]
+fn as01_the_assistants_answers_go_through_the_answer_record_when_over_4_kb() {
+    use gruntas_client::assistant::LedgerEntry;
+    use gruntas_client::host_command::{AssistantReply, LedgerPage, RepoText};
+    let w = world();
+    let c = chain(&w);
+    let entry = LedgerEntry { seq: 0, at: "2026-11-29T09:00:00Z".into(), run: "run-1".into(), tool: "assistant_answer".into(), summary: "decision d1: a".into(), outcome: "ok".into(), why: Some("w".repeat(300)), prev: None };
+    for answer in [HostAnswer::Repository(RepoText { text: "fn main() {}".into() }), HostAnswer::Reply(Box::new(AssistantReply { text: "Plan plan-1: gruntas ok plan-1".into(), plan: Some("plan-1".into()), brief: None })), HostAnswer::Ledger(Box::new(LedgerPage { entries: vec![entry; 30], next: Some("30".into()) }))] {
+        let (sealed, record) = host_command::seal_answer_or_record(&answer, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
+        match record {
+            None => assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), answer),
+            Some(r) => assert_eq!(host_command::open_record(&r, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), answer),
+        }
+    }
 }

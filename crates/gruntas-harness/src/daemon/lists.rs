@@ -410,7 +410,7 @@ pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, projec
         LocalCall::Ask { list, decision, .. } => {
             let l = store.writable(list, caller, project)?;
             let (project, key) = (l.project.clone(), l.key.clone());
-            Ok(one(store.ask(&project, &key, decision.clone(), &caller.session, now, mint)?))
+            Ok(one(store.ask(&project, &key, (**decision).clone(), &caller.session, now, mint)?))
         }
         LocalCall::Decisions { list, .. } => {
             let decisions = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
@@ -937,7 +937,7 @@ mod tests {
     }
 
     fn person() -> lists::Answerer {
-        lists::Answerer { user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
+        lists::Answerer { role: None, user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
     }
 
     /// D2, D7, R-DEC-3: an answer to a decision the asking session left
@@ -1018,7 +1018,7 @@ mod tests {
         assert_eq!(s.writable("k", &who(HOLDER, None), None).unwrap_err().code(), "bad_arguments", "which project's cannot be told");
         assert_eq!(s.writable("k", &who(HOLDER, None), Some("github.com/acme/third")).unwrap_err().code(), "unknown_list", "another project's key is not this one's");
         assert_eq!(s.writable("nope", &who(HOLDER, None), Some(PROJECT)).unwrap_err().code(), "unknown_list");
-        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: ask("q", &["x", "y"]) };
+        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: Box::new(ask("q", &["x", "y"])) };
         let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
         assert_eq!((d.project.as_str(), d.opened_by.as_str()), (PROJECT, "child"));
     }

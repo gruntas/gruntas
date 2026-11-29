@@ -8,6 +8,7 @@
 //! ever hold ciphertext (R-E2E-1).
 
 pub mod announce;
+pub mod assistant;
 pub mod auto;
 pub mod boards;
 pub mod commands;

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SignedRecord",
+  "description": "The plaintext either record is sealed as (D3): the body's JSON as\nwritten, and who signed it at which revision. Unknown fields are\nignored, so a later build may add some beside these.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/RecordKind"
+    },
+    "person": {
+      "description": "The person's user id, as the registry names them.",
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "signer": {
+      "description": "The writing device, in hex.",
+      "type": "string"
+    },
+    "body": {
+      "description": "The `AssistantRecord`'s or `Notebook`'s JSON, as signed.",
+      "type": "string"
+    },
+    "signature": {
+      "description": "Ed25519 over `signed_message`, in hex.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "person",
+    "revision",
+    "signer",
+    "body",
+    "signature"
+  ],
+  "$defs": {
+    "RecordKind": {
+      "description": "Which record (D3). Its wire name is the registry's kind.",
+      "type": "string",
+      "enum": [
+        "assistant",
+        "notebook"
+      ]
+    }
+  }
+}
