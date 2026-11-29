@@ -823,13 +823,13 @@ impl Placer {
         let t = &self.timing;
         let own = spec.store.is_none();
         let failed = |reason: String| Failure::Failed { machine: "this machine".into(), reason };
-        let store = f.open_store(spec.store.as_ref()).map_err(&failed)?;
+        let store = f.open_store(spec.store.as_ref()).map_err(failed)?;
         let mut release = Some(Release(f, own.then(|| store.clone())));
         if task.is_cancelled() {
             return Err(failed("the task was interrupted".into()));
         }
         let bundle = f.pack_job(&spec.cwd, &store.session, &spec.prompt).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?;
-        let job = f.put_job(&store, &bundle).map_err(&failed)?;
+        let job = f.put_job(&store, &bundle).map_err(failed)?;
         if task.is_cancelled() {
             f.spend_job(&job);
             return Err(failed("the task was interrupted".into()));
@@ -908,7 +908,7 @@ impl Placer {
         }
         task.set(State::Running { machine: name.to_string(), child: String::new(), why: why.clone() });
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
-        let ran = f.run_local(spec, model).map_err(&failed)?;
+        let ran = f.run_local(spec, model).map_err(failed)?;
         let (applied, kept) = match &ran.worktree {
             Some(wt) => {
                 let landed = f.land_local(wt, &spec.cwd).map_err(|e| failed(format!("its changes could not be applied: {e}")))?;
