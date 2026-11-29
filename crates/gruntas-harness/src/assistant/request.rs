@@ -19,7 +19,7 @@
 
 use super::{keep, Inputs, Kept, OpenDecision, RunKind, Tools};
 use crate::engine::BoxFuture;
-use gruntas_client::assistant::{self, tool, AssistantRecord, Notebook, Plan, Step};
+use gruntas_client::assistant::{tool, AssistantRecord, Notebook, Plan, Step};
 use gruntas_client::host_command::AssistantReply;
 use gruntas_client::lists::{clean, DecisionState};
 use serde_json::{json, Value};
@@ -68,6 +68,7 @@ impl Asked {
             return Err("a request proposes one plan, and this one proposed it already".into());
         }
         let steps: Vec<Step> = serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null)).map_err(|e| format!("a plan is {{\"steps\": [...]}}, each a message, an interrupt or a delegate: {e}"))?;
+        let steps = steps.into_iter().map(gruntas_client::assistant::plans::cleaned).collect();
         let plan = Plan { id: self.plan_id.clone(), steps, proposed_at: jiff::Timestamp::now().to_string() };
         plan.check().map_err(|r| r.to_string())?;
         let id = plan.id.clone();
@@ -76,22 +77,14 @@ impl Asked {
     }
 }
 
-/// How long past its 30 minutes a proposal is kept before `store` drops
-/// it: `record`, by which an approval is judged, may be as old as a
-/// request (10 minutes), and the approving device's clock may differ.
-const KEPT_PAST: i64 = 10 * 60 + assistant::CLOCK_SKEW_SECONDS;
-
-/// `plan`, proposed by a request's run, stored in `notebook` at `at`: the
-/// proposals that lapsed first dropped (D3: 30 minutes after they were
-/// proposed, unless `record` approved them; kept `KEPT_PAST` longer, so one
-/// approved since `record` was read is not dropped), and a plan by an id
-/// the notebook or `record` already holds never stored over it.
+/// `plan`, proposed by a request's run, stored in `notebook` at `at` as
+/// every proposal is (`plans::propose`, AS12's: cleaned, checked, the
+/// lapsed proposals `record` holds no approval of dropped, an id already
+/// there refused). A plan refused there is not stored, and the reply names
+/// none (`reply`).
 pub fn store(notebook: &mut Notebook, record: &AssistantRecord, plan: Option<&Plan>, at: jiff::Timestamp) {
-    let approved = |id: &str| record.plans.iter().any(|a| a.plan == id);
-    let live = |p: &Plan| p.proposed_at.parse::<jiff::Timestamp>().ok().and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(assistant::PLAN_SECONDS + KEPT_PAST)).ok()).is_some_and(|until| at <= until);
-    notebook.plans.retain(|p| live(p) || approved(&p.id));
-    if let Some(p) = plan.filter(|p| !approved(&p.id) && !notebook.plans.iter().any(|q| q.id == p.id)) {
-        notebook.plans.push(p.clone());
+    if let Some(p) = plan {
+        let _ = gruntas_client::assistant::plans::propose(notebook, record, &p.id, p.steps.clone(), at);
     }
 }
 
@@ -118,7 +111,7 @@ impl Tools for Asked {
 /// `brief_id`, or the reply text. `proposed` is the plan the run proposed,
 /// named only once `store` kept it in `notebook`.
 pub fn reply(kind: RunKind, inputs: &Inputs, output: &str, brief_id: &str, at: &str, notebook: &mut Notebook, proposed: Option<&Plan>) -> AssistantReply {
-    let proposed = proposed.filter(|p| notebook.plans.iter().any(|q| q == *p));
+    let proposed = proposed.filter(|p| notebook.plans.iter().any(|q| q.id == p.id && q.steps == p.steps));
     match keep(kind, inputs, output, brief_id, at, notebook) {
         Kept::Brief(b) => {
             let mut text = b.text.clone();
@@ -168,19 +161,21 @@ mod tests {
     }
 
     #[test]
-    fn store_drops_lapsed_proposals_keeps_approved_ones_and_never_overwrites() {
+    fn store_keeps_a_plan_as_every_proposal_is_kept_and_never_over_another() {
         let at: jiff::Timestamp = "2026-11-29T12:00:00Z".parse().unwrap();
-        let mut n = Notebook { plans: vec![plan("old", "2026-11-29T11:00:00Z"), plan("approved", "2026-11-29T11:00:00Z"), plan("recent", "2026-11-29T11:25:00Z")], ..Notebook::default() };
-        let record = AssistantRecord { plans: vec![gruntas_client::assistant::ApprovedPlan { plan: "approved".into(), steps: Vec::new(), approved_at: "2026-11-29T11:01:00Z".into(), epoch: 1, device: "00".repeat(16) }], ..AssistantRecord::default() };
+        let mut n = Notebook { plans: vec![plan("old", "2026-11-29T11:00:00Z"), plan("recent", "2026-11-29T11:45:00Z")], ..Notebook::default() };
+        let record = AssistantRecord::default();
         let mut same = plan("recent", "2026-11-29T11:59:00Z");
-        same.steps.clear();
+        same.steps.push(same.steps[0].clone());
         store(&mut n, &record, Some(&same), at);
-        assert_eq!(n.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["approved", "recent"]);
-        assert_eq!(n.plans[1].steps.len(), 1, "a plan by an id already held is not stored over it");
-        store(&mut n, &record, Some(&plan("plan-1", "2026-11-29T12:00:00Z")), at);
-        assert_eq!(n.plans.last().map(|p| p.id.as_str()), Some("plan-1"));
-        store(&mut n, &record, Some(&plan("approved", "2026-11-29T12:00:00Z")), at);
-        assert_eq!(n.plans.iter().filter(|p| p.id == "approved").count(), 1);
+        assert_eq!(n.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["recent"], "the lapsed one dropped, the same id not stored over");
+        assert_eq!(n.plans[0].steps.len(), 1);
+        let new = plan("plan-1", "2026-11-29T12:00:00Z");
+        store(&mut n, &record, Some(&new), at);
+        assert_eq!(n.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["recent", "plan-1"]);
+        let inputs = Inputs::default();
+        assert_eq!(reply(RunKind::Request, &inputs, "ok", "b-1", "2026-11-29T12:00:00Z", &mut n, Some(&new)).plan.as_deref(), Some("plan-1"));
+        assert_eq!(reply(RunKind::Request, &inputs, "ok", "b-1", "2026-11-29T12:00:00Z", &mut n, Some(&same)).plan, None, "a plan not stored is never named");
     }
 
     #[tokio::test]

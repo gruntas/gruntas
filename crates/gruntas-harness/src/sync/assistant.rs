@@ -13,7 +13,6 @@
 //! `planStep` (AS12, `super::plans`, answered by `super::commands`, as a
 //! delegation starts as a `start` does), `ruleAnswer` (AS10, `super::rules`),
 //! each judged with the record `followed` re-reads, `assistantRequest` (AS15, `request`).
-//! Until a slice lands, its answer is `not_yet`, naming the ticket.
 //!
 //! What every target judges with (D12, D13): the machine's own
 //! `assistant` setting (`setting`), and the assistant record as this
@@ -26,7 +25,7 @@ use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
 use gruntas_client::assistant::{open_stored, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordRefusal, RecordStore};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{refusal, AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
+use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
 use std::path::Path;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
@@ -395,9 +394,4 @@ fn open_decisions(a: &super::announce::Announcer, reach: &[String], dir: &Path, 
     });
     found.extend(asked.into_iter().flatten());
     found
-}
-
-/// The answer of a slice not built yet.
-fn not_yet(what: &str, ticket: &str) -> HostAnswer {
-    HostAnswer::refused(refusal::NOT_YET, format!("this machine's gruntas does not answer {what} yet ({ticket})"))
 }
