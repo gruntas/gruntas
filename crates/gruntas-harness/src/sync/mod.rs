@@ -12,6 +12,7 @@ pub mod assistant;
 pub mod auto;
 pub mod boards;
 pub mod commands;
+pub mod designated;
 pub mod direct;
 pub mod fleet;
 pub mod god;

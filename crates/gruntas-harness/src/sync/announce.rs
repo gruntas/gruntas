@@ -360,7 +360,7 @@ impl Publisher {
         }
         let (stop, stop_rx) = std::sync::mpsc::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
-        let (me2, c, commands) = (me.clone(), c.clone(), run.commands.clone());
+        let (me2, c, c2, commands) = (me.clone(), c.clone(), c.clone(), run.commands.clone());
         run.stopping = Arc::default();
         let stopping = run.stopping.clone();
         let spawned = std::thread::Builder::new().name("gruntas-presence".into()).spawn(move || {
@@ -376,6 +376,9 @@ impl Publisher {
         if spawned.is_ok() {
             run.stop = Some(stop);
             run.done = Some(done);
+            // The assistant, on the machine it designates (the assistant's
+            // D2): its own thread, ending with this publisher.
+            super::designated::spawn(c2, run.stopping.clone());
         }
     }
 
