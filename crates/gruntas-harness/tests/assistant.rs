@@ -114,6 +114,9 @@ mod as04 {
 
     #[tokio::test]
     async fn as04_a_claude_code_runs_tools_equal_the_allow_list() {
+        // SAFETY: nextest runs each test in its own process, before any
+        // other thread reads the environment.
+        unsafe { std::env::set_var("GRUNTAS_AS04_PROBE", "a gruntas secret") };
         let w = World::new("tools");
         let script = format!("call {} {{}}\nsay done", prefixed(assistant::tool::STATUS));
         let tools = Recording::default();
@@ -125,6 +128,7 @@ mod as04 {
         let log = w.log();
         assert!(log.contains("arg --tools\narg \narg --setting-sources\narg \narg --safe-mode\narg --disable-slash-commands\narg --strict-mcp-config\n"), "{log}");
         assert!(!log.contains("arg --tools\narg default"), "the instance's own args are not passed: {log}");
+        assert!(log.contains("env-gruntas 0\n"), "nothing of gruntas's environment reaches the run: {log}");
 
         // One more tool, or one fewer, and the run is refused naming it,
         // before any call is answered.
@@ -202,6 +206,33 @@ mod as04 {
         let before = w.log().matches("arg --model").count();
         claude.run(RunKind::Brief, &Inputs::default(), &tools).await.unwrap();
         assert_eq!(w.log().matches("arg --model").count(), before, "a brief on the account's default");
+
+        // A Claude Code run past its limit is stopped with everything it
+        // started (here at 2 s, not 10 minutes).
+        let w = World::new("stopped");
+        let stopped = Runner::limited(w.claude(&[("FAKE_ASSISTANT_SCRIPT", "sleep 30\nsay late")]), Duration::from_secs(2));
+        assert_eq!(stopped.run(RunKind::Triage, &Inputs::default(), &tools).await, Err(RunError::TimedOut));
+        let log = w.log();
+        for key in ["pid ", "sleeper "] {
+            let pid = log.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_else(|| panic!("{key}in {log}")).to_string();
+            let mut gone = false;
+            for _ in 0..50 {
+                gone = !alive(&pid);
+                if gone {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(gone, "{key}{pid} still runs");
+        }
+    }
+
+    /// Whether `pid` runs: there, and not a zombie.
+    fn alive(pid: &str) -> bool {
+        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 
     #[tokio::test]

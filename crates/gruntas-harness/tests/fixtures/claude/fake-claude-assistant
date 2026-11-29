@@ -20,6 +20,7 @@ log() { [ -n "$FAKE_ASSISTANT_LOG" ] && printf '%s\n' "$1" >> "$FAKE_ASSISTANT_L
 emit() { log "out $1"; printf '%s\n' "$1"; }
 for a in "$@"; do log "arg $a"; done
 log "env-gruntas $(env | grep -c '^GRUNTAS_')"
+log "pid $$"
 
 ALLOWED=""
 for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up; do
@@ -54,7 +55,7 @@ play() {
         log "answered $tool $REPLY_LINE"
         ;;
       'say '*) OUTPUT="${step#say }" ;;
-      'sleep '*) sleep "${step#sleep }" ;;
+      'sleep '*) sleep "${step#sleep }" & s=$!; log "sleeper $s"; wait $s ;;
     esac
   done 3<<< "$FAKE_ASSISTANT_SCRIPT"
   emit '{"type":"result","subtype":"success","is_error":false,"result":"'"$OUTPUT"'","session_id":"fa4e0000-0000-4000-8000-0000000000a5"}'

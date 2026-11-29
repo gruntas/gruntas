@@ -31,6 +31,10 @@ use std::time::Duration;
 /// How long a run may take before it is stopped (D2).
 pub const RUN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// How large the notebook may grow with a new brief before older ones are
+/// dropped: under `MAX_SEALED`, with room for sealing and the other fields.
+const BRIEFS_ROOM: usize = assistant::MAX_SEALED / 2;
+
 /// What the assistant's MCP server is called, to the harness.
 pub const SERVER: &str = "gruntas-assistant";
 
@@ -268,7 +272,12 @@ pub struct Runner<A: Adapter> {
 
 impl<A: Adapter> Runner<A> {
     pub fn new(adapter: A) -> Runner<A> {
-        Runner { adapter, turn: tokio::sync::Mutex::new(()), limit: RUN_LIMIT }
+        Runner::limited(adapter, RUN_LIMIT)
+    }
+
+    /// With another limit than `RUN_LIMIT`: for tests.
+    pub fn limited(adapter: A, limit: Duration) -> Runner<A> {
+        Runner { adapter, turn: tokio::sync::Mutex::new(()), limit }
     }
 
     pub fn adapter(&self) -> &A {
@@ -319,6 +328,10 @@ pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, no
             notebook.briefs.push(brief.clone());
             let over = notebook.briefs.len().saturating_sub(MAX_BRIEFS);
             notebook.briefs.drain(..over);
+            // Older briefs make room, so the notebook stays sealable.
+            while notebook.briefs.len() > 1 && serde_json::to_vec(notebook).map_or(0, |v| v.len()) > BRIEFS_ROOM {
+                notebook.briefs.remove(0);
+            }
             Kept::Brief(brief)
         }
         RunKind::Request => Kept::Reply(model_text(output)),

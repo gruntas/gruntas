@@ -38,11 +38,15 @@ use gruntas_client::assistant;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// The harness's cheaper model, for triage runs (D14).
 pub const TRIAGE_MODEL: &str = "sonnet";
+
+/// How long the process has to answer `initialize`, as the backend's.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a process asked to exit (stdin closed) gets before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -134,23 +138,58 @@ impl Adapter for ClaudeAdapter {
 
     fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
         Box::pin(async move {
-            let mut child = self.spawn(run.model.as_deref())?;
-            let ended = drive(&mut child, run, tools).await;
-            // Asked to exit, then stopped: nothing outlives the run.
-            drop(child.stdin.take());
-            if tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_err() {
-                let _ = child.kill().await;
-            }
-            match ended {
-                Err(RunError::Failed(why)) => Err(RunError::Failed(with_stderr(why, &mut child).await)),
+            let mut proc = self.spawn(run.model.as_deref())?;
+            let ended = match drive(&mut proc.child, run, tools).await {
+                Err(RunError::Failed(why)) => Err(RunError::Failed(proc.with_stderr(&why))),
                 other => other,
-            }
+            };
+            // The run is over: the process gets its grace to exit outside the
+            // run's time, then is stopped with everything it started. A run
+            // dropped before this (past its limit) stops it at once.
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(EXIT_GRACE, proc.child.wait()).await;
+                drop(proc);
+            });
+            ended
         })
     }
 }
 
+/// A run's `claude`: its own process group, registered so a gruntas that
+/// exits stops it, and killed whole when let go of.
+struct Proc {
+    child: tokio::process::Child,
+    pid: Option<u32>,
+    /// The end of what it wrote to stderr, read as it is written so a full
+    /// pipe never stalls it.
+    stderr: Arc<Mutex<String>>,
+}
+
+impl Proc {
+    /// `why`, with the end of stderr, as text a record may keep.
+    fn with_stderr(&self, why: &str) -> String {
+        let err = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
+        let err = err.trim();
+        let why = if err.is_empty() { why.to_string() } else { format!("{why}: {err}") };
+        gruntas_client::lists::clean(&why)
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 0) {
+            // SAFETY: a signal to the group this process made (process_group(0)).
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+        crate::group::release(self.pid);
+    }
+}
+
 impl ClaudeAdapter {
-    fn spawn(&self, model: Option<&str>) -> Result<tokio::process::Child, RunError> {
+    fn spawn(&self, model: Option<&str>) -> Result<Proc, RunError> {
         let b = &self.backend;
         let binary = b.path.clone().unwrap_or_else(|| PathBuf::from(&b.binary));
         std::fs::create_dir_all(&self.cwd).map_err(|e| RunError::Failed(format!("{} could not be made: {e}", self.cwd.display())))?;
@@ -169,7 +208,28 @@ impl ClaudeAdapter {
         cmd.envs(set);
         #[cfg(unix)]
         cmd.process_group(0);
-        cmd.spawn().map_err(|e| RunError::Failed(format!("{} could not be started: {e}", b.binary)))
+        let mut child = cmd.spawn().map_err(|e| RunError::Failed(format!("{} could not be started: {e}", b.binary)))?;
+        let pid = child.id();
+        crate::group::register(pid);
+        let stderr = Arc::new(Mutex::new(String::new()));
+        if let Some(mut err) = child.stderr.take() {
+            let keep = stderr.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut s = keep.lock().unwrap_or_else(|e| e.into_inner());
+                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if s.len() > 2 * STDERR_TAIL {
+                        let cut = s.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
+                        s.drain(..cut);
+                    }
+                }
+            });
+        }
+        Ok(Proc { child, pid, stderr })
     }
 }
 
@@ -181,8 +241,16 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
     stdin.write_all(send(json!({"type": "control_request", "request_id": "assistant_init", "request": {"subtype": "initialize"}})).as_bytes()).await.map_err(gone)?;
     let mut checked: Option<Vec<String>> = None;
     let mut prompted = false;
+    let answer_by = tokio::time::Instant::now() + INITIALIZE_TIMEOUT;
     loop {
-        let Some(line) = lines.next_line().await.map_err(gone)? else {
+        let next = if prompted {
+            lines.next_line().await
+        } else {
+            tokio::time::timeout_at(answer_by, lines.next_line())
+                .await
+                .map_err(|_| RunError::Failed(format!("it did not answer initialize within {} seconds — is it Claude Code?", INITIALIZE_TIMEOUT.as_secs())))?
+        };
+        let Some(line) = next.map_err(gone)? else {
             return Err(RunError::Failed("Claude Code exited before the run ended".into()));
         };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -219,11 +287,11 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
                 checked = Some(tools);
             }
             (Some("result"), _) => {
-                let Some(tools) = checked else { return Err(RunError::Refused("Claude Code ended the run without reporting its tools".into())) };
                 let output = msg["result"].as_str().unwrap_or_default().to_string();
                 if msg["is_error"] == true {
                     return Err(RunError::Failed(format!("Claude Code reported an error: {}", output.chars().take(STDERR_TAIL).collect::<String>())));
                 }
+                let Some(tools) = checked else { return Err(RunError::Refused("Claude Code ended the run without reporting its tools".into())) };
                 return Ok(RunEnd { tools, output });
             }
             _ => {}
@@ -233,20 +301,6 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
 
 fn gone(e: std::io::Error) -> RunError {
     RunError::Failed(format!("Claude Code's pipes closed: {e}"))
-}
-
-/// `why`, with the end of what the process wrote to stderr.
-async fn with_stderr(why: String, child: &mut tokio::process::Child) -> String {
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(1), e.read_to_string(&mut err)).await;
-    }
-    let err = err.trim();
-    if err.is_empty() {
-        return why;
-    }
-    let cut = err.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
-    format!("{why}: {}", &err[cut..])
 }
 
 #[cfg(test)]
