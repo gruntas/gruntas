@@ -150,9 +150,10 @@ pub fn unjudgeable(problems: &[super::records::Problem]) -> Option<&super::recor
     problems.iter().find(|p| !matches!(p, super::records::Problem::Refused { kind: gruntas_client::assistant::RecordKind::Notebook, .. }))
 }
 
-/// One run of the person's requests at a time on this machine (D2); the
-/// rest wait their turn, taking it as it frees.
-static REQUEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// One run at a time on this machine (D2): the person's requests take the
+/// designated daemon's turn (`super::designated::TURN`), so a request never
+/// runs beside one the schedule started, nor writes the ledger beside it.
+use super::designated::TURN as REQUEST_TURN;
 
 /// How long after it was sent a request is answered at the latest, its
 /// delivery, its wait for the turn and its run together: the registry

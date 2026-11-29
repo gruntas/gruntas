@@ -34,8 +34,8 @@
 //! this machine, as its target's handler needs the command's own path); in
 //! a test, whatever answers.
 //!
-//! The seam left for the slice still open: the person's `/gruntas` request
-//! run (AS15), which takes `TURN` so it never runs beside one of these.
+//! The person's `/gruntas` requests (AS15, `sync::assistant`) take `TURN`
+//! too, so a request never runs beside one of these.
 
 use super::records::{Keeper, Reader};
 use super::triggers::{Machines, Starter, Trigger, Triggers};
@@ -792,7 +792,7 @@ impl Fleet for Daemon<'_> {
         Ok(match command.clone() {
             c @ (HostCommand::Changes { .. } | HostCommand::Read { .. }) => super::god::answer(self.c, &super::fleet::command_id(), c),
             HostCommand::Lists(q) => super::lists::lists(self.c, &q),
-            c @ (HostCommand::RepoRead(_) | HostCommand::RuleAnswer(_) | HostCommand::Ledger(_)) => super::assistant::answer(self.c, &me, c),
+            c @ (HostCommand::RepoRead(_) | HostCommand::RuleAnswer(_) | HostCommand::Ledger(_)) => super::assistant::answer(self.c, &me, std::time::Instant::now(), c),
             other => HostAnswer::refused("bad_command", format!("the assistant does not send {} to its own machine", tag(&other))),
         })
     }
