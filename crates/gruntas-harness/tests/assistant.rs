@@ -2528,6 +2528,7 @@ mod as12 {
     #[test]
     fn as12_unapproved_expired_altered_and_replayed_steps_and_the_11th_message_are_refused() {
         let mut w = World::new();
+        let other = w.approved("p2", vec![message(&w.p, "desktop", S2, "Hold the release.")]);
         let p = &w.p;
         let good = message(p, "desktop", S1, "Rebase on main.");
         let plan = w.approved("p1", vec![good.clone(), delegate(p, "desktop")]);
@@ -2563,6 +2564,18 @@ mod as12 {
         assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "no_model"));
         assert!(judge(&t, &laptop, &delegation, &steps, &mut |_| Ok(())).is_ok(), "not used up by the refusal");
         assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "step_used"));
+        // A message to a session this machine does not hold (the target's
+        // own `fit`) is refused naming it, and uses up neither its hash nor
+        // a slot of the day's cap.
+        let empty = dir("no-session");
+        let mut held = |s: &Step| match s {
+            Step::Message { session, .. } | Step::Interrupt { session, .. } => gruntas_harness::sync::god::run::target_in(&empty, &empty, session).map(|_| ()),
+            Step::Delegate { .. } => Ok(()),
+        };
+        let to_s2 = request(&other, 0, other.steps[0].clone(), epoch);
+        assert!(matches!(judge(&t, &laptop, &to_s2, &steps, &mut held), Err(HostAnswer::Refused { code, .. }) if code == "no_session"));
+        let kept: gruntas_harness::sync::plans::Kept = serde_json::from_slice(&std::fs::read(steps.join(gruntas_harness::sync::plans::FILE)).unwrap()).unwrap();
+        assert!(!kept.used.contains_key(&other.hashes()[0]) && !kept.messages.contains_key(S2), "{kept:?}");
 
         // The day's cap: a session's 11th plan message is refused, counted
         // by the target across plans; another session's still runs.
@@ -2595,6 +2608,10 @@ mod as12 {
         w.write("desktop", &approved);
         plans::propose(&mut notebook, &w.read(), "p3", vec![message(&w.p, "desktop", S2, "Later.")], mins(40)).unwrap();
         assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p3"]);
+        // Kept for its approval, a lapsed proposal is approved again by none.
+        assert_eq!(plans::proposed(&notebook, "p1", mins(40)), Err(plans::ApproveRefusal::Lapsed { plan: "p1".into() }));
+        assert!(plans::proposed(&notebook, "p3", mins(40 + 30)).is_ok());
+        assert_eq!(plans::proposed(&notebook, "p3", mins(40 + 31)), Err(plans::ApproveRefusal::Lapsed { plan: "p3".into() }));
         plans::propose(&mut notebook, &w.read(), "p4", vec![message(&w.p, "desktop", S2, "Much later.")], mins(60)).unwrap();
         assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p3", "p4"]);
         assert_eq!(plans::proposed(&notebook, "p1", mins(60)), Err(plans::ApproveRefusal::NoPlan { plan: "p1".into() }));
