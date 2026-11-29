@@ -15,10 +15,13 @@
 //! a list failed and a holder gone (`starts_a_run`). The first collected
 //! opens a batch. The batch starts its run once `BATCH` has passed with
 //! nothing joining it, every machine asked once more as it would close, so
-//! changes within 60 seconds of each other start one run; it starts by
-//! `BATCH_MOST` after it opened whatever keeps joining, so a change made
+//! changes within 60 seconds of each other start one run; and whatever
+//! keeps joining, by `BATCH_MOST` after the collection before it opened,
+//! when its first change was made at the earliest, so a change made
 //! elsewhere starts a run within 3 minutes of being made (2 minutes until
-//! it is collected, 60 seconds of batch).
+//! it is collected, 60 seconds of batch). Each machine is asked again while
+//! its answer is a full page (`PAGES` at most), so a backlog after a
+//! restart is read at once, not a page a collection.
 //!
 //! The brief starts at the designation's time (08:30 by default), the
 //! designated machine's local time, once a day: a daemon that was down at
@@ -51,8 +54,11 @@ pub const FILE: &str = "assistant-triggers.json";
 pub const COLLECT_EVERY: SignedDuration = SignedDuration::from_mins(2);
 /// How long a batch waits with nothing joining it (D2).
 pub const BATCH: SignedDuration = SignedDuration::from_secs(60);
-/// How long a batch stays open at most, however much keeps joining.
-pub const BATCH_MOST: SignedDuration = SignedDuration::from_mins(2);
+/// How long after the collection before it a batch starts at the latest,
+/// however much keeps joining: a collection's wait and a batch's.
+pub const BATCH_MOST: SignedDuration = SignedDuration::from_mins(3);
+/// The most answers one machine gives one collection: its whole log.
+const PAGES: usize = 64;
 /// How long a machine's change log keeps a change (`god::changes`).
 pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
 /// What a machine first seen is asked since: the start of its log.
@@ -123,7 +129,8 @@ struct State {
     /// The last collection, RFC 3339, by this machine's clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collected_at: Option<String>,
-    /// When the open batch opened, and when a change last joined it.
+    /// The collection before the open batch's first (its first change was
+    /// made after it), and when a change last joined it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     batch_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,10 +143,18 @@ struct State {
     /// The local day of the last brief started, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     briefed: Option<String>,
-    /// The follow-ups started, while the notebook holds them or they came
-    /// due within `KEPT`.
+    /// The follow-ups started, while the notebook holds them or for
+    /// `KEPT` after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    fired: Vec<FollowUp>,
+    fired: Vec<Fired>,
+}
+
+/// A follow-up started, and when, by this machine's clock.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fired {
+    follow_up: FollowUp,
+    started: String,
 }
 
 /// The designated daemon's schedule of runs.
@@ -193,39 +208,35 @@ impl Triggers {
         }
     }
 
-    /// Whether the open batch would close at `now`: quiet for `BATCH`, open
-    /// for `BATCH_MOST`, or opened in what is now the future.
+    /// Whether the open batch would close at `now`: quiet for `BATCH`, past
+    /// `BATCH_MOST`, or opened in what is now the future.
     fn closing(&self, now: Timestamp) -> bool {
         let (Some(opened), Some(joined)) = (time(&self.state.batch_at), time(&self.state.joined_at)) else { return false };
         now >= joined + BATCH || now >= opened + BATCH_MOST || now < opened
     }
 
     /// Every machine asked since its last answer handled: whether a change
-    /// that starts a run joined the batch. An answer whose time does not
-    /// read is dropped, as its `at` would be no `since`.
+    /// that starts a run joined the batch.
     fn collect(&mut self, now: Timestamp, machines: &dyn Machines) -> bool {
-        self.state.collected_at = Some(now.to_string());
+        let before = self.state.collected_at.replace(now.to_string()).unwrap_or_else(|| now.to_string());
         let mut joined = false;
         for m in machines.machines() {
             let seen = self.state.machines.get(&m).cloned();
-            let Ok(answer) = machines.changes(&m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
-            if answer.at.parse::<Timestamp>().is_err() {
-                continue;
-            }
+            let Some((since, changes)) = read(machines, &m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
             if let Some(last) = seen.as_ref().and_then(|s| s.answered.parse::<Timestamp>().ok()).filter(|last| now.duration_since(*last) > KEPT) {
                 self.state.gaps.push(Gap { machine: m.clone(), from: last.to_string(), to: (now - KEPT).to_string() });
             }
             let new: Vec<Collected> = match seen {
                 None => Vec::new(),
-                Some(_) => answer.changes.into_iter().filter(starts_a_run).map(|change| Collected { machine: m.clone(), change }).collect(),
+                Some(_) => changes.into_iter().filter(starts_a_run).map(|change| Collected { machine: m.clone(), change }).collect(),
             };
             if !new.is_empty() {
                 joined = true;
-                self.state.batch_at.get_or_insert_with(|| now.to_string());
+                self.state.batch_at.get_or_insert_with(|| before.clone());
                 self.state.joined_at = Some(now.to_string());
                 self.state.batch.extend(new);
             }
-            self.state.machines.insert(m, Seen { since: answer.at, answered: now.to_string() });
+            self.state.machines.insert(m, Seen { since, answered: now.to_string() });
         }
         joined
     }
@@ -253,16 +264,16 @@ impl Triggers {
     }
 
     /// Each follow-up due started once. One started is remembered while
-    /// the notebook holds it, or for `KEPT` after it came due, so a
-    /// notebook read short once starts none again.
+    /// the notebook holds it, or for `KEPT` after it started, so a notebook
+    /// read short once starts none again.
     fn follow_ups(&mut self, now: Timestamp, follow_ups: &[FollowUp], starter: &mut dyn Starter) -> bool {
         let before = self.state.fired.len();
-        self.state.fired.retain(|f| follow_ups.contains(f) || f.at.parse::<Timestamp>().is_ok_and(|at| now.duration_since(at) <= KEPT));
+        self.state.fired.retain(|f| follow_ups.contains(&f.follow_up) || f.started.parse::<Timestamp>().is_ok_and(|s| now.duration_since(s) <= KEPT));
         let mut moved = self.state.fired.len() != before;
         for f in follow_ups {
             let due = f.at.parse::<Timestamp>().is_ok_and(|at| at <= now);
-            if due && !self.state.fired.contains(f) {
-                self.state.fired.push(f.clone());
+            if due && !self.state.fired.iter().any(|d| d.follow_up == *f) {
+                self.state.fired.push(Fired { follow_up: f.clone(), started: now.to_string() });
                 starter.start(Trigger::FollowUp(f.clone()));
                 moved = true;
             }
@@ -279,4 +290,26 @@ impl Triggers {
 
 fn time(t: &Option<String>) -> Option<Timestamp> {
     t.as_deref().and_then(|t| t.parse().ok())
+}
+
+/// `machine`'s changes after `since`, every page of them: the next `since`
+/// and the changes, or None when it gave no answer that reads. An answer
+/// whose time does not read ends the reading, as its `at` would be no
+/// `since`.
+fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>)> {
+    let (mut since, mut changes, mut answered) = (since.to_string(), Vec::new(), false);
+    for _ in 0..PAGES {
+        let Ok(answer) = machines.changes(machine, &since) else { break };
+        if answer.at.parse::<Timestamp>().is_err() {
+            break;
+        }
+        answered = true;
+        let last = answer.changes.is_empty() || answer.at == since;
+        changes.extend(answer.changes);
+        since = answer.at;
+        if last {
+            break;
+        }
+    }
+    answered.then_some((since, changes))
 }

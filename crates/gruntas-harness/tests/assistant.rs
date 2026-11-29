@@ -669,21 +669,8 @@ fn as05_a_decision_opened_elsewhere_starts_a_run_within_3_minutes_and_changes_30
         }
         assert_eq!(runs.started.len(), 1, "no second run: {:?}", runs.started);
     }
-    // A change just before a batch would close, and another 30 s after it,
-    // are still one run.
-    let dir = scratch("near-close");
-    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
-    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
-    for (s, d) in [(0, None), (100, Some("d1")), (179, Some("d2")), (209, Some("d3"))].into_iter().chain((210..600).map(|s| (s, None))) {
-        let now = t0 + secs(s);
-        if let Some(d) = d {
-            fleet.change("server", now, opened_change(d));
-        }
-        fleet.clock(now);
-        triggers.tick(now, "08:30", &[], &fleet, &mut runs);
-    }
-    assert!(matches!(runs.started.as_slice(), [Trigger::Changes(b)] if b.len() == 3), "one run for the three: {:?}", runs.started);
-
+    as05_a_change_joining_as_its_batch_closes(t0);
+    as05_a_machine_first_seen_starts_nothing_it_held(t0);
     // A restarted daemon resumes from the last change it handled: a change
     // made while it was down still starts a run, once.
     let dir = scratch("restart");
@@ -697,6 +684,52 @@ fn as05_a_decision_opened_elsewhere_starts_a_run_within_3_minutes_and_changes_30
         triggers.tick(t0 + secs(s), "08:30", &[], &fleet, &mut runs);
     }
     assert!(matches!(runs.started.as_slice(), [Trigger::Changes(b)] if b.len() == 1), "{:?}", runs.started);
+}
+
+/// AS05: d1 early in a collection's wait and d2 joining as its batch
+/// closes: d1's run still starts within 3 minutes, and each is run once.
+fn as05_a_change_joining_as_its_batch_closes(t0: jiff::Timestamp) {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    let dir = scratch("joining");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    for s in 0..600 {
+        let now = t0 + secs(s);
+        match s {
+            1 => fleet.change("server", now, opened_change("d1")),
+            125 => fleet.change("server", now, opened_change("d2")),
+            _ => {}
+        }
+        fleet.clock(now);
+        triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+        if s == 181 {
+            assert!(matches!(runs.started.first(), Some(Trigger::Changes(b)) if b[0].change.list.as_ref().unwrap().decision.as_deref() == Some("d1")), "d1's run within 3 minutes: {:?}", runs.started);
+        }
+    }
+    let ids: Vec<_> = runs.started.iter().flat_map(|t| match t { Trigger::Changes(b) => b.clone(), _ => vec![] }).map(|c| c.change.list.unwrap().decision.unwrap()).collect();
+    assert_eq!(ids, ["d1", "d2"], "each change in a run, once");
+}
+
+/// AS05: a machine first seen with a log longer than an answer holds:
+/// none of what it held starts a run, and its next change does, alone.
+fn as05_a_machine_first_seen_starts_nothing_it_held(t0: jiff::Timestamp) {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    let dir = scratch("first-sight");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    for i in 0..7 {
+        fleet.change("server", t0 - secs(600 - i), opened_change(&format!("old{i}")));
+    }
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    fleet.clock(t0);
+    triggers.tick(t0, "08:30", &[], &fleet, &mut runs);
+    fleet.change("server", t0 + secs(10), opened_change("new"));
+    for s in (1..400).step_by(10) {
+        fleet.clock(t0 + secs(s));
+        triggers.tick(t0 + secs(s), "08:30", &[], &fleet, &mut runs);
+    }
+    assert!(matches!(runs.started.as_slice(), [Trigger::Changes(b)] if b.len() == 1 && b[0].change.list.as_ref().unwrap().decision.as_deref() == Some("new")), "{:?}", runs.started);
 }
 
 /// AS05 (D2): the brief starts at its set time, local, once a day; a
@@ -797,6 +830,9 @@ mod as05 {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
+    /// The changes one answer holds, as an answer record's size cuts it.
+    const PAGE: usize = 3;
+
     pub fn at(s: &str) -> Timestamp {
         s.parse().unwrap()
     }
@@ -854,12 +890,13 @@ mod as05 {
         }
 
         /// As `god::changes::since_in` answers: the log's last 24 hours
-        /// after `since`, `at` the last of them or `since` when none.
+        /// after `since`, cut at `PAGE`, `at` the last of them or `since`
+        /// when none.
         fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
             let since_t: Timestamp = since.parse().map_err(|e| format!("{e}"))?;
             let now = *self.now.borrow();
             let kept = now - SignedDuration::from_hours(24);
-            let changes: Vec<Change> = self.logs.borrow().get(machine).into_iter().flatten().filter(|c| c.at.parse::<Timestamp>().is_ok_and(|t| t > since_t && t > kept && t <= now)).cloned().collect();
+            let changes: Vec<Change> = self.logs.borrow().get(machine).into_iter().flatten().filter(|c| c.at.parse::<Timestamp>().is_ok_and(|t| t > since_t && t > kept && t <= now)).take(PAGE).cloned().collect();
             let at = changes.last().map_or_else(|| since.to_string(), |c| c.at.clone());
             Ok(ChangesSince { since: since.into(), at, changes })
         }
