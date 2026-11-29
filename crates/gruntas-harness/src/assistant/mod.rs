@@ -40,12 +40,12 @@ pub mod ledger;
 pub mod shadow;
 
 use crate::engine::BoxFuture;
-use crate::instances::Backend;
-use std::path::PathBuf;
+use crate::instances::Resolved;
 use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
 use gruntas_client::lists::{Decision, DecisionState, List};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// How long a run may take before it is stopped (D2).
@@ -318,17 +318,26 @@ const CODEX_REFUSED: &str = "Codex can't run with only the assistant's tools yet
 const PI_REFUSED: &str = "pi can't run with only the assistant's tools yet: its Claude turns go through gruntas's pi extension, which also loads gruntas's hooks into the run, and the tools Claude Code is given for those turns aren't checked";
 
 impl Harness {
-    /// The harness of `account`, an instance name as `gruntas providers
-    /// list` shows it: `claude` or `claude:<name>`, `codex` or
-    /// `codex:<name>`, `pi` or `pi:<name>`.
-    pub fn of(account: &str) -> Result<Harness, String> {
-        let account = account.trim();
-        let harness = account.split_once(':').map_or(account, |(h, _)| h);
-        match harness {
+    /// The harness a word names, as `gruntas run` takes it: `claude`,
+    /// `codex` or `pi`.
+    pub fn parse(word: &str) -> Result<Harness, String> {
+        match word.trim() {
             "claude" => Ok(Harness::ClaudeCode),
             "codex" => Ok(Harness::Codex),
             "pi" => Ok(Harness::Pi),
-            _ => Err(format!("{:?} is not an account of Claude Code, Codex or pi — e.g. claude or claude:work", account.escape_debug().to_string())),
+            other => Err(format!("the assistant runs on claude, codex or pi, not {other:?}")),
+        }
+    }
+
+    /// The harness an account of `kind` (`Resolved::kind`) runs by itself:
+    /// none for an account that is no harness's. pi has no accounts of its
+    /// own — it runs on a Claude Code account — so it is named, never
+    /// found here.
+    pub fn of_kind(kind: &str) -> Option<Harness> {
+        match kind {
+            "claude-code" => Some(Harness::ClaudeCode),
+            "codex-app-server" => Some(Harness::Codex),
+            _ => None,
         }
     }
 
@@ -350,16 +359,23 @@ impl Harness {
     }
 }
 
-/// The adapter for a run on `account`, whose process is `backend`, started
-/// in `cwd`. An account on a refused harness gets none, so nothing of the
-/// harness is started, and nothing runs in its place: `RunError::Refused`
-/// naming why.
-pub fn adapter(account: &str, backend: Backend, cwd: PathBuf) -> Result<Box<dyn Adapter>, RunError> {
-    let harness = Harness::of(account).map_err(RunError::Refused)?;
-    match (harness, harness.refusal()) {
-        (_, Some(why)) => Err(RunError::Refused(why.into())),
-        (Harness::ClaudeCode, None) => Ok(Box::new(claude::ClaudeAdapter::new(backend, cwd))),
-        (Harness::Codex | Harness::Pi, None) => Err(RunError::Refused(format!("{} has no adapter for the assistant", harness.name()))),
+/// The adapter for the assistant's runs on `harness` with `account`, started
+/// in `cwd`. A refused harness gets none, whatever the account, and so does
+/// an account that is not one of the harness's own (by its kind, never its
+/// name): nothing of either is started, and nothing runs in its place —
+/// `RunError::Refused`, naming why.
+pub fn adapter(harness: Harness, account: &Resolved, cwd: PathBuf) -> Result<Box<dyn Adapter>, RunError> {
+    if let Some(why) = harness.refusal() {
+        return Err(RunError::Refused(why.into()));
+    }
+    let not_its = || RunError::Refused(format!("{:?} is not a {} account", account.name, harness.name()));
+    if Harness::of_kind(account.kind) != Some(harness) {
+        return Err(not_its());
+    }
+    let backend = account.backend.clone().ok_or_else(not_its)?;
+    match harness {
+        Harness::ClaudeCode => Ok(Box::new(claude::ClaudeAdapter::new(backend, cwd))),
+        Harness::Codex | Harness::Pi => Err(RunError::Refused(format!("{} has no adapter for the assistant", harness.name()))),
     }
 }
 

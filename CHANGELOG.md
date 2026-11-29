@@ -57,8 +57,7 @@ breaking changes may affect it without notice.
   every feature turned off, a Codex run still has `exec`, which runs
   JavaScript that calls Codex's other tools, and subagents. pi can't either:
   its Claude turns go through gruntas's pi extension, which brings
-  gruntas's hooks into the run. Designating a Codex or pi account for the
-  assistant is refused with that reason.
+  gruntas's hooks into the run.
 
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
