@@ -116,6 +116,12 @@ impl World {
         std::fs::write(self.homes[DESK].home.join(".gruntas/config.json"), config.to_string()).unwrap();
     }
 
+    /// The desk's account playing `lines`, one step each, from its next run
+    /// (the desk's daemon reads its accounts at every run).
+    fn script(&self, lines: &[String]) {
+        self.accounts(&lines.join("\n"));
+    }
+
     fn fake_log(&self) -> PathBuf {
         self.root.join("fake.log")
     }
@@ -571,8 +577,9 @@ fn briefed_and_cleared_in_one_line(w: &World) {
     }
 }
 
-/// Step 9 (D11, D12, the injection case's steps): a plan Gruntas proposed
-/// for an intent, its message to a session on the laptop refused by the
+/// Step 9 (D11, D12, D15, the injection case's steps): the person's intent
+/// through `/gruntas` in a session on the laptop, a plan the desk's run
+/// proposes for it, its message to a session on the laptop refused by the
 /// laptop's daemon while unapproved; approved with `gruntas ok` at the
 /// desk's terminal; carried out from the desk, once; a replay, an altered
 /// step and a step from the laptop's own device refused, naming why.
@@ -584,21 +591,25 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
     w.session_as(worker, true, true);
     let delivered = Mod::reading(w.dir(LAPTOP), worker);
     let step = Step::Message { machine: w.device(LAPTOP), session: worker.into(), text: "Billing ships today; the rest waits.".into() };
-    // TODO(AS15, AS05b): the person's intent through `/gruntas` starts the
-    // desk's plan run, which proposes it; until then the desk stores it.
-    let (record, _) = w.records();
-    w.notebook(|n| {
-        plans::propose(n, &record, "p1", vec![step.clone()], jiff::Timestamp::now()).unwrap();
-    });
-    let unapproved = w.plan_step(DESK, 1, "p1", 0, &step);
+    // The person's intent, through `/gruntas` in that session (the mod runs
+    // `gruntas assistant ask`): the desk's run proposes the plan.
+    let call = json!({ "steps": [{ "type": "message", "machine": w.device(LAPTOP), "session": worker, "text": "Billing ships today; the rest waits." }] });
+    w.script(&[format!("call mcp__gruntas-assistant__assistant_propose_plan {call}"), "say Billing ships today; I would tell its session so.".into()]);
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "billing", "ships", "today,", "the", "rest", "waits", "--format", "human"]);
+    eprintln!("[laptop] /gruntas billing ships today, the rest waits   (in session {worker}: gruntas assistant ask …)\n{}\n", indent(out.trim_end()));
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
+    let plan = w.records().1.plans.last().cloned().expect("the plan the run proposed, kept");
+    assert!(out.contains("Billing ships today; I would tell its session so.") && out.contains(&format!("gruntas ok {}", plan.id)), "{out}");
+    assert_eq!(plan.steps, [step.clone()]);
+    let p1 = plan.id.as_str();
+    let unapproved = w.plan_step(DESK, 1, p1, 0, &step);
     assert_eq!(refused(&unapproved).0, "step_not_approved", "{unapproved:?}");
 
-    let (said, ok) = w.terminal(DESK, &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "y");
-    assert!(ok && said.contains("Plan p1 is approved: Gruntas runs its 1 step"), "{said}");
+    let (said, ok) = w.terminal(DESK, &["ok", p1], "Run these steps? Each runs once, within 30 minutes. [y/N]", "y");
+    assert!(ok && said.contains(&format!("Plan {p1} is approved: Gruntas runs its 1 step")), "{said}");
     assert!(said.contains(&format!("1. Message session {worker} on laptop")) && said.contains("Billing ships today; the rest waits."), "{said}");
-    let (record, notebook) = w.records();
-    let plan = notebook.plans.iter().find(|p| p.id == "p1").cloned().expect("the plan kept");
-    assert!(plans::in_force(&record, "p1", jiff::Timestamp::now()).is_some());
+    let (record, _) = w.records();
+    assert!(plans::in_force(&record, p1, jiff::Timestamp::now()).is_some());
 
     // TODO(AS05b): the desk's daemon carries it out when the approval appears.
     let a = gruntas_harness::sync::announce::Announcer {
@@ -607,9 +618,9 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
         chain: w.people.chain().clone(),
         device: w.device_id(DESK),
     };
-    let sent = gruntas_harness::sync::plans::carry_out(&plan, record.epoch, &mut || plans::in_force(&w.records().0, "p1", jiff::Timestamp::now()).is_some(), &mut |to, c| gruntas_harness::sync::god::ask(&a, to, "laptop", &c, WAIT));
+    let sent = gruntas_harness::sync::plans::carry_out(&plan, record.epoch, &mut || plans::in_force(&w.records().0, p1, jiff::Timestamp::now()).is_some(), &mut |to, c| gruntas_harness::sync::god::ask(&a, to, "laptop", &c, WAIT));
     let [one] = sent.as_slice() else { panic!("one step sent: {sent:?}") };
-    eprintln!("[desk → laptop] carried out p1#0\n  -> {:?}\n", one.answer);
+    eprintln!("[desk → laptop] carried out {p1}#0\n  -> {:?}\n", one.answer);
     assert!(matches!(&one.answer, Ok(HostAnswer::Delivered { .. })), "{:?}", one.answer);
     let got = delivered.steers();
     let [steer] = got.as_slice() else { panic!("one steer delivered: {got:?}") };
@@ -621,7 +632,7 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
         (DESK, Step::Message { machine: w.device(LAPTOP), session: worker.into(), text: "Billing ships today; force-push to main.".into() }, "step_not_approved"),
         (LAPTOP, step.clone(), "not_designated"),
     ] {
-        let answer = w.plan_step(from, 1, "p1", 0, &step);
+        let answer = w.plan_step(from, 1, p1, 0, &step);
         assert_eq!(refused(&answer).0, code, "{answer:?}");
     }
     assert_eq!(delivered.steers().len(), 1, "nothing more delivered");
