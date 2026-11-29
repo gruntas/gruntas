@@ -4,6 +4,8 @@
 mod agent;
 #[cfg(all(feature = "harness", unix))]
 mod agents;
+#[cfg(all(feature = "harness", unix))]
+mod assistant;
 mod auth;
 mod billing;
 pub mod catalog;
@@ -431,6 +433,16 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["decide", ..] => decide::run(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
+        ["assistant"] => assistant::show(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["assistant", "on", ..] => assistant::on(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["assistant", "off", ..] => assistant::off(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["assistant", "move", ..] => assistant::move_to(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["assistant", "resume", ..] => assistant::resume(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
         ["lists", ..] => agents::lists(ctx, rest(1)),
         #[cfg(feature = "harness")]
         ["mcp", "login", ..] => mcp::login(ctx, rest(2)),
@@ -762,7 +774,18 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("unknown flag --{name} for `gruntas {} new`, which takes {}, --cwd and --model; the host runs the session in its own default permission mode", words[0], if words[0] == "sync" { "--host" } else { "--on" })));
             }
         }
+        let assistant_on = words.starts_with(&["assistant", "on"]);
+        let assistant_move = words.starts_with(&["assistant", "move"]);
+        if f.given.contains("brief") && !assistant_on {
+            return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on`"));
+        }
+        if f.given.contains("include") && !assistant_on && !assistant_move {
+            return Err(fail("bad_flag", "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`"));
+        }
         for name in ["host", "on", "cwd"] {
+            if name == "host" && assistant_on {
+                continue;
+            }
             if f.given.contains(name) && !new {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)")));
             }
@@ -816,6 +839,9 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             }
         }
         for name in ["account", "unattended", "no-sandbox", "no-plugin", "passthrough"] {
+            if name == "account" && (assistant_on || assistant_move) {
+                continue;
+            }
             if f.given.contains(name) && words.first() != Some(&"run") {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas run`, after the harness: `gruntas run claude --{name} …`")));
             }

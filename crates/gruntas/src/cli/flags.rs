@@ -100,6 +100,12 @@ pub struct Flags {
     /// there.
     #[cfg(feature = "harness")]
     pub host: String,
+    /// `assistant on`: the brief's time; `assistant on` and `move`: the
+    /// machines named into the reach.
+    #[cfg(feature = "harness")]
+    pub brief: String,
+    #[cfg(feature = "harness")]
+    pub include: Vec<String>,
     #[cfg(feature = "harness")]
     pub cwd: String,
     /// `sync init`: replace a device list the person already has.
@@ -384,6 +390,10 @@ impl Flags {
             "state" => text(&mut self.relay_state),
             #[cfg(feature = "harness")]
             "account" => text(&mut self.account),
+            #[cfg(feature = "harness")]
+            "brief" => text(&mut self.brief),
+            #[cfg(feature = "harness")]
+            "include" => self.include.push(v.into()),
             #[cfg(feature = "harness")]
             "unattended" => text(&mut self.unattended),
             #[cfg(feature = "harness")]

@@ -39,6 +39,13 @@
       "items": {
         "$ref": "#/$defs/ApprovedPlan"
       }
+    },
+    "resumedAt": {
+      "description": "When the person last ran `gruntas assistant resume`, RFC 3339: the\ndesignated daemon lifts a cap pause that began before it (D14,\n`designation::pause_lifted`). The epoch is untouched.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "$defs": {

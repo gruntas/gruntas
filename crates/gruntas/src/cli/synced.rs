@@ -64,13 +64,20 @@ pub(super) fn keys(ctx: &Ctx) -> Result<Keys, Error> {
     Ok(Keys { device, signing, user, chain })
 }
 
+impl Keys {
+    /// This device's signing key, for what it signs itself.
+    pub(super) fn signing(&self) -> Result<SigningKey, Error> {
+        SigningKey::from_secret(&*self.signing.secret_bytes()).map_err(|e| fail("keys_unreadable", e.to_string()))
+    }
+}
+
 /// Before a session is hosted or attached to — and so before anything new
 /// is sealed — the list kept here extended from the registry and verified,
 /// and a newer user key taken up (`chain::before_sealing`), so the keys
 /// `keys` reads next are the ones the list leaves current. A machine with
 /// no list kept, or cut off from the registry, seals nothing: never under
 /// a generation a removed device may hold.
-fn current(ctx: &Ctx) -> Result<(), Error> {
+pub(super) fn current(ctx: &Ctx) -> Result<(), Error> {
     let me = super::chain::Me::load(ctx)?;
     let client = keyed_client(ctx, "sync")?;
     super::chain::before_sealing(ctx, &client, &me).map(|_| ())

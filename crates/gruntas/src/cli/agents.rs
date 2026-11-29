@@ -112,6 +112,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json}), format!("{n} agents"));
     }
+    let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
     let out = &mut *ctx.io.stdout;
     for p in &tree {
         let _ = writeln!(out, "{}", printable(p["project"].as_str().unwrap_or_default()));
@@ -130,6 +131,9 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     for (_, name, e) in &unopened {
         let _ = writeln!(out, "{}'s status board does not open here: {}", printable(name), printable(e));
+    }
+    if let Some(line) = assistant {
+        let _ = writeln!(out, "{line}");
     }
     Ok(())
 }

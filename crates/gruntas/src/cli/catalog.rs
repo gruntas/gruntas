@@ -220,16 +220,18 @@ const CONFIG_ABOUT: &str = concat!(
     "started, `any` every session. A person's own commands always pass. `config set\n",
     "decide children|attended|any` sets, with the same values, which agents may\n",
     "answer the decisions on this machine's lists, judged as a steer of the list's\n",
-    "holder. Each asks for a yes on a terminal, and refuses without one."
+    "holder. `config set assistant on|off` sets whether this machine takes the\n",
+    "assistant's answers and plan steps. Each asks for a yes on a terminal, and\n",
+    "refuses without one."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer or decide";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide or assistant";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -623,6 +625,8 @@ pub fn catalog(version: &str) -> Catalog {
         args: vec![arg("project", "Only this project, e.g. github.com/acme/app, or - for every one", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
         ..cmd("lists", "gruntas lists [project] [list] [page]", "Every machine's agent lists: progress and open decisions")
     });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(assistant_command());
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
     #[cfg(feature = "harness")]
@@ -802,6 +806,34 @@ fn devices_command() -> Command {
             cmd("remove", "gruntas devices remove NAME", "Take a device off your list and rotate your key"),
         ],
         ..cmd("devices", "", "The machines that sync this workspace's sessions")
+    }
+}
+
+/// `gruntas assistant`: turning the assistant on, off and moving it, on a
+/// terminal (the assistant's D13).
+#[cfg(all(feature = "harness", unix))]
+fn assistant_command() -> Command {
+    let include = repeatable("include", "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one");
+    Command {
+        subcommands: vec![
+            Command {
+                flags: vec![
+                    flag("host", STRING, "The machine the assistant runs on (default: this one)"),
+                    flag("account", STRING, "The launcher's account its runs use, such as claude:work (default: the last one designated)"),
+                    flag("brief", STRING, "When the brief is due, HH:MM in that machine's local time (default: 08:30)"),
+                    include.clone(),
+                ],
+                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease, on a terminal")
+            },
+            cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines' terminals"),
+            Command {
+                args: vec![arg("machine", "The machine to move it to, by name or 8+ characters of its id", true)],
+                flags: vec![flag("account", STRING, "The launcher's account its runs use there (default: the one it uses now)"), include],
+                ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine, on a terminal")
+            },
+            cmd("resume", "gruntas assistant resume", "Lift the pause a daily cap put on the assistant's runs"),
+        ],
+        ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")
     }
 }
 
@@ -1215,6 +1247,16 @@ to it. The first answer wins: the same one again succeeds, a different one is
 refused, naming the one that won. A decision on another machine is answered
 there, or by an agent with gruntas_decide.",
         #[cfg(all(feature = "harness", unix))]
+        "assistant" => "\
+The assistant makes Gruntas triage your agents' decisions, answer what your
+rules settle and brief you. `on` lists every machine it will be able to act
+on (a machine set to steer children is left out unless you --include it),
+says whose usage its runs use, and asks for a yes; on the machine it is on,
+`on` renews its 30-day lease instead. `off`, from any of your machines, stops
+it everywhere; `move` puts it on another machine and cancels plans in flight;
+`resume` lifts a daily cap's pause. Each needs you at a terminal. A machine's
+own `config set assistant off` refuses everything it sends there.",
+        #[cfg(all(feature = "harness", unix))]
         "lists" => "\
 The lists agents declare for their work, read from this machine and from each
 of your others: each list's state, its counts (done, total, blocked, failed),
@@ -1447,6 +1489,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "decide",
             #[cfg(all(feature = "harness", unix))]
             "lists",
+            #[cfg(all(feature = "harness", unix))]
+            "assistant",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1492,6 +1536,8 @@ pub const ALL_ONLY: &[&str] = &[
     "decide",
     #[cfg(all(feature = "harness", unix))]
     "lists",
+    #[cfg(all(feature = "harness", unix))]
+    "assistant",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

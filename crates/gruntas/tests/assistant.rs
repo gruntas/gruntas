@@ -5,22 +5,296 @@
 //! ignored by AS01 and named with its ticket (`asNN_`), for that ticket to
 //! fill in and un-ignore.
 
+#[cfg(all(feature = "harness", unix))]
+#[allow(dead_code)]
+#[path = "common/pty.rs"]
+mod pty;
+#[cfg(all(feature = "harness", unix))]
+#[allow(dead_code)]
+#[path = "common/device_list.rs"]
+mod device_list;
+
+/// AS08's world: the stand-in registry, and three machines of one person's
+/// on its device list, each a home of its own that announced its `steer`
+/// setting (the laptop `attended`, the desktop `any`, the server
+/// `children`), and the directory the debug build keeps the assistant's
+/// records in (`GRUNTAS_TEST_RECORDS`).
+#[cfg(all(feature = "harness", unix))]
+mod as08 {
+    use super::device_list::{self, People};
+    use super::pty::Pty;
+    use gruntas_client::assistant::basis::{self, Basis, BasisRefusal, Cites, Sent, Setting, Target};
+    use gruntas_client::assistant::{open_record, AssistantRecord, OpenRecord};
+    use gruntas_client::keystore::Keystore;
+    use gruntas_client::presence::{self, Announcement, Steer};
+    use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    const TOKEN: &str = "krowk_sk_assistant_cli";
+    const WAIT: Duration = Duration::from_secs(30);
+
+    pub struct World {
+        _registry: gruntas_devregistry::Running,
+        api: String,
+        root: PathBuf,
+        person: String,
+    }
+
+    impl World {
+        pub fn new(name: &str) -> World {
+            let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+            let api = format!("{}/v1", registry.url());
+            let root = std::env::temp_dir().join(format!("gruntas-as08-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut people = People::default();
+            let machines = [("laptop", Steer::Attended), ("desktop", Steer::Any), ("server", Steer::Children)];
+            for (machine, _) in machines {
+                std::fs::create_dir_all(root.join(machine)).unwrap();
+                let ks = Keystore::new(&root.join(machine).join(".gruntas"));
+                ks.device_key().unwrap();
+                people.enlist(&ks, machine);
+                people.publish(&api, TOKEN);
+            }
+            for (i, (machine, steer)) in machines.into_iter().enumerate() {
+                let ks = Keystore::new(&root.join(machine).join(".gruntas"));
+                let device = ks.device().unwrap().unwrap().id();
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer) };
+                let keys = ks.user_keys().unwrap().unwrap();
+                let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
+                people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
+            }
+            let person = people.client(&api, TOKEN, 0).user_id().unwrap();
+            World { _registry: registry, api, root, person }
+        }
+
+        pub fn home(&self, machine: &str) -> PathBuf {
+            self.root.join(machine)
+        }
+
+        pub fn records(&self) -> PathBuf {
+            self.root.join("records")
+        }
+
+        /// `gruntas <args>` on `machine`, with nothing of this machine's.
+        pub fn gruntas(&self, machine: &str, args: &[&str]) -> Command {
+            let home = self.home(machine);
+            let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+            c.args(args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home)
+                .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+                .env("GRUNTAS_API_URL", &self.api)
+                .env("GRUNTAS_TOKEN", device_list::key(TOKEN, machine))
+                .env("GRUNTAS_TEST_RECORDS", self.records())
+                .current_dir(&home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            c
+        }
+
+        /// `gruntas <args>` on `machine`'s terminal, answering `answer` to
+        /// the question `asked`: what the terminal showed, and whether it
+        /// succeeded.
+        pub fn on_terminal(&self, machine: &str, args: &[&str], asked: &str, answer: &str) -> (String, bool) {
+            let mut t = Pty::spawn(self.gruntas(machine, args), 160, 50);
+            assert!(t.wait_for(asked, WAIT).is_some(), "{args:?} never asked {asked:?}: {:?}", t.text());
+            t.write(format!("{answer}\r").as_bytes());
+            let status = t.wait(WAIT).unwrap_or_else(|| panic!("{args:?} did not end: {:?}", t.text()));
+            (t.text(), status.success())
+        }
+
+        pub fn device(&self, machine: &str) -> gruntas_client::e2e::DeviceId {
+            Keystore::new(&self.home(machine).join(".gruntas")).device().unwrap().unwrap().id()
+        }
+
+        /// The assistant record as the registry stand-in holds it, opened
+        /// on the laptop; none before one was written.
+        pub fn record(&self) -> Option<(AssistantRecord, u64)> {
+            let raw = std::fs::read(self.records().join("assistant.json")).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            let sealed = gruntas_client::e2e::unhex(v["sealed"].as_str().unwrap()).unwrap();
+            let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
+            let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
+            let opened = open_record::<AssistantRecord>(&sealed, &OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None }).unwrap();
+            Some((opened.record, opened.revision))
+        }
+
+        pub fn names(&self, devices: &[String]) -> Vec<&'static str> {
+            ["laptop", "desktop", "server"].into_iter().filter(|m| devices.contains(&self.device(m).to_string())).collect()
+        }
+
+        /// A rule answer the assistant sends from `from` under the
+        /// record's epoch, as `machine` judges it.
+        pub fn judged(&self, machine: &str, from: &str) -> Result<(), BasisRefusal> {
+            let (record, _) = self.record().unwrap();
+            let mut record = record;
+            record.rules.push(gruntas_client::assistant::Rule { id: "r1".into(), project: "github.com/acme/app".into(), kind: "merge-order".into(), list: None, labels: vec!["merge".into(), "wait".into()], answer: "merge".into(), statement: "Merge when green.".into(), accepted_at: "2026-11-29T09:00:00Z".into() });
+            let d = gruntas_client::lists::Decision {
+                id: "0190f3c2-0000-7000-8000-000000000001".into(),
+                key: "k".into(),
+                project: "github.com/acme/app".into(),
+                list: "train".into(),
+                task: None,
+                kind: Some("merge-order".into()),
+                question: "Which one?".into(),
+                context: None,
+                options: vec![gruntas_client::lists::DecisionOption { id: "a".into(), label: "merge".into() }, gruntas_client::lists::DecisionOption { id: "b".into(), label: "wait".into() }],
+                recommendation: None,
+                reversible: true,
+                evidence: Vec::new(),
+                blocks: Vec::new(),
+                opened_by: "0190f3c2-0000-7000-8000-0000000000aa".into(),
+                opened_at: "2026-11-29T08:00:00Z".into(),
+                state: gruntas_client::lists::DecisionState::Open,
+                answer: None,
+                resolved_at: None,
+                asked_again: None,
+            };
+            let origin = Origin { kind: OriginKind::Agent, session_id: None, device: None, attendance: None, via: None, role: Some(OriginRole::Assistant) };
+            let b = Basis { epoch: record.epoch, cites: Cites::Rule { rule: "r1".into() } };
+            let target = Target { record: &record, machine: self.device(machine), setting: Setting::On, now: jiff::Timestamp::now() };
+            basis::rule_answer(&target, &Sent { from: &self.device(from), origin: &origin, basis: &b }, &d, &gruntas_client::lists::Choice::Option("a".into())).map(|_| ())
+        }
+
+        pub fn global(&self, machine: &str) -> PathBuf {
+            self.home(machine).join(".gruntas").join("config.json")
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    pub fn refused_off_a_terminal(w: &World, machine: &str, args: &[&str]) {
+        let out = w.gruntas(machine, args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("needs a person at a terminal"), "{args:?}: {err}");
+    }
+
+    pub fn exists(p: &Path) -> bool {
+        p.exists()
+    }
+}
+
+/// D13, R-AST-1, R-AST-11: off a terminal `assistant on`, `off`, `move`,
+/// `resume` and `config set assistant` are refused before anything is read
+/// or written. On one, `on` lists the machines it will reach and those
+/// left out, says whose usage runs use, and asks; a no writes nothing, a
+/// yes writes the record under epoch 1. `config set assistant` asks too.
 #[test]
-#[ignore = "AS08: `gruntas assistant on`, `off`, `move` and `config set assistant` refuse off a terminal; `on` lists the machines it reaches and asks for a yes"]
+#[cfg(all(feature = "harness", unix))]
 fn as08_on_off_move_and_the_setting_refuse_off_a_terminal_and_on_lists_the_reach_and_asks() {
-    unimplemented!("AS08")
+    let w = as08::World::new("terminal");
+    for args in [&["assistant", "on", "--account", "claude:work"][..], &["assistant", "off"], &["assistant", "move", "desktop"], &["assistant", "resume"], &["config", "set", "assistant", "off"]] {
+        as08::refused_off_a_terminal(&w, "laptop", args);
+    }
+    assert!(!as08::exists(&w.records()), "nothing was written");
+    assert!(!as08::exists(&w.global("laptop")), "nor the setting");
+
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "n");
+    assert!(!ok && w.record().is_none(), "a no writes nothing: {said}");
+    for line in ["Gruntas will be able to act on these machines:", "laptop  (designated, this machine)", "desktop", "Left out", "server  its steer setting is children; add it with --include server", "Runs use the usage of account claude:work on laptop.", "shadow mode"] {
+        assert!(said.contains(line), "{line:?} in {said}");
+    }
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    let d = r.current().unwrap();
+    assert_eq!((r.epoch, d.device.clone(), d.account.as_str(), d.brief.as_str()), (1, w.device("laptop").to_string(), "claude:work", "08:30"));
+    assert_eq!(w.names(&d.reach), ["laptop", "desktop"]);
+    assert!(said.contains("The assistant is on laptop (epoch 1)"), "{said}");
+
+    // `move` lists and asks too; a no leaves it where it is.
+    let (said, ok) = w.on_terminal("server", &["assistant", "move", "desktop"], "Move the assistant from laptop to desktop? Plans in flight are cancelled. [y/N]", "n");
+    assert!(!ok && w.record().unwrap().0.epoch == 1, "{said}");
+    let (said, ok) = w.on_terminal("server", &["assistant", "move", "desktop"], "[y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.epoch, r.current().unwrap().device.clone()), (2, w.device("desktop").to_string()));
+
+    // The machine setting, on a terminal.
+    let (said, ok) = w.on_terminal("desktop", &["config", "set", "assistant", "off"], "Set assistant to off? [y/N]", "y");
+    assert!(ok && said.contains("refuse every answer and plan step"), "{said}");
+    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(w.global("desktop")).unwrap()).unwrap();
+    assert_eq!(config["assistant"], "off");
+    let got = w.gruntas("desktop", &["config", "get", "assistant", "--json"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&got.stdout).contains("off"), "{got:?}");
 }
 
+/// D13, D14: nothing renews the lease without a yes on a terminal: off one
+/// `on` is refused, and a no on one leaves the lease. A yes on the
+/// designated machine renews it, keeping the epoch; so does `resume`;
+/// `off` from another machine raises it, and `gruntas assistant` says so.
 #[test]
-#[ignore = "AS08: nothing renews the lease without a yes on a terminal; renewal and `gruntas assistant resume` keep the epoch"]
+#[cfg(all(feature = "harness", unix))]
 fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_epoch() {
-    unimplemented!("AS08")
+    let w = as08::World::new("lease");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work", "--brief", "07:15"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (first, revision) = w.record().unwrap();
+    let start = first.current().unwrap().lease_start.clone();
+
+    as08::refused_off_a_terminal(&w, "laptop", &["assistant", "on"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "");
+    assert!(!ok, "the prompt defaults to no: {said}");
+    assert!(said.contains("The assistant has been on since") && said.contains("on laptop"), "{said}");
+    assert_eq!(w.record().unwrap().1, revision, "nothing renewed without a yes");
+    // On another machine, `on` is no renewal: it points at the designated one.
+    let other = w.gruntas("desktop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("the assistant is on laptop"), "{other:?}");
+
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
+    let (renewed, _) = w.record().unwrap();
+    let d = renewed.current().unwrap();
+    assert_eq!((renewed.epoch, d.account.as_str(), d.brief.as_str()), (1, "claude:work", "07:15"), "the epoch, account and brief kept");
+    assert!(d.lease_start > start, "the lease restarted: {} after {start}", d.lease_start);
+
+    let resumed = w.gruntas("desktop", &["assistant", "resume"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let (r, _) = w.record().unwrap();
+    assert!(r.epoch == 1 && r.resumed_at.is_some(), "resume keeps the epoch: {r:?}");
+
+    let status = w.gruntas("server", &["assistant"]).output().unwrap();
+    let line = String::from_utf8_lossy(&status.stdout);
+    assert!(line.contains("The assistant: on laptop · claude:work · shadow mode · lease to"), "{status:?}");
+
+    let off = w.gruntas("server", &["assistant", "off"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(off.status.success(), "{off:?}");
+    let (r, _) = w.record().unwrap();
+    assert!(r.epoch == 2 && r.current().is_none(), "off raises the epoch: {r:?}");
+    assert_eq!(w.judged("desktop", "laptop"), Err(gruntas_client::assistant::basis::BasisRefusal::Off));
+    let status = w.gruntas("server", &["assistant"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).contains("The assistant: off"), "{status:?}");
 }
 
+/// D13: the server, set to `steer: children` and not named at `on`, is
+/// left out of the reach and refuses the assistant's actions while the
+/// desktop takes them; named with `--include`, it is in the reach.
 #[test]
-#[ignore = "AS08: a machine set to `steer: children` and not named at `on` is left out of the reach and refuses the assistant's actions"]
+#[cfg(all(feature = "harness", unix))]
 fn as08_a_steer_children_machine_not_named_at_on_refuses() {
-    unimplemented!("AS08")
+    use gruntas_client::assistant::basis::BasisRefusal;
+    let w = as08::World::new("children");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    assert_eq!(w.judged("server", "laptop"), Err(BasisRefusal::NotInReach));
+    w.judged("desktop", "laptop").expect("the desktop is in the reach");
+
+    let off = w.gruntas("laptop", &["assistant", "off"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(off.status.success(), "{off:?}");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--include", "server"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok && !said.contains("Left out"), "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!(w.names(&r.current().unwrap().reach), ["laptop", "desktop", "server"]);
+    w.judged("server", "laptop").expect("named, the server is in the reach");
 }
 
 #[test]
