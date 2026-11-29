@@ -42,15 +42,20 @@ pub fn expired(a: &ApprovedPlan, now: jiff::Timestamp) -> bool {
 }
 
 /// The plan `id` of `steps`, cleaned (`cleaned`) and checked, stored in
-/// `notebook` as proposed at `now`; lapsed proposals are dropped first
-/// (D3). The daemon mints `id`; a plan by that id already there is refused.
-pub fn propose(notebook: &mut Notebook, id: &str, steps: Vec<Step>, now: jiff::Timestamp) -> Result<Plan, Refusal> {
+/// `notebook` as proposed at `now`. First the proposals that lapsed are
+/// dropped (D3), unless `record`, the current assistant record, holds an
+/// approval of theirs still in force: an approved plan stays until it
+/// expires, so its steps can still be sent. The daemon mints `id`; a plan
+/// by that id already there is refused. Ids are never reused: a step's
+/// hash covers its plan's id and place, and a target refuses a hash it
+/// ran in the last `KEEP_USED_DAYS` (gruntas-harness's `sync::plans`).
+pub fn propose(notebook: &mut Notebook, record: &AssistantRecord, id: &str, steps: Vec<Step>, now: jiff::Timestamp) -> Result<Plan, Refusal> {
     if steps.len() > MAX_STEPS {
         return Err(Refusal::Cap { what: format!("a plan's steps ({})", steps.len()), most: MAX_STEPS });
     }
     let plan = Plan { id: id.to_string(), steps: steps.into_iter().map(cleaned).collect(), proposed_at: now.to_string() };
     plan.check()?;
-    notebook.plans.retain(|p| !proposal_lapsed(p, now));
+    notebook.plans.retain(|p| !proposal_lapsed(p, now) || in_force(record, &p.id, now).is_some());
     if notebook.plans.iter().any(|p| p.id == plan.id) {
         return Err(Refusal::Invalid(format!("plan {:?} is proposed already", clean(&plan.id))));
     }
@@ -127,12 +132,13 @@ pub fn in_force<'r>(record: &'r AssistantRecord, plan: &str, now: jiff::Timestam
 }
 
 /// `plan`'s steps as `gruntas ok` prints them (D11): numbered, each field
-/// cleaned again, machines by the names `machine` gives their device ids.
+/// cleaned again, machines by the names `machine` gives their device ids
+/// and the ids' first 8 characters, so two machines of one name differ.
 /// One line per field, so nothing a step says passes for another step.
 pub fn show(plan: &Plan, machine: &dyn Fn(&str) -> String) -> String {
     let mut out = format!("Plan {} — {} step{}:\n", clean(&plan.id), plan.steps.len(), if plan.steps.len() == 1 { "" } else { "s" });
     for (i, s) in plan.steps.iter().enumerate() {
-        let on = clean(&machine(s.machine()));
+        let on = format!("{} ({})", clean(&machine(s.machine())), clean(&s.machine().chars().take(8).collect::<String>()));
         let n = i + 1;
         match s {
             Step::Message { session, text, .. } => {

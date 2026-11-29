@@ -2456,7 +2456,7 @@ mod as12 {
         /// on desktop's terminal a minute later.
         fn approved(&mut self, plan: &str, steps: Vec<Step>) -> Plan {
             let mut notebook = Notebook::default();
-            let proposed = plans::propose(&mut notebook, plan, steps, at(T0)).unwrap();
+            let proposed = plans::propose(&mut notebook, &self.read(), plan, steps, at(T0)).unwrap();
             let shown = plans::proposed(&notebook, plan, mins(1)).unwrap().clone();
             assert_eq!(shown, proposed);
             let r = plans::approve(&self.read(), &shown, &self.p.device("desktop").id(), mins(1)).unwrap();
@@ -2553,6 +2553,16 @@ mod as12 {
         // Within them, once; replayed, refused.
         assert_eq!(judged(&request(&plan, 0, good.clone(), epoch), mins(1 + 31)), "delivered");
         assert_eq!(judged(&request(&plan, 0, good.clone(), epoch), mins(1 + 31)), "step_used");
+        // A step refused for its own conditions here is not used up; a
+        // replay is named as one whatever its conditions now.
+        let record = w.read();
+        let t = Target { record: &record, machine: w.p.device("desktop").id(), setting: Setting::On, now: mins(2) };
+        let laptop = w.p.device("laptop").id();
+        let gone = |_: &Step| -> Result<(), HostAnswer> { Err(HostAnswer::refused("no_model", "the account is gone")) };
+        let delegation = request(&plan, 1, plan.steps[1].clone(), epoch);
+        assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "no_model"));
+        assert!(judge(&t, &laptop, &delegation, &steps, &mut |_| Ok(())).is_ok(), "not used up by the refusal");
+        assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "step_used"));
 
         // The day's cap: a session's 11th plan message is refused, counted
         // by the target across plans; another session's still runs.
@@ -2570,6 +2580,24 @@ mod as12 {
         assert!(message.contains(S1) && message.contains("10"), "{message}");
         assert_eq!(code(&answers[1]), "delivered");
         assert_eq!(ran.borrow().len(), 11);
+    }
+
+    /// D3: a proposal is dropped 30 minutes after it was proposed unless
+    /// approved; an approved one stays until its approval expires.
+    #[test]
+    fn as12_an_approved_plan_stays_in_the_notebook_until_it_expires() {
+        let mut w = World::new();
+        let mut notebook = Notebook::default();
+        let record = w.read();
+        let kept = plans::propose(&mut notebook, &record, "p1", vec![message(&w.p, "desktop", S1, "Kept.")], at(T0)).unwrap();
+        plans::propose(&mut notebook, &record, "p2", vec![message(&w.p, "desktop", S1, "Dropped.")], at(T0)).unwrap();
+        let approved = plans::approve(&record, &kept, &w.p.device("desktop").id(), mins(25)).unwrap();
+        w.write("desktop", &approved);
+        plans::propose(&mut notebook, &w.read(), "p3", vec![message(&w.p, "desktop", S2, "Later.")], mins(40)).unwrap();
+        assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p3"]);
+        plans::propose(&mut notebook, &w.read(), "p4", vec![message(&w.p, "desktop", S2, "Much later.")], mins(60)).unwrap();
+        assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p3", "p4"]);
+        assert_eq!(plans::proposed(&notebook, "p1", mins(60)), Err(plans::ApproveRefusal::NoPlan { plan: "p1".into() }));
     }
 
     #[test]

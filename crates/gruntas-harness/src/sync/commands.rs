@@ -475,11 +475,13 @@ fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, req
     };
     let target = gruntas_client::assistant::basis::Target { record: &record, machine: me, setting, now: jiff::Timestamp::now() };
     let mut ready = None;
+    // Each step's own conditions here, before it is used up: a session
+    // this machine holds and can steer, or what a start needs.
     let mut fit = |s: &Step| -> Result<(), HostAnswer> {
-        if let Step::Delegate { .. } = s {
-            ready = Some(delegation(c, o, host, s)?);
+        match s {
+            Step::Message { session, .. } | Step::Interrupt { session, .. } => super::god::run::target(c, session).map(|_| ()),
+            Step::Delegate { .. } => delegation(c, o, host, s).map(|d| ready = Some(d)),
         }
-        Ok(())
     };
     if let Err(refused) = super::plans::judge(&target, from, &request, &super::plans::dir(&c.sessions), &mut fit) {
         return tell(refused);

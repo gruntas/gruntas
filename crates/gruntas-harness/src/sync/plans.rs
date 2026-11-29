@@ -89,11 +89,7 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
             std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!("{FILE}.lock"))).map_err(|e| e.to_string())?
         };
         lock.lock().map_err(|e| e.to_string())?;
-        let mut kept = match std::fs::read(dir.join(FILE)) {
-            Ok(raw) => serde_json::from_slice::<Kept>(&raw).map_err(|e| format!("{FILE} does not read: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept::default(),
-            Err(e) => return Err(e.to_string()),
-        };
+        let mut kept = load(dir)?;
         if kept.used.contains_key(hash) {
             return Ok(Claim::Used);
         }
@@ -118,10 +114,22 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
     go().unwrap_or_else(Claim::Failed)
 }
 
+/// What `dir` keeps: none yet is nothing kept; a file that does not read
+/// is an error, never nothing.
+fn load(dir: &Path) -> Result<Kept, String> {
+    match std::fs::read(dir.join(FILE)) {
+        Ok(raw) => serde_json::from_slice::<Kept>(&raw).map_err(|e| format!("{FILE} does not read: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The `planStep` `req` from the device `from`, judged on the target `t`
 /// (its record re-read just before), its used steps kept in `dir`. `fit`
 /// is the step's own conditions on this machine, asked once the basis
-/// holds and before the claim. `Ok` is the step's hash, claimed: run it.
+/// holds and the step is not one run here before (so a replay is named as
+/// one), and before the claim: a step refused for them is not used up.
+/// `Ok` is the step's hash, claimed: run it.
 pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path, fit: &mut dyn FnMut(&Step) -> Result<(), HostAnswer>) -> Result<String, HostAnswer> {
     let sent = Sent { from, origin: &req.origin, basis: &req.basis };
     let day = t.now.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
@@ -130,7 +138,16 @@ pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path,
         _ => None,
     };
     let mut other: Option<HostAnswer> = None;
+    let not_recorded = |why: String| HostAnswer::refused(NOT_RECORDED, format!("this machine could not record the step as run, so it did not run it: {why}"));
     let judged = basis::plan_step(t, &sent, &req.step, &mut |hash| {
+        match load(dir) {
+            Ok(kept) if kept.used.contains_key(hash) => return false,
+            Ok(_) => {}
+            Err(why) => {
+                other = Some(not_recorded(why));
+                return false;
+            }
+        }
         if let Err(refused) = fit(&req.step) {
             other = Some(refused);
             return false;
@@ -143,7 +160,7 @@ pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path,
                 false
             }
             Claim::Failed(why) => {
-                other = Some(HostAnswer::refused(NOT_RECORDED, format!("this machine could not record the step as run, so it did not run it: {why}")));
+                other = Some(not_recorded(why));
                 false
             }
         }
