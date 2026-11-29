@@ -1445,40 +1445,52 @@ mod as08 {
         // The server is not in the reach: it refuses even the designated laptop.
         let server_follows = Follower::from(desktop.record().clone(), desktop.revision());
         assert_eq!(judge(&p, &server_follows, "server", "laptop", 1, Setting::On, "2026-11-30T09:00:00Z").unwrap_err(), BasisRefusal::NotInReach);
+        renewal_and_resume_keep_the_epoch(&p, &registry, &mut desktop, &want, lapsed_at);
+        off_on_and_move_raise_it(&p, &registry, &mut desktop, &want);
+    }
 
+    /// A renewal, then `resume`: the epoch kept, the lease past its old end.
+    fn renewal_and_resume_keep_the_epoch(p: &Person, registry: &MemoryRegistry, desktop: &mut Follower, want: &Designate, lapsed_at: jiff::Timestamp) {
+        let laptop = p.device("laptop").id().to_string();
         // A renewal, a yes on the laptop's terminal 29 days in: the epoch kept, the lease restarted.
         let renewed_at = "2026-12-28T09:00:00Z";
-        let (renewed, turned) = write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, &laptop, at(renewed_at)));
+        let (renewed, turned) = write(p, registry, "laptop", |r| designation::turn_on(r, want, &laptop, at(renewed_at)));
         assert_eq!((turned, renewed.epoch), (Turned::Renewed, 1));
-        assert!(refresh(&p, &registry, &mut desktop));
-        judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, &lapsed_at.to_string()).expect("the renewed lease runs past the old one's end");
+        assert!(refresh(p, registry, desktop));
+        judge(p, desktop, "desktop", "laptop", 1, Setting::On, &lapsed_at.to_string()).expect("the renewed lease runs past the old one's end");
         // `resume` keeps the epoch too.
-        let (resumed, turned) = write(&p, &registry, "server", |r| designation::resume(r, at(renewed_at)));
+        let (resumed, turned) = write(p, registry, "server", |r| designation::resume(r, at(renewed_at)));
         assert_eq!((turned, resumed.epoch, resumed.resumed_at.as_deref()), (Turned::Resumed, 1, Some(renewed_at)));
-        assert!(refresh(&p, &registry, &mut desktop));
-        judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap();
+        assert!(refresh(p, registry, desktop));
+        judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap();
+    }
 
+    /// `off`, `on` again and `move`, each raising the epoch, followed within
+    /// a refresh; and a replayed revision refused.
+    fn off_on_and_move_raise_it(p: &Person, registry: &MemoryRegistry, desktop: &mut Follower, want: &Designate) {
+        let laptop = p.device("laptop").id().to_string();
+        let renewed_at = "2026-12-28T09:00:00Z";
         // `off` from the server's terminal, any paired device's: the epoch raised.
-        let (off, turned) = write(&p, &registry, "server", designation::turn_off);
+        let (off, turned) = write(p, registry, "server", designation::turn_off);
         assert_eq!((turned, off.epoch, off.current()), (Turned::Off, 2, None));
-        assert!(refresh(&p, &registry, &mut desktop), "the desktop follows the off within a refresh");
-        assert_eq!(judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::Off);
+        assert!(refresh(p, registry, desktop), "the desktop follows the off within a refresh");
+        assert_eq!(judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::Off);
         // On again: a new epoch naming the last; what was sent under the old one is refused.
-        let (again, _) = write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, &laptop, at(renewed_at)));
+        let (again, _) = write(p, registry, "laptop", |r| designation::turn_on(r, want, &laptop, at(renewed_at)));
         assert_eq!(again.epoch, 3);
         assert_eq!(again.designation.as_ref().unwrap().previous.as_ref().map(|p| p.epoch), Some(1));
-        assert!(refresh(&p, &registry, &mut desktop));
-        assert_eq!(judge(&p, &desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::OldEpoch { sent: 1, current: 3 });
-        judge(&p, &desktop, "desktop", "laptop", 3, Setting::On, renewed_at).unwrap();
+        assert!(refresh(p, registry, desktop));
+        assert_eq!(judge(p, desktop, "desktop", "laptop", 1, Setting::On, renewed_at).unwrap_err(), BasisRefusal::OldEpoch { sent: 1, current: 3 });
+        judge(p, desktop, "desktop", "laptop", 3, Setting::On, renewed_at).unwrap();
 
         // `move` to the desktop: the old laptop stops on seeing the new epoch.
-        let to = designate(&p, "desktop", &["laptop", "desktop"]);
-        let (moved, turned) = write(&p, &registry, "server", |r| designation::move_to(r, &to, at(renewed_at)));
+        let to = designate(p, "desktop", &["laptop", "desktop"]);
+        let (moved, turned) = write(p, registry, "server", |r| designation::move_to(r, &to, at(renewed_at)));
         assert_eq!((turned, moved.epoch), (Turned::Moved, 4));
         assert_eq!(moved.designation.as_ref().unwrap().previous.as_ref().map(|p| (p.device.as_str(), p.epoch)), Some((laptop.as_str(), 3)));
-        assert!(refresh(&p, &registry, &mut desktop));
-        assert!(matches!(judge(&p, &desktop, "desktop", "laptop", 4, Setting::On, renewed_at), Err(BasisRefusal::NotDesignated { .. })));
-        judge(&p, &desktop, "desktop", "desktop", 4, Setting::On, renewed_at).unwrap();
+        assert!(refresh(p, registry, desktop));
+        assert!(matches!(judge(p, desktop, "desktop", "laptop", 4, Setting::On, renewed_at), Err(BasisRefusal::NotDesignated { .. })));
+        judge(p, desktop, "desktop", "desktop", 4, Setting::On, renewed_at).unwrap();
 
         // A hostile registry replaying the first revision is refused, the record held kept.
         let first = registry.row(RecordKind::Assistant).unwrap();
