@@ -1976,7 +1976,8 @@ mod as10 {
     use gruntas_client::host_command::{HostAnswer, HostCommand};
     use gruntas_client::lists::{Choice, DecisionState, NewDecision};
     use gruntas_client::protocol::{OriginKind, OriginRole};
-    use gruntas_harness::assistant::rules::{self, Rules, Writer};
+    use gruntas_harness::assistant::rules::{self, Rules};
+    use gruntas_harness::assistant::shadow::Writer;
     use gruntas_harness::assistant::{serve, OpenDecision};
     use gruntas_harness::daemon::lists::{Claim, Store};
     use gruntas_harness::sync::records::Keeper;

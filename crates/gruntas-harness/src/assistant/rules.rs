@@ -22,12 +22,12 @@
 //! decision, with the origin role `assistant` and the rule as basis. The
 //! owning machine judges it again with the assistant record it re-reads.
 
+use super::shadow::Writer;
 use super::{caps, OpenDecision, Tools};
 use crate::engine::BoxFuture;
-use crate::sync::records::{Keeper, Problem, Reader};
 use gruntas_client::assistant::basis::{self, Basis, Cites, Sent, Setting, Target};
-use gruntas_client::assistant::{self, AssistantRecord, Notebook, PauseReason, RecordStore, RuleProposal, MAX_STATEMENT};
-use gruntas_client::e2e::{self, DeviceId, SigningKey};
+use gruntas_client::assistant::{self, AssistantRecord, Notebook, PauseReason, RuleProposal, MAX_STATEMENT};
+use gruntas_client::e2e::{self, DeviceId};
 use gruntas_client::host_command::{HostAnswer, HostCommand, RuleAnswerRequest};
 use gruntas_client::lists::{self, Choice, DecisionState};
 use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
@@ -164,37 +164,23 @@ fn refused(b: &basis::BasisRefusal) -> String {
 /// message)`).
 pub type Answered = Result<HostAnswer, (String, String)>;
 
-/// Who the designated daemon writes the notebook as: its keeper, the
-/// registry, the person and its signing key.
-pub struct Writer<'a> {
-    pub keeper: &'a mut Keeper,
-    pub store: &'a (dyn RecordStore + Sync),
-    pub reader: Reader<'a>,
-    pub signing: &'a SigningKey,
+/// Both records read again through `w`, if they changed: what is judged
+/// next is the person's latest. A failed read leaves the ones held; the
+/// owning machine judges again either way.
+fn refresh(w: &mut Writer<'_>) {
+    let _ = w.keeper.refresh(w.store, &w.reader);
 }
 
-impl Writer<'_> {
-    fn update(&mut self, change: impl FnMut(&mut Notebook)) -> Result<u64, Problem> {
-        self.keeper.update_notebook(self.store, &self.reader, self.signing, change)
-    }
-
-    /// Both records read again, if they changed: what is judged next is
-    /// the person's latest. A failed read leaves the ones held; the owning
-    /// machine judges again either way.
-    fn refresh(&mut self) {
-        let _ = self.keeper.refresh(self.store, &self.reader);
-    }
-
-    fn record(&self) -> AssistantRecord {
-        self.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default()
-    }
+fn record(w: &Writer<'_>) -> AssistantRecord {
+    w.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default()
 }
 
 /// How a `ruleAnswer` reaches the machine it names.
 pub type Sender<'a> = Box<dyn FnMut(&DeviceId, HostCommand) -> Answered + Send + 'a>;
 
 /// The daemon's side of the rule tools for one run on the designated
-/// device `me`: proposals stored in the notebook, answers sent to the
+/// device `me`, writing the notebook as shadow mode does (`shadow::Writer`):
+/// proposals stored in the notebook, answers sent to the
 /// owning machines through `send`. Every other tool is refused here.
 pub struct Rules<'a> {
     me: DeviceId,
@@ -225,14 +211,14 @@ impl<'a> Rules<'a> {
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let id = format!("p{}", e2e::hex(&e2e::random::<4>()));
         let at = (self.clock)().to_string();
-        w.refresh();
+        refresh(&mut w);
         let held = w.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
-        let record = w.record();
+        let record = record(&w);
         // Refused before anything is written; judged again on the notebook
         // the write re-reads, so only answers recorded there count.
         proposal(&held, &record, arguments, &id, &at)?;
         let mut judged = Err(String::new());
-        w.update(|n| {
+        w.update((self.clock)(), |n| {
             judged = proposal(n, &record, arguments, &id, &at);
             if let Ok(p) = &judged {
                 keep(n, &record, p.clone());
@@ -251,15 +237,15 @@ impl<'a> Rules<'a> {
         let (to, req) = {
             let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             // Judged under the record as it is now, before a cap is spent.
-            w.refresh();
-            let (to, req) = request(&w.record(), &self.me, self.open, arguments, now)?;
+            refresh(&mut w);
+            let (to, req) = request(&record(&w), &self.me, self.open, arguments, now)?;
             let key = (to.to_string(), req.decision.clone());
             if self.sent.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
                 return Err(format!("decision {} was already answered under a rule in this run", req.decision));
             }
             let mut counted = Ok(());
             let tz = self.tz.clone();
-            w.update(|n| counted = caps::rule_answer(n, now, &tz)).map_err(|p| format!("the answer was not counted, so it was not sent: {p}"))?;
+            w.update(now, |n| counted = caps::rule_answer(n, now, &tz)).map_err(|p| format!("the answer was not counted, so it was not sent: {p}"))?;
             counted.map_err(|paused| format!("paused: {paused}"))?;
             self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
             (to, req)
@@ -278,7 +264,7 @@ impl<'a> Rules<'a> {
         // again (the same day only), and free to be sent again.
         let day = caps::day(now, &self.tz);
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(p) = w.update(|n| {
+        if let Err(p) = w.update(now, |n| {
             if n.caps.day == day {
                 n.caps.rule_answers = n.caps.rule_answers.saturating_sub(1);
                 // A call refused at the cap while this one was out paused
