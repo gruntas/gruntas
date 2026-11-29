@@ -36,6 +36,9 @@ use std::path::PathBuf;
 pub const SEEN_FILE: &str = "assistant-records-seen.json";
 /// How many times a write is tried against a record that keeps moving on.
 pub const ATTEMPTS: usize = 3;
+/// The highest revision the registry stores: whole numbers a JSON client
+/// reads back exactly.
+pub const MOST_REVISION: u64 = (1 << 53) - 1;
 
 /// The registry, as one of the person's devices reaches it: signed calls
 /// through `api` (`gruntas_api::Client::person_record`).
@@ -236,7 +239,7 @@ impl Keeper {
             // A later revision refused before is read again.
             self.assistant.asked = self.assistant.revision();
             let fetched = self.fetch_assistant(store, r);
-            let replaces = over(fetched, self.assistant.held.is_some(), self.assistant.revision())?;
+            let replaces = over(fetched, self.assistant.held.is_some(), self.assistant.revision(), r)?;
             let mut next = self.assistant.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
             match self.write(store, r, signing, &next, replaces, self.seen.assistant) {
@@ -261,11 +264,12 @@ impl Keeper {
         let mut stored = 0;
         self.judged_under(r);
         for _ in 0..ATTEMPTS {
+            self.assistant.asked = self.assistant.revision();
             self.fetch_assistant(store, r)?;
             let epoch = self.writer()?;
             self.notebook.asked = self.notebook.revision();
             let fetched = self.fetch_notebook(store, r);
-            let replaces = over(fetched, self.notebook.held.is_some(), self.notebook.revision())?;
+            let replaces = over(fetched, self.notebook.held.is_some(), self.notebook.revision(), r)?;
             let mut next = self.notebook.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
             next.epoch = epoch;
@@ -299,7 +303,7 @@ impl Keeper {
     /// `seen` (so every device, this one included, takes it) and written
     /// against `replaces`.
     fn write<T: Body>(&self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, body: &T, replaces: u64, seen: u64) -> Result<u64, Written> {
-        let revision = replaces.max(seen) + 1;
+        let revision = replaces.max(seen).min(MOST_REVISION - 1) + 1;
         let sealed = assistant::seal_record(body, r.person, revision, &self.device, signing, r.keys, r.chain.generation()).map_err(|e| Written::Problem(Problem::Unsealed(e)))?;
         match store.put(T::KIND, &sealed, revision, replaces) {
             Ok(_) => Ok(revision),
@@ -324,8 +328,10 @@ impl Keeper {
     /// record that held it is no longer `was` in who writes it: a move, an
     /// `off`, an `on`.
     fn moved(&mut self, was: Option<&Opened<AssistantRecord>>) {
-        let now = self.assistant.held.as_ref().map(|o| (o.record.epoch, &o.record.designation));
-        if was.map(|o| (o.record.epoch, &o.record.designation)) != now {
+        // Who writes it, and whose it may adopt: not the lease, the reach
+        // or the brief's time.
+        let writer = |o: &Opened<AssistantRecord>| (o.record.epoch, o.record.designation.as_ref().map(|d| (d.device.clone(), d.epoch, d.previous.clone())));
+        if was.map(writer) != self.assistant.held.as_ref().map(writer) {
             self.notebook = Slot::default();
         }
     }
@@ -387,15 +393,16 @@ impl Keeper {
 }
 
 /// What a write replaces, from the read before it: the record held, or a
-/// later one refused for who signed it or for not reading (a device since
-/// removed wrote it, or the previous writer after a move), written over
-/// from the one held. With none held there is nothing to write over it
-/// from; a lower revision than seen is a registry rolling it back. Both
-/// are reported.
-fn over(fetched: Result<(), Problem>, held: bool, revision: u64) -> Result<u64, Problem> {
+/// later one signed by a device on this device's list that may not write
+/// it (the previous writer, after a move, writing on under its old epoch)
+/// or whose signature does not verify, written over from the one held.
+/// Any other refusal may be this device's to mend (a list or keys behind,
+/// an older build) and is reported, as is one with nothing held to write
+/// over it from.
+fn over(fetched: Result<(), Problem>, held: bool, revision: u64, r: &Reader<'_>) -> Result<u64, Problem> {
     match fetched {
         Ok(()) => Ok(revision),
-        Err(Problem::Refused { revision, why, .. }) if held && !matches!(why, RecordRefusal::LowerRevision { .. }) => Ok(revision),
+        Err(Problem::Refused { revision, why: RecordRefusal::WrongSigner { signer, .. }, .. }) if held && r.chain.devices().iter().any(|d| d.id().to_string() == signer) => Ok(revision),
         Err(p) => Err(p),
     }
 }
@@ -412,6 +419,8 @@ enum Written {
 fn fetch<T>(slot: &mut Slot<T>, store: &dyn RecordStore, kind: RecordKind) -> Result<Option<Stored>, Problem> {
     match store.get(kind, slot.asked).map_err(Problem::Store)? {
         Fetched::Unchanged | Fetched::Absent => Ok(None),
+        // Past what the registry stores, and past where `+ 1` is safe.
+        Fetched::Record(row) if row.revision > MOST_REVISION => Err(Problem::Refused { kind, revision: row.revision, why: RecordRefusal::Unreadable(format!("its revision is past {MOST_REVISION}")) }),
         Fetched::Record(row) => {
             slot.asked = slot.asked.max(row.revision);
             Ok(Some(row))

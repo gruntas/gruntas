@@ -212,6 +212,10 @@ fn as03_an_unchanged_record_costs_no_download_on_a_presence_refresh() {
     laptop.update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| n.ledger_head = Some("ef".repeat(32))).unwrap();
     host.refresh(&store(&p, &r, "host"), &reader(&p));
     assert_eq!(r.downloads(), before + 3, "a changed notebook comes, alone");
+    keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| rec.focus = Some("docs".into())).unwrap();
+    let before = r.downloads();
+    host.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert_eq!(r.downloads(), before + 1, "a new focus comes, alone: the notebook's writer did not change");
     assert_eq!(host.notebook().unwrap().record.ledger_head.as_deref(), Some("ef".repeat(32).as_str()));
 }
 
