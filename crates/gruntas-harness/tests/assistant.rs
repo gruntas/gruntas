@@ -2227,6 +2227,9 @@ mod as10 {
         let opened = [OpenDecision { machine: machine.clone(), decision }];
         let (pp, rr, ll) = (&p, &r, lists.clone());
         let send = Box::new(move |_: &gruntas_client::e2e::DeviceId, c: HostCommand| {
+            let mut counted = keeper(pp, "laptop", None);
+            counted.refresh(&store(pp, rr, "laptop"), &reader(pp));
+            assert_eq!(notebook(&counted).caps.rule_answers, 1, "counted before it is sent");
             rules_record(pp, rr, |rec| rec.rules.clear());
             Ok(desktop_answers(pp, rr, &ll, &from, c))
         });
@@ -2241,6 +2244,26 @@ mod as10 {
         drop(tools);
         assert_eq!(notebook(&laptop).caps.rule_answers, 0, "the answer the owning machine refused is taken back off the day's count");
 
+        // The owning machine judges under no record when the one the
+        // registry holds is refused: it may be the one that deleted the
+        // rule. A stale writer's notebook, which judging doesn't read, is
+        // no reason to refuse.
+        use gruntas_client::assistant::{RecordKind, Stored};
+        use gruntas_harness::sync::records::Problem;
+        let mut k = keeper(&p, "desktop", None);
+        assert!(gruntas_harness::sync::assistant::unjudgeable(&k.refresh(&store(&p, &r, "desktop"), &reader(&p))).is_none());
+        let stale = Notebook { epoch: 1, ..Notebook::default() };
+        let held = r.row(RecordKind::Notebook).map_or(0, |row| row.revision);
+        r.set_row(RecordKind::Notebook, Stored { revision: held + 1, device: None, sealed: p.seal("desktop", &stale, held + 1).unwrap() });
+        let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, .. }]), "{problems:?}");
+        assert!(gruntas_harness::sync::assistant::unjudgeable(&problems).is_none());
+        let stranger = Person::new("person-1", &["elsewhere"]);
+        let revision = r.row(RecordKind::Assistant).unwrap().revision + 1;
+        r.set_row(RecordKind::Assistant, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &AssistantRecord::default(), revision).unwrap() });
+        let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
+
         // This machine's `assistant` setting: none named is on; off, or a
         // value that does not read, refuses everything the assistant sends.
         let home = dir("setting");
@@ -2251,10 +2274,7 @@ mod as10 {
             assert_eq!(gruntas_harness::sync::assistant::setting(&sessions), Setting::Off, "{config}");
         }
         let fine = open(&lists, 5, asked("fine-2", Some("merge-order"), &["Merge", "Wait"], true));
-        let mut k = keeper(&p, "desktop", None);
-        k.refresh(&store(&p, &r, "desktop"), &reader(&p));
-        let mut record = k.assistant().unwrap().record.clone();
-        record.rules = vec![rule("r1")];
+        let record = AssistantRecord { rules: vec![rule("r1")], ..p.designated("laptop", &["laptop", "desktop"], LEASE) };
         let t = gruntas_client::assistant::basis::Target { record: &record, machine: p.device("desktop").id(), setting: Setting::Off, now: now() };
         let req = gruntas_client::host_command::RuleAnswerRequest { decision: fine.clone(), choice: Choice::Option("a".into()), origin: rules::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: gruntas_client::assistant::basis::Cites::Rule { rule: "r1".into() } } };
         let Err(HostAnswer::Refused { code, message }) = gruntas_harness::sync::rules::answer(&lists, &p.id, &t, &from, &req).unwrap() else { panic!("refused") };

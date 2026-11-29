@@ -244,8 +244,8 @@ impl<'a> Rules<'a> {
     }
 
     /// The `assistant_answer` call, answered: judged, counted, sent. An
-    /// answer the owning machine refused, or that did not reach it, is
-    /// taken back off the day's count.
+    /// answer the owning machine refused is taken back off the day's count;
+    /// one whose reply never came stays counted, since it may have landed.
     pub fn answer(&self, arguments: &Value) -> Result<Value, String> {
         let now = (self.clock)();
         let (to, req) = {
@@ -254,24 +254,29 @@ impl<'a> Rules<'a> {
             w.refresh();
             let (to, req) = request(&w.record(), &self.me, self.open, arguments, now)?;
             let key = (to.to_string(), req.decision.clone());
-            if !self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            if self.sent.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
                 return Err(format!("decision {} was already answered under a rule in this run", req.decision));
             }
             let mut counted = Ok(());
             let tz = self.tz.clone();
             w.update(|n| counted = caps::rule_answer(n, now, &tz)).map_err(|p| format!("the answer was not counted, so it was not sent: {p}"))?;
             counted.map_err(|paused| format!("paused: {paused}"))?;
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
             (to, req)
         };
-        let decision = req.decision.clone();
+        let key = (to.to_string(), req.decision.clone());
         let sent = (self.send.lock().unwrap_or_else(|e| e.into_inner()))(&to, HostCommand::RuleAnswer(req));
-        let refused = match sent {
+        let (code, message) = match sent {
             Ok(HostAnswer::Decided(d)) => return Ok(json!({"answered": {"decision": d.id, "answer": d.answer.map(|a| a.choice)}})),
-            Ok(HostAnswer::Refused { code, message }) => format!("{code}: {message}"),
-            Ok(other) => format!("the machine that owns decision {decision} answered something else: {other:?}"),
-            Err((code, message)) => format!("{code}: {message}"),
+            Ok(HostAnswer::Refused { code, message }) => (code, message),
+            // It may have landed with its reply lost: it stays counted, and
+            // is not sent again in this run.
+            Ok(other) => return Err(format!("the machine that owns decision {} answered something else: {other:?}", key.1)),
+            Err((code, message)) => return Err(format!("{code}: {message}; it may have been answered, so it stays counted today")),
         };
-        // Not an answer: off the count again, the same day only.
+        // Refused by the owning machine, so not an answer: off the count
+        // again (the same day only), and free to be sent again.
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         let day = caps::day(now, &self.tz);
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(p) = w.update(|n| {
@@ -281,7 +286,7 @@ impl<'a> Rules<'a> {
         }) {
             eprintln!("gruntas: a refused rule answer stays counted against today's cap: {p}");
         }
-        Err(refused)
+        Err(format!("{code}: {message}"))
     }
 }
 
