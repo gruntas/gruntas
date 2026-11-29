@@ -1,0 +1,71 @@
+#!/bin/bash
+# A stand-in for Claude Code's `claude` running the assistant (the
+# assistant's spec, D5), so no test needs a real login. It speaks what the
+# assistant's adapter drives: `initialize`, then the prompt as a `user`
+# line, then a `system/init` reporting its tools, the scripted tool calls
+# — each asked as `can_use_tool` first and, when allowed and on the
+# assistant's server, sent as an `mcp_message` — and a `result`.
+#
+# Environment:
+#   FAKE_ASSISTANT_TOOLS   the tools init reports, as JSON strings joined by
+#                          commas; the allow-list on gruntas-assistant without it
+#   FAKE_ASSISTANT_SCRIPT  one step a line:
+#                            call <tool, as Claude Code names it> <JSON arguments>
+#                            say <the final output, JSON-escaped>
+#                            sleep <seconds>
+#   FAKE_ASSISTANT_LOG     where every argument and every line in and out is appended
+
+SERVER=gruntas-assistant
+log() { [ -n "$FAKE_ASSISTANT_LOG" ] && printf '%s\n' "$1" >> "$FAKE_ASSISTANT_LOG"; }
+emit() { log "out $1"; printf '%s\n' "$1"; }
+for a in "$@"; do log "arg $a"; done
+log "env-gruntas $(env | grep -c '^GRUNTAS_')"
+
+ALLOWED=""
+for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up; do
+  ALLOWED="$ALLOWED${ALLOWED:+,}\"mcp__${SERVER}__assistant_$t\""
+done
+TOOLS="${FAKE_ASSISTANT_TOOLS-$ALLOWED}"
+
+# Reads lines until the control_response for request $1, which it leaves in REPLY_LINE.
+await() {
+  while IFS= read -r REPLY_LINE; do
+    log "in $REPLY_LINE"
+    case "$REPLY_LINE" in *'"request_id":"'"$1"'"'*) return 0 ;; esac
+  done
+  exit 1
+}
+
+play() {
+  emit '{"type":"system","subtype":"init","cwd":"'"$PWD"'","session_id":"fa4e0000-0000-4000-8000-0000000000a5","tools":['"$TOOLS"'],"mcp_servers":[{"name":"'$SERVER'","status":"connected"}],"model":"fake","permissionMode":"default","claude_code_version":"2.1.332"}'
+  OUTPUT=""
+  n=0
+  while IFS= read -r step <&3; do
+    case "$step" in
+      'call '*)
+        rest="${step#call }"; tool="${rest%% *}"; args="${rest#* }"
+        n=$((n + 1))
+        emit '{"type":"control_request","request_id":"perm'$n'","request":{"subtype":"can_use_tool","tool_name":"'"$tool"'","input":'"$args"'}}'
+        await "perm$n"
+        case "$REPLY_LINE" in *'"deny"'*) log "denied $tool"; continue ;; esac
+        case "$tool" in "mcp__${SERVER}__"*) ;; *) log "ran-outside $tool"; continue ;; esac
+        emit '{"type":"control_request","request_id":"mcp'$n'","request":{"subtype":"mcp_message","server_name":"'$SERVER'","message":{"jsonrpc":"2.0","id":'$n',"method":"tools/call","params":{"name":"'"${tool#mcp__${SERVER}__}"'","arguments":'"$args"'}}}}'
+        await "mcp$n"
+        log "answered $tool $REPLY_LINE"
+        ;;
+      'say '*) OUTPUT="${step#say }" ;;
+      'sleep '*) sleep "${step#sleep }" ;;
+    esac
+  done 3<<< "$FAKE_ASSISTANT_SCRIPT"
+  emit '{"type":"result","subtype":"success","is_error":false,"result":"'"$OUTPUT"'","session_id":"fa4e0000-0000-4000-8000-0000000000a5"}'
+}
+
+while IFS= read -r LINE; do
+  log "in $LINE"
+  case "$LINE" in
+    *'"subtype":"initialize"'*)
+      emit '{"type":"control_response","response":{"subtype":"success","request_id":"assistant_init","response":{}}}'
+      ;;
+    '{"'*'"type":"user"'*|'{"type":"user"'*) play ;;
+  esac
+done
