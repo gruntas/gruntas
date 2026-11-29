@@ -2741,6 +2741,19 @@ mod as13 {
         assert!(!diff.contains("changed elsewhere") && diff.contains("hard link"), "{diff}");
     }
 
+    /// Every file under `d`.
+    fn walk(d: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                out.extend(walk(&e.path()));
+            } else {
+                out.push(e.path());
+            }
+        }
+        out
+    }
+
     /// `f` in a fresh directory under the test's own.
     fn repo_at(name: &str) -> PathBuf {
         let d = dir(name).join("repo");
@@ -2805,6 +2818,25 @@ mod as13 {
         let pack = w.join(".git/objects/pack");
         let _ = std::fs::remove_dir_all(&pack);
         std::os::unix::fs::symlink(other.join(".git/objects/pack"), &pack).unwrap();
+        // And loose objects linked one by one, named by a plain ref.
+        let loose = repo_at("loose-other");
+        std::fs::write(loose.join("p"), "PRIVATE loose body\n").unwrap();
+        git(&loose, &["add", "p"]);
+        git(&loose, &["commit", "-qm", "PRIVATE loose subject"]);
+        let commit = git(&loose, &["rev-parse", "HEAD"]);
+        for e in walk(&loose.join(".git/objects")) {
+            let rel = e.strip_prefix(loose.join(".git/objects")).unwrap();
+            let to = w.join(".git/objects").join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            let _ = std::os::unix::fs::symlink(&e, &to);
+        }
+        std::fs::write(w.join(".git/refs/heads/borrowed"), &commit).unwrap();
+        for r in [RepoRead::Log { revisions: Some("borrowed".into()), paths: Vec::new() }, RepoRead::Diff { revisions: Some("borrowed".into()), paths: Vec::new() }] {
+            match repo::read(&w, &r) {
+                Ok(t) => assert!(!t.contains("PRIVATE"), "{t}"),
+                Err(repo::Refused(_, why)) => assert!(!why.contains("PRIVATE"), "{why}"),
+            }
+        }
         for r in [RepoRead::Log { revisions: Some("evil".into()), paths: Vec::new() }, RepoRead::Diff { revisions: Some("evil~1..evil".into()), paths: Vec::new() }] {
             match repo::read(&w, &r) {
                 Ok(t) => assert!(!t.contains("PRIVATE"), "{t}"),

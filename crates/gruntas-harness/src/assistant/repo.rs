@@ -9,12 +9,12 @@
 //! conversion, file-system monitor, pager, includes or alternates. Each
 //! read gets a git directory of its own (`GitView`), made fresh and removed
 //! after: a fixed config; copies of the worktree's `HEAD` and index and the
-//! repository's `packed-refs`, `shallow` and refs, each taken only when it
-//! is a plain file and no symlink; and its objects linked in entry by
-//! entry, no symlink among them, with no `info` (where alternates are
-//! named). The git directories are opened part by part with no symlink
+//! repository's `packed-refs`, `shallow`, refs and loose objects, each
+//! taken only when it is a plain file and no symlink; and its pack files
+//! linked in one by one, none a symlink, with no `info` (where alternates
+//! are named). The git directories are opened part by part with no symlink
 //! followed, and everything is read through what was opened; on Linux git
-//! reads the objects through descriptors the daemon holds open
+//! reads the packs through descriptors the daemon holds open
 //! (`/proc/self/fd`), so swapping a directory for a link once the view is
 //! made changes nothing it reads. A linked worktree's git directory must name it back, so a `.git`
 //! file can't point the read at another repository. Submodules are never
@@ -522,8 +522,8 @@ fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 /// A git directory of the read's own, removed when dropped: git reads its
-/// fixed config and never the repository's. `held` keeps open the object
-/// directories and packs git reads through.
+/// fixed config and never the repository's. `held` keeps open the packs
+/// git reads through.
 struct GitView {
     dir: PathBuf,
     worktree: PathBuf,
@@ -535,9 +535,10 @@ const CONFIG: &str = "[core]\n\trepositoryformatversion = {version}\n\tbare = fa
 
 /// The most a copied index, `packed-refs` or `shallow` may be.
 const GIT_FILE_MOST: u64 = 256 * 1024 * 1024;
-/// The most refs, and object directories and pack files, a read takes.
+/// The most refs, pack files and loose objects a read takes.
 const REFS_MOST: usize = 20_000;
-const HELD_MOST: usize = 768;
+const HELD_MOST: usize = 512;
+const LOOSE_MOST: usize = 20_000;
 /// How long one git may run before it is stopped.
 const GIT_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -607,8 +608,10 @@ impl GitView {
         let objects = d.join("objects");
         std::fs::create_dir_all(objects.join("pack")).map_err(failed)?;
         let real = common.join("objects");
+        let hex = |n: &std::ffi::OsStr| n.len() >= 2 && n.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit);
+        let (mut loose, mut loose_bytes) = (0usize, 0u64);
         for (name, kind) in entries(&objects_at).map_err(odd)? {
-            if kind != Kind::Dir || name == "info" {
+            if kind != Kind::Dir || !(name == "pack" || (name.len() == 2 && hex(&name))) {
                 continue;
             }
             let f = open_at(&objects_at, &name, DIR).map_err(odd)?;
@@ -619,8 +622,28 @@ impl GitView {
                         view.hold(p, real.join("pack").join(&pack), &objects.join("pack").join(&pack))?;
                     }
                 }
-            } else {
-                view.hold(f, real.join(&name), &objects.join(&name))?;
+                continue;
+            }
+            // Loose objects, copied: a link here would be followed by git
+            // to another repository's object.
+            let to = objects.join(&name);
+            std::fs::create_dir(&to).map_err(failed)?;
+            for (object, kind) in entries(&f).map_err(odd)? {
+                if kind != Kind::File || !hex(&object) {
+                    continue;
+                }
+                let o = open_at(&f, &object, FILE).map_err(odd)?;
+                // An object hard-linked by `git clone --local` is fine:
+                // git hashes what it reads, and the name is the hash.
+                let len = o.metadata().map_err(odd)?.len();
+                loose += 1;
+                loose_bytes += len;
+                if loose > LOOSE_MOST || loose_bytes > GIT_FILE_MOST {
+                    return Err(Refused(UNAVAILABLE, "the list's repository has too many loose objects to read: it needs `git gc`".into()));
+                }
+                let mut bytes = Vec::new();
+                o.take(len).read_to_end(&mut bytes).map_err(odd)?;
+                std::fs::write(to.join(&object), bytes).map_err(failed)?;
             }
         }
         Ok(view)
@@ -630,7 +653,7 @@ impl GitView {
     /// on Linux, held for git to inherit; by `real` elsewhere.
     fn hold(&mut self, f: std::fs::File, real: PathBuf, at: &Path) -> Result<(), Refused> {
         if self.held.len() >= HELD_MOST {
-            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} object directories and packs: it needs `git gc`")));
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} pack files: it needs `git gc`")));
         }
         let to = if cfg!(target_os = "linux") { PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))) } else { real };
         std::os::unix::fs::symlink(to, at).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
