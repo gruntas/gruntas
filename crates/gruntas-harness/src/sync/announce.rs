@@ -459,6 +459,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
     let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id) };
+    // The assistant's records (D3) are asked for with each refresh, and
+    // downloaded only when they changed.
+    let mut records = Records::default();
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -469,6 +472,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
+                if let Some(a) = &last {
+                    records.refresh(c, a);
+                }
             }
         }
         if t.published && t.paused.is_none() && !t.stopping()
@@ -623,6 +629,45 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// The assistant's records as this machine keeps them (`records`).
+#[derive(Default)]
+struct Records {
+    keeper: Option<super::records::Keeper>,
+    /// The person, as the registry names them: asked once (a client is
+    /// built afresh each refresh, and would ask each time).
+    person: Option<String>,
+    /// The registry's error codes said since the last read that went.
+    said: HashSet<String>,
+}
+
+impl Records {
+    /// Both records read past the revisions held; a refused record said in
+    /// host.log (once per revision, as it is fetched once), a failed call
+    /// once per code.
+    fn refresh(&mut self, c: &Config, a: &Announcer) {
+        let keeper = match &mut self.keeper {
+            Some(k) if k.device() == a.device => k,
+            k => {
+                self.person = None;
+                k.insert(super::records::Keeper::new(a.device, c.gruntas_home.clone()))
+            }
+        };
+        if self.person.is_none() {
+            self.person = a.api.user_id().ok();
+        }
+        let Some(person) = &self.person else { return };
+        let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person, keys: &a.keys, chain: &a.chain });
+        if problems.iter().all(|p| matches!(p, super::records::Problem::Refused { .. })) {
+            self.said.clear();
+        }
+        for p in problems {
+            if matches!(p, super::records::Problem::Refused { .. }) || self.said.insert(p.code()) {
+                eprintln!("gruntas: this machine did not take the assistant's records: {p}");
+            }
+        }
     }
 }
 

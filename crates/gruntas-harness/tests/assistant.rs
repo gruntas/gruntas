@@ -8,28 +8,263 @@
 //! `MemoryRegistry`, `ScriptedRun`, `decision`), so none needs a real
 //! run or registry.
 
+use gruntas_client::assistant::fake::{MemoryClient, MemoryRegistry, Person};
+use gruntas_client::assistant::{AssistantRecord, Fetched, FollowUp, FollowUpOn, Notebook, PreviousDesignation, PutError, RecordKind, RecordRefusal, RecordStore, Rule, Stored, StoreRefusal};
+use gruntas_harness::sync::records::{Keeper, Problem, Reader};
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+const LEASE: &str = "2026-11-29T08:00:00Z";
+
+fn reader(p: &Person) -> Reader<'_> {
+    Reader { person: &p.id, keys: &p.keys, chain: &p.chain }
+}
+
+fn keeper(p: &Person, name: &str, home: Option<PathBuf>) -> Keeper {
+    Keeper::new(p.device(name).id(), home)
+}
+
+fn store(p: &Person, r: &MemoryRegistry, name: &str) -> MemoryClient {
+    r.as_device(p.device(name).id())
+}
+
+/// The assistant record written from `by`'s terminal: `laptop` designated.
+fn turned_on(p: &Person, r: &MemoryRegistry, by: &str) {
+    let on = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
+    keeper(p, by, None).update_assistant(&store(p, r, by), &reader(p), &p.device(by).signing, |rec| *rec = on.clone()).unwrap();
+}
+
+fn home(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gruntas-as03-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A store that runs `meanwhile` once, just before the first write it
+/// passes on: another terminal's write landing between this one's read
+/// and its write.
+struct Racing<'a> {
+    inner: MemoryClient,
+    meanwhile: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl RecordStore for Racing<'_> {
+    fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError> {
+        if let Some(f) = self.meanwhile.borrow_mut().take() {
+            f();
+        }
+        self.inner.put(kind, sealed, revision, replaces)
+    }
+
+    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal> {
+        self.inner.get(kind, known)
+    }
+}
+
+fn rule(id: &str) -> Rule {
+    Rule {
+        id: id.into(),
+        project: "github.com/someone/billing".into(),
+        kind: "merge-order".into(),
+        list: None,
+        labels: vec!["Merge".into(), "Wait".into()],
+        answer: "Merge".into(),
+        statement: "Merge billing's PRs as they go green.".into(),
+        accepted_at: LEASE.into(),
+    }
+}
+
 #[test]
-#[ignore = "AS03: two terminals changing the focus and a rule at once both land: the second write conflicts, re-reads and reapplies"]
 fn as03_two_terminals_changing_the_focus_and_a_rule_at_once_both_land() {
-    unimplemented!("AS03")
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "laptop");
+    let (mut laptop, mut desktop) = (keeper(&p, "laptop", None), keeper(&p, "desktop", None));
+    assert!(laptop.refresh(&store(&p, &r, "laptop"), &reader(&p)).is_empty());
+    assert!(desktop.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+    // The desktop reads revision 1 and, before its write lands, the laptop
+    // writes the focus as revision 2: the desktop's write conflicts, reads
+    // revision 2 and adds its rule to it.
+    let laptop_signing = &p.device("laptop").signing;
+    let racing = Racing {
+        inner: store(&p, &r, "desktop"),
+        meanwhile: RefCell::new(Some(Box::new(|| {
+            let written = laptop.update_assistant(&store(&p, &r, "laptop"), &reader(&p), laptop_signing, |rec| rec.focus = Some("billing ships today".into()));
+            assert_eq!(written, Ok(2));
+        }))),
+    };
+    let mut applied = 0;
+    let written = desktop.update_assistant(&racing, &reader(&p), &p.device("desktop").signing, |rec| {
+        applied += 1;
+        rec.rules.push(rule("r1"));
+    });
+    assert_eq!(written, Ok(3), "the second write landed after reading the first");
+    assert_eq!(applied, 2, "the change was applied again to the record that moved on");
+    drop(racing);
+    let mut phone = keeper(&p, "host", None);
+    assert!(phone.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let held = phone.assistant().unwrap();
+    assert_eq!((held.revision, held.signer), (3, p.device("desktop").id()));
+    assert_eq!(held.record.focus.as_deref(), Some("billing ships today"), "the focus landed");
+    assert_eq!(held.record.rules, [rule("r1")], "the rule landed");
+    assert!(held.record.current().is_some(), "and the designation stayed");
+
+    // A record that keeps moving on is reported, not overwritten.
+    let p2 = &p;
+    let always = RefCell::new(0);
+    struct Busy<'a> {
+        inner: MemoryClient,
+        other: &'a dyn Fn(),
+    }
+    impl RecordStore for Busy<'_> {
+        fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError> {
+            (self.other)();
+            self.inner.put(kind, sealed, revision, replaces)
+        }
+        fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal> {
+            self.inner.get(kind, known)
+        }
+    }
+    let mut laptop = keeper(p2, "laptop", None);
+    let other = || {
+        *always.borrow_mut() += 1;
+        keeper(p2, "host", None).update_assistant(&store(p2, &r, "host"), &reader(p2), &p2.device("host").signing, |rec| rec.focus = Some(format!("focus {}", always.borrow()))).unwrap();
+    };
+    let busy = Busy { inner: store(&p, &r, "laptop"), other: &other };
+    let written = laptop.update_assistant(&busy, &reader(&p), &p.device("laptop").signing, |rec| rec.focus = None);
+    assert!(matches!(written, Err(Problem::Conflict { kind: RecordKind::Assistant, .. })), "{written:?}");
+    assert!(written.unwrap_err().to_string().contains("kept changing"));
 }
 
 #[test]
-#[ignore = "AS03: a notebook signed by a non-designated device, and any record at a lower revision than seen (remembered across restarts), are refused and logged"]
 fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused_and_logged() {
-    unimplemented!("AS03")
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    // The desktop is not the designated device: its notebook is refused,
+    // by every reader, the designated one included.
+    let forged = Notebook { epoch: 1, ledger_head: Some("ab".repeat(32)), ..Notebook::default() };
+    r.set_row(RecordKind::Notebook, Stored { revision: 1, device: Some(p.device("desktop").id().to_string()), sealed: p.seal("desktop", &forged, 1).unwrap() });
+    for name in ["laptop", "host"] {
+        let mut k = keeper(&p, name, None);
+        let problems = k.refresh(&store(&p, &r, name), &reader(&p));
+        assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 1, why: RecordRefusal::WrongSigner { .. } }]), "{problems:?}");
+        assert!(problems[0].to_string().contains("wrong_signer"), "the line host.log gets names why: {}", problems[0]);
+        assert!(k.notebook().is_none());
+        assert!(k.refresh(&store(&p, &r, name), &reader(&p)).is_empty(), "said once, not at every refresh");
+    }
+    // The designated device's own notebook may not be written by another.
+    let written = keeper(&p, "host", None).update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {});
+    assert!(matches!(written, Err(Problem::NotWriter(_))), "{written:?}");
+
+    // A lower revision than one seen is refused, remembered across a
+    // restart.
+    let dir = home("lower");
+    let mut k = keeper(&p, "host", Some(dir.clone()));
+    for focus in ["one", "two"] {
+        k.update_assistant(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |rec| rec.focus = Some(focus.into())).unwrap();
+    }
+    assert_eq!(k.assistant().unwrap().revision, 3);
+    drop(k);
+    let old = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
+    r.set_row(RecordKind::Assistant, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
+    let mut restarted = keeper(&p, "host", Some(dir.clone()));
+    let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Assistant, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }]), "{problems:?}");
+    assert!(problems[0].to_string().contains("lower_revision"), "{}", problems[0]);
+    assert!(restarted.assistant().is_none(), "nothing older than seen is taken");
+    // A device with nothing seen takes it: the check is this device's memory.
+    let fresh = home("fresh");
+    let mut other = keeper(&p, "host", Some(fresh.clone()));
+    other.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert_eq!(other.assistant().map(|o| o.revision), Some(2));
+    let _ = std::fs::remove_dir_all(fresh);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
-#[ignore = "AS03: an unchanged record costs no download on a presence refresh (MemoryRegistry::downloads)"]
 fn as03_an_unchanged_record_costs_no_download_on_a_presence_refresh() {
-    unimplemented!("AS03")
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    let mut host = keeper(&p, "host", None);
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty(), "no record yet is no problem");
+    turned_on(&p, &r, "desktop");
+    let mut laptop = keeper(&p, "laptop", None);
+    laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+    laptop.update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| n.ledger_head = Some("cd".repeat(32))).unwrap();
+    let before = r.downloads();
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(r.downloads(), before + 2, "both records come once");
+    for _ in 0..5 {
+        assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    }
+    assert_eq!(r.downloads(), before + 2, "five refreshes later, nothing more was downloaded");
+    laptop.update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| n.ledger_head = Some("ef".repeat(32))).unwrap();
+    host.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert_eq!(r.downloads(), before + 3, "a changed notebook comes, alone");
+    assert_eq!(host.notebook().unwrap().record.ledger_head.as_deref(), Some("ef".repeat(32).as_str()));
 }
 
 #[test]
-#[ignore = "AS03: after a move, the new designated machine adopts the previous notebook once, with its history, follow-ups and ledger hash"]
 fn as03_after_a_move_the_new_machine_adopts_the_previous_notebook() {
-    unimplemented!("AS03")
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    let follow_up = FollowUp { at: "2026-11-29T12:00:00Z".into(), on: FollowUpOn::List { project: "github.com/someone/billing".into(), key: "ship".into() }, kind: "check-in".into() };
+    let mut laptop = keeper(&p, "laptop", None);
+    laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+    let head = "12".repeat(32);
+    laptop
+        .update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| {
+            n.follow_ups = vec![follow_up.clone()];
+            n.ledger_head = Some(head.clone());
+        })
+        .unwrap();
+    let dir = home("move");
+    let mut host = keeper(&p, "host", Some(dir.clone()));
+    host.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert_eq!(host.notebook().unwrap().signer, p.device("laptop").id(), "read as any reader reads it");
+
+    // `move host` from the desktop's terminal: a new epoch, naming the one
+    // before.
+    let mut desktop = keeper(&p, "desktop", None);
+    desktop
+        .update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec: &mut AssistantRecord| {
+            rec.epoch += 1;
+            let d = rec.designation.as_mut().unwrap();
+            d.previous = Some(PreviousDesignation { device: d.device.clone(), epoch: d.epoch });
+            d.device = p.device("host").id().to_string();
+            d.epoch = rec.epoch;
+        })
+        .unwrap();
+    // Another reader refuses the old writer's notebook now; the new writer
+    // adopts it, history and all, and writes it as its own.
+    let problems = desktop.refresh(&store(&p, &r, "desktop"), &reader(&p));
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, .. }]), "{problems:?}");
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let adopted = host.notebook().unwrap();
+    assert_eq!((adopted.signer, adopted.record.epoch), (p.device("laptop").id(), 1));
+    let written = host.update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {}).unwrap();
+    assert_eq!(written, 2);
+    let mut phone = keeper(&p, "desktop", None);
+    assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+    let nb = phone.notebook().unwrap();
+    assert_eq!((nb.signer, nb.record.epoch), (p.device("host").id(), 2), "the new writer's, under the new epoch");
+    assert_eq!((nb.record.follow_ups.clone(), nb.record.ledger_head.clone()), (vec![follow_up.clone()], Some(head.clone())), "the follow-ups and the ledger's hash carried over");
+
+    // Once: the old writer, not yet aware of the move, writes again under
+    // its epoch, and the new writer refuses it.
+    let stale = Notebook { epoch: 1, ledger_head: Some("ff".repeat(32)), ..Notebook::default() };
+    r.set_row(RecordKind::Notebook, Stored { revision: 3, device: None, sealed: p.seal("laptop", &stale, 3).unwrap() });
+    let problems = host.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 3, why: RecordRefusal::WrongSigner { .. } }]), "{problems:?}");
+    // ...after a restart too.
+    drop(host);
+    let mut restarted = keeper(&p, "host", Some(dir.clone()));
+    let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 3, .. }]), "{problems:?}");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
