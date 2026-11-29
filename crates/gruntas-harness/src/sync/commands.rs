@@ -405,17 +405,18 @@ fn not_gruntas_own(dir: &Path, worktrees: Option<&Path>) -> bool {
     worktrees.is_none_or(|w| !dir.starts_with(w))
 }
 
-/// How far the registry's clock may be from this machine's when a command
-/// is aged by its `createdAt` (`sent_at`).
-const SENT_SKEW: Duration = Duration::from_secs(3 * 60);
+/// How long the registry holds a command: the most a command is aged by
+/// its `createdAt` (`sent_at`).
+const HELD: Duration = Duration::from_secs(10 * 60);
 
 /// When a command the registry stamped `created_at` was sent, as an instant
-/// on this machine's clock: now, less its age, the age held to `SENT_SKEW`
-/// either way, so a clock that is off ages it by no more than that. The
+/// on this machine's clock: now, less its age, held to 0 to `HELD`. A clock
+/// that runs ahead of the registry's ages it too much, so a request is
+/// refused `busy` rather than answered after the registry dropped it. The
 /// registry drops a command 10 minutes after it was sent; what answers late
 /// (`super::assistant`'s requests) times itself by this.
 fn sent_at(created_at: &str) -> Instant {
-    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| jiff::Timestamp::now().duration_since(at).as_secs().clamp(0, SENT_SKEW.as_secs() as i64));
+    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| jiff::Timestamp::now().duration_since(at).as_secs().clamp(0, HELD.as_secs() as i64));
     let now = Instant::now();
     now.checked_sub(Duration::from_secs(age as u64)).unwrap_or(now)
 }

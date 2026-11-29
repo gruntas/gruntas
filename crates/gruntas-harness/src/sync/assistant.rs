@@ -164,6 +164,10 @@ pub const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(9
 /// What a run leaves of the budget for the notebook's write and the answer.
 const ANSWER_ROOM: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The least a counted run is given: a request with less left once its
+/// inputs are read is refused `busy`, uncounted.
+const LEAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The least a run is started with: a request that waited longer for its
 /// turn is refused `busy`, uncounted, to be asked again.
 const LEAST_RUN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
@@ -267,9 +271,8 @@ fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'stat
 /// says, or as this machine's own logs say of it or the session it is a
 /// subagent of), when the assistant is off, on another machine or its lease
 /// lapsed, when its account can't run it, and once the day's
-/// `caps::REQUESTS` are used; `busy` when the runs before it leave too
-/// little of `REQUEST_BUDGET`. Counted once its turn came, a run that then
-/// fails counted too.
+/// `caps::REQUESTS` are used; `busy`, uncounted, when the runs before it
+/// or a late delivery leave too little of `REQUEST_BUDGET`.
 fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnswer {
     use gruntas_client::protocol::Attendance;
     let until = sent + REQUEST_BUDGET;
@@ -286,25 +289,21 @@ fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnsw
         Ok(a) => a,
         Err(refused) => return refused,
     };
-    let Some(_turn) = request_turn(until) else {
-        return HostAnswer::refused("busy", "Gruntas is still answering requests before this one: ask again in a few minutes (this one was not counted)");
-    };
-    let now = jiff::Timestamp::now();
-    let tz = jiff::tz::TimeZone::system();
-    let mut used = None;
-    if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
-        return HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}"));
-    }
-    if let Some(u) = used {
-        return HostAnswer::refused("requests_used", u.to_string());
-    }
+    let Some(_turn) = request_turn(until) else { return busy() };
     run_request(&mut d, dir, adapter, &ask.text, until)
+}
+
+/// Refused, uncounted: too little of the request's time is left to run it.
+fn busy() -> HostAnswer {
+    HostAnswer::refused("busy", "too little of this request's time is left to run it, after the requests before it: ask again in a few minutes (this one was not counted)")
 }
 
 /// The request's run, ending by `until` with `ANSWER_ROOM` left, on
 /// inputs read now under the record judged again, and what it kept: the
 /// brief, or the plan it proposed (one at most), and the ledger's head,
-/// written in the notebook; the reply.
+/// written in the notebook; the reply. Counted once its inputs are read,
+/// with at least `LEAST_LIMIT` left to run; a run that then fails counted
+/// too.
 fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, until: std::time::Instant) -> HostAnswer {
     use crate::assistant::{ledger, request as asked, Inputs, RunError, Runner};
     let failed = |why: String| HostAnswer::refused("host_failed", why);
@@ -312,11 +311,10 @@ fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant
     if let Err(refused) = d.again(now) {
         return refused;
     }
-    let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
     let kind = asked::kind(text);
     let decisions = open_decisions(&d.a, &d.designation.reach, dir, now);
-    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
-    let opened = match notebook.ledger_head.as_deref() {
+    let head = d.keeper.notebook().and_then(|o| o.record.ledger_head.clone());
+    let opened = match head.as_deref() {
         Some(head) => ledger::Ledger::adopt(dir, head, now),
         None => ledger::Ledger::open(dir, now),
     };
@@ -324,10 +322,28 @@ fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant
         Ok(l) => l,
         Err(e) => return failed(format!("this machine's ledger could not be opened: {e}")),
     };
+    let left = || until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
+    if left() < LEAST_LIMIT {
+        return busy();
+    }
+    let tz = jiff::tz::TimeZone::system();
+    let mut used = None;
+    if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
+        // Off or moved since: the record the write read again says so.
+        return match (&p, d.again(now)) {
+            (super::records::Problem::NotWriter(_), Err(refused)) => refused,
+            _ => HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}")),
+        };
+    }
+    if let Some(u) = used {
+        return HostAnswer::refused("requests_used", u.to_string());
+    }
+    let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
+    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
     let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
     let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
     let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: &tools };
-    let limit = until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
+    let limit = left();
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
         Err(e) => return failed(format!("the request's run could not start: {e}")),
