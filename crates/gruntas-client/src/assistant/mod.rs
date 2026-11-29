@@ -480,7 +480,7 @@ pub struct BriefItem {
     pub number: u32,
     pub machine: String,
     pub decision: String,
-    /// `basis::fingerprint` of the decision as the brief showed it.
+    /// `fingerprint` of the decision as the brief showed it.
     pub fingerprint: String,
 }
 
@@ -494,6 +494,35 @@ pub struct Brief {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<BriefItem>,
+}
+
+/// A decision's fingerprint, lowercase hex: what a brief keeps of it
+/// (`BriefItem`), so `gruntas decide --brief` answers only a decision
+/// unchanged since (D15). It covers the id, the question, the context, the
+/// kind, the option ids and labels, the recommended option and the
+/// `reversible` flag: whatever the person read to answer it.
+pub fn fingerprint(d: &crate::lists::Decision) -> String {
+    let mut m = Vec::new();
+    let parts = [Some(d.id.as_str()), Some(d.question.as_str()), d.context.as_deref(), d.kind.as_deref(), d.recommendation.as_ref().map(|r| r.option.as_str())];
+    for p in parts {
+        match p {
+            Some(s) => {
+                m.push(1);
+                m.extend_from_slice(&(s.len() as u32).to_be_bytes());
+                m.extend_from_slice(s.as_bytes());
+            }
+            None => m.push(0),
+        }
+    }
+    m.extend_from_slice(&(d.options.len() as u32).to_be_bytes());
+    for o in &d.options {
+        for s in [&o.id, &o.label] {
+            m.extend_from_slice(&(s.len() as u32).to_be_bytes());
+            m.extend_from_slice(s.as_bytes());
+        }
+    }
+    m.push(u8::from(d.reversible));
+    crate::e2e::hex(&crate::e2e::labelled_hash(crate::e2e::LABEL_BRIEF_DECISION_V1, &m))
 }
 
 /// The day's counts against D14's caps, from midnight in the designated
@@ -857,8 +886,9 @@ pub struct OpenRecord<'a> {
 /// The record `sealed`, opened and checked (D3): within `MAX_SEALED`,
 /// sealed under the device list's current generation, of the kind `T` and
 /// the person, signed by a device on the list that is not the recovery kit,
-/// at no lower a revision than `seen`, within its caps. A notebook's
-/// signer is held to the designation by `notebook_writer` besides.
+/// at no lower a revision than `seen`, within its caps. It does not hold a
+/// notebook's signer to the designation: read a notebook with
+/// `open_notebook`, which does.
 pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let unreadable = |why: String| RecordRefusal::Unreadable(why);
     if sealed.len() > MAX_SEALED {
@@ -890,11 +920,29 @@ pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened
     Ok(Opened { record, revision: signed.revision, signer })
 }
 
-/// The record `row`, as the registry answered it, opened by `open_record`
-/// and held to the revision the registry gave it: a registry that relabels
-/// an old record with a higher revision would otherwise have the device
-/// take later real revisions for unchanged.
-pub fn open_stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
+/// The assistant record `row`, as the registry answered it, opened by
+/// `open_record` and held to the revision the registry gave it.
+pub fn open_stored(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<AssistantRecord>, RecordRefusal> {
+    stored::<AssistantRecord>(row, at)
+}
+
+/// The notebook `row`, as the registry answered it (D3): opened as
+/// `open_stored` opens the assistant record, and written by its one writer,
+/// the device `record` (the current assistant record) designates, under
+/// the current epoch. With `adopting`, for the new writer after a move or
+/// an `off` then `on` taking over the notebook once, the previous
+/// designation's device under its epoch is accepted too, and only while
+/// the assistant is on.
+pub fn open_notebook(row: &Stored, at: &OpenRecord<'_>, record: &AssistantRecord, adopting: bool) -> Result<Opened<Notebook>, RecordRefusal> {
+    let notebook = stored::<Notebook>(row, at)?;
+    notebook_writer(&notebook, record, adopting)?;
+    Ok(notebook)
+}
+
+/// `row` opened and held to the revision the registry gave it: a registry
+/// that relabels an old record with a higher revision would otherwise have
+/// the device take later real revisions for unchanged.
+fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let opened = open_record::<T>(&row.sealed, at)?;
     if opened.revision != row.revision {
         return Err(RecordRefusal::Unreadable(format!("it is signed at revision {} but the registry holds it as revision {}", opened.revision, row.revision)));
@@ -902,12 +950,7 @@ pub fn open_stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<
     Ok(opened)
 }
 
-/// Whether `notebook`, opened, was written by its one writer (D3): the
-/// device `record` designates, under the current epoch. With `adopting`,
-/// for the new writer after a move or an `off` then `on` taking over the
-/// notebook once, the previous designation's device under its epoch is
-/// accepted too.
-pub fn notebook_writer(notebook: &Opened<Notebook>, record: &AssistantRecord, adopting: bool) -> Result<(), RecordRefusal> {
+fn notebook_writer(notebook: &Opened<Notebook>, record: &AssistantRecord, adopting: bool) -> Result<(), RecordRefusal> {
     let signer = notebook.signer.to_string();
     let wrong = |why: String| RecordRefusal::WrongSigner { signer: signer.clone(), why };
     let Some(d) = record.designation.as_ref() else { return Err(wrong("the assistant was never on".into())) };
@@ -915,6 +958,7 @@ pub fn notebook_writer(notebook: &Opened<Notebook>, record: &AssistantRecord, ad
         return Ok(());
     }
     if adopting
+        && record.current().is_some()
         && let Some(p) = &d.previous
         && p.device == signer
         && notebook.record.epoch == p.epoch
@@ -1005,12 +1049,21 @@ pub mod wire {
 }
 
 /// A record as the registry holds it: its revision, the device that wrote
-/// it, and the sealed bytes, unopened.
+/// it (none once that device's row is gone), and the sealed bytes,
+/// unopened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub revision: u64,
-    pub device: String,
+    pub device: Option<String>,
     pub sealed: Vec<u8>,
+}
+
+/// A call the registry refused, or that failed: `code` is one of `wire`'s
+/// (`device_revoked`, say) when the registry answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRefusal {
+    pub code: String,
+    pub message: String,
 }
 
 /// A read's answer (`wire`).
@@ -1030,8 +1083,8 @@ pub enum PutError {
     /// The record moved on: `stored` is its revision now. Re-read, reapply
     /// and write again, or report it.
     Conflict { stored: u64 },
-    /// Refused for another reason (`wire`'s codes), or the call failed.
-    Refused { code: String, message: String },
+    /// Refused for another reason, or the call failed.
+    Refused(StoreRefusal),
 }
 
 /// Where the two records are kept, as a device reaches it: the registry
@@ -1042,7 +1095,7 @@ pub trait RecordStore {
     fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError>;
     /// `kind`'s record, unless its revision is not above `known` (0: none
     /// held).
-    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, String>;
+    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal>;
 }
 
 /// A name a record carries, compared and shown: within `most` characters,

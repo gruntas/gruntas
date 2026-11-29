@@ -784,6 +784,10 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     bad.push(read(RepoRead::Log { revisions: None, paths: vec!["p".into(); 33] }));
     bad.push(read(RepoRead::Diff { revisions: Some("r".repeat(1025)), paths: Vec::new() }));
     bad.push(HostCommand::AssistantRequest(gruntas_client::host_command::AssistantAsk { text: " ".into(), origin: agent() }));
+    // An agent's own steer, answer or request labelled as the assistant's.
+    bad.push(HostCommand::AssistantRequest(gruntas_client::host_command::AssistantAsk { text: "brief me".into(), origin: the_assistant() }));
+    bad.push(HostCommand::Message { session: GOD_SESSION.into(), text: "go".into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
+    bad.push(HostCommand::Interrupt { session: GOD_SESSION.into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
     bad.push(HostCommand::Ledger(gruntas_client::host_command::LedgerQuery { page: Some(String::new()) }));
     for c in bad {
         assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");

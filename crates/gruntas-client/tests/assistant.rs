@@ -8,7 +8,7 @@
 use gruntas_client::assistant::basis::{self, Basis, BasisRefusal, Cites, Sent, Setting, Target};
 use gruntas_client::assistant::fake::{decision, MemoryRegistry, Person, ScriptedRun};
 use gruntas_client::assistant::{
-    self, step_hash, ApprovedPlan, AssistantRecord, Brief, FollowUp, FollowUpOn, LedgerEntry, Notebook, Opened, Plan, PreviousDesignation, RecordKind, RecordRefusal, RecordStore, Rule, SignedRecord, Step, StoredRecommendation, MAX_FOLLOW_UPS, MAX_RULES, TOOLS,
+    self, step_hash, ApprovedPlan, AssistantRecord, Brief, FollowUp, FollowUpOn, LedgerEntry, Notebook, Opened, Plan, PreviousDesignation, RecordKind, RecordRefusal, RecordStore, Rule, SignedRecord, Step, Stored, StoredRecommendation, MAX_FOLLOW_UPS, MAX_RULES, TOOLS,
 };
 use gruntas_client::e2e::{self, Label};
 use gruntas_client::lists::{Choice, Decision, NewDecision};
@@ -79,9 +79,8 @@ fn as01_records_round_trip_with_signatures() {
         ..Notebook::default()
     };
     let sealed = p.seal("studio", &nb, 7).unwrap();
-    let got: Opened<Notebook> = opened(&p, &sealed, Some(7)).unwrap();
+    let got: Opened<Notebook> = assistant::open_notebook(&Stored { revision: 7, device: None, sealed }, &p.reader(Some(7)), &r, false).unwrap();
     assert_eq!(got.record, nb);
-    assistant::notebook_writer(&got, &r, false).unwrap();
 }
 
 /// AS01 (D3): the assistant record from the recovery kit or from a device
@@ -104,15 +103,16 @@ fn as01_a_wrong_signer_is_refused_naming_why() {
     assert!(matches!(refused, RecordRefusal::WrongSigner { ref why, .. } if why.contains("not on your device list")), "{refused}");
 
     // The notebook's writer is the studio, under epoch 1.
-    let nb = |by: &str, epoch: u64| opened::<Notebook>(&p, &p.seal(by, &Notebook { epoch, ..Notebook::default() }, 1).unwrap(), None).unwrap();
-    let refused = assistant::notebook_writer(&nb("laptop", 1), &r, false).unwrap_err();
+    let nb = |by: &str, epoch: u64| Stored { revision: 1, device: None, sealed: p.seal(by, &Notebook { epoch, ..Notebook::default() }, 1).unwrap() };
+    let writer = |row: &Stored, r: &AssistantRecord, adopting: bool| assistant::open_notebook(row, &p.reader(None), r, adopting).map(|_| ());
+    let refused = writer(&nb("laptop", 1), &r, false).unwrap_err();
     assert_eq!(refused.code(), "wrong_signer");
     assert!(refused.to_string().contains("designated device"), "{refused}");
-    let refused = assistant::notebook_writer(&nb("studio", 0), &r, false).unwrap_err();
+    let refused = writer(&nb("studio", 0), &r, false).unwrap_err();
     assert!(refused.to_string().contains("epoch 0"), "{refused}");
     // Off (the epoch raised past the designation's): nobody writes it.
     let off = AssistantRecord { epoch: 2, ..r.clone() };
-    assert!(assistant::notebook_writer(&nb("studio", 1), &off, false).unwrap_err().to_string().contains("off"));
+    assert!(writer(&nb("studio", 1), &off, false).unwrap_err().to_string().contains("off"));
 
     // Moved to the laptop under epoch 2: the laptop adopts the studio's
     // notebook of epoch 1 once, and only when adopting.
@@ -121,10 +121,13 @@ fn as01_a_wrong_signer_is_refused_naming_why() {
     let d = moved.designation.as_mut().unwrap();
     d.epoch = 2;
     d.previous = Some(PreviousDesignation { device: p.device("studio").id().to_string(), epoch: 1 });
-    assert!(assistant::notebook_writer(&nb("studio", 1), &moved, false).is_err());
-    assistant::notebook_writer(&nb("studio", 1), &moved, true).unwrap();
-    assert!(assistant::notebook_writer(&nb("phone", 1), &moved, true).is_err());
-    assistant::notebook_writer(&nb("laptop", 2), &moved, false).unwrap();
+    assert!(writer(&nb("studio", 1), &moved, false).is_err());
+    writer(&nb("studio", 1), &moved, true).unwrap();
+    assert!(writer(&nb("phone", 1), &moved, true).is_err());
+    writer(&nb("laptop", 2), &moved, false).unwrap();
+    // Turned off since: nobody adopts it either.
+    let moved_then_off = AssistantRecord { epoch: 3, ..moved.clone() };
+    assert!(writer(&nb("studio", 1), &moved_then_off, true).unwrap_err().to_string().contains("off"));
 }
 
 /// AS01 (D3): the signature covers the body, so a device's signature lifted
@@ -165,9 +168,9 @@ fn as01_a_lower_revision_is_refused() {
     assert_eq!(refused.to_string(), "the record is at revision 4, lower than revision 5 this device has seen");
     assert!(opened::<AssistantRecord>(&p, &sealed, Some(4)).is_ok());
     // A registry that relabels the record with another revision is caught.
-    let row = |revision| assistant::Stored { revision, device: p.device("phone").id().to_string(), sealed: sealed.clone() };
-    assert!(assistant::open_stored::<AssistantRecord>(&row(4), &p.reader(None)).is_ok());
-    let relabelled = assistant::open_stored::<AssistantRecord>(&row(9), &p.reader(None)).unwrap_err();
+    let row = |revision| Stored { revision, device: Some(p.device("phone").id().to_string()), sealed: sealed.clone() };
+    assert!(assistant::open_stored(&row(4), &p.reader(None)).is_ok());
+    let relabelled = assistant::open_stored(&row(9), &p.reader(None)).unwrap_err();
     assert_eq!(relabelled.to_string(), "the record does not read: it is signed at revision 4 but the registry holds it as revision 9");
 }
 
@@ -294,6 +297,11 @@ fn as01_the_basis_check_judges_the_sender() {
     assert_eq!(refusal(&lapsed, &sent), BasisRefusal::LeaseLapsed { lapsed: "2026-12-20T08:00:00Z".into() });
     let last_second = Target { now: "2026-12-20T07:59:59Z".parse().unwrap(), ..target(&r, &p, "laptop").0 };
     assert!(basis::rule_answer(&last_second, &sent, &a_decision(), &merge).is_ok());
+    // A lease that starts later than the clock allows would run past 30
+    // days from now: refused, with 2 minutes of clock difference allowed.
+    let early = |now: &str| Target { now: now.parse().unwrap(), ..target(&r, &p, "laptop").0 };
+    assert_eq!(refusal(&early("2026-11-20T07:57:59Z"), &sent), BasisRefusal::LeaseNotStarted { start: LEASE.into() });
+    assert!(basis::rule_answer(&early("2026-11-20T07:58:00Z"), &sent, &a_decision(), &merge).is_ok());
     // The phone is not in the reach.
     assert_eq!(refusal(&target(&r, &p, "phone").0, &sent).code(), "not_in_reach");
 }
@@ -328,36 +336,42 @@ fn as01_the_basis_check_judges_a_plan_step() {
     let studio = p.device("studio").id();
     let origin = assistant();
     let step = |index: u32| Basis { epoch: 1, cites: Cites::Step { plan: "plan-1".into(), index } };
-    let unused = |_: &str| false;
+    let mut unused = |_: &str| true;
     let (b0, b1, b2) = (step(0), step(1), step(2));
     let sent = |b| Sent { from: &studio, origin: &origin, basis: b };
-    assert_eq!(basis::plan_step(&t, &sent(&b0), &plan.steps[0], &unused).unwrap(), step_hash("plan-1", 0, &plan.steps[0]));
-    assert!(basis::plan_step(&t, &sent(&b1), &plan.steps[1], &unused).is_ok());
+    assert_eq!(basis::plan_step(&t, &sent(&b0), &plan.steps[0], &mut unused).unwrap(), step_hash("plan-1", 0, &plan.steps[0]));
+    assert!(basis::plan_step(&t, &sent(&b1), &plan.steps[1], &mut unused).is_ok());
     // The delegation runs on the studio, and is refused on the laptop.
-    assert_eq!(basis::plan_step(&t, &sent(&b2), &plan.steps[2], &unused).unwrap_err().code(), "step_not_here");
-    assert!(basis::plan_step(&target(&r, &p, "studio").0, &sent(&b2), &plan.steps[2], &unused).is_ok());
+    assert_eq!(basis::plan_step(&t, &sent(&b2), &plan.steps[2], &mut unused).unwrap_err().code(), "step_not_here");
+    assert!(basis::plan_step(&target(&r, &p, "studio").0, &sent(&b2), &plan.steps[2], &mut unused).is_ok());
 
-    let code = |t: &Target<'_>, b: &Basis, s: &Step| basis::plan_step(t, &Sent { from: &studio, origin: &origin, basis: b }, s, &unused).unwrap_err().code();
+    let code = |t: &Target<'_>, b: &Basis, s: &Step| basis::plan_step(t, &Sent { from: &studio, origin: &origin, basis: b }, s, &mut |_: &str| true).unwrap_err().code();
     let altered = Step::Message { machine: p.device("laptop").id().to_string(), session: "0190f3c2-0000-7000-8000-0000000000b1".into(), text: "Ship everything.".into() };
     assert_eq!(code(&t, &b0, &altered), "step_not_approved");
     assert_eq!(code(&t, &b1, &plan.steps[0]), "step_not_approved");
     let other_plan = Basis { epoch: 1, cites: Cites::Step { plan: "plan-2".into(), index: 0 } };
     assert_eq!(code(&t, &other_plan, &plan.steps[0]), "step_not_approved");
     assert_eq!(code(&target(&record(&p), &p, "laptop").0, &b0, &plan.steps[0]), "step_not_approved");
-    let used = |h: &str| h == step_hash("plan-1", 0, &plan.steps[0]);
-    assert_eq!(basis::plan_step(&t, &sent(&b0), &plan.steps[0], &used).unwrap_err().code(), "step_used");
+    // Claimed once, durably: a second delivery of the step is refused, and
+    // a step that fails another check claims nothing.
+    let mut claimed = std::collections::BTreeSet::new();
+    let mut claim = |h: &str| claimed.insert(h.to_string());
+    assert!(basis::plan_step(&t, &sent(&b0), &plan.steps[0], &mut claim).is_ok());
+    assert_eq!(basis::plan_step(&t, &sent(&b0), &plan.steps[0], &mut claim).unwrap_err().code(), "step_used");
+    assert_eq!(basis::plan_step(&t, &sent(&b2), &plan.steps[2], &mut claim).unwrap_err().code(), "step_not_here");
+    assert_eq!(claimed.len(), 1);
     assert_eq!(code(&t, &rule_basis(1), &plan.steps[0]), "wrong_basis");
     // Approved under epoch 1, now epoch 2 (an off then on): void.
     let mut again = approved(&p, &plan, "2026-11-29T08:55:00Z", 1);
     again.epoch = 2;
     again.designation.as_mut().unwrap().epoch = 2;
     let b0_2 = Basis { epoch: 2, cites: Cites::Step { plan: "plan-1".into(), index: 0 } };
-    assert_eq!(basis::plan_step(&target(&again, &p, "laptop").0, &sent(&b0_2), &plan.steps[0], &unused).unwrap_err(), BasisRefusal::ApprovedUnderOldEpoch { approved: 1, current: 2 });
+    assert_eq!(basis::plan_step(&target(&again, &p, "laptop").0, &sent(&b0_2), &plan.steps[0], &mut unused).unwrap_err(), BasisRefusal::ApprovedUnderOldEpoch { approved: 1, current: 2 });
     // 30 minutes after approval, with 2 of clock difference either way.
     let at = |now: &str| Target { now: now.parse().unwrap(), ..target(&r, &p, "laptop").0 };
-    assert!(basis::plan_step(&at("2026-11-29T09:27:00Z"), &sent(&b0), &plan.steps[0], &unused).is_ok());
+    assert!(basis::plan_step(&at("2026-11-29T09:27:00Z"), &sent(&b0), &plan.steps[0], &mut unused).is_ok());
     assert_eq!(code(&at("2026-11-29T09:27:01Z"), &b0, &plan.steps[0]), "plan_expired");
-    assert!(basis::plan_step(&at("2026-11-29T08:53:00Z"), &sent(&b0), &plan.steps[0], &unused).is_ok());
+    assert!(basis::plan_step(&at("2026-11-29T08:53:00Z"), &sent(&b0), &plan.steps[0], &mut unused).is_ok());
     assert_eq!(code(&at("2026-11-29T08:52:59Z"), &b0, &plan.steps[0]), "plan_expired");
 }
 
@@ -467,17 +481,22 @@ fn as01_the_fakes_stand_in_for_the_registry_and_a_run() {
     phone.put(RecordKind::Assistant, &two, 2, 1).unwrap();
     let mine = p.seal("laptop", &record(&p), 2).unwrap();
     assert_eq!(laptop.put(RecordKind::Assistant, &mine, 2, 1).unwrap_err(), assistant::PutError::Conflict { stored: 2 });
-    assert!(matches!(laptop.put(RecordKind::Assistant, &mine, 2, 2), Err(assistant::PutError::Refused { ref code, .. }) if code == "invalid"));
+    assert!(matches!(laptop.put(RecordKind::Assistant, &mine, 2, 2), Err(assistant::PutError::Refused(ref r)) if r.code == "invalid"));
     assert_eq!(registry.downloads(), 0);
     let assistant::Fetched::Record(row) = laptop.get(RecordKind::Assistant, 1).unwrap() else { panic!("a changed record is sent") };
-    assert_eq!((row.revision, row.device), (2, p.device("phone").id().to_string()));
+    assert_eq!((row.revision, row.device.clone()), (2, Some(p.device("phone").id().to_string())));
     assert_eq!(laptop.get(RecordKind::Assistant, 2).unwrap(), assistant::Fetched::Unchanged);
     // As the registry: a known revision above the stored one is "nothing newer".
     assert_eq!(laptop.get(RecordKind::Assistant, 3).unwrap(), assistant::Fetched::Unchanged);
     assert_eq!(registry.downloads(), 1);
     assert_eq!(laptop.get(RecordKind::Notebook, 0).unwrap(), assistant::Fetched::Absent);
-    let opened: Opened<AssistantRecord> = assistant::open_record(&row.sealed, &p.reader(Some(1))).unwrap();
+    let opened = assistant::open_stored(&row, &p.reader(Some(1))).unwrap();
     assert_eq!(opened.record.focus.as_deref(), Some("billing"));
+    // A revoked device is refused, naming it.
+    registry.revoke(p.device("laptop").id());
+    assert_eq!(laptop.get(RecordKind::Assistant, 0).unwrap_err().code, "device_revoked");
+    assert!(matches!(laptop.put(RecordKind::Assistant, &mine, 3, 2), Err(assistant::PutError::Refused(ref r)) if r.code == "device_revoked"));
+    assert!(phone.get(RecordKind::Assistant, 0).is_ok());
 
     let run = ScriptedRun::new().call(assistant::tool::DECISIONS, json!({})).call("Bash", json!({"command": "rm -rf /"})).call(assistant::tool::RECOMMEND, json!({"decision": DECISION, "option": "a"})).saying("Two wait on you.");
     assistant::exactly_allowed(run.tools().iter().map(String::as_str)).unwrap();

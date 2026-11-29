@@ -88,6 +88,9 @@ pub enum BasisRefusal {
     OldEpoch { sent: u64, current: u64 },
     /// The lease lapsed at `lapsed`.
     LeaseLapsed { lapsed: String },
+    /// The lease starts at `start`, later than this clock allows: a lease
+    /// is never longer than 30 days from now.
+    LeaseNotStarted { start: String },
     /// This machine is not among the machines the assistant reaches.
     NotInReach,
     /// The basis cites a step where a rule was due, or a rule where a step was.
@@ -129,6 +132,7 @@ impl BasisRefusal {
             BasisRefusal::NotDesignated { .. } => "not_designated",
             BasisRefusal::OldEpoch { .. } => "old_epoch",
             BasisRefusal::LeaseLapsed { .. } => "lease_lapsed",
+            BasisRefusal::LeaseNotStarted { .. } => "lease_not_started",
             BasisRefusal::NotInReach => "not_in_reach",
             BasisRefusal::WrongBasis => "wrong_basis",
             BasisRefusal::NoRule { .. } => "no_rule",
@@ -156,6 +160,7 @@ impl std::fmt::Display for BasisRefusal {
             BasisRefusal::NotDesignated { designated } => write!(f, "the action comes from a device the assistant is not designated on (it is on {designated})"),
             BasisRefusal::OldEpoch { sent, current } => write!(f, "the action was sent under epoch {sent}, not the current epoch {current}"),
             BasisRefusal::LeaseLapsed { lapsed } => write!(f, "the assistant's lease lapsed at {lapsed}; renew it with a yes on a terminal"),
+            BasisRefusal::LeaseNotStarted { start } => write!(f, "the assistant's lease starts at {start}, later than this machine's clock allows"),
             BasisRefusal::NotInReach => f.write_str("this machine is not one the assistant reaches"),
             BasisRefusal::WrongBasis => f.write_str("the action cites the wrong kind of basis"),
             BasisRefusal::NoRule { rule } => write!(f, "rule {rule:?} is not in the current assistant record"),
@@ -191,12 +196,18 @@ fn sender(t: &Target<'_>, s: &Sent<'_>) -> Result<(), BasisRefusal> {
     if s.basis.epoch != t.record.epoch {
         return Err(BasisRefusal::OldEpoch { sent: s.basis.epoch, current: t.record.epoch });
     }
-    // A lease that does not read has lapsed.
-    let lapsed = d.lease_start.parse::<jiff::Timestamp>().ok().and_then(|start| start.checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS)).ok());
-    match lapsed {
-        Some(at) if t.now < at => {}
-        Some(at) => return Err(BasisRefusal::LeaseLapsed { lapsed: at.to_string() }),
-        None => return Err(BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() }),
+    // A lease that does not read has lapsed; one that starts later than
+    // this clock allows (the clock difference aside) is refused, so no
+    // lease runs past 30 days from now.
+    let start = d.lease_start.parse::<jiff::Timestamp>().map_err(|_| BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() })?;
+    let skew = jiff::SignedDuration::from_secs(CLOCK_SKEW_SECONDS);
+    if start.checked_sub(skew).is_ok_and(|earliest| t.now < earliest) {
+        return Err(BasisRefusal::LeaseNotStarted { start: d.lease_start.clone() });
+    }
+    match start.checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS)) {
+        Ok(at) if t.now < at => {}
+        Ok(at) => return Err(BasisRefusal::LeaseLapsed { lapsed: at.to_string() }),
+        Err(_) => return Err(BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() }),
     }
     if !d.reach.iter().any(|m| *m == t.machine.to_string()) {
         return Err(BasisRefusal::NotInReach);
@@ -236,10 +247,13 @@ pub fn rule_answer<'r>(t: &Target<'r>, s: &Sent<'_>, decision: &Decision, choice
     Ok(r)
 }
 
-/// A plan step (D11), judged on its target: `used` says whether a hash ran
-/// here already (remembered across restarts). The step's hash is returned,
-/// for the target to mark used once the step ran.
-pub fn plan_step(t: &Target<'_>, s: &Sent<'_>, step: &Step, used: &dyn Fn(&str) -> bool) -> Result<String, BasisRefusal> {
+/// A plan step (D11), judged on its target. `claim` is called last, once
+/// every other condition holds: it records the step's hash as used here,
+/// durably (across restarts), and says whether it was new; a hash claimed
+/// before is refused as used. Claim, then run: two deliveries of one step
+/// never both pass, and a step cut off mid-run is not run again. The
+/// step's hash is returned.
+pub fn plan_step(t: &Target<'_>, s: &Sent<'_>, step: &Step, claim: &mut dyn FnMut(&str) -> bool) -> Result<String, BasisRefusal> {
     sender(t, s)?;
     let Cites::Step { plan, index } = &s.basis.cites else { return Err(BasisRefusal::WrongBasis) };
     let hash = step_hash(plan, *index as usize, step);
@@ -254,39 +268,11 @@ pub fn plan_step(t: &Target<'_>, s: &Sent<'_>, step: &Step, used: &dyn Fn(&str) 
     if t.now < from || t.now > until {
         return Err(BasisRefusal::Expired);
     }
-    if used(&hash) {
-        return Err(BasisRefusal::Used);
-    }
     if step.machine() != t.machine.to_string() {
         return Err(BasisRefusal::NotThisTarget);
     }
+    if !claim(&hash) {
+        return Err(BasisRefusal::Used);
+    }
     Ok(hash)
-}
-
-/// A decision's fingerprint, lowercase hex: what a brief keeps of it, so
-/// `gruntas decide --brief` answers only a decision unchanged since (D15).
-/// It covers the id, the question, the context, the options and the
-/// recommendation.
-pub fn fingerprint(d: &Decision) -> String {
-    let mut m = Vec::new();
-    let parts = [Some(d.id.as_str()), Some(d.question.as_str()), d.context.as_deref(), d.kind.as_deref(), d.recommendation.as_ref().map(|r| r.option.as_str())];
-    for p in parts {
-        match p {
-            Some(s) => {
-                m.push(1);
-                m.extend_from_slice(&(s.len() as u32).to_be_bytes());
-                m.extend_from_slice(s.as_bytes());
-            }
-            None => m.push(0),
-        }
-    }
-    m.extend_from_slice(&(d.options.len() as u32).to_be_bytes());
-    for o in &d.options {
-        for s in [&o.id, &o.label] {
-            m.extend_from_slice(&(s.len() as u32).to_be_bytes());
-            m.extend_from_slice(s.as_bytes());
-        }
-    }
-    m.push(u8::from(d.reversible));
-    crate::e2e::hex(&crate::e2e::labelled_hash(crate::e2e::LABEL_BRIEF_DECISION_V1, &m))
 }

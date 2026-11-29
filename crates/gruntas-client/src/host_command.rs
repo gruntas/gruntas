@@ -758,6 +758,7 @@ fn decide_unfit(d: &DecideRequest) -> Option<String> {
         .or_else(|| d.origin.via.as_deref().and_then(|v| name_unfit("answer's channel", v, MAX_VIA)))
         .or_else(|| (d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
         .or_else(|| (!d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
+        .or_else(|| no_role(&d.origin))
 }
 
 /// The `repoRead` an assistant's run sends: the list named as `lists`
@@ -778,8 +779,6 @@ fn repo_unfit(r: &RepoReadRequest) -> Option<String> {
         .or_else(|| revisions.and_then(|v| arg("revision", v)))
 }
 
-/// An action of the assistant's: from an agent, the role `assistant`. Its
-/// basis is the target's to judge.
 /// The assistant's actions come from an agent with the role assistant and
 /// carry nothing the approved step's hash or the rule doesn't cover: no
 /// session, attendance or relay of their own.
@@ -790,8 +789,15 @@ fn assistant_origin(o: &Origin) -> Option<String> {
     (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some()).then(|| "the assistant's actions name no session, attendance or relay of their own".into())
 }
 
+/// Any other agent's command: from an agent, with no role. The role
+/// `assistant` goes only on `planStep` and `ruleAnswer`, which carry a
+/// basis; an agent's own steer or answer never passes for the assistant's.
 fn agent_origin(o: &Origin) -> Option<String> {
-    (o.kind != crate::protocol::OriginKind::Agent).then(|| "a steer from another device comes from an agent, and says which".into())
+    (o.kind != crate::protocol::OriginKind::Agent).then(|| "a steer from another device comes from an agent, and says which".into()).or_else(|| no_role(o))
+}
+
+fn no_role(o: &Origin) -> Option<String> {
+    o.role.is_some().then(|| "only the assistant's plan steps and rule answers carry a role".into())
 }
 
 /// `a`, `me`'s answer to the command `id` from `to`, sealed for `to`. A

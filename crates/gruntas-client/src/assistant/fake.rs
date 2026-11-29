@@ -5,7 +5,7 @@
 //! a script of tool calls as a harness's run would make them
 //! (`ScriptedRun`).
 
-use super::{AssistantRecord, Designation, Fetched, PutError, RecordKind, RecordStore, Stored};
+use super::{AssistantRecord, Designation, Fetched, PutError, RecordKind, RecordStore, Stored, StoreRefusal};
 use crate::device_chain::{Chain, Change, Kind, Subject};
 use crate::e2e::{DeviceId, DeviceKey, SigningKey};
 use crate::lists::{Decision, DecisionOption, DecisionState};
@@ -130,6 +130,7 @@ pub fn decision(id: &str, project: &str, list: &str, kind: Option<&str>, labels:
 pub struct MemoryRegistry {
     rows: Arc<Mutex<BTreeMap<RecordKind, Stored>>>,
     downloads: Arc<Mutex<u32>>,
+    revoked: Arc<Mutex<Vec<DeviceId>>>,
 }
 
 impl MemoryRegistry {
@@ -153,6 +154,11 @@ impl MemoryRegistry {
         self.rows.lock().unwrap().get(&kind).cloned()
     }
 
+    /// `device` revoked: its calls are refused `403 device_revoked`.
+    pub fn revoke(&self, device: DeviceId) {
+        self.revoked.lock().unwrap().push(device);
+    }
+
     /// The row of `kind` replaced outright, as a hostile registry might.
     pub fn set_row(&self, kind: RecordKind, row: Stored) {
         self.rows.lock().unwrap().insert(kind, row);
@@ -166,25 +172,40 @@ pub struct MemoryClient {
     device: DeviceId,
 }
 
+fn refused(code: &str, message: String) -> StoreRefusal {
+    StoreRefusal { code: code.into(), message }
+}
+
+impl MemoryClient {
+    fn revoked(&self) -> Result<(), StoreRefusal> {
+        match self.registry.revoked.lock().unwrap().contains(&self.device) {
+            true => Err(refused(super::wire::REVOKED, "this device is revoked".into())),
+            false => Ok(()),
+        }
+    }
+}
+
 impl RecordStore for MemoryClient {
     fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError> {
+        self.revoked().map_err(PutError::Refused)?;
         if sealed.len() > super::MAX_SEALED {
-            return Err(PutError::Refused { code: super::wire::TOO_LARGE.into(), message: format!("the record is over {} bytes", super::MAX_SEALED) });
+            return Err(PutError::Refused(refused(super::wire::TOO_LARGE, format!("the record is over {} bytes", super::MAX_SEALED))));
         }
         if revision <= replaces {
-            return Err(PutError::Refused { code: super::wire::INVALID.into(), message: "the revision is not above the one it replaces".into() });
+            return Err(PutError::Refused(refused(super::wire::INVALID, "the revision is not above the one it replaces".into())));
         }
         let mut rows = self.registry.rows.lock().unwrap();
         let stored = rows.get(&kind).map_or(0, |r| r.revision);
         if stored != replaces {
             return Err(PutError::Conflict { stored });
         }
-        let row = Stored { revision, device: self.device.to_string(), sealed: sealed.to_vec() };
+        let row = Stored { revision, device: Some(self.device.to_string()), sealed: sealed.to_vec() };
         rows.insert(kind, row.clone());
         Ok(row)
     }
 
-    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, String> {
+    fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal> {
+        self.revoked()?;
         let row = self.registry.rows.lock().unwrap().get(&kind).cloned();
         Ok(match row {
             None => Fetched::Absent,

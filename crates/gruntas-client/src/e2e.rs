@@ -106,7 +106,7 @@ pub const LABEL_RECORD_SIGNATURE_V1: &[u8] = b"gruntas/record-signature/v1";
 /// (`assistant::LedgerEntry::hash`).
 pub const LABEL_PLAN_STEP_V1: &[u8] = b"gruntas/plan-step/v1";
 pub const LABEL_LEDGER_ENTRY_V1: &[u8] = b"gruntas/ledger-entry/v1";
-/// A decision as a brief numbered it (`assistant::basis::fingerprint`).
+/// A decision as a brief numbered it (`assistant::fingerprint`).
 pub const LABEL_BRIEF_DECISION_V1: &[u8] = b"gruntas/brief-decision/v1";
 pub const LABEL_TRANSPORT_V1: &[u8] = b"krowk/transport/v1";
 pub const LABEL_IMAGE_NAME_V1: &[u8] = b"krowk/image-name/v1";
