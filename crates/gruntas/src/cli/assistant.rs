@@ -24,7 +24,7 @@ use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::assistant::designation::{self, Designate, DesignationRefusal, Machine, Reach, Turned, UpdateError, Writer};
-use gruntas_client::assistant::{notebook_writer, open_stored, AssistantRecord, Fetched, Notebook, OpenRecord, RecordKind, RecordStore, DEFAULT_BRIEF};
+use gruntas_client::assistant::{open_notebook, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordStore, DEFAULT_BRIEF};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::DeviceId;
 use serde_json::json;
@@ -385,8 +385,7 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
 /// current epoch and no `resume` since lifted it.
 fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pause> {
     let Ok(Fetched::Record(row)) = w.store.get(RecordKind::Notebook, 0) else { return None };
-    let opened = open_stored::<Notebook>(&row, &w.at()).ok()?;
-    notebook_writer(&opened, r, false).ok()?;
+    let opened = open_notebook(&row, &w.at(), r, false).ok()?;
     opened.record.pause.filter(|p| !designation::pause_lifted(p, r))
 }
 
@@ -416,7 +415,7 @@ pub(super) fn status_line(ctx: &Ctx) -> Option<(String, serde_json::Value)> {
 /// the registry writes (`gruntas_client::assistant::wire`).
 #[cfg(debug_assertions)]
 mod test_store {
-    use gruntas_client::assistant::{Fetched, PutError, RecordKind, RecordStore, Stored};
+    use gruntas_client::assistant::{Fetched, PutError, RecordKind, RecordStore, StoreRefusal, Stored};
     use std::path::PathBuf;
 
     pub(super) struct Dir {
@@ -437,13 +436,13 @@ mod test_store {
             };
             let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
             let sealed = gruntas_client::e2e::unhex(v["sealed"].as_str().unwrap_or_default()).ok_or("not hex")?;
-            Ok(Some(Stored { revision: v["revision"].as_u64().unwrap_or(0), device: v["device"].as_str().unwrap_or_default().into(), sealed }))
+            Ok(Some(Stored { revision: v["revision"].as_u64().unwrap_or(0), device: v["device"].as_str().map(String::from), sealed }))
         }
     }
 
     impl RecordStore for Dir {
         fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError> {
-            let refused = |e: String| PutError::Refused { code: "io".into(), message: e };
+            let refused = |e: String| PutError::Refused(StoreRefusal { code: "io".into(), message: e });
             let stored = self.row(kind).map_err(refused)?.map_or(0, |r| r.revision);
             if stored != replaces {
                 return Err(PutError::Conflict { stored });
@@ -451,11 +450,11 @@ mod test_store {
             let row = serde_json::json!({ "revision": revision, "device": self.device, "sealed": gruntas_client::e2e::hex(sealed) });
             std::fs::create_dir_all(&self.dir).map_err(|e| refused(e.to_string()))?;
             std::fs::write(self.file(kind), row.to_string()).map_err(|e| refused(e.to_string()))?;
-            Ok(Stored { revision, device: self.device.clone(), sealed: sealed.to_vec() })
+            Ok(Stored { revision, device: Some(self.device.clone()), sealed: sealed.to_vec() })
         }
 
-        fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, String> {
-            Ok(match self.row(kind)? {
+        fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal> {
+            Ok(match self.row(kind).map_err(|e| StoreRefusal { code: "io".into(), message: e })? {
                 None => Fetched::Absent,
                 Some(r) if r.revision <= known => Fetched::Unchanged,
                 Some(r) => Fetched::Record(r),

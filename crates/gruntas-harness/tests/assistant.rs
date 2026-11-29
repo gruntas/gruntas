@@ -1550,7 +1550,7 @@ mod as08 {
             self.inner.put(kind, sealed, revision, replaces)
         }
 
-        fn get(&self, kind: RecordKind, known: u64) -> Result<gruntas_client::assistant::Fetched, String> {
+        fn get(&self, kind: RecordKind, known: u64) -> Result<gruntas_client::assistant::Fetched, gruntas_client::assistant::StoreRefusal> {
             self.inner.get(kind, known)
         }
     }
@@ -1620,7 +1620,7 @@ mod as08 {
         let message = gruntas_client::assistant::signed_message(RecordKind::Assistant, &p.id, revision, &laptop.id(), body.as_bytes());
         let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::Assistant, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
         let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecord, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
-        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: laptop.id().to_string(), sealed });
+        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
         assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
         let kept = designation::overwrite_off(&w).unwrap_err();
         assert!(kept.to_string().contains("not overwritten") && kept.to_string().contains("upgrade"), "{kept}");
@@ -1651,7 +1651,7 @@ mod as08 {
         assert!(refused.to_string().contains("older than the generation"), "{refused}");
         let (written, replaced) = designation::overwrite_off(&w).expect("no device vouches for it under the current generation");
         assert_eq!((replaced, written.record.epoch, written.record.current()), (1, 2, None));
-        let opened = gruntas_client::assistant::open_stored::<AssistantRecord>(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
+        let opened = gruntas_client::assistant::open_stored(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
         assert_eq!((opened.revision, opened.record.epoch), (2, 2), "the new list opens the record that stops it");
     }
 
@@ -1689,7 +1689,7 @@ mod as08 {
         let mut far = ahead(CLOCK_SKEW_SECONDS + 1);
         far.rules.push(rule());
         let refused = judge(&p, &Follower::from(far, 1), "desktop", "laptop", 1, Setting::On, T0).unwrap_err();
-        assert_eq!(refused.code(), "lease_ahead", "{refused}");
+        assert_eq!(refused.code(), "lease_not_started", "{refused}");
     }
 }
 

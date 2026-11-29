@@ -98,14 +98,14 @@ impl Follower {
     /// The record read again if its revision changed (`at.seen` is this
     /// follower's own revision, whatever `at` says): whether it changed.
     pub fn refresh(&mut self, store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<bool, Unfollowed> {
-        let row = match store.get(RecordKind::Assistant, self.revision).map_err(Unfollowed::Store)? {
+        let row = match store.get(RecordKind::Assistant, self.revision).map_err(|r| Unfollowed::Store(format!("{}: {}", r.code, r.message)))? {
             Fetched::Unchanged => return Ok(false),
             Fetched::Absent if self.revision == 0 => return Ok(false),
             Fetched::Absent => return Err(Unfollowed::Store(format!("the registry says there is no assistant record after this machine read revision {}", self.revision))),
             Fetched::Record(row) => row,
         };
         let at = OpenRecord { seen: Some(self.revision).filter(|&r| r > 0), ..*at };
-        let opened = open_stored::<AssistantRecord>(&row, &at).map_err(Unfollowed::Record)?;
+        let opened = open_stored(&row, &at).map_err(Unfollowed::Record)?;
         if opened.revision <= self.revision {
             return Ok(false);
         }

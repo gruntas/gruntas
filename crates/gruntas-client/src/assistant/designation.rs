@@ -329,14 +329,18 @@ impl<E: std::fmt::Display> std::fmt::Display for UpdateError<E> {
     }
 }
 
+fn refused<E>(r: super::StoreRefusal) -> UpdateError<E> {
+    UpdateError::Store(format!("{}: {}", r.code, r.message))
+}
+
 /// The assistant record as the store holds it, opened: none when none was
 /// ever written.
 pub fn read<E>(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Opened<AssistantRecord>>, UpdateError<E>> {
-    match store.get(RecordKind::Assistant, 0).map_err(UpdateError::Store)? {
+    match store.get(RecordKind::Assistant, 0).map_err(refused)? {
         Fetched::Absent => Ok(None),
         // Asked with nothing held, nothing is unchanged.
         Fetched::Unchanged => Err(UpdateError::Store("the registry answered unchanged to a device holding no record".into())),
-        Fetched::Record(row) => open_stored::<AssistantRecord>(&row, at).map(Some).map_err(UpdateError::Record),
+        Fetched::Record(row) => open_stored(&row, at).map(Some).map_err(UpdateError::Record),
     }
 }
 
@@ -354,7 +358,7 @@ pub fn update<T, E>(w: &Writer<'_>, mut change: impl FnMut(&AssistantRecord) -> 
         match w.store.put(RecordKind::Assistant, &sealed, revision + 1, revision) {
             Ok(_) => return Ok((Opened { record: next, revision: revision + 1, signer: *w.me }, said)),
             Err(PutError::Conflict { stored: s }) => stored = s,
-            Err(PutError::Refused { code, message }) => return Err(UpdateError::Store(format!("{code}: {message}"))),
+            Err(PutError::Refused(r)) => return Err(refused(r)),
         }
     }
     Err(UpdateError::Conflict { stored })
@@ -373,10 +377,10 @@ pub fn update<T, E>(w: &Writer<'_>, mut change: impl FnMut(&AssistantRecord) -> 
 /// lose rules a newer build reads. Nor is one that opens, written since
 /// the failed read: that is a conflict, to run again.
 pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), UpdateError<DesignationRefusal>> {
-    let Fetched::Record(row) = w.store.get(RecordKind::Assistant, 0).map_err(UpdateError::Store)? else {
+    let Fetched::Record(row) = w.store.get(RecordKind::Assistant, 0).map_err(refused)? else {
         return Err(UpdateError::Refused(DesignationRefusal::Off));
     };
-    match open_stored::<AssistantRecord>(&row, w.at) {
+    match open_stored(&row, w.at) {
         Ok(_) => return Err(UpdateError::Conflict { stored: row.revision }),
         Err(why) if kept(&row.sealed, w.at) => {
             return Err(UpdateError::Record(RecordRefusal::Unreadable(format!("one of your devices vouches for it, so it was not overwritten ({why}); if a newer gruntas wrote it, upgrade here or turn the assistant off from a machine that has"))));
@@ -388,6 +392,6 @@ pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), U
     match w.store.put(RecordKind::Assistant, &sealed, row.revision + 1, row.revision) {
         Ok(_) => Ok((Opened { record: next, revision: row.revision + 1, signer: *w.me }, row.revision)),
         Err(PutError::Conflict { stored }) => Err(UpdateError::Conflict { stored }),
-        Err(PutError::Refused { code, message }) => Err(UpdateError::Store(format!("{code}: {message}"))),
+        Err(PutError::Refused(r)) => Err(refused(r)),
     }
 }
