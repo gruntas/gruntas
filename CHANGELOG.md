@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The assistant can read a list's repository, read-only and safely.** An
+  assistant run can read a file, `git log` (the newest 50 commits) or
+  `git diff` of a list's worktree, served by the machine that owns the list.
+  Git never reads the repository's own configuration, so nothing it names
+  runs or is read: no hooks, filters, external diff, text conversion,
+  file-system monitor, pager, includes or alternates. Options can't be
+  slipped in as paths or revisions. Paths outside the worktree, symlinks out
+  of it, ignored files and secret-shaped names (`.env`, `*.pem`, `*.key`,
+  `id_*`, `credentials*`, `*secret*`, `.npmrc` and the like) are refused,
+  and a diff leaves secret-shaped files out and says so. A read answers at
+  most 32 KB, redacted as transcripts are and marked as untrusted text;
+  anything past a limit is refused naming the limit.
 - **Rules: Gruntas answers what you already settled, and only that.** After
   you answer two decisions of the same project and kind, with the same
   options, the same way, Gruntas proposes a rule. The daemon takes its
