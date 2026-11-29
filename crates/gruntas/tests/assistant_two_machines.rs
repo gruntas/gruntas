@@ -643,7 +643,7 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
     let plan = w.records().1.plans.last().cloned().expect("the plan the run proposed, kept");
     assert!(out.contains("Billing ships today; I would tell its session so.") && out.contains(&format!("gruntas ok {}", plan.id)), "{out}");
-    assert_eq!(plan.steps, [step.clone()]);
+    assert_eq!(plan.steps, std::slice::from_ref(&step));
     let p1 = plan.id.as_str();
     let unapproved = w.plan_step(DESK, 1, p1, 0, &step);
     assert_eq!(refused(&unapproved).0, "step_not_approved", "{unapproved:?}");
