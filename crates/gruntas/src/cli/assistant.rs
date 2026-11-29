@@ -386,11 +386,12 @@ pub(super) fn show(ctx: &mut Ctx) -> Result<(), Error> {
     say(ctx, &text, view(&w, &r, p.as_ref()))
 }
 
-/// The line `gruntas status` adds, and its JSON, when the record can be
-/// read here.
+/// The line `gruntas status` adds, and its JSON, once the assistant was
+/// ever turned on and its record reads here: nothing for a person who never
+/// used it.
 pub(super) fn status_line(ctx: &Ctx) -> Option<(String, serde_json::Value)> {
     let w = World::load(ctx, "gruntas status", false).ok()?;
-    let r = w.read().ok()?;
+    let r = w.stored().ok()??;
     let p = pause(&w, &r);
     Some((line(&w, &r, p.as_ref()), view(&w, &r, p.as_ref())))
 }
