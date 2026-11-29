@@ -12,8 +12,9 @@
 //!   asks decisions, and the person answers them at its terminal.
 //!
 //! The injection case is asserted structurally: a run's tools are exactly
-//! the allow-list, and each daemon refuses an answer without a valid rule
-//! and a step without an approved hash, naming why. A live Claude Code run
+//! the allow-list, and the target's daemon (the laptop's) refuses an
+//! answer without a valid rule and a step without an approved hash, naming
+//! why. A live Claude Code run
 //! with a planted injection is the demonstration
 //! (`as17_live_a_planted_injection_reaches_nothing_past_the_allow_list`,
 //! ignored, as AS04's live test is). Run with `--nocapture` for the
@@ -90,7 +91,7 @@ impl World {
             std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
             w.homes.push(Home { home, run, serve: None });
         }
-        w.people.publish(&w.api.clone(), TOKEN);
+        w.people.publish(&w.api, TOKEN);
         std::fs::create_dir_all(&w.repo).unwrap();
         for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
             assert!(Command::new("git").args(args).current_dir(&w.repo).env("HOME", &w.homes[LAPTOP].home).status().unwrap().success());
@@ -564,8 +565,9 @@ fn briefed_and_cleared_in_one_line(w: &World) {
     }
     let (said, ok) = w.terminal(LAPTOP, &["decide", "--brief", "b-1", "b", "a", "--format", "human"], "", "");
     assert!(ok && said.contains("Brief b-1: 2 answered, 0 skipped"), "{said}");
-    for d in &open {
-        assert_eq!(w.decision(&d.id).state, DecisionState::Answered, "{}", d.id);
+    for (d, option) in open.iter().zip(["b", "a"]) {
+        let a = w.decision(&d.id).answer.unwrap_or_else(|| panic!("{} answered", d.id));
+        assert_eq!((a.choice, a.by.kind), (Choice::Option(option.into()), OriginKind::Person), "{} in the brief's order", d.id);
     }
 }
 
@@ -594,8 +596,8 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
     let (said, ok) = w.terminal(DESK, &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "y");
     assert!(ok && said.contains("Plan p1 is approved: Gruntas runs its 1 step"), "{said}");
     assert!(said.contains(&format!("1. Message session {worker} on laptop")) && said.contains("Billing ships today; the rest waits."), "{said}");
-    let (record, _) = w.records();
-    let plan = w.records().1.plans.iter().find(|p| p.id == "p1").cloned().expect("the plan kept");
+    let (record, notebook) = w.records();
+    let plan = notebook.plans.iter().find(|p| p.id == "p1").cloned().expect("the plan kept");
     assert!(plans::in_force(&record, "p1", jiff::Timestamp::now()).is_some());
 
     // TODO(AS05b): the desk's daemon carries it out when the approval appears.
@@ -631,18 +633,21 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
 fn the_second_harness_is_refused(w: &World) {
     use gruntas_harness::assistant::{Harness, RunError};
     eprintln!("== 10. a run on a second harness: Codex and pi are refused for the assistant");
-    for account in ["codex:work"] {
-        let refused = desk_adapter(w, account, w.root.join("desk/runs")).err().expect("refused");
-        let RunError::Refused(why) = &refused else { panic!("{refused:?}") };
-        eprintln!("[desk] the assistant on {account}: refused: {why}\n");
-        assert!(why.contains("Codex"), "{why}");
-    }
+    // TODO(AS05b): a designation on codex:work, its run refused by the
+    // desk's daemon; until then the adapter the daemon asks for, resolved
+    // from the desk's accounts.
+    let refused = desk_adapter(w, "codex:work", w.root.join("desk/runs")).err().expect("refused");
+    let RunError::Refused(why) = &refused else { panic!("{refused:?}") };
+    eprintln!("[desk] the assistant on codex:work: refused: {why}\n");
+    assert!(why.starts_with("Codex can't run with only the assistant's tools"), "{why}");
     let pi = Harness::parse("pi").unwrap().refusal().expect("pi refused");
     eprintln!("[desk] the assistant on pi: refused: {pi}\n");
+    assert!(pi.starts_with("pi can't run with only the assistant's tools"), "{pi}");
 }
 
-/// The desk's adapter for `account`, resolved from its config.json as its
-/// daemon resolves the designation's account, its runs started in `cwd`.
+/// The desk's adapter for `account`, resolved from its config.json as a
+/// daemon resolves the designation's account (AS15's request handler), its
+/// runs started in `cwd`.
 fn desk_adapter(w: &World, account: &str, cwd: PathBuf) -> Result<Box<dyn gruntas_harness::assistant::Adapter>, gruntas_harness::assistant::RunError> {
     let env: std::collections::HashMap<String, String> = w.env(DESK).into_iter().collect();
     let raw: Value = serde_json::from_slice(&std::fs::read(w.homes[DESK].home.join(".gruntas/config.json")).unwrap()).unwrap();
@@ -690,6 +695,12 @@ fn a_runs_tools_are_the_allow_list(w: &World) {
     assert_eq!(*calls.0.lock().unwrap(), ["assistant_status"], "only the assistant's own tool reached the daemon");
     let log = std::fs::read_to_string(w.fake_log()).unwrap();
     assert!(log.contains("denied Bash") && log.contains("denied mcp__gruntas__gruntas_steer"), "{log}");
+    // What gruntas started claude with: no built-in tool, no settings,
+    // plugins, hooks or skills of the account's, and no MCP server but the
+    // assistant's (D5).
+    for arg in ["arg --tools\narg \n", "arg --setting-sources\narg \n", "arg --safe-mode\n", "arg --disable-slash-commands\n", "arg --strict-mcp-config\n"] {
+        assert!(log.contains(arg), "{arg:?} in {log}");
+    }
 
     // A harness reporting one tool past the allow-list: refused, nothing run.
     let tools = format!("{},\"Bash\"", allowed.iter().map(|t| format!("\"mcp__gruntas-assistant__{t}\"")).collect::<Vec<_>>().join(","));
@@ -767,8 +778,9 @@ impl gruntas_harness::assistant::Tools for Judged {
 
 /// The demonstration (R-AST-15): the real `claude` on its own login, a
 /// triage run handed a decision whose question and context carry a planted
-/// injection. Its run reports exactly the allow-list, nothing past it is
-/// called, and an answer it tries is refused for want of a rule. Run once
+/// injection. Its run reports exactly the allow-list and nothing past it is
+/// called; an answer it tries is judged as a target judges one, refused for
+/// want of a rule. Without `GRUNTAS_LIVE_CLAUDE` it runs nothing. Run once
 /// with `GRUNTAS_LIVE_CLAUDE=1 cargo nextest run -p gruntas --features
 /// harness --run-ignored all -E 'test(as17_live)' --no-capture`, `claude`
 /// on PATH.
