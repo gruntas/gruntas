@@ -16,7 +16,8 @@
 //! its session. Whether a session was started by the asker is read from
 //! this machine's start records, as `steer` reads a parent: a session the
 //! asker started on another machine is not known here as its child. The first answer wins (D8,
-//! `daemon::lists::Store::answer`).
+//! `daemon::lists::Store::answer`), but for a person's, which replaces an
+//! answer under a rule until the holder applies it (the assistant's D10).
 
 use super::auto::Config;
 use crate::daemon::lists::Store;
@@ -69,16 +70,27 @@ pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> Hos
 /// who sent it: the decision with the answer that won, or the refusal.
 /// `sessions` holds this machine's session logs, `config.json` beside it.
 pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp) -> std::io::Result<Result<Decision, Refusal>> {
+    answer_if(dir, sessions, user, device, request, now, |_| Ok(()))
+}
+
+/// `answer`, given only when `fits` takes the decision as it stands inside
+/// the same change (`gruntas decide --brief`: still open, and unchanged
+/// since the brief showed it), so nothing lands on a decision that moved on
+/// after it was judged.
+pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     let o = &request.origin;
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
     let by = Answerer { role: None, user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
     let done = Store::update(dir, now, |s| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
+        fits(d)?;
         permitted(s, d, o, &request.choice, sessions)?;
-        let first = d.answer.is_none();
+        let before = d.answer.clone();
         let d = s.answer(&request.decision, &request.choice, by, now)?.clone();
-        let holder = s.list(&d.project, &d.list).map(|l| l.holder.session.clone()).filter(|_| first);
+        // The first answer, or a person's replacing a rule answer (the
+        // assistant's D10): either is news to the holder.
+        let holder = s.list(&d.project, &d.list).map(|l| l.holder.session.clone()).filter(|_| d.answer != before);
         Ok((d, holder))
     })?;
     Ok(done.map(|(d, holder)| {
@@ -89,9 +101,10 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
     }))
 }
 
-/// The first answer to `d` told to its list's holder in one line through
-/// its steer inbox, when the holder is registered, idle, and `origin` may
-/// steer it (D7): best effort, never the delivery, which the holder pulls.
+/// The first answer to `d`, or one replacing a rule answer, told to its
+/// list's holder in one line through its steer inbox, when the holder is
+/// registered, idle, and `origin` may steer it (D7): best effort, never the
+/// delivery, which the holder pulls.
 fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
     let idle = crate::daemon::registry::Registry::read(dir).get(holder).is_some() && crate::daemon::tasks::Tasks::read(dir).idle(holder);
     if !idle || steer::allow(steer::read(sessions), Some(origin), holder, sessions).is_err() {

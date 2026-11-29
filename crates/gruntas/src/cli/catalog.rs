@@ -618,7 +618,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
-        ..cmd("decide", "gruntas decide <decision> <option|text>", "Answer one of this machine's decisions, as yourself")
+        flags: vec![flag("brief", STRING, "A brief's id: answer its decisions in order, an option or - (skip) each")],
+        ..cmd("decide", "gruntas decide <decision> <option|text> | --brief <id> <option|-…>", "Answer one of this machine's decisions, or a brief's")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
@@ -1262,8 +1263,12 @@ Answers a decision an agent asked on one of this machine's lists: an option's
 id, or words of your own. On a terminal it is your answer, which the decide
 setting lets through as steer lets a person; off one it is an agent's, held
 to it. The first answer wins: the same one again succeeds, a different one is
-refused, naming the one that won. A decision on another machine is answered
-there, or by an agent with gruntas_decide.",
+refused, naming the one that won; but your answer replaces one Gruntas gave
+under a rule until the agent has applied it. A decision on another machine is
+answered there, or by an agent with gruntas_decide. With --brief, the
+decisions `gruntas brief` numbered are answered in order, an option or - to
+skip each; one no longer open, or changed since the brief, is skipped and
+named.",
         #[cfg(all(feature = "harness", unix))]
         "assistant" => "\
 The assistant makes Gruntas triage your agents' decisions, answer what your

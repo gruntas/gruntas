@@ -308,7 +308,7 @@ mod tests {
             opened_by: "s".into(),
             opened_at: at.into(),
             state: DecisionState::Answered,
-            answer: Some(Answer { choice: Choice::Option("a".into()), by: Answerer { user: "p".into(), device: "00".into(), kind: OriginKind::Person, session: None, via: None, role: None }, at: at.into() }),
+            answer: Some(Answer { choice: Choice::Option("a".into()), by: Answerer { user: "p".into(), device: "00".into(), kind: OriginKind::Person, session: None, via: None, role: None }, at: at.into(), replaced: None }),
             resolved_at: None,
             asked_again: None,
         }

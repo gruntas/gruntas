@@ -1612,6 +1612,12 @@ pub enum ServerFrame {
         /// claiming session is to apply (D7).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answered: Vec<crate::lists::Decision>,
+        /// For a `turnEnd`: among `answered`, a person's answer replacing
+        /// an answer under a rule that the session's turn ends were not
+        /// handed yet, so its Stop hook blocks even right after another
+        /// block (the assistant's D10).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        renewed: bool,
     },
     /// The answer to `lists`: its reply, or why not, a refusal's code and
     /// words (`lists::Refusal`).

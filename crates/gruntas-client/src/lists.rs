@@ -306,6 +306,11 @@ pub struct Answer {
     pub choice: Choice,
     pub by: Answerer,
     pub at: String,
+    /// For a person's answer that replaced an answer under a rule before
+    /// the holder applied it (the assistant's D10): the rule answer's
+    /// choice. The holder applies this answer instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Choice>,
 }
 
 /// A decision (D4): a question on a list, and optionally on one of its
@@ -418,6 +423,9 @@ pub enum Refusal {
     LiveHolder { holder: String },
     /// A different answer after the first; the one that won.
     AlreadyAnswered { answer: Choice },
+    /// A person's answer to a decision whose answer under a rule the holder
+    /// has already applied (the assistant's D10): too late to replace it.
+    AlreadyApplied { answer: Choice },
     /// A decision already applied or withdrawn; for one withdrawn, the
     /// decision that asks again, if one does.
     Closed { state: DecisionState, asked_again: Option<String> },
@@ -444,6 +452,7 @@ impl Refusal {
             Refusal::NotHolder { .. } => "not_holder",
             Refusal::LiveHolder { .. } => "live_holder",
             Refusal::AlreadyAnswered { .. } => "already_answered",
+            Refusal::AlreadyApplied { .. } => "already_applied",
             Refusal::Closed { .. } => "decision_closed",
             Refusal::NotPermitted { .. } => "not_permitted",
             Refusal::NeedsUpdating { .. } => "needs_updating",
@@ -466,6 +475,10 @@ impl std::fmt::Display for Refusal {
             Refusal::AlreadyAnswered { answer } => match answer {
                 Choice::Option(o) => write!(f, "already answered: option {}", q(o)),
                 Choice::Text(t) => write!(f, "already answered: {}", q(t)),
+            },
+            Refusal::AlreadyApplied { answer } => match answer {
+                Choice::Option(o) => write!(f, "already applied: the answer under a rule (option {}) was applied, so it can't be replaced", q(o)),
+                Choice::Text(t) => write!(f, "already applied: the answer under a rule ({}) was applied, so it can't be replaced", q(t)),
             },
             Refusal::Closed { state, asked_again } => match asked_again {
                 Some(again) => write!(f, "the decision is {}; decision {again} asks again", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),
@@ -778,11 +791,17 @@ pub fn answer_line(d: &Decision) -> String {
         }
         Choice::Text(t) => format!("in words: {:?}", clean(t)),
     };
-    let who = match a.by.kind {
-        OriginKind::Person => "a person",
-        OriginKind::Agent => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
+    let who = match (a.by.kind, a.by.role) {
+        (OriginKind::Person, _) => "a person",
+        (OriginKind::Agent, Some(crate::protocol::OriginRole::Assistant)) => "Gruntas under a rule the person accepted (their standing answer: apply it as theirs)",
+        (OriginKind::Agent, _) => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
     };
-    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}.", d.id, clean(&d.list), clean(&d.question))
+    let instead = match &a.replaced {
+        Some(Choice::Option(o)) => format!(", replacing the answer under a rule (option {o}): apply this one instead"),
+        Some(Choice::Text(t)) => format!(", replacing the answer under a rule ({:?}): apply this one instead", clean(t)),
+        None => String::new(),
+    };
+    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}{instead}.", d.id, clean(&d.list), clean(&d.question))
 }
 
 /// The block a holder's turn's end hands it while answered decisions wait

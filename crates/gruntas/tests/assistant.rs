@@ -455,16 +455,178 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// AS11 (D15): `gruntas decide --brief` against the stand-in registry, as
+/// the person on the laptop, the designated machine, whose notebook keeps a
+/// brief (AS14's, written here as its fixture) numbering four decisions on
+/// the laptop and one on the desktop.
+#[cfg(all(feature = "harness", unix))]
 #[test]
-#[ignore = "AS11: `gruntas decide --brief <id> a - b` answers the first and third and reports the skip; a changed decision is skipped and named"]
 fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions() {
-    unimplemented!("AS11")
+    use gruntas_client::assistant::{fingerprint, AssistantRecord, Brief, BriefItem, Designation};
+    use gruntas_client::e2e::AccountKey;
+    use gruntas_client::keystore::Keystore;
+    use gruntas_client::lists::{Choice, DecisionState, NewDecision};
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::records::{Keeper, Reader, Registry};
+    use std::process::{Command, Stdio};
+
+    const TOKEN: &str = "krowk_sk_assistant_brief_0000000000000000";
+    let root = std::path::PathBuf::from("/tmp").join(format!("gruntas-as11-brief-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let api_url = format!("{}/v1", registry.url());
+    let account = AccountKey::generate();
+    let mut people = device_list::People::default();
+    let home = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ks = Keystore::new(&dir.join(".gruntas"));
+        ks.recover(AccountKey::from_bytes(*account.as_bytes())).unwrap();
+        (dir, ks)
+    };
+    let (laptop_home, laptop) = home("laptop");
+    people.enlist(&laptop, "laptop");
+    let (_, desktop) = home("desktop");
+    people.enlist(&desktop, "desktop");
+    people.publish(&api_url, TOKEN);
+
+    // The laptop's decisions, as its daemon keeps them.
+    let env = |k: &str| match k {
+        "HOME" => laptop_home.display().to_string(),
+        "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+        _ => String::new(),
+    };
+    let dir = gruntas_harness::daemon::dir(&env).unwrap();
+    let ids: Vec<String> = (1..=6).map(|n| format!("0190f3c2-0000-4000-8000-00000000000{n}")).collect();
+    let now = jiff::Timestamp::now();
+    Store::update(&dir, now, |s| {
+        s.put("github.com/someone/billing", "train", Claim { title: "Train".into(), holder: "01a0ec7b-0000-7000-8000-0000000000b2".into(), ..Claim::default() }, now)?;
+        for (n, id) in ids.iter().enumerate().filter(|(n, _)| *n != 4) {
+            let ask = NewDecision { key: format!("q{n}"), question: format!("Question {n}?"), options: vec!["Merge".into(), "Wait".into()], ..NewDecision::default() };
+            s.ask("github.com/someone/billing", "train", ask, "01a0ec7b-0000-7000-8000-0000000000b2", now, || id.clone())?;
+        }
+        // The sixth, in no brief, answered under a rule (AS10's, as its fixture).
+        let rule = gruntas_client::lists::Answerer { user: "p".into(), device: "00".into(), kind: gruntas_client::protocol::OriginKind::Agent, session: None, via: None, role: Some(gruntas_client::protocol::OriginRole::Assistant) };
+        s.answer(&ids[5], &Choice::Option("a".into()), rule, now).map(drop)
+    })
+    .unwrap()
+    .unwrap();
+    let held = || Store::read(&dir, jiff::Timestamp::now()).unwrap();
+    let store = held();
+    let api = people.client(&api_url, TOKEN, 0);
+    let person = api.user_id().unwrap();
+    let (keys, chain) = (laptop.user_keys().unwrap().unwrap(), laptop.device_list().unwrap().unwrap());
+    let keys = keys.verified_by(&chain).unwrap();
+    let reader = Reader { person: &person, keys: &keys, chain: &chain };
+    let me = laptop.device().unwrap().unwrap().id();
+    let there = desktop.device().unwrap().unwrap().id();
+    let signing = laptop.signing_key().unwrap();
+    let mut items: Vec<BriefItem> = ids.iter().take(4).enumerate().map(|(n, id)| BriefItem { number: n as u32 + 1, machine: me.to_string(), decision: id.clone(), fingerprint: fingerprint(store.decision(id).unwrap()) }).collect();
+    items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32) });
+    let record = AssistantRecord {
+        epoch: 1,
+        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string(), there.to_string()], lease_start: now.to_string(), brief: "08:30".into() }),
+        ..AssistantRecord::default()
+    };
+    let mut k = Keeper::new(me, None);
+    k.update_assistant(&Registry(&api), &reader, &signing, |r| *r = record.clone()).unwrap();
+    let brief = Brief { id: "b-1".into(), at: now.to_string(), text: "Five decisions wait on you.".into(), decisions: items };
+    k.update_notebook(&Registry(&api), &reader, &signing, |n| n.briefs = vec![brief.clone()]).unwrap();
+    // The fourth changed after the brief showed it.
+    let mut changed: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("lists.json")).unwrap()).unwrap();
+    changed["decisions"][3]["question"] = "Question 3, reworded?".into();
+    std::fs::write(dir.join("lists.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &laptop_home)
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", &api_url)
+            .env("GRUNTAS_TOKEN", device_list::key(TOKEN, "laptop"))
+            // The person at a terminal, as the debug build's suite stands in.
+            .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+            .current_dir(&laptop_home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let said = |o: &std::process::Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+
+    let out = run(&["decide", "--brief", "b-1", "a", "-", "b", "a", "a", "--format", "human"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let shown = String::from_utf8_lossy(&out.stdout).to_string();
+    for want in [
+        "Brief b-1: 2 answered, 3 skipped",
+        &format!("1. decision {} answered option a (Merge)", ids[0]),
+        &format!("2. decision {} skipped: as you asked", ids[1]),
+        &format!("3. decision {} answered option b (Wait)", ids[2]),
+        &format!("4. decision {} skipped: it changed since the brief", ids[3]),
+        "5. decision 0190f3c2-0000-4000-8000-000000000005 skipped: it is on desktop, which takes your answer on its own terminal",
+    ] {
+        assert!(shown.contains(want), "{want:?} in {shown}");
+    }
+    let s = held();
+    let state = |i: usize| (s.decision(&ids[i]).unwrap().state, s.decision(&ids[i]).unwrap().answer.as_ref().map(|a| (a.choice.clone(), a.by.kind)));
+    use gruntas_client::protocol::OriginKind::Person;
+    assert_eq!(state(0), (DecisionState::Answered, Some((Choice::Option("a".into()), Person))));
+    assert_eq!(state(1), (DecisionState::Open, None));
+    assert_eq!(state(2), (DecisionState::Answered, Some((Choice::Option("b".into()), Person))));
+    assert_eq!(state(3), (DecisionState::Open, None), "the changed one is left open");
+
+    // Again: what is no longer open is skipped and named, as JSON too.
+    let out = run(&["decide", "--brief", "b-1", "b", "a"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", said(&out)));
+    let data = v.get("data").unwrap_or(&v);
+    assert_eq!(data["decisions"][0]["skipped"], "it is answered already", "{v}");
+    assert_eq!(data["decisions"][1]["answered"], "option a (Merge)", "{v}");
+    assert_eq!(data["decisions"][2]["skipped"], "no answer given", "the rest are named too: {v}");
+    assert_eq!(held().decision(&ids[0]).unwrap().answer.as_ref().unwrap().choice, Choice::Option("a".into()));
+
+    // The person replaces the sixth's answer under a rule, and is told so.
+    let out = run(&["decide", &ids[5], "b", "--format", "human"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("is answered: option b (Wait), replacing Gruntas's answer under a rule (option a): the agent is handed yours to apply instead"), "{}", said(&out));
+    // Applied, the same answer again says no more that it will be handed.
+    Store::update(&dir, jiff::Timestamp::now(), |s| s.resolve(&ids[5], gruntas_client::lists::Resolution::Applied, None, jiff::Timestamp::now()).map(drop)).unwrap().unwrap();
+    let out = run(&["decide", &ids[5], "b", "--format", "human"]);
+    assert!(out.status.success() && !said(&out).contains("replacing"), "{}", said(&out));
+
+    // Wrong words, too many answers and an unknown brief are refused, answering nothing.
+    for (args, code) in [(&["decide", "--brief", "b-1", "c", "x"][..], "bad_arguments"), (&["decide", "--brief", "b-1", "-", "-", "-", "-", "-", "-"], "bad_arguments"), (&["decide", "--brief", "b-9", "a"], "unknown_brief")] {
+        let out = run(args);
+        assert!(!out.status.success() && said(&out).contains(code), "{args:?}: {}", said(&out));
+    }
+    assert_eq!(state(3), (DecisionState::Open, None));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
+/// AS11 (D10, the skill's changes): the skill installed into every harness
+/// tells workflows to give decisions a kind and to apply a rule answer as the
+/// person's standing answer, a replacement of it instead.
 #[test]
-#[ignore = "AS11: the gruntas skill tells workflows to treat a rule answer as the person's standing answer and to give decisions a kind"]
 fn as11_the_skill_covers_rule_answers_and_decision_kinds() {
-    unimplemented!("AS11")
+    let skill = include_str!("../../../skills/gruntas/SKILL.md");
+    let section = skill.split_once("\n## Lists and decisions\n").expect("the section").1;
+    let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
+    let words = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    for says in [
+        "Give every decision a `kind`",
+        "the same each time you ask one alike",
+        "Set `reversible` only when the choice is easy to undo",
+        "An answer Gruntas gave under a rule",
+        "is the person's standing answer: apply it as theirs",
+        "the person may replace it",
+        "it is the one to apply",
+        "gruntas decide --brief",
+    ] {
+        assert!(words.contains(says), "{says}");
+    }
 }
 
 #[test]

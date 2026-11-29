@@ -505,7 +505,7 @@ fn a_decision() -> gruntas_client::lists::Decision {
         opened_by: GOD_SESSION.into(),
         opened_at: "2026-11-28T10:00:00Z".into(),
         state: DecisionState::Answered,
-        answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into() }),
+        answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into(), replaced: None }),
         resolved_at: None,
         asked_again: None,
     }
