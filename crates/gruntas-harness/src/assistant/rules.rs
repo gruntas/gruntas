@@ -26,7 +26,7 @@ use super::{caps, OpenDecision, Tools};
 use crate::engine::BoxFuture;
 use crate::sync::records::{Keeper, Problem, Reader};
 use gruntas_client::assistant::basis::{self, Basis, Cites, Sent, Setting, Target};
-use gruntas_client::assistant::{self, AssistantRecord, Notebook, RecordStore, RuleProposal, MAX_STATEMENT};
+use gruntas_client::assistant::{self, AssistantRecord, Notebook, PauseReason, RecordStore, RuleProposal, MAX_STATEMENT};
 use gruntas_client::e2e::{self, DeviceId, SigningKey};
 use gruntas_client::host_command::{HostAnswer, HostCommand, RuleAnswerRequest};
 use gruntas_client::lists::{self, Choice, DecisionState};
@@ -276,16 +276,21 @@ impl<'a> Rules<'a> {
         };
         // Refused by the owning machine, so not an answer: off the count
         // again (the same day only), and free to be sent again.
-        self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         let day = caps::day(now, &self.tz);
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(p) = w.update(|n| {
             if n.caps.day == day {
                 n.caps.rule_answers = n.caps.rule_answers.saturating_sub(1);
+                // A call refused at the cap while this one was out paused
+                // a day whose answers were not all used after all.
+                if n.caps.rule_answers < caps::RULE_ANSWERS && n.pause.as_ref().is_some_and(|p| p.reason == PauseReason::RuleAnswers) {
+                    n.pause = None;
+                }
             }
         }) {
             eprintln!("gruntas: a refused rule answer stays counted against today's cap: {p}");
         }
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         Err(format!("{code}: {message}"))
     }
 }
