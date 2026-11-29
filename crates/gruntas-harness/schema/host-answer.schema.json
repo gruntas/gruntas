@@ -856,6 +856,17 @@
         },
         "at": {
           "type": "string"
+        },
+        "replaced": {
+          "description": "For a person's answer that replaced an answer under a rule before\nthe holder applied it (the assistant's D10): the rule answer's\nchoice. The holder applies this answer instead.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Choice"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
