@@ -2550,6 +2550,19 @@ mod as13 {
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             path.display().to_string()
         };
+        // A dirty submodule whose own config names a clean filter: git
+        // looking into it would run `git status` there, with that config.
+        let sub = w.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("f"), "f\n").unwrap();
+        std::fs::write(sub.join(".gitattributes"), "f filter=x\n").unwrap();
+        git(&sub, &["add", "."]);
+        git(&sub, &["commit", "-qm", "Sub"]);
+        git(w, &["add", "sub"]);
+        git(&sub, &["config", "filter.x.clean", &program("submodule-clean")]);
+        // The same content, touched: git must run the filter to tell.
+        std::fs::File::options().write(true).open(sub.join("f")).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
         let included = w.parent().unwrap().join("included.gitconfig");
         std::fs::write(&included, format!("[diff]\n\texternal = {}\n", program("included-external"))).unwrap();
         for (key, value) in [
@@ -2582,9 +2595,13 @@ mod as13 {
         let _ = Command::new("git").args(["-c", "core.pager=cat", "diff", "--textconv"]).current_dir(w).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
         let ran: Vec<_> = std::fs::read_dir(&marks).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert!(!ran.is_empty(), "plain git runs the repository's programs");
+        let _ = Command::new("git").args(["diff", "--no-ext-diff", "--name-only"]).current_dir(w).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(marks.join("submodule-clean").exists(), "plain git runs the submodule's filter");
         assert!(git(w, &["log", "-1", "--format=%s", "borrowed"]).contains("Only in the alternate"), "plain git reads the alternate");
         std::fs::remove_dir_all(&marks).unwrap();
         std::fs::create_dir_all(&marks).unwrap();
+        // Plain git may have refreshed the submodule's index: touched again.
+        std::fs::File::options().write(true).open(sub.join("f")).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120)).unwrap();
 
         // Through the read: a file, the log and a diff of the worktree
         // (which a filter would clean) all answer, and nothing ran.
@@ -2599,7 +2616,8 @@ mod as13 {
 
         // The alternate is not read: the commit only it holds is not there.
         let (code, why) = o.refused(RepoRead::Log { revisions: Some("borrowed".into()), paths: Vec::new() });
-        assert_eq!(code, "git_failed", "{why}");
+        assert!(code == "no_revision" || code == "git_failed", "{code}: {why}");
+        assert!(!why.contains(&other.display().to_string()), "what git said is not passed on: {why}");
         assert!(std::fs::read_dir(&marks).unwrap().next().is_none());
     }
 
@@ -2674,7 +2692,7 @@ mod as13 {
         let diff = o.text(RepoRead::Diff { revisions: None, paths: Vec::new() });
         assert!(!diff.contains("hunter2"), "no secret-shaped file's diff is shown: {diff}");
         for s in secrets {
-            assert!(diff.contains(&format!("the diff of {s:?} is withheld: a secret-shaped path")), "{s} withheld, naming the rule: {diff}");
+            assert!(diff.contains(&format!("the diff of {s:?} is withheld: {s:?} is secret-shaped")), "{s} withheld, naming the rule: {diff}");
         }
         let range = o.text(RepoRead::Diff { revisions: Some("HEAD~1..HEAD".into()), paths: Vec::new() });
         assert!(!range.contains("first") && range.contains("the diff of \".env\" is withheld"), "{range}");
@@ -2688,5 +2706,67 @@ mod as13 {
         limit(RepoRead::Diff { revisions: None, paths: vec!["big.txt".into()] }, "32 KB");
         std::fs::write(w.join("small.txt"), "y\n".repeat(1024)).unwrap();
         assert!(o.text(file("small.txt")).contains("y\ny\n"), "within the limit, read");
+
+        // A link inside the worktree is read through; a hard link to a file
+        // elsewhere is not, as a file or in a diff.
+        std::os::unix::fs::symlink("src", w.join("docs")).unwrap();
+        assert!(o.text(file("docs/lib.rs")).contains("pub fn bill"));
+        std::fs::hard_link(&outside, w.join("notes.txt")).unwrap();
+        limit(file("notes.txt"), "hard link");
+        git(w, &["add", "notes.txt"]);
+        git(w, &["commit", "-qm", "Notes"]);
+        std::fs::write(&outside, "changed elsewhere\n").unwrap();
+        let diff = o.text(RepoRead::Diff { revisions: None, paths: vec!["notes.txt".into()] });
+        assert!(!diff.contains("changed elsewhere") && diff.contains("hard link"), "{diff}");
+    }
+
+    /// `f` in a fresh directory under the test's own.
+    fn repo_at(name: &str) -> PathBuf {
+        let d = dir(name).join("repo");
+        std::fs::create_dir_all(&d).unwrap();
+        git(&d, &["init", "-q"]);
+        d
+    }
+
+    #[test]
+    fn as13_git_internals_from_elsewhere_are_not_followed_and_odd_repositories_still_read() {
+        let log = || RepoRead::Log { revisions: None, paths: Vec::new() };
+        let refused = |w: &Path, r: RepoRead| match repo::read(w, &r) {
+            Err(repo::Refused(code, why)) => (code.to_string(), why),
+            Ok(t) => panic!("a refusal: {t}"),
+        };
+
+        // A repository with no commit has an empty log.
+        let empty = repo_at("empty");
+        assert!(repo::read(&empty, &log()).unwrap().contains(&format!("<{FRAME}")));
+
+        // A secret beside the repository, which git would quote if it read
+        // it as packed refs.
+        let w = repo_at("packed");
+        std::fs::write(w.join("a"), "a\n").unwrap();
+        git(&w, &["add", "a"]);
+        git(&w, &["commit", "-qm", "A"]);
+        let secret = w.parent().unwrap().join("credentials-store");
+        std::fs::write(&secret, format!("https://someone:{TOKEN}@github.com")).unwrap();
+        std::os::unix::fs::symlink(&secret, w.join(".git/packed-refs")).unwrap();
+        let (code, why) = refused(&w, log());
+        assert_eq!(code, UNAVAILABLE, "{why}");
+        assert!(!why.contains("someone") && !why.contains("ghp_"), "{why}");
+        std::fs::remove_file(w.join(".git/packed-refs")).unwrap();
+        assert!(repo::read(&w, &log()).unwrap().contains(": A"));
+
+        // A linked worktree on a branch git allows but few use reads; a
+        // `.git` file pointing at another repository is not followed.
+        let linked = w.parent().unwrap().join("linked");
+        git(&w, &["worktree", "add", "-q", "-b", "fix#12+x", &linked.display().to_string()]);
+        assert!(repo::read(&linked, &log()).unwrap().contains(": A"));
+        let other = repo_at("elsewhere");
+        let posing = w.parent().unwrap().join("posing");
+        std::fs::create_dir_all(&posing).unwrap();
+        std::fs::write(posing.join(".git"), format!("gitdir: {}\n", other.join(".git").display())).unwrap();
+        assert_eq!(refused(&posing, log()).0, UNAVAILABLE);
+        // Nor one naming a real linked worktree's directory from elsewhere.
+        std::fs::write(posing.join(".git"), format!("gitdir: {}\n", w.join(".git/worktrees/linked").display())).unwrap();
+        assert_eq!(refused(&posing, log()).0, UNAVAILABLE);
     }
 }
