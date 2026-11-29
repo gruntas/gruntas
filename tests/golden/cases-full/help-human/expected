@@ -161,6 +161,8 @@ More
   assistant off       Turn the assistant off, from any of your machines
   assistant move      Move the assistant to another machine
   assistant resume    Lift a daily cap's pause on the assistant's runs
+  rules accept        Accept a rule Gruntas proposed
+  rules delete        Delete a rule
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 

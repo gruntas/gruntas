@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Rules: Gruntas answers what you already settled, and only that.** After
+  you answer two decisions of the same project and kind, with the same
+  options, the same way, Gruntas proposes a rule. The daemon takes its
+  project, kind, options and answer from those two recorded answers itself;
+  the run only words the one-sentence statement. `gruntas rules` lists your
+  rules and the proposals with those fields beside each statement;
+  `gruntas rules accept <proposal> [list]` and `gruntas rules delete <rule>`
+  ask for a yes on a terminal and refuse without one. A rule answers a
+  decision only when its project, kind (and list, if you named one) and
+  exact option labels match and the agent marked it reversible; the machine
+  that owns the decision checks this against your latest rules and refuses
+  otherwise, naming which condition failed.
 - **Turn the assistant on, off and move it, from a terminal.** `gruntas
   assistant on --account <account>` lists every machine Gruntas will be
   able to act on, says whose usage its runs use, and asks for a yes. A

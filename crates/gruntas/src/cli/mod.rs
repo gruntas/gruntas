@@ -51,6 +51,8 @@ mod pi;
 mod prompt;
 #[cfg(all(feature = "harness", unix))]
 mod relay;
+#[cfg(all(feature = "harness", unix))]
+mod rules;
 #[cfg(feature = "harness")]
 mod providers;
 #[cfg(feature = "sessions")]
@@ -444,6 +446,12 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["assistant", "resume", ..] => assistant::resume(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["lists", ..] => agents::lists(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["rules"] => rules::list(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["rules", "accept", ..] => rules::accept(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["rules", "delete", ..] => rules::delete(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["mcp", "login", ..] => mcp::login(ctx, rest(2)),
         #[cfg(feature = "harness")]

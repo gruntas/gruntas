@@ -627,6 +627,8 @@ pub fn catalog(version: &str) -> Catalog {
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(assistant_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(rules_command());
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
     #[cfg(feature = "harness")]
@@ -834,6 +836,22 @@ fn assistant_command() -> Command {
             cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),
         ],
         ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")
+    }
+}
+
+/// `gruntas rules`: the assistant's standing answers, accepted and deleted
+/// on a terminal (the assistant's D8).
+#[cfg(all(feature = "harness", unix))]
+fn rules_command() -> Command {
+    Command {
+        subcommands: vec![
+            Command {
+                args: vec![arg("proposal", "The proposal's id, as gruntas rules lists it", true), arg("list", "A list's key, to answer only that list's decisions", false)],
+                ..cmd("accept", "gruntas rules accept <proposal> [list]", "Accept a rule Gruntas proposed")
+            },
+            Command { args: vec![arg("rule", "The rule's id, as gruntas rules lists it", true)], ..cmd("delete", "gruntas rules delete <rule>", "Delete a rule") },
+        ],
+        ..cmd("rules", "gruntas rules", "Your rules and Gruntas's proposals, with what each answers")
     }
 }
 
@@ -1257,6 +1275,14 @@ it everywhere; `move` puts it on another machine and cancels plans in flight;
 `resume` lifts a daily cap's pause. Each needs you at a terminal. A machine's
 own `config set assistant off` refuses everything it sends there.",
         #[cfg(all(feature = "harness", unix))]
+        "rules" => "\
+A rule is a standing answer of yours: decisions of one project and kind (and
+one list, if you name it), with exactly these options, marked reversible, are
+answered with the option it names, by Gruntas in your name. After you answer
+two such decisions the same way, Gruntas proposes one. `gruntas rules` shows
+each rule's and proposal's fields as well as its statement; what a rule
+answers is its fields. `accept` and `delete` need you at a terminal.",
+        #[cfg(all(feature = "harness", unix))]
         "lists" => "\
 The lists agents declare for their work, read from this machine and from each
 of your others: each list's state, its counts (done, total, blocked, failed),
@@ -1491,6 +1517,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "lists",
             #[cfg(all(feature = "harness", unix))]
             "assistant",
+            #[cfg(all(feature = "harness", unix))]
+            "rules",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1538,6 +1566,8 @@ pub const ALL_ONLY: &[&str] = &[
     "lists",
     #[cfg(all(feature = "harness", unix))]
     "assistant",
+    #[cfg(all(feature = "harness", unix))]
+    "rules",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",
