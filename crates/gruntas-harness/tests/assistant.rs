@@ -2351,6 +2351,13 @@ fn as11_a_persons_answer_replaces_a_rule_answer_until_applied_and_an_agent_cant_
     let mut seen = HashSet::new();
     assert!(Store::renewed(&mut seen, &handed), "a replacement not handed yet");
     assert!(!Store::renewed(&mut seen, &handed), "handed once");
+    // A second replacement is new while the first still waits; one applied
+    // is forgotten.
+    let mut second = replaced.clone();
+    second.id = "0190f3c2-0000-4000-8000-0000000000d9".into();
+    assert!(Store::renewed(&mut seen, &[replaced.clone(), second.clone()]));
+    assert!(!Store::renewed(&mut seen, &[replaced.clone(), second]));
+    assert!(!Store::renewed(&mut seen, &[]) && seen.is_empty(), "nothing waits: nothing kept");
     // The replacement is the person's answer now: neither an agent nor the
     // person again replaces it.
     assert_eq!(give(d1, "a", &agent).unwrap_err().code(), "already_answered");

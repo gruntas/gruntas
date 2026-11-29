@@ -498,15 +498,17 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
         _ => String::new(),
     };
     let dir = gruntas_harness::daemon::dir(&env).unwrap();
-    let ids: Vec<String> = (1..=5).map(|n| format!("0190f3c2-0000-4000-8000-00000000000{n}")).collect();
+    let ids: Vec<String> = (1..=6).map(|n| format!("0190f3c2-0000-4000-8000-00000000000{n}")).collect();
     let now = jiff::Timestamp::now();
     Store::update(&dir, now, |s| {
         s.put("github.com/someone/billing", "train", Claim { title: "Train".into(), holder: "01a0ec7b-0000-7000-8000-0000000000b2".into(), ..Claim::default() }, now)?;
-        for (n, id) in ids.iter().take(4).enumerate() {
+        for (n, id) in ids.iter().enumerate().filter(|(n, _)| *n != 4) {
             let ask = NewDecision { key: format!("q{n}"), question: format!("Question {n}?"), options: vec!["Merge".into(), "Wait".into()], ..NewDecision::default() };
             s.ask("github.com/someone/billing", "train", ask, "01a0ec7b-0000-7000-8000-0000000000b2", now, || id.clone())?;
         }
-        Ok(())
+        // The sixth, in no brief, answered under a rule (AS10's, as its fixture).
+        let rule = gruntas_client::lists::Answerer { user: "p".into(), device: "00".into(), kind: gruntas_client::protocol::OriginKind::Agent, session: None, via: None, role: Some(gruntas_client::protocol::OriginRole::Assistant) };
+        s.answer(&ids[5], &Choice::Option("a".into()), rule, now).map(drop)
     })
     .unwrap()
     .unwrap();
@@ -585,6 +587,11 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     assert_eq!(data["decisions"][1]["answered"], "option a (Merge)", "{v}");
     assert_eq!(data["decisions"][2]["skipped"], "no answer given", "the rest are named too: {v}");
     assert_eq!(held().decision(&ids[0]).unwrap().answer.as_ref().unwrap().choice, Choice::Option("a".into()));
+
+    // The person replaces the sixth's answer under a rule, and is told so.
+    let out = run(&["decide", &ids[5], "b", "--format", "human"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("is answered: option b (Wait), replacing Gruntas's answer under a rule (option a): the agent is handed yours to apply instead"), "{}", said(&out));
 
     // Wrong words, too many answers and an unknown brief are refused, answering nothing.
     for (args, code) in [(&["decide", "--brief", "b-1", "c", "x"][..], "bad_arguments"), (&["decide", "--brief", "b-1", "-", "-", "-", "-", "-", "-"], "bad_arguments"), (&["decide", "--brief", "b-9", "a"], "unknown_brief")] {

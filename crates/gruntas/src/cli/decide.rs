@@ -64,7 +64,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Err(r) => return Err(fail(r.code(), r.to_string())),
     };
     let mut summary = format!("Decision {} is answered: {}", d.id, won(&d));
-    if let Some(Choice::Option(was)) = d.answer.as_ref().and_then(|a| a.replaced.as_ref()) {
+    if let Some(Choice::Option(was)) = d.answer.as_ref().and_then(|a| a.replaced.as_ref()).filter(|_| d.state == DecisionState::Answered) {
         summary += &format!(", replacing Gruntas's answer under a rule (option {}): the agent is handed yours to apply instead", clean(was));
     }
     if ctx.format == Format::Human {

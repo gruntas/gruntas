@@ -1019,13 +1019,17 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         // end the hook may block (R-DEC-3).
                         if !s.tasks.is_capped(session_id) {
                             // blocking: a small file, read as the registry is.
-                            answered = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id)).unwrap_or_default();
+                            let read = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id));
                             // A person's answer replacing a rule answer
-                            // blocks even right after another block, once.
-                            let mut handed = s.handed.remove(session_id).unwrap_or_default();
-                            renewed = super::lists::Store::renewed(&mut handed, &answered);
-                            if !handed.is_empty() {
-                                s.handed.insert(session_id.clone(), handed);
+                            // blocks even right after another block, once;
+                            // a store not read leaves what was handed.
+                            if let Ok(read) = read {
+                                answered = read;
+                                let mut handed = s.handed.remove(session_id).unwrap_or_default();
+                                renewed = super::lists::Store::renewed(&mut handed, &answered);
+                                if !handed.is_empty() {
+                                    s.handed.insert(session_id.clone(), handed);
+                                }
                             }
                         }
                     }
