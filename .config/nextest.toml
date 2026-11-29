@@ -34,11 +34,12 @@ priority = 100
 
 # The assistant across two machines (AS17) waits on its designated daemon's
 # runs as the person would: a change is collected every 2 minutes and
-# batched for 1, twice. Started first, beside the rest.
+# batched for 1, twice, about 9 minutes in all. Started first, beside the
+# rest; `quick` leaves it out.
 [[profile.default.overrides]]
 filter = "binary(assistant_two_machines)"
 priority = 90
-slow-timeout = { period = "60s", terminate-after = 12 }
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 [[profile.default.overrides]]
 filter = "binary(claude_backend)"
@@ -82,10 +83,11 @@ filter = """
 """
 retries = { backoff = "fixed", count = 2, delay = "1s" }
 
-# `make quick-check`, the edit loop: every test but the one that takes a
+# `make quick-check`, the edit loop: every test but the ones that take a
 # minute or more, a relay run many times over. `make check` and `make
 # signoff` run it.
 [profile.quick]
 default-filter = """
     not (binary(relay_conformance) & test(=r_relay_1_a_workspaces_own_tickets_cannot_crowd_another_channels_host_out))
+    & not binary(assistant_two_machines)
 """

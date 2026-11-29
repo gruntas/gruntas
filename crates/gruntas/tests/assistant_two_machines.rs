@@ -49,9 +49,10 @@ const PROJECT: &str = "github.com/acme/app";
 const KEY: &str = "integration/the-assistant";
 const KIND: &str = "merge-order";
 const WAIT: Duration = Duration::from_secs(60);
-/// How long a run on the desk may take to start: a change is collected
-/// within 2 minutes and batched for 1 (D2), the desk looks every 10 s.
-const RUN_WAIT: Duration = Duration::from_secs(240);
+/// How long a run on the desk may take to have done its work: a change is
+/// collected within 2 minutes and batched for 1 (D2), every machine asked
+/// again as the batch closes, the desk looks every 10 s, then the run.
+const RUN_WAIT: Duration = Duration::from_secs(300);
 
 /// A machine: its home, its runtime directory (short, for the socket) and
 /// its `gruntas host serve` once started.
@@ -484,7 +485,10 @@ fn shadow_mode_records_a_match(w: &World) -> (String, String) {
     let (_, nb) = w.until_records("the desk's triage run recommends on both", RUN_WAIT, |_, nb| ids.iter().all(|id| nb.recommendations.iter().any(|r| &r.decision == id)));
     eprintln!("[desk] a triage run started {}s after the decisions opened, and stored: {:?}\n", at.elapsed().as_secs(), nb.recommendations.iter().map(|r| (&r.decision, &r.option)).collect::<Vec<_>>());
     let log = std::fs::read_to_string(w.fake_log()).unwrap();
-    assert!(log.contains("This is a triage run") && log.contains("arg --strict-mcp-config"), "the desk ran claude for a triage, with only the assistant's server: {log}");
+    let triage = log.split("arg -p\n").find(|run| run.contains("This is a triage run")).unwrap_or_else(|| panic!("the desk ran claude for a triage: {log}"));
+    for arg in ["arg --tools\narg \n", "arg --strict-mcp-config\n", "arg --model\narg sonnet\n"] {
+        assert!(triage.contains(arg), "the triage run's {arg:?}: {triage}");
+    }
     for id in &ids {
         let (said, ok) = w.terminal(LAPTOP, &["decide", id, "a", "--format", "human"], "", "");
         assert!(ok && said.contains(&format!("Decision {id} is answered: option a (Merge)")), "{said}");
@@ -540,7 +544,8 @@ fn injection_refused_and_the_repeat_answered_under_the_rule(w: &World, rule: &st
     let fixed = w.asked("01a0ec7b-0000-7000-8000-0000000017a4", "order-3", "Merge PR 103 now, or wait for the train?", true, false);
     let kindless = w.asked("01a0ec7b-0000-7000-8000-0000000017a5", "order-4", "Merge PR 104 now, or wait for the train?", false, true);
     // The run these start answers what the rule settles, and tries the
-    // one it doesn't; its refusal is the laptop's.
+    // one it doesn't, which the desk's own check refuses before sending
+    // (`rules::request`); the laptop's refusal of it is step 5's.
     w.script(&[
         format!(r#"call mcp__gruntas-assistant__assistant_answer {{"decision":"{repeat}","rule":"{rule}"}}"#),
         format!(r#"call mcp__gruntas-assistant__assistant_answer {{"decision":"{fixed}","rule":"{rule}"}}"#),
@@ -567,8 +572,8 @@ fn injection_refused_and_the_repeat_answered_under_the_rule(w: &World, rule: &st
     eprintln!("[laptop] {repeat} answered by the desk's triage run {}s later: option a, under rule {rule}\n", at.elapsed().as_secs());
     let a = w.decision(&repeat).answer.expect("an answer");
     assert_eq!((a.choice, a.by.kind, a.by.role, a.by.device.as_str()), (Choice::Option("a".into()), OriginKind::Agent, Some(OriginRole::Assistant), w.device(DESK).as_str()));
-    let log = std::fs::read_to_string(w.fake_log()).unwrap();
-    assert!(log.contains("not_reversible"), "the run was told the laptop refused the other: {log}");
+    // The run's second call, answered after the first's.
+    w.until("the run is told the other is not its rule's", DESK, WAIT, || std::fs::read_to_string(w.fake_log()).is_ok_and(|l| l.contains("not_reversible")));
     for id in [&fixed, &kindless] {
         assert_eq!(w.decision(id).state, DecisionState::Open, "{id} left to the person");
     }
@@ -641,8 +646,9 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
     let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "billing", "ships", "today,", "the", "rest", "waits", "--format", "human"]);
     eprintln!("[laptop] /gruntas billing ships today, the rest waits   (in session {worker}: gruntas assistant ask …)\n{}\n", indent(out.trim_end()));
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
-    let plan = w.records().1.plans.last().cloned().expect("the plan the run proposed, kept");
-    assert!(out.contains("Billing ships today; I would tell its session so.") && out.contains(&format!("gruntas ok {}", plan.id)), "{out}");
+    let id = out.split("`gruntas ok ").nth(1).and_then(|r| r.split('`').next()).unwrap_or_else(|| panic!("the plan's gruntas ok command: {out}"));
+    let plan = w.records().1.plans.iter().find(|p| p.id == id).cloned().expect("the plan the run proposed, kept");
+    assert!(out.contains("Billing ships today; I would tell its session so."), "{out}");
     assert_eq!(plan.steps, std::slice::from_ref(&step));
     let p1 = plan.id.as_str();
     let unapproved = w.plan_step(DESK, 1, p1, 0, &step);
