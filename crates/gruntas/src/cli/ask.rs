@@ -11,10 +11,16 @@
 //!
 //! The words go to the designated machine as an `assistantRequest`, from
 //! whichever machine this is, which runs them as a request (a brief for
-//! "brief me") and answers when the run ends: up to its 10 minutes, plus
-//! any run before it. A designated machine whose presence lapsed is said
+//! "brief me") and answers when the run ends: within the 10 minutes the
+//! registry holds a command, a run before it included. A designated machine whose presence lapsed is said
 //! at once, with nothing sent. The machine counts the day's 30 requests,
 //! and refuses an unattended session's again.
+//!
+//! A same-user process is not kept out: the model in an attended session
+//! may run this from its shell too, as the threat model accepts of
+//! same-user processes. It reads what the person could read, proposes a
+//! plan only the person approves on a terminal (where `gruntas ok` prints
+//! its stored steps), and uses the day's requests.
 //!
 //! Codex has no `/gruntas`: Codex 0.172 plugins carry skills, hooks and
 //! MCP servers but no slash commands, and a skill is invoked as `$name`
@@ -32,9 +38,10 @@ use gruntas_harness::sync::records::{Keeper, Reader, Registry};
 use serde_json::json;
 use std::time::Duration;
 
-/// How long the answer is waited for: the run's limit, one run before it,
-/// and the presence refreshes either way.
-const WAIT: Duration = Duration::from_secs(2 * gruntas_harness::assistant::RUN_LIMIT.as_secs() + 60);
+/// How long the answer is waited for: as long as the registry holds the
+/// command, 10 minutes, within which the designated machine answers
+/// (`sync::assistant::REQUEST_BUDGET`).
+const WAIT: Duration = Duration::from_secs(10 * 60);
 
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let text = args.join(" ").trim().to_string();
@@ -47,7 +54,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(session) = crate::mcp::enclosing_session(ctx.io.env) else {
         return Err(fail("unattended", "Gruntas takes requests only from a session a person is at: type `/gruntas <words>` in Claude Code. On a terminal, `gruntas brief` shows the brief"));
     };
-    if session.attendance == Some(Attendance::Unattended) {
+    let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
+    if session.attendance == Some(Attendance::Unattended) || gruntas_harness::steer::unattended_here(&sessions, &session.session_id) {
         return Err(fail("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended"));
     }
     let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(session.session_id), device: crate::cli::this_machine(), attendance: session.attendance, via: None };
@@ -60,7 +68,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(p) = keeper.refresh(&Registry(&api), &reader).into_iter().find(|p| !matches!(p, gruntas_harness::sync::records::Problem::Refused { kind: gruntas_client::assistant::RecordKind::Notebook, .. })) {
         return Err(fail(&p.code(), format!("the assistant record could not be read: {p}")));
     }
-    let Some(d) = keeper.assistant().and_then(|o| o.record.designation.clone()) else {
+    let Some(d) = keeper.assistant().and_then(|o| o.record.current().cloned()) else {
         return Err(fail("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on"));
     };
     let device = gruntas_client::e2e::DeviceId::parse(&d.device).ok_or_else(|| fail("bad_record", "the assistant record names no device id"))?;

@@ -19,7 +19,7 @@
 
 use super::{keep, Inputs, Kept, OpenDecision, RunKind, Tools};
 use crate::engine::BoxFuture;
-use gruntas_client::assistant::{tool, AssistantRecord, Notebook, Plan, Step};
+use gruntas_client::assistant::{self, tool, AssistantRecord, Notebook, Plan, Step};
 use gruntas_client::host_command::AssistantReply;
 use gruntas_client::lists::{clean, DecisionState};
 use serde_json::{json, Value};
@@ -37,38 +37,55 @@ pub fn kind(text: &str) -> RunKind {
 }
 
 /// The tools of a request run: the records and the ledger read, the
-/// decisions it was handed, and plans proposed, which the daemon stores in
-/// the notebook once the run ends. Any other tool is refused: a request
-/// recommends, answers and schedules nothing.
+/// decisions it was handed, and one plan proposed, which the daemon stores
+/// in the notebook once the run ends (`store`). Any other tool is refused:
+/// a request recommends, answers and schedules nothing.
 pub struct Asked {
     pub record: AssistantRecord,
     pub notebook: Notebook,
     pub decisions: Vec<OpenDecision>,
     /// The daemon's directory, where its ledger is.
     pub dir: PathBuf,
-    /// The plan ids are minted from this, never reused (D11).
-    pub minted: String,
-    proposed: Mutex<Vec<Plan>>,
+    /// The id a plan proposed gets, minted at random by the daemon so none
+    /// is ever reused (D11).
+    pub plan_id: String,
+    proposed: Mutex<Option<Plan>>,
 }
 
 impl Asked {
-    pub fn new(record: AssistantRecord, notebook: Notebook, decisions: Vec<OpenDecision>, dir: PathBuf, minted: String) -> Asked {
-        Asked { record, notebook, decisions, dir, minted, proposed: Mutex::new(Vec::new()) }
+    pub fn new(record: AssistantRecord, notebook: Notebook, decisions: Vec<OpenDecision>, dir: PathBuf, plan_id: String) -> Asked {
+        Asked { record, notebook, decisions, dir, plan_id, proposed: Mutex::new(None) }
     }
 
-    /// The plans the run proposed, in order.
-    pub fn proposed(&self) -> Vec<Plan> {
+    /// The plan the run proposed, if it did.
+    pub fn proposed(&self) -> Option<Plan> {
         self.proposed.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn propose(&self, arguments: &Value) -> Result<Value, String> {
-        let steps: Vec<Step> = serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null)).map_err(|e| format!("a plan is {{\"steps\": [...]}}, each a message, an interrupt or a delegate: {e}"))?;
         let mut proposed = self.proposed.lock().unwrap_or_else(|p| p.into_inner());
-        let id = format!("{}-{}", self.minted, proposed.len() + 1);
-        let plan = Plan { id: id.clone(), steps, proposed_at: jiff::Timestamp::now().to_string() };
+        if proposed.is_some() {
+            return Err("a request proposes one plan, and this one proposed it already".into());
+        }
+        let steps: Vec<Step> = serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null)).map_err(|e| format!("a plan is {{\"steps\": [...]}}, each a message, an interrupt or a delegate: {e}"))?;
+        let plan = Plan { id: self.plan_id.clone(), steps, proposed_at: jiff::Timestamp::now().to_string() };
         plan.check().map_err(|r| r.to_string())?;
-        proposed.push(plan);
+        let id = plan.id.clone();
+        *proposed = Some(plan);
         Ok(json!({ "plan": id, "approve": format!("gruntas ok {id}") }))
+    }
+}
+
+/// `plan`, proposed by a request's run, stored in `notebook` at `at`: the
+/// proposals that lapsed first dropped (D3: 30 minutes after they were
+/// proposed, unless `record` approved them), and a plan by an id the
+/// notebook or `record` already holds never stored over it.
+pub fn store(notebook: &mut Notebook, record: &AssistantRecord, plan: Option<&Plan>, at: jiff::Timestamp) {
+    let approved = |id: &str| record.plans.iter().any(|a| a.plan == id);
+    let live = |p: &Plan| p.proposed_at.parse::<jiff::Timestamp>().ok().and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(assistant::PLAN_SECONDS)).ok()).is_some_and(|until| at <= until);
+    notebook.plans.retain(|p| live(p) || approved(&p.id));
+    if let Some(p) = plan.filter(|p| !approved(&p.id) && !notebook.plans.iter().any(|q| q.id == p.id)) {
+        notebook.plans.push(p.clone());
     }
 }
 
@@ -93,8 +110,9 @@ impl Tools for Asked {
 /// The reply to a request whose run of `kind` ended with `output`, kept as
 /// the daemon keeps it (`keep`) in `notebook`: a brief there under
 /// `brief_id`, or the reply text. `proposed` is the plan the run proposed,
-/// if any, already stored in `notebook` by the caller.
+/// named only once `store` kept it in `notebook`.
 pub fn reply(kind: RunKind, inputs: &Inputs, output: &str, brief_id: &str, at: &str, notebook: &mut Notebook, proposed: Option<&Plan>) -> AssistantReply {
+    let proposed = proposed.filter(|p| notebook.plans.iter().any(|q| q == *p));
     match keep(kind, inputs, output, brief_id, at, notebook) {
         Kept::Brief(b) => {
             let mut text = b.text.clone();

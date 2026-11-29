@@ -488,7 +488,7 @@ test('/gruntas hands what the person entered to `gruntas assistant ask` and show
   const entered = (args: string) => $.command.run({ command: ASK_COMMAND, args, origin: { kind: 'composer' } } as never)
   const r = await entered('  billing ships today, the rest waits ')
   expect(r).toEqual({ text: 'Billing first.\n\nPlan p1-1, 2 steps: approve it on a terminal with `gruntas ok p1-1`.', isTextDisplayOnly: true })
-  expect(argvs).toEqual([['gruntas', 'assistant', 'ask', '--', 'billing ships today, the rest waits']])
+  expect(argvs).toEqual([['gruntas', 'assistant', 'ask', '--format', 'human', '--', 'billing ships today, the rest waits']])
   answer = { exitCode: 6, stdout: '', stderr: "gruntas: desk, the assistant's machine, is offline, so nothing was sent: ask again once it is back\n" }
   expect((await entered('brief me')).text).toContain('is offline, so nothing was sent')
   expect((await entered('   ')).text).toBe(ASK_USAGE)

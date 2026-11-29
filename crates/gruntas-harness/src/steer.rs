@@ -102,7 +102,7 @@ pub struct Start {
 
 /// Whether `session` is unattended: its own record says so, or it is a
 /// subagent (a few levels deep at most) of one that is.
-fn unattended_here(sessions: &Path, session: &str) -> bool {
+pub fn unattended_here(sessions: &Path, session: &str) -> bool {
     let mut at = session.to_string();
     for _ in 0..8 {
         let Some(s) = start_of(sessions, &at) else { return false };

@@ -1257,7 +1257,7 @@ fn as15_codex_runs_gruntas_or_the_limitation_is_documented() {
     let codex: serde_json::Value = serde_json::from_str(include_str!("../../../.codex-plugin/plugin.json")).unwrap();
     assert!(codex.get("commands").is_none(), "Codex's plugin declares no commands: {codex}");
     let module = include_str!("../../../hooks/usage.ts");
-    assert!(module.contains("export const ASK_COMMAND = 'gruntas:gruntas'") && module.contains("'gruntas', 'assistant', 'ask', '--', words"), "the mod answers /gruntas");
+    assert!(module.contains("export const ASK_COMMAND = 'gruntas:gruntas'") && module.contains("'gruntas', 'assistant', 'ask', '--format', 'human', '--', words"), "the mod answers /gruntas");
     #[cfg(all(feature = "harness", unix))]
     {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
@@ -1313,4 +1313,11 @@ fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
     let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
     assert!(at.elapsed() < std::time::Duration::from_secs(10), "at once");
     assert!(code != 0 && err.contains("assistant_offline") && err.contains("gone, the assistant's machine, is offline, so nothing was sent"), "{err}");
+
+    // Turned off, the record keeps its last designation under the old
+    // epoch: off is said, and nothing is sent.
+    let mut t = pty::Pty::spawn(w.command(LAPTOP, &["assistant", "off"]), 120, 40);
+    assert!(t.wait(std::time::Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert!(code != 0 && err.contains("assistant_off") && err.contains("the assistant is off"), "{err}");
 }

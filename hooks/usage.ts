@@ -249,8 +249,8 @@ async function account($: EngineInterface, args: string): Promise<string> {
 
 /**
  * How long `/gruntas` waits on gruntas: the most a mod's process may run,
- * the 10 minutes a run may take. One that waited on a run before it may
- * outlast it: its brief is still kept, for `gruntas brief`.
+ * and as long as the registry holds the request, within which the
+ * assistant's machine answers it.
  */
 export const ASK_MS = 10 * 60_000
 
@@ -275,9 +275,9 @@ async function ask($: EngineInterface, args: string): Promise<string> {
   if (words === '') return ASK_USAGE
   let r
   try {
-    r = await $.process.run(['gruntas', 'assistant', 'ask', '--', words], { timeoutMs: ASK_MS })
+    r = await $.process.run(['gruntas', 'assistant', 'ask', '--format', 'human', '--', words], { timeoutMs: ASK_MS })
   } catch {
-    return 'gruntas is not on the PATH, or Gruntas did not answer within 10 minutes (a brief it writes is still kept: `gruntas brief` shows it). To install gruntas: curl -fsSL https://gruntas.com/install | bash'
+    return 'gruntas is not on the PATH, or did not answer within 10 minutes: install it with curl -fsSL https://gruntas.com/install | bash'
   }
   if (r.exitCode === 0) return r.stdout.trimEnd() || 'Gruntas said nothing'
   return r.stderr.trim() || r.stdout.trim() || 'gruntas said nothing'

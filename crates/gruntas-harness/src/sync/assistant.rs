@@ -154,82 +154,144 @@ pub fn unjudgeable(problems: &[super::records::Problem]) -> Option<&super::recor
 /// rest wait their turn, in the order they came.
 static REQUEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How long a request may take on this machine, its wait for the turn and
+/// its run together: the registry drops a command it holds 10 minutes after
+/// it was sent, and with it any answer later, so the run is cut to what is
+/// left of that, less room to deliver and to answer.
+pub const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(9 * 60);
+
+/// The least a run is started with: a request that waited longer for its
+/// turn is refused `busy`, uncounted, to be asked again.
+const LEAST_RUN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
+/// This machine as the assistant's, judged now for a request: the keys,
+/// the person, the record re-read from the registry, held by `keeper`.
+struct Designated {
+    a: super::announce::Announcer,
+    person: String,
+    signing: gruntas_client::e2e::SigningKey,
+    keeper: super::records::Keeper,
+    record: AssistantRecord,
+    designation: gruntas_client::assistant::Designation,
+}
+
+impl Designated {
+    /// Refused when the assistant is off, on another machine, or its lease
+    /// lapsed, by the assistant record read again now.
+    fn judge(c: &Config, home: &Path, now: jiff::Timestamp) -> Result<Designated, HostAnswer> {
+        let failed = |why: String| HostAnswer::refused("host_failed", why);
+        let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant's records: {why}"));
+        let Some(o) = c.announce.as_ref() else { return Err(failed("this host takes no requests".into())) };
+        let a = (o.keys)(false).map_err(|(_, why)| unreachable(why))?;
+        let person = a.api.user_id().map_err(|e| unreachable(e.fix()))?;
+        let signing = gruntas_client::keystore::Keystore::new(home).signing_key().map_err(|why| failed(format!("this machine's signing key could not be read: {why}")))?;
+        let mut keeper = super::records::Keeper::new(a.device, Some(home.to_path_buf()));
+        if let Some(p) = unjudgeable(&keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person: &person, keys: &a.keys, chain: &a.chain })) {
+            return Err(unreachable(p.to_string()));
+        }
+        let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
+        let Some(designation) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
+        if !designation.device.eq_ignore_ascii_case(&a.device.to_string()) {
+            return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
+        }
+        if gruntas_client::assistant::designation::lease_lapses(&designation).is_none_or(|at| now > at) {
+            return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it"));
+        }
+        Ok(Designated { a, person, signing, keeper, record, designation })
+    }
+
+    /// The notebook changed by `change`, written as this machine, the
+    /// designated one.
+    fn write(&mut self, change: impl FnMut(&mut gruntas_client::assistant::Notebook)) -> Result<u64, super::records::Problem> {
+        let reader = super::records::Reader { person: &self.person, keys: &self.a.keys, chain: &self.a.chain };
+        self.keeper.update_notebook(&super::records::Registry(&self.a.api), &reader, &self.signing, change)
+    }
+}
+
+/// The adapter for the designated `account` on this machine (its
+/// `config.json` beside `home`), its runs started in the daemon's `dir`.
+fn request_adapter(home: &Path, dir: &Path, account: &str) -> Result<Box<dyn crate::assistant::Adapter>, HostAnswer> {
+    let refused = |why: String| HostAnswer::refused("harness_refused", why);
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
+    // The parser's own words may quote a value, a key in an env say: never sent.
+    let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read: `gruntas providers list` there says why".into())) };
+    let instances = crate::instances::Registry::resolve(&cfg, &env);
+    let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` there shows them", account.escape_debug().to_string()))) };
+    let Some(harness) = crate::assistant::Harness::of_kind(resolved.kind) else { return Err(refused(format!("{:?} is no harness's account", account.escape_debug().to_string()))) };
+    let cwd = dir.join("assistant");
+    std::fs::create_dir_all(&cwd).map_err(|e| HostAnswer::refused("host_failed", format!("the assistant's run directory could not be made: {e}")))?;
+    crate::assistant::adapter(harness, resolved, cwd).map_err(|e| refused(e.to_string()))
+}
+
+/// The request turn, waited for until `until`: none once less than
+/// `LEAST_RUN` would be left after it.
+fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        match REQUEST_TURN.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if until.saturating_duration_since(std::time::Instant::now()) < LEAST_RUN {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// An `assistantRequest` (D15): the person's words, run on this machine
 /// when it is the designated one, answered with the run's reply once it
-/// ends. Refused, naming why, from a session that runs unattended, on a
-/// machine that is not the designated one or whose lease lapsed, and once
-/// the day's `caps::REQUESTS` are used: counted in the notebook before
-/// the run, a run that fails counted too.
+/// ends. Refused, naming why, from a session that runs unattended (as it
+/// says, or as this machine's own logs say of it or the session it is a
+/// subagent of), when the assistant is off, on another machine or its lease
+/// lapsed, when its account can't run it, and once the day's
+/// `caps::REQUESTS` are used; `busy` when the runs before it leave too
+/// little of `REQUEST_BUDGET`. Counted once its turn came, a run that then
+/// fails counted too.
 fn request(c: &Config, ask: &AssistantAsk) -> HostAnswer {
-    use crate::assistant::{caps, ledger, request as asked, Harness, Inputs, RunError, Runner};
-    use gruntas_client::assistant::designation::lease_lapses;
     use gruntas_client::protocol::Attendance;
-    if ask.origin.attendance == Some(Attendance::Unattended) {
+    let received = std::time::Instant::now();
+    let unattended_here = ask.origin.session_id.as_deref().is_some_and(|s| crate::steer::unattended_here(&c.sessions, s));
+    if ask.origin.attendance == Some(Attendance::Unattended) || unattended_here {
         return HostAnswer::refused("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended");
     }
-    let failed = |why: String| HostAnswer::refused("host_failed", why);
-    let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant's records: {why}"));
-    let (Some(dir), Some(o), Some(home)) = (c.socket.parent(), c.announce.as_ref(), c.gruntas_home.clone()) else { return failed("this host takes no requests".into()) };
-    let a = match (o.keys)(false) {
+    let (Some(dir), Some(home)) = (c.socket.parent(), c.gruntas_home.clone()) else { return HostAnswer::refused("host_failed", "this host takes no requests") };
+    let mut d = match Designated::judge(c, &home, jiff::Timestamp::now()) {
+        Ok(d) => d,
+        Err(refused) => return refused,
+    };
+    let adapter = match request_adapter(&home, dir, &d.designation.account) {
         Ok(a) => a,
-        Err((_, why)) => return unreachable(why),
+        Err(refused) => return refused,
     };
-    let person = match a.api.user_id() {
-        Ok(p) => p,
-        Err(e) => return unreachable(e.fix()),
+    let Some(_turn) = request_turn(received + REQUEST_BUDGET) else {
+        return HostAnswer::refused("busy", "Gruntas is still answering requests before this one: ask again in a few minutes (this one was not counted)");
     };
-    let signing = match gruntas_client::keystore::Keystore::new(&home).signing_key() {
-        Ok(k) => k,
-        Err(why) => return failed(format!("this machine's signing key could not be read: {why}")),
-    };
-    let store = super::records::Registry(&a.api);
-    let reader = super::records::Reader { person: &person, keys: &a.keys, chain: &a.chain };
-    let mut keeper = super::records::Keeper::new(a.device, Some(home.clone()));
-    if let Some(p) = unjudgeable(&keeper.refresh(&store, &reader)) {
-        return unreachable(p.to_string());
-    }
-    let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
     let now = jiff::Timestamp::now();
-    let me = a.device.to_string();
-    let Some(d) = record.designation.clone() else { return HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on") };
-    if !d.device.eq_ignore_ascii_case(&me) {
-        return HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to");
-    }
-    if lease_lapses(&d).is_none_or(|at| now > at) {
-        return HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it");
-    }
     let tz = jiff::tz::TimeZone::system();
     let mut used = None;
-    if let Err(p) = keeper.update_notebook(&store, &reader, &signing, |n| used = caps::request(n, now, &tz).err()) {
-        return unreachable(p.to_string());
+    if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
+        return HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}"));
     }
     if let Some(u) = used {
         return HostAnswer::refused("requests_used", u.to_string());
     }
-    let notebook = keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
+    let limit = (received + REQUEST_BUDGET).saturating_duration_since(std::time::Instant::now());
+    run_request(&mut d, dir, adapter, &ask.text, limit)
+}
 
-    // The adapter for the designated account, on this machine.
-    let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
-    let instances = match crate::instances::from_config_json(&raw) {
-        Ok(cfg) => crate::instances::Registry::resolve(&cfg, &env),
-        Err(why) => return failed(format!("this machine's accounts could not be read: {why}")),
-    };
-    let refused = |why: String| HostAnswer::refused("harness_refused", why);
-    let Ok(account) = instances.get(&d.account) else { return refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` shows them", d.account.escape_debug().to_string())) };
-    let Some(harness) = Harness::of_kind(account.kind) else { return refused(format!("{:?} is no harness's account", d.account.escape_debug().to_string())) };
-    let cwd = dir.join("assistant");
-    if let Err(e) = std::fs::create_dir_all(&cwd) {
-        return failed(format!("the assistant's run directory could not be made: {e}"));
-    }
-    let adapter = match crate::assistant::adapter(harness, account, cwd) {
-        Ok(a) => a,
-        Err(e) => return refused(e.to_string()),
-    };
-
-    let kind = asked::kind(&ask.text);
-    let decisions = open_decisions(&a, &d.reach, dir, now);
-    let inputs = Inputs { decisions: decisions.clone(), record: Some(record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(&ask.text)), ..Inputs::default() };
+/// The request's run, within `limit`, on `inputs` read now, and what it
+/// kept: the brief, or the plan it proposed (one at most), and the ledger's
+/// head, written in the notebook; the reply.
+fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, limit: std::time::Duration) -> HostAnswer {
+    use crate::assistant::{ledger, request as asked, Inputs, RunError, Runner};
+    let failed = |why: String| HostAnswer::refused("host_failed", why);
+    let now = jiff::Timestamp::now();
+    let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
+    let kind = asked::kind(text);
+    let decisions = open_decisions(&d.a, &d.designation.reach, dir, now);
+    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
     let opened = match notebook.ledger_head.as_deref() {
         Some(head) => ledger::Ledger::adopt(dir, head, now),
         None => ledger::Ledger::open(dir, now),
@@ -238,36 +300,26 @@ fn request(c: &Config, ask: &AssistantAsk) -> HostAnswer {
         Ok(l) => l,
         Err(e) => return failed(format!("this machine's ledger could not be opened: {e}")),
     };
-    let stamp = now.as_millisecond();
-    let tools = asked::Asked::new(record, notebook, decisions, dir.to_path_buf(), format!("p{stamp}"));
-    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{stamp}"), tools: &tools };
-    let ended = {
-        let _turn = REQUEST_TURN.lock().unwrap_or_else(|p| p.into_inner());
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(r) => r,
-            Err(e) => return failed(format!("the request's run could not start: {e}")),
-        };
-        runtime.block_on(Runner::new(adapter).run(kind, &inputs, &ledgered))
+    let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
+    let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
+    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: &tools };
+    let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
+        Err(e) => return failed(format!("the request's run could not start: {e}")),
     };
     let end = match ended {
         Ok(end) => end,
-        Err(e @ RunError::Refused(_)) => return refused(e.to_string()),
+        Err(e @ RunError::Refused(_)) => return HostAnswer::refused("harness_refused", e.to_string()),
         Err(e @ RunError::TimedOut) => return HostAnswer::refused("run_timed_out", e.to_string()),
         Err(e @ RunError::Failed(_)) => return HostAnswer::refused("run_failed", e.to_string()),
     };
-
-    // Kept: the brief or the plans, and the ledger's head.
-    let plans = tools.proposed();
-    let at = jiff::Timestamp::now().to_string();
+    let plan = tools.proposed();
+    let (record, brief, at) = (d.record.clone(), format!("b-{}", id()), jiff::Timestamp::now());
     let mut reply = None;
-    let kept = keeper.update_notebook(&store, &reader, &signing, |n| {
-        for p in &plans {
-            if !n.plans.iter().any(|q| q.id == p.id) {
-                n.plans.push(p.clone());
-            }
-        }
+    let kept = d.write(|n| {
+        asked::store(n, &record, plan.as_ref(), at);
         n.ledger_head = book.head();
-        reply = Some(asked::reply(kind, &inputs, &end.output, &format!("b{stamp}"), &at, n, plans.last()));
+        reply = Some(asked::reply(kind, &inputs, &end.output, &brief, &at.to_string(), n, plan.as_ref()));
     });
     match (kept, reply) {
         (Ok(_), Some(r)) => HostAnswer::Reply(Box::new(r)),
