@@ -36,6 +36,9 @@ struct World {
     person: String,
     machines: Vec<Machine>,
     api: gruntas_api::Client,
+    /// The highest revision of the assistant record this machine accepted
+    /// (`sync::records`): a lower one read is refused, never built on.
+    seen: u64,
 }
 
 impl World {
@@ -71,7 +74,8 @@ impl World {
                 Machine { device, name: d.name.clone(), steer }
             })
             .collect();
-        Ok(World { k, person, machines, api })
+        let seen = super::chain::home(ctx).map(|h| gruntas_harness::sync::records::seen_assistant(&h, &person, &k.device)).unwrap_or(0);
+        Ok(World { k, person, machines, api, seen })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -83,7 +87,7 @@ impl World {
     }
 
     fn at(&self) -> OpenRecord<'_> {
-        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: None }
+        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: Some(self.seen).filter(|&s| s > 0) }
     }
 
     fn name(&self, device: &str) -> String {

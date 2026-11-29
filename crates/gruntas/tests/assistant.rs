@@ -71,6 +71,10 @@ mod as08 {
             World { _registry: registry, api, root, person, laptop }
         }
 
+        pub fn person(&self) -> &str {
+            &self.person
+        }
+
         pub fn home(&self, machine: &str) -> PathBuf {
             self.root.join(machine)
         }
@@ -275,6 +279,15 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     assert_eq!(w.judged("desktop", "laptop"), Err(gruntas_client::assistant::basis::BasisRefusal::Off));
     let status = w.gruntas("server", &["assistant"]).output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).contains("The assistant: off"), "{status:?}");
+
+    // A machine that accepted a later revision than the registry now holds
+    // (rolled back) refuses to build on it, and says so, rather than
+    // writing a revision its daemons would never take.
+    let seen = serde_json::json!({ "person": w.person(), "device": w.device("laptop").to_string(), "assistant": 99 });
+    std::fs::write(w.home("laptop").join(".gruntas").join(gruntas_harness::sync::records::SEEN_FILE), seen.to_string()).unwrap();
+    let stale = w.gruntas("laptop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("lower than revision 99"), "{stale:?}");
+    assert_eq!(w.record().unwrap().0.epoch, 2, "nothing was written");
 }
 
 /// D13: the server, set to `steer: children` and not named at `on`, is

@@ -517,6 +517,15 @@ fn reader<'a>(r: &Reader<'a>, seen: u64) -> OpenRecord<'a> {
     OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen) }
 }
 
+/// The highest assistant record revision `device` accepted for `person`,
+/// as kept in `home`'s `SEEN_FILE`: the floor a terminal holds a record it
+/// reads to, so it never builds on one the registry rolled back.
+pub fn seen_assistant(home: &std::path::Path, person: &str, device: &DeviceId) -> u64 {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.assistant
+}
+
 fn read_seen(home: &std::path::Path) -> Seen {
     std::fs::read(home.join(SEEN_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }

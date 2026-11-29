@@ -55,7 +55,8 @@ pub fn setting(sessions: &Path) -> Setting {
 /// The target this machine judges the assistant's actions as
 /// (`basis::rule_answer`, `basis::plan_step`): the assistant record it
 /// holds (`records::Keeper::assistant`, read again at every presence
-/// refresh and before judging), its own `setting`, its clock `now`. With no
+/// refresh; a handler re-reads it before judging, D11), its own `setting`,
+/// its clock `now`. With no
 /// record held, the assistant was never on here: the default record, which
 /// refuses everything.
 pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, setting: Setting, now: jiff::Timestamp) -> Target<'a> {
