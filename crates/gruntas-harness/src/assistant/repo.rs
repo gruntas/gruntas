@@ -46,7 +46,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// A read outside D6's limits: its message names the limit.
 pub const REPO_LIMIT: &str = "repo_limit";
@@ -691,7 +691,9 @@ impl GitView {
         let errors = self.dir.join("stderr");
         let failed = |e: std::io::Error| Refused("host_failed", format!("git could not run here: {e}"));
         let err_file = std::fs::File::create(&errors).map_err(failed)?;
-        let mut c = Command::new("git");
+        // Through the one place gruntas makes a git process (hooks and
+        // fsmonitor off there too), its environment then cleared here.
+        let mut c = gruntas_api::git::command(&self.worktree).map_err(failed)?;
         c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
             .env("HOME", &self.dir)
