@@ -684,7 +684,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer or decide",
+              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
               "required": true
             }
           ],
@@ -697,7 +697,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
               "required": true
             },
             {
@@ -1602,6 +1602,87 @@ stdout:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "assistant",
+      "usage": "gruntas assistant",
+      "summary": "The assistant: its machine, account, mode, lease and pause",
+      "subcommands": [
+        {
+          "name": "on",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "summary": "Turn the assistant on, or renew its lease",
+          "flags": [
+            {
+              "name": "host",
+              "type": "string",
+              "default": "",
+              "usage": "The machine the assistant runs on (default: this one)"
+            },
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use, such as claude:work (default: the last one designated)"
+            },
+            {
+              "name": "brief",
+              "type": "string",
+              "default": "",
+              "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "off",
+          "usage": "gruntas assistant off",
+          "summary": "Turn the assistant off, from any of your machines",
+          "hidden": false
+        },
+        {
+          "name": "move",
+          "usage": "gruntas assistant move <machine>",
+          "summary": "Move the assistant to another machine",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine to move it to, by name or 8+ characters of its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "resume",
+          "usage": "gruntas assistant resume",
+          "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
         }
       ],
       "hidden": true
@@ -2932,7 +3013,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer or decide",
+              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
               "required": true
             }
           ],
@@ -2945,7 +3026,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
               "required": true
             },
             {
@@ -3850,6 +3931,87 @@ tty:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "assistant",
+      "usage": "gruntas assistant",
+      "summary": "The assistant: its machine, account, mode, lease and pause",
+      "subcommands": [
+        {
+          "name": "on",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "summary": "Turn the assistant on, or renew its lease",
+          "flags": [
+            {
+              "name": "host",
+              "type": "string",
+              "default": "",
+              "usage": "The machine the assistant runs on (default: this one)"
+            },
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use, such as claude:work (default: the last one designated)"
+            },
+            {
+              "name": "brief",
+              "type": "string",
+              "default": "",
+              "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "off",
+          "usage": "gruntas assistant off",
+          "summary": "Turn the assistant off, from any of your machines",
+          "hidden": false
+        },
+        {
+          "name": "move",
+          "usage": "gruntas assistant move <machine>",
+          "summary": "Move the assistant to another machine",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine to move it to, by name or 8+ characters of its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "resume",
+          "usage": "gruntas assistant resume",
+          "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
         }
       ],
       "hidden": true
