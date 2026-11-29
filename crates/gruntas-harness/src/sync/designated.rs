@@ -823,31 +823,35 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
     let (Some(o), Some(dir), Some(home)) = (c.announce.as_ref(), c.socket.parent(), c.gruntas_home.clone()) else { return };
     let mut designated: Option<Designated> = None;
     let mut person: Option<(DeviceId, String)> = None;
-    while !stop.load(Ordering::SeqCst) {
-        if let Ok(a) = (o.keys)(false) {
-            if person.as_ref().is_none_or(|(d, _)| *d != a.device) {
-                person = a.api.user_id().ok().map(|p| (a.device, p));
-            }
-            let signing = gruntas_client::keystore::Keystore::new(&home).signing_key();
-            if let (Some((_, p)), Ok(signing)) = (&person, signing) {
-                let d = match &mut designated {
-                    Some(d) if d.me == a.device => d,
-                    slot => slot.insert(Designated::new(a.device, Some(home.clone()), TimeZone::system()).stopping(stop.clone())),
-                };
-                let store = super::records::Registry(&a.api);
-                let adapter = |des: &Designation| account_adapter(&home, dir, des);
-                let fleet = Daemon { c, a: &a };
-                let w = World { me: a.device, person: p, keys: &a.keys, chain: &a.chain, signing: &signing, store: &store, fleet: &fleet, dir, adapter: &adapter };
-                for r in d.look(&w, Timestamp::now()) {
-                    if let Err(why) = &r.ended {
-                        d.say(format!("the assistant's {} run did not run to its end: {why}", word(r.kind)));
-                    }
-                }
-            }
-        }
+    loop {
+        // A tick first: the publisher's first refresh decides whether this
+        // host announces itself at all (a removed device ends it, and this
+        // with it, before anything is asked).
         let until = std::time::Instant::now() + TICK;
         while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(250));
+        }
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(a) = (o.keys)(false) else { continue };
+        if person.as_ref().is_none_or(|(d, _)| *d != a.device) {
+            person = a.api.user_id().ok().map(|p| (a.device, p));
+        }
+        let signing = gruntas_client::keystore::Keystore::new(&home).signing_key();
+        let (Some((_, p)), Ok(signing)) = (&person, signing) else { continue };
+        let d = match &mut designated {
+            Some(d) if d.me == a.device => d,
+            slot => slot.insert(Designated::new(a.device, Some(home.clone()), TimeZone::system()).stopping(stop.clone())),
+        };
+        let store = super::records::Registry(&a.api);
+        let adapter = |des: &Designation| account_adapter(&home, dir, des);
+        let fleet = Daemon { c, a: &a };
+        let w = World { me: a.device, person: p, keys: &a.keys, chain: &a.chain, signing: &signing, store: &store, fleet: &fleet, dir, adapter: &adapter };
+        for r in d.look(&w, Timestamp::now()) {
+            if let Err(why) = &r.ended {
+                d.say(format!("the assistant's {} run did not run to its end: {why}", word(r.kind)));
+            }
         }
     }
 }
