@@ -663,6 +663,7 @@ fn as06_a_refused_harness_never_starts_a_run() {
 // AS07: the ledger the daemon writes from a run's calls, paged to other
 // machines, and the daily caps.
 
+#[cfg(unix)]
 mod as07 {
     use gruntas_client::assistant::{self, fake, tool, Notebook, PauseReason};
     use gruntas_client::host_command::{self, HostAnswer, LedgerQuery, MAX_RECORD};

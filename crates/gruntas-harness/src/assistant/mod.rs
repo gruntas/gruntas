@@ -25,6 +25,8 @@
 
 pub mod caps;
 pub mod claude;
+// The designated daemon's, as `daemon` and `sync` are.
+#[cfg(unix)]
 pub mod ledger;
 
 use crate::engine::BoxFuture;
