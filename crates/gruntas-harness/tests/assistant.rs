@@ -723,7 +723,10 @@ fn as05_a_machine_first_seen_starts_nothing_it_held(t0: jiff::Timestamp) {
     }
     let mut triggers = Triggers::load(&dir, TimeZone::UTC);
     fleet.clock(t0);
+    // Its second answer fails: what it held is still not new next time.
+    fleet.fail_after(1);
     triggers.tick(t0, "08:30", &[], &fleet, &mut runs);
+    fleet.fail_after(usize::MAX);
     fleet.change("server", t0 + secs(10), opened_change("new"));
     for s in (1..400).step_by(10) {
         fleet.clock(t0 + secs(s));
@@ -860,13 +863,20 @@ mod as05 {
         ids: BTreeMap<String, String>,
         logs: RefCell<BTreeMap<String, Vec<Change>>>,
         now: RefCell<Timestamp>,
+        /// Answers left before every machine fails to answer.
+        answers: RefCell<usize>,
     }
 
     impl Fleet {
         pub fn new(names: &[&str]) -> Fleet {
             let person = gruntas_client::assistant::fake::Person::new("u1", names);
             let ids = names.iter().map(|n| (n.to_string(), person.device(n).id().to_string())).collect();
-            Fleet { ids, logs: RefCell::default(), now: RefCell::new(Timestamp::UNIX_EPOCH) }
+            Fleet { ids, logs: RefCell::default(), now: RefCell::new(Timestamp::UNIX_EPOCH), answers: RefCell::new(usize::MAX) }
+        }
+
+        /// The next `n` answers, then none: a machine gone mid-read.
+        pub fn fail_after(&self, n: usize) {
+            *self.answers.borrow_mut() = n;
         }
 
         pub fn id(&self, name: &str) -> String {
@@ -894,6 +904,11 @@ mod as05 {
         /// when none.
         fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
             let since_t: Timestamp = since.parse().map_err(|e| format!("{e}"))?;
+            let mut left = self.answers.borrow_mut();
+            if *left == 0 {
+                return Err("offline".into());
+            }
+            *left -= 1;
             let now = *self.now.borrow();
             let kept = now - SignedDuration::from_hours(24);
             let changes: Vec<Change> = self.logs.borrow().get(machine).into_iter().flatten().filter(|c| c.at.parse::<Timestamp>().is_ok_and(|t| t > since_t && t > kept && t <= now)).take(PAGE).cloned().collect();

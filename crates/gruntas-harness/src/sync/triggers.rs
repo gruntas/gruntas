@@ -8,8 +8,9 @@
 //! (`Triggers::presence_changed`). An answer's `at` is the last change it
 //! holds, by that machine's clock (or the `since` asked, when it holds
 //! none), so a `since` never skips a change whatever the clocks say. A
-//! machine first seen is asked from the start of its log, and that answer
-//! is where it starts: none of what it already held starts a run.
+//! machine first seen is asked from the start of its log, and none of what
+//! it already held starts a run: until a collection reads its log to the
+//! end, only a change after it was first asked does.
 //!
 //! Four of a list's events start a run: a decision opened, a list finished,
 //! a list failed and a holder gone (`starts_a_run`). The first collected
@@ -57,7 +58,8 @@ pub const BATCH: SignedDuration = SignedDuration::from_secs(60);
 /// How long after the collection before it a batch starts at the latest,
 /// however much keeps joining: a collection's wait and a batch's.
 pub const BATCH_MOST: SignedDuration = SignedDuration::from_mins(3);
-/// The most answers one machine gives one collection: its whole log.
+/// The most answers one machine gives one collection: a guard against a
+/// host whose answers never end.
 const PAGES: usize = 64;
 /// How long a machine's change log keeps a change (`god::changes`).
 pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
@@ -119,6 +121,10 @@ struct Seen {
     since: String,
     /// When that answer came, by this machine's clock.
     answered: String,
+    /// When it was first asked, by this machine's clock, until its log is
+    /// read to the end: only a change after that starts a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starting: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -222,21 +228,21 @@ impl Triggers {
         let mut joined = false;
         for m in machines.machines() {
             let seen = self.state.machines.get(&m).cloned();
-            let Some((since, changes)) = read(machines, &m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
+            let Some((since, changes, ended)) = read(machines, &m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
+            let starting = seen.as_ref().map_or(Some(now), |s| time(&s.starting));
             if let Some(last) = seen.as_ref().and_then(|s| s.answered.parse::<Timestamp>().ok()).filter(|last| now.duration_since(*last) > KEPT) {
                 self.state.gaps.push(Gap { machine: m.clone(), from: last.to_string(), to: (now - KEPT).to_string() });
             }
-            let new: Vec<Collected> = match seen {
-                None => Vec::new(),
-                Some(_) => changes.into_iter().filter(starts_a_run).map(|change| Collected { machine: m.clone(), change }).collect(),
-            };
+            let after = |c: &Change| starting.is_none_or(|first| c.at.parse::<Timestamp>().is_ok_and(|at| at > first));
+            let new: Vec<Collected> = changes.into_iter().filter(|c| starts_a_run(c) && after(c)).map(|change| Collected { machine: m.clone(), change }).collect();
             if !new.is_empty() {
                 joined = true;
                 self.state.batch_at.get_or_insert_with(|| before.clone());
                 self.state.joined_at = Some(now.to_string());
                 self.state.batch.extend(new);
             }
-            self.state.machines.insert(m, Seen { since, answered: now.to_string() });
+            let starting = starting.filter(|_| !ended).map(|t| t.to_string());
+            self.state.machines.insert(m, Seen { since, answered: now.to_string(), starting });
         }
         joined
     }
@@ -292,24 +298,24 @@ fn time(t: &Option<String>) -> Option<Timestamp> {
     t.as_deref().and_then(|t| t.parse().ok())
 }
 
-/// `machine`'s changes after `since`, every page of them: the next `since`
-/// and the changes, or None when it gave no answer that reads. An answer
-/// whose time does not read ends the reading, as its `at` would be no
-/// `since`.
-fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>)> {
-    let (mut since, mut changes, mut answered) = (since.to_string(), Vec::new(), false);
+/// `machine`'s changes after `since`, every page of them: the next `since`,
+/// the changes and whether the log was read to its end; None when it gave
+/// no answer that reads. An answer whose time does not read stops the
+/// reading, as its `at` would be no `since`.
+fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>, bool)> {
+    let (mut since, mut changes, mut answered, mut ended) = (since.to_string(), Vec::new(), false, false);
     for _ in 0..PAGES {
         let Ok(answer) = machines.changes(machine, &since) else { break };
         if answer.at.parse::<Timestamp>().is_err() {
             break;
         }
         answered = true;
-        let last = answer.changes.is_empty() || answer.at == since;
+        ended = answer.changes.is_empty() || answer.at == since;
         changes.extend(answer.changes);
         since = answer.at;
-        if last {
+        if ended {
             break;
         }
     }
-    answered.then_some((since, changes))
+    answered.then_some((since, changes, ended))
 }
