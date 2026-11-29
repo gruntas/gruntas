@@ -165,6 +165,7 @@ More
   rules delete        Delete a rule
   brief               Gruntas's latest brief: what changed and what waits on you
   focus               What Gruntas should keep in mind: your focus
+  ok                  Approve a plan Gruntas proposed, on a terminal
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 

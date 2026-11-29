@@ -23,7 +23,7 @@ use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::assistant::designation::{self, Designate, DesignationRefusal, Machine, Reach, Turned, UpdateError, Writer};
-use gruntas_client::assistant::{open_notebook, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordStore, DEFAULT_BRIEF};
+use gruntas_client::assistant::{open_notebook, plans, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordStore, DEFAULT_BRIEF};
 use gruntas_harness::sync::records::Registry;
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::DeviceId;
@@ -315,6 +315,57 @@ pub(super) fn resume(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let now = since.map_or_else(jiff::Timestamp::now, |s| s.max(jiff::Timestamp::now()));
     let (written, turned) = w.write(|r| designation::resume(r, now))?;
     report(ctx, &w, &written, turned)
+}
+
+/// `gruntas ok <plan>` (D11): the stored steps of a plan Gruntas proposed,
+/// printed from the notebook (never text a run rendered), a yes asked, and
+/// their hashes written into the assistant record with the time and the
+/// current epoch, signed by this device. Refused off a terminal before
+/// anything is read, and when another device changed the epoch since the
+/// steps were shown, so a yes never approves under an epoch it did not see.
+pub(super) fn ok(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    super::chain::need_person(ctx, "`gruntas ok`", false)?;
+    let [plan] = args else { return Err(fail("missing_argument", "pass the plan to approve: `gruntas ok <plan>`, as Gruntas gave it")) };
+    let w = World::load(ctx, "gruntas ok", false)?;
+    let record = w.read()?;
+    let refused = |r: plans::ApproveRefusal| fail(r.code(), r.to_string());
+    if record.current().is_none() {
+        return Err(refused(plans::ApproveRefusal::Off));
+    }
+    // Held to its writer, the designated device under the current epoch;
+    // `w.at()`'s floor is the assistant record's revision, not the
+    // notebook's.
+    let notebook = match w.store().get(RecordKind::Notebook, 0) {
+        Ok(Fetched::Record(row)) => open_notebook(&row, &OpenRecord { seen: None, ..w.at() }, &record, false).map_err(|r| fail(r.code(), r.to_string()))?.record,
+        Ok(_) => return Err(refused(plans::ApproveRefusal::NoPlan { plan: plan.clone() })),
+        Err(e) => return Err(fail("records_unreachable", format!("the notebook could not be read: {}", e.message))),
+    };
+    let shown = plans::proposed(&notebook, plan, jiff::Timestamp::now()).map_err(refused)?.clone();
+    let _ = write!(ctx.io.stderr, "{}", plans::show(&shown, &|d| w.name(d)));
+    yes(ctx, "Run these steps? Each runs once, within 30 minutes.")?;
+    // The yes is what starts the 30 minutes, and a proposal that lapsed
+    // while the question waited is approved by none.
+    let now = jiff::Timestamp::now();
+    plans::proposed(&notebook, plan, now).map_err(refused)?;
+    let seen = record.epoch;
+    let me = w.k.device;
+    let signing = w.k.signing()?;
+    let at = w.at();
+    let store = w.store();
+    let writer = Writer { store: &store, at: &at, me: &w.k.device, signing: &signing };
+    let approve = |r: &AssistantRecord| match r.epoch == seen {
+        true => plans::approve(r, &shown, &me, now).map(|r| (r, ())).map_err(|e| fail(e.code(), e.to_string())),
+        false => Err(fail("record_changed", format!("the assistant record changed on another device while the steps were shown (epoch {seen} is now {}), so nothing was approved — run `gruntas ok {}` again", r.epoch, super::sync::printable(&shown.id)))),
+    };
+    let (written, ()) = designation::update(&writer, approve).map_err(|e| match e {
+        UpdateError::Refused(e) => e,
+        UpdateError::Record(r) => fail(r.code(), r.to_string()),
+        UpdateError::Store(_) => fail("records_unreachable", e.to_string()),
+        UpdateError::Conflict { .. } => fail("record_conflict", e.to_string()),
+    })?;
+    let n = shown.steps.len();
+    let text = format!("Plan {} is approved: Gruntas runs its {n} step{} once each, until {}.", super::sync::printable(&shown.id), if n == 1 { "" } else { "s" }, now.checked_add(jiff::SignedDuration::from_secs(gruntas_client::assistant::PLAN_SECONDS)).unwrap_or(now).strftime("%H:%M UTC"));
+    say(ctx, &text, json!({ "plan": shown.id, "steps": shown.hashes(), "approvedAt": now.to_string(), "epoch": written.record.epoch }))
 }
 
 /// What a change did, said.

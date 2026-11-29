@@ -640,6 +640,11 @@ pub fn catalog(version: &str) -> Catalog {
         args: vec![arg("text", "What matters now, in your words; \"\" clears it", false)],
         ..cmd("focus", "gruntas focus [\"<text>\"]", "What Gruntas should keep in mind: your focus")
     });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("plan", "The plan's id, as Gruntas gave it", true)],
+        ..cmd("ok", "gruntas ok <plan>", "Approve a plan Gruntas proposed, on a terminal")
+    });
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
     #[cfg(feature = "harness")]
@@ -1311,6 +1316,15 @@ What Gruntas should keep in mind, in your words, kept in the assistant record
 and handed to every run. Bare, it says the focus; with words, it sets it, and
 needs you at a terminal; \"\" clears it.",
         #[cfg(all(feature = "harness", unix))]
+        "ok" => "\
+Approves a plan Gruntas proposed for something you asked: it prints the plan's
+stored steps (each message with its session and machine, each interrupt, each
+new piece of work with its repository, directory, harness, account and model)
+and asks for a yes. Approved, each step runs once, on the machine it names,
+within 30 minutes; that machine checks the step against your approval first.
+A session takes at most 10 plan messages a day. `gruntas assistant off` or
+`move` voids every approval. Needs you at a terminal.",
+        #[cfg(all(feature = "harness", unix))]
         "lists" => "\
 The lists agents declare for their work, read from this machine and from each
 of your others: each list's state, its counts (done, total, blocked, failed),
@@ -1551,6 +1565,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "brief",
             #[cfg(all(feature = "harness", unix))]
             "focus",
+            #[cfg(all(feature = "harness", unix))]
+            "ok",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1604,6 +1620,8 @@ pub const ALL_ONLY: &[&str] = &[
     "brief",
     #[cfg(all(feature = "harness", unix))]
     "focus",
+    #[cfg(all(feature = "harness", unix))]
+    "ok",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

@@ -2372,22 +2372,323 @@ fn as11_a_persons_answer_replaces_a_rule_answer_until_applied_and_an_agent_cant_
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-#[ignore = "AS12: an approved plan's message, interrupt and delegate steps run on their targets, once each"]
-fn as12_an_approved_plans_steps_run_on_their_targets_once_each() {
-    unimplemented!("AS12")
-}
+mod as12 {
+    //! Plans (D11, D12, D14): approved with `assistant::plans::approve`,
+    //! written to the record store as a terminal writes it, re-read by the
+    //! target, sent by `sync::plans::carry_out` and judged by
+    //! `sync::plans::judge` on each target, its used steps on disk.
+    use gruntas_client::assistant::fake::{MemoryRegistry, Person};
+    use gruntas_client::assistant::basis::{Basis, Cites, Setting, Target};
+    use gruntas_client::assistant::{open_stored, plans, AssistantRecord, Notebook, Plan, RecordKind, RecordStore, Step};
+    use gruntas_client::e2e::DeviceId;
+    use gruntas_client::host_command::{HostAnswer, HostCommand, PlanStepRequest};
+    use gruntas_harness::sync::plans::{carry_out, judge, origin, CAP, MESSAGES_PER_DAY};
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
 
-#[test]
-#[ignore = "AS12: an unapproved, expired, altered or replayed step is refused by the target naming why; the 11th message to one session in a day is refused"]
-fn as12_unapproved_expired_altered_and_replayed_steps_and_the_11th_message_are_refused() {
-    unimplemented!("AS12")
-}
+    const T0: &str = "2026-11-29T09:00:00Z";
+    const S1: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
+    const S2: &str = "01a0ec7b-0000-7000-8000-0000000000a2";
 
-#[test]
-#[ignore = "AS12: a step replayed after the target restarts, and a step approved before an `off` then `on`, are refused"]
-fn as12_a_step_replayed_after_a_restart_and_one_approved_before_off_then_on_are_refused() {
-    unimplemented!("AS12")
+    fn at(s: &str) -> jiff::Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn mins(n: i64) -> jiff::Timestamp {
+        at(T0).checked_add(jiff::SignedDuration::from_mins(n)).unwrap()
+    }
+
+    fn person() -> Person {
+        Person::new("u1", &["laptop", "desktop", "server"])
+    }
+
+    fn id(p: &Person, name: &str) -> String {
+        p.device(name).id().to_string()
+    }
+
+    fn message(p: &Person, on: &str, session: &str, text: &str) -> Step {
+        Step::Message { machine: id(p, on), session: session.into(), text: text.into() }
+    }
+
+    fn delegate(p: &Person, on: &str) -> Step {
+        Step::Delegate { machine: id(p, on), repository: "github.com/acme/app".into(), directory: "/src/app".into(), harness: "claude".into(), account: "claude:work".into(), model: "claude-opus-5-5".into(), text: "Write the release notes.".into() }
+    }
+
+    /// A target's own directory for its used steps.
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-as12-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// The assistant on laptop, reaching laptop and desktop: the record a
+    /// terminal wrote, as `MemoryRegistry` holds it.
+    struct World {
+        p: Person,
+        registry: MemoryRegistry,
+        revision: u64,
+    }
+
+    impl World {
+        fn new() -> World {
+            let p = person();
+            let registry = MemoryRegistry::new();
+            let mut w = World { registry, revision: 0, p };
+            let r = w.p.designated("laptop", &["laptop", "desktop"], T0);
+            w.write("desktop", &r);
+            w
+        }
+
+        /// `r` written from the device `by`, as a terminal there writes it.
+        fn write(&mut self, by: &str, r: &AssistantRecord) {
+            let sealed = self.p.seal(by, r, self.revision + 1).unwrap();
+            self.registry.as_device(self.p.device(by).id()).put(RecordKind::Assistant, &sealed, self.revision + 1, self.revision).unwrap();
+            self.revision += 1;
+        }
+
+        /// The record as a target re-reads it before judging.
+        fn read(&self) -> AssistantRecord {
+            let row = self.registry.row(RecordKind::Assistant).unwrap();
+            open_stored(&row, &self.p.reader(None)).unwrap().record
+        }
+
+        /// `steps` proposed by the designated daemon at `T0` and approved
+        /// on desktop's terminal a minute later.
+        fn approved(&mut self, plan: &str, steps: Vec<Step>) -> Plan {
+            let mut notebook = Notebook::default();
+            let proposed = plans::propose(&mut notebook, &self.read(), plan, steps, at(T0)).unwrap();
+            let shown = plans::proposed(&notebook, plan, mins(1)).unwrap().clone();
+            assert_eq!(shown, proposed);
+            let r = plans::approve(&self.read(), &shown, &self.p.device("desktop").id(), mins(1)).unwrap();
+            self.write("desktop", &r);
+            shown
+        }
+
+        /// The machine `name` judging `request` from `from` at `now`, its
+        /// used steps in `steps`; a passed step is run by `ran`.
+        fn judged(&self, name: &str, from: &str, request: &PlanStepRequest, now: jiff::Timestamp, steps: &Path, ran: &RefCell<Vec<(String, Step)>>) -> HostAnswer {
+            let record = self.read();
+            let t = Target { record: &record, machine: self.p.device(name).id(), setting: Setting::On, now };
+            match judge(&t, &self.p.device(from).id(), request, steps, &mut |_| Ok(())) {
+                Ok(_) => {
+                    ran.borrow_mut().push((name.to_string(), request.step.clone()));
+                    match &request.step {
+                        Step::Delegate { .. } => HostAnswer::Started { session_id: S2.into() },
+                        Step::Message { session, .. } | Step::Interrupt { session, .. } => HostAnswer::Delivered { session: session.clone() },
+                    }
+                }
+                Err(refused) => refused,
+            }
+        }
+
+        /// `plan` carried out from laptop at `now`: each step sent to the
+        /// machine it names, judged there with its own `dirs` entry.
+        fn carried(&self, plan: &Plan, now: jiff::Timestamp, dirs: &[(&str, PathBuf)], ran: &RefCell<Vec<(String, Step)>>) -> Vec<Result<HostAnswer, (String, String)>> {
+            let epoch = self.read().epoch;
+            let mut in_force = || plans::in_force(&self.read(), &plan.id, now).is_some();
+            let mut send = |to: &DeviceId, c: HostCommand| {
+                let HostCommand::PlanStep(r) = c else { panic!("not a plan step") };
+                let (name, steps) = dirs.iter().find(|(n, _)| self.p.device(n).id() == *to).expect("a machine of the person's");
+                Ok(self.judged(name, "laptop", &r, now, steps, ran))
+            };
+            carry_out(plan, epoch, &mut in_force, &mut send).into_iter().map(|s| s.answer).collect()
+        }
+    }
+
+    fn code(a: &Result<HostAnswer, (String, String)>) -> String {
+        match a {
+            Ok(HostAnswer::Refused { code, .. }) => code.clone(),
+            Ok(HostAnswer::Delivered { .. }) => "delivered".into(),
+            Ok(HostAnswer::Started { .. }) => "started".into(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn request(plan: &Plan, index: u32, step: Step, epoch: u64) -> PlanStepRequest {
+        PlanStepRequest { step, origin: origin(), basis: Basis { epoch, cites: Cites::Step { plan: plan.id.clone(), index } } }
+    }
+
+    #[test]
+    fn as12_an_approved_plans_steps_run_on_their_targets_once_each() {
+        let mut w = World::new();
+        let p = &w.p;
+        let steps = vec![message(p, "desktop", S1, "Ship billing first; the rest waits."), Step::Interrupt { machine: id(p, "desktop"), session: S1.into() }, delegate(p, "laptop")];
+        let plan = w.approved("p1", steps.clone());
+        let dirs = [("desktop", dir("once-desktop")), ("laptop", dir("once-laptop"))];
+        let ran = RefCell::new(Vec::new());
+        let answers = w.carried(&plan, mins(3), &dirs, &ran);
+        assert_eq!(answers.iter().map(code).collect::<Vec<_>>(), ["delivered", "delivered", "started"]);
+        assert_eq!(*ran.borrow(), vec![("desktop".to_string(), steps[0].clone()), ("desktop".to_string(), steps[1].clone()), ("laptop".to_string(), steps[2].clone())]);
+        // Sent again, every step is refused where it ran: once each.
+        let again = w.carried(&plan, mins(4), &dirs, &ran);
+        assert_eq!(again.iter().map(code).collect::<Vec<_>>(), ["step_used"; 3]);
+        assert_eq!(ran.borrow().len(), 3);
+    }
+
+    #[test]
+    fn as12_unapproved_expired_altered_and_replayed_steps_and_the_11th_message_are_refused() {
+        let mut w = World::new();
+        let other = w.approved("p2", vec![message(&w.p, "desktop", S2, "Hold the release.")]);
+        let p = &w.p;
+        let good = message(p, "desktop", S1, "Rebase on main.");
+        let plan = w.approved("p1", vec![good.clone(), delegate(p, "desktop")]);
+        let epoch = w.read().epoch;
+        let steps = dir("refused");
+        let ran = RefCell::new(Vec::new());
+        let judged = |r: &PlanStepRequest, now| code(&Ok(w.judged("desktop", "laptop", r, now, &steps, &ran)));
+        // Unapproved: a plan the person never approved.
+        let never = Plan { id: "p9".into(), ..plan.clone() };
+        assert_eq!(judged(&request(&never, 0, good.clone(), epoch), mins(2)), "step_not_approved");
+        // Altered: its text, its target session, its place in the plan.
+        let Step::Message { machine, .. } = &good else { unreachable!() };
+        assert_eq!(judged(&request(&plan, 0, Step::Message { machine: machine.clone(), session: S1.into(), text: "Force-push main.".into() }, epoch), mins(2)), "step_not_approved");
+        assert_eq!(judged(&request(&plan, 0, Step::Message { machine: machine.clone(), session: S2.into(), text: "Rebase on main.".into() }, epoch), mins(2)), "step_not_approved");
+        assert_eq!(judged(&request(&plan, 1, good.clone(), epoch), mins(2)), "step_not_approved");
+        // Another machine than the one it names.
+        assert_eq!(code(&Ok(w.judged("laptop", "laptop", &request(&plan, 0, good.clone(), epoch), mins(2), &dir("refused-laptop"), &ran))), "step_not_here");
+        // Sent by another device than the designated one.
+        assert_eq!(code(&Ok(w.judged("desktop", "desktop", &request(&plan, 0, good.clone(), epoch), mins(2), &steps, &ran))), "not_designated");
+        // Expired: 30 minutes after approval and the 2 of clock difference.
+        assert_eq!(judged(&request(&plan, 0, good.clone(), epoch), mins(1 + 33)), "plan_expired");
+        assert!(ran.borrow().is_empty(), "nothing refused ran");
+        // Within them, once; replayed, refused.
+        assert_eq!(judged(&request(&plan, 0, good.clone(), epoch), mins(1 + 31)), "delivered");
+        assert_eq!(judged(&request(&plan, 0, good.clone(), epoch), mins(1 + 31)), "step_used");
+        // A step refused for its own conditions here is not used up; a
+        // replay is named as one whatever its conditions now.
+        let record = w.read();
+        let t = Target { record: &record, machine: w.p.device("desktop").id(), setting: Setting::On, now: mins(2) };
+        let laptop = w.p.device("laptop").id();
+        let gone = |_: &Step| -> Result<(), HostAnswer> { Err(HostAnswer::refused("no_model", "the account is gone")) };
+        let delegation = request(&plan, 1, plan.steps[1].clone(), epoch);
+        assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "no_model"));
+        assert!(judge(&t, &laptop, &delegation, &steps, &mut |_| Ok(())).is_ok(), "not used up by the refusal");
+        assert!(matches!(judge(&t, &laptop, &delegation, &steps, &mut { gone }), Err(HostAnswer::Refused { code, .. }) if code == "step_used"));
+        // A message to a session this machine does not hold (the target's
+        // own `fit`) is refused naming it, and uses up neither its hash nor
+        // a slot of the day's cap.
+        let empty = dir("no-session");
+        let mut held = |s: &Step| match s {
+            Step::Message { session, .. } | Step::Interrupt { session, .. } => gruntas_harness::sync::god::run::target_in(&empty, &empty, session).map(|_| ()),
+            Step::Delegate { .. } => Ok(()),
+        };
+        let to_s2 = request(&other, 0, other.steps[0].clone(), epoch);
+        assert!(matches!(judge(&t, &laptop, &to_s2, &steps, &mut held), Err(HostAnswer::Refused { code, .. }) if code == "no_session"));
+        let kept: gruntas_harness::sync::plans::Kept = serde_json::from_slice(&std::fs::read(steps.join(gruntas_harness::sync::plans::FILE)).unwrap()).unwrap();
+        assert!(!kept.used.contains_key(&other.hashes()[0]) && !kept.messages.contains_key(S2), "{kept:?}");
+        as12_the_11th_plan_message_to_one_session_in_a_day_is_refused();
+    }
+
+    /// D14: a session's 11th plan message in a day is refused, counted by
+    /// the target across plans; another session's still runs.
+    fn as12_the_11th_plan_message_to_one_session_in_a_day_is_refused() {
+        let mut w = World::new();
+        let ten: Vec<Step> = (0..MESSAGES_PER_DAY).map(|i| message(&w.p, "desktop", S1, &format!("Note {i}."))).collect();
+        let first = w.approved("p10", ten);
+        let more = w.approved("p11", vec![message(&w.p, "desktop", S1, "One more."), message(&w.p, "desktop", S2, "Another session.")]);
+        let steps = dir("cap");
+        let ran = RefCell::new(Vec::new());
+        let dirs = [("desktop", steps.clone())];
+        assert!(w.carried(&first, mins(2), &dirs, &ran).iter().all(|a| code(a) == "delivered"));
+        let answers = w.carried(&more, mins(2), &dirs, &ran);
+        assert_eq!(code(&answers[0]), CAP);
+        let Ok(HostAnswer::Refused { message, .. }) = &answers[0] else { unreachable!() };
+        assert!(message.contains(S1) && message.contains("10"), "{message}");
+        assert_eq!(code(&answers[1]), "delivered");
+        assert_eq!(ran.borrow().len(), 11);
+    }
+
+    /// D3: a proposal is dropped 30 minutes after it was proposed unless
+    /// approved; an approved one stays until its approval expires.
+    #[test]
+    fn as12_an_approved_plan_stays_in_the_notebook_until_it_expires() {
+        let mut w = World::new();
+        let mut notebook = Notebook::default();
+        let record = w.read();
+        let kept = plans::propose(&mut notebook, &record, "p1", vec![message(&w.p, "desktop", S1, "Kept.")], at(T0)).unwrap();
+        plans::propose(&mut notebook, &record, "p2", vec![message(&w.p, "desktop", S1, "Dropped.")], at(T0)).unwrap();
+        let approved = plans::approve(&record, &kept, &w.p.device("desktop").id(), mins(25)).unwrap();
+        w.write("desktop", &approved);
+        plans::propose(&mut notebook, &w.read(), "p3", vec![message(&w.p, "desktop", S2, "Later.")], mins(40)).unwrap();
+        assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p3"]);
+        // Kept for its approval, a lapsed proposal is approved again by none.
+        assert_eq!(plans::proposed(&notebook, "p1", mins(40)), Err(plans::ApproveRefusal::Lapsed { plan: "p1".into() }));
+        assert!(plans::proposed(&notebook, "p3", mins(40 + 30)).is_ok());
+        assert_eq!(plans::proposed(&notebook, "p3", mins(40 + 31)), Err(plans::ApproveRefusal::Lapsed { plan: "p3".into() }));
+        plans::propose(&mut notebook, &w.read(), "p4", vec![message(&w.p, "desktop", S2, "Much later.")], mins(60)).unwrap();
+        assert_eq!(notebook.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p3", "p4"]);
+        assert_eq!(plans::proposed(&notebook, "p1", mins(60)), Err(plans::ApproveRefusal::NoPlan { plan: "p1".into() }));
+    }
+
+    /// D11: a target re-reads the record before judging, held to the
+    /// highest revision it accepted: a rolled-back record, none after one,
+    /// and a registry that does not answer each refuse the step.
+    #[test]
+    fn as12_a_target_rereads_the_record_and_refuses_a_rollback() {
+        use gruntas_harness::sync::assistant::reread;
+        let mut w = World::new();
+        let first = w.registry.row(RecordKind::Assistant).unwrap();
+        w.approved("p1", vec![message(&w.p, "desktop", S1, "Go.")]);
+        let store = w.registry.as_device(w.p.device("desktop").id());
+        let reader = |seen| w.p.reader(seen);
+        let got = reread(&store, &reader(Some(2))).unwrap();
+        assert_eq!(got.plans.len(), 1, "the latest record, approval and all");
+        let code = |a: HostAnswer| match a {
+            HostAnswer::Refused { code, .. } => code,
+            other => panic!("not refused: {other:?}"),
+        };
+        // The registry serves revision 1 again, before the approval.
+        w.registry.set_row(RecordKind::Assistant, first);
+        assert_eq!(code(reread(&store, &reader(Some(2))).unwrap_err()), "lower_revision");
+        // Or no record at all.
+        let empty = MemoryRegistry::new();
+        assert_eq!(code(reread(&empty.as_device(w.p.device("desktop").id()), &reader(Some(2))).unwrap_err()), "lower_revision");
+        assert_eq!(reread(&empty.as_device(w.p.device("desktop").id()), &reader(None)).unwrap(), AssistantRecord::default());
+        // Or does not answer.
+        w.registry.revoke(w.p.device("desktop").id());
+        assert_eq!(code(reread(&store, &reader(Some(2))).unwrap_err()), "device_revoked");
+    }
+
+    #[test]
+    fn as12_a_step_replayed_after_a_restart_and_one_approved_before_off_then_on_are_refused() {
+        let mut w = World::new();
+        let step = message(&w.p, "desktop", S1, "Pause the deploy.");
+        let plan = w.approved("p1", vec![step.clone()]);
+        let epoch = w.read().epoch;
+        let steps = dir("restart");
+        let ran = RefCell::new(Vec::new());
+        assert_eq!(code(&Ok(w.judged("desktop", "laptop", &request(&plan, 0, step.clone(), epoch), mins(2), &steps, &ran))), "delivered");
+        // The target restarts: all it has is what it kept on disk.
+        let kept: gruntas_harness::sync::plans::Kept = serde_json::from_slice(&std::fs::read(steps.join(gruntas_harness::sync::plans::FILE)).unwrap()).unwrap();
+        assert_eq!(kept.used.keys().cloned().collect::<Vec<_>>(), plan.hashes());
+        assert_eq!(code(&Ok(w.judged("desktop", "laptop", &request(&plan, 0, step.clone(), epoch), mins(3), &steps, &ran))), "step_used");
+        // A kept file that no longer reads runs nothing: forgetting it
+        // would run every step again.
+        std::fs::write(steps.join(gruntas_harness::sync::plans::FILE), b"{not json").unwrap();
+        let other = w.approved("p2", vec![message(&w.p, "desktop", S2, "Hold.")]);
+        assert_eq!(code(&Ok(w.judged("desktop", "laptop", &request(&other, 0, other.steps[0].clone(), epoch), mins(3), &steps, &ran))), "step_not_recorded");
+
+        // Approved, then `off` and `on` again: the approval is void.
+        let mut w = World::new();
+        let step = message(&w.p, "desktop", S1, "Pause the deploy.");
+        let plan = w.approved("p1", vec![step.clone()]);
+        let mut r = w.read();
+        r.epoch += 1; // off
+        w.write("server", &r);
+        let mut r = w.p.designated("laptop", &["laptop", "desktop"], T0);
+        r.epoch = 3; // on again, under a new epoch
+        r.designation.as_mut().unwrap().epoch = 3;
+        r.plans = w.read().plans;
+        w.write("server", &r);
+        let steps = dir("off-on");
+        let ran = RefCell::new(Vec::new());
+        assert_eq!(code(&Ok(w.judged("desktop", "laptop", &request(&plan, 0, step.clone(), 3), mins(2), &steps, &ran))), "plan_old_epoch");
+        assert_eq!(code(&Ok(w.judged("desktop", "laptop", &request(&plan, 0, step.clone(), 1), mins(2), &steps, &ran))), "old_epoch");
+        // And the designated daemon sends none of it.
+        assert!(plans::in_force(&w.read(), &plan.id, mins(2)).is_none());
+        assert!(w.carried(&plan, mins(2), &[("desktop", steps.clone())], &ran).is_empty());
+        assert!(ran.borrow().is_empty());
+    }
 }
 
 mod as13 {
