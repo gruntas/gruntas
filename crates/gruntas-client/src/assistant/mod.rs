@@ -385,6 +385,10 @@ impl AssistantRecord {
                 return Err(Refusal::Cap { what: format!("the machines the assistant reaches ({})", d.reach.len()), most: MAX_REACH });
             }
             name("the designated account", &d.account, MAX_NAME)?;
+            let ids = std::iter::once(&d.device).chain(&d.reach).chain(d.previous.as_ref().map(|p| &p.device));
+            if let Some(bad) = ids.into_iter().find(|s| DeviceId::parse(s).is_none_or(|id| id.to_string() != **s)) {
+                return Err(Refusal::Invalid(format!("the designation names {:?}, which is not a device id", clean(bad))));
+            }
         }
         for p in &self.plans {
             if p.steps.is_empty() || p.steps.len() > MAX_STEPS {

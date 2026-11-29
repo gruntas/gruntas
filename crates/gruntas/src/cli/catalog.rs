@@ -823,15 +823,15 @@ fn assistant_command() -> Command {
                     flag("brief", STRING, "When the brief is due, HH:MM in that machine's local time (default: 08:30)"),
                     include.clone(),
                 ],
-                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease, on a terminal")
+                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease")
             },
-            cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines' terminals"),
+            cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines"),
             Command {
                 args: vec![arg("machine", "The machine to move it to, by name or 8+ characters of its id", true)],
                 flags: vec![flag("account", STRING, "The launcher's account its runs use there (default: the one it uses now)"), include],
-                ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine, on a terminal")
+                ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine")
             },
-            cmd("resume", "gruntas assistant resume", "Lift the pause a daily cap put on the assistant's runs"),
+            cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),
         ],
         ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")
     }

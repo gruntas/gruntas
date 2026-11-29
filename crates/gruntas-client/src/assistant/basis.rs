@@ -158,6 +158,7 @@ impl std::fmt::Display for BasisRefusal {
             BasisRefusal::NotAssistant => f.write_str("the action does not come from the assistant (an agent's origin with the role assistant)"),
             BasisRefusal::Off => f.write_str("the assistant is off"),
             BasisRefusal::NotDesignated { designated } => write!(f, "the action comes from a device the assistant is not designated on (it is on {designated})"),
+            BasisRefusal::OldEpoch { sent, current } if sent > current => write!(f, "the action was sent under epoch {sent}, newer than the epoch {current} this machine holds: it has not read the latest assistant record yet"),
             BasisRefusal::OldEpoch { sent, current } => write!(f, "the action was sent under epoch {sent}, not the current epoch {current}"),
             BasisRefusal::LeaseLapsed { lapsed } => write!(f, "the assistant's lease lapsed at {lapsed}; renew it with a yes on a terminal"),
             BasisRefusal::LeaseNotStarted { start } => write!(f, "the assistant's lease starts at {start}, later than this machine's clock allows"),

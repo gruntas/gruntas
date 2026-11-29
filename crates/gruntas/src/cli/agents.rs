@@ -109,10 +109,10 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (_, machines, unopened) = read(ctx, &k, "gruntas status")?;
     let (tree, n) = tree(&machines, only.as_deref(), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
-    if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json}), format!("{n} agents"));
-    }
     let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "assistant": assistant.map(|(_, v)| v)}), format!("{n} agents"));
+    }
     let out = &mut *ctx.io.stdout;
     for p in &tree {
         let _ = writeln!(out, "{}", printable(p["project"].as_str().unwrap_or_default()));
@@ -132,7 +132,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for (_, name, e) in &unopened {
         let _ = writeln!(out, "{}'s status board does not open here: {}", printable(name), printable(e));
     }
-    if let Some(line) = assistant {
+    if let Some((line, _)) = assistant {
         let _ = writeln!(out, "{line}");
     }
     Ok(())

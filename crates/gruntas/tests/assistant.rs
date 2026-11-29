@@ -6,7 +6,6 @@
 //! fill in and un-ignore.
 
 #[cfg(all(feature = "harness", unix))]
-#[allow(dead_code)]
 #[path = "common/pty.rs"]
 mod pty;
 #[cfg(all(feature = "harness", unix))]
@@ -256,6 +255,11 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     let d = renewed.current().unwrap();
     assert_eq!((renewed.epoch, d.account.as_str(), d.brief.as_str()), (1, "claude:work", "07:15"), "the epoch, account and brief kept");
     assert!(d.lease_start > start, "the lease restarted: {} after {start}", d.lease_start);
+
+    // From another terminal, naming the designated machine: a renewal too.
+    let from_desktop = w.gruntas("desktop", &["assistant", "on", "--host", "laptop"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(from_desktop.status.success() && String::from_utf8_lossy(&from_desktop.stdout).contains("The epoch is unchanged (1)"), "{from_desktop:?}");
+    assert_eq!(w.names(&w.record().unwrap().0.current().unwrap().reach), ["laptop", "desktop"], "a renewal keeps the reach");
 
     let resumed = w.gruntas("desktop", &["assistant", "resume"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
     assert!(resumed.status.success(), "{resumed:?}");

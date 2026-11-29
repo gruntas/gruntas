@@ -128,6 +128,9 @@ pub enum DesignationRefusal {
     TooMany { machines: usize },
     /// A brief time that is not `HH:MM`.
     BadBrief(String),
+    /// The record moved to another epoch since the person was shown it:
+    /// what they said yes to no longer stands.
+    Changed { shown: u64, now: u64 },
 }
 
 impl DesignationRefusal {
@@ -138,6 +141,7 @@ impl DesignationRefusal {
             DesignationRefusal::AlreadyThere => "assistant_there",
             DesignationRefusal::TooMany { .. } => "too_many_machines",
             DesignationRefusal::BadBrief(_) => "bad_brief_time",
+            DesignationRefusal::Changed { .. } => "record_changed",
         }
     }
 }
@@ -150,6 +154,7 @@ impl std::fmt::Display for DesignationRefusal {
             DesignationRefusal::AlreadyThere => f.write_str("the assistant is on that machine already"),
             DesignationRefusal::TooMany { machines } => write!(f, "the assistant reaches at most {MAX_REACH} machines, not {machines}"),
             DesignationRefusal::BadBrief(t) => write!(f, "{:?} is not a brief time: give it as HH:MM, 24-hour", t.escape_debug().to_string()),
+            DesignationRefusal::Changed { shown, now } => write!(f, "the assistant record moved from epoch {shown} to epoch {now} while you were asked (another device turned it off, on or moved it), so nothing was changed; run it again"),
         }
     }
 }
@@ -160,6 +165,15 @@ pub fn brief_time(t: &str) -> Result<(), DesignationRefusal> {
     if ok { Ok(()) } else { Err(DesignationRefusal::BadBrief(t.to_string())) }
 }
 
+/// The record still at the epoch the person was shown: a yes is to what
+/// they saw, never to what another device made of it since.
+fn shown(record: &AssistantRecord, seen: u64) -> Result<(), DesignationRefusal> {
+    if record.epoch != seen {
+        return Err(DesignationRefusal::Changed { shown: seen, now: record.epoch });
+    }
+    Ok(())
+}
+
 fn checked(want: &Designate) -> Result<(), DesignationRefusal> {
     brief_time(&want.brief)?;
     if want.reach.len() > MAX_REACH {
@@ -168,17 +182,20 @@ fn checked(want: &Designate) -> Result<(), DesignationRefusal> {
     Ok(())
 }
 
-/// `gruntas assistant on` run on the device `me` (D13). With the assistant
-/// off: `want` designated under a new epoch, naming the designation before
-/// it, its lease starting `now`. With it on and `me` the designated device
-/// naming itself: the lease renewed (the epoch kept) with `want`'s account,
-/// reach and brief time, which the person saw listed. Anything else while
-/// it is on is refused: a move is `move_to`'s.
-pub fn turn_on(record: &AssistantRecord, want: &Designate, me: &str, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
+/// `gruntas assistant on` (D13), the person having been shown the record
+/// at epoch `seen`. With the assistant off: `want` designated under a new
+/// epoch, naming the designation before it, its lease starting `now`. With
+/// it on and `want` naming the designated machine: the lease renewed (the
+/// epoch kept) with `want`'s account, reach and brief time, which the
+/// person saw listed. Anything else while it is on is refused: a move is
+/// `move_to`'s. A record at another epoch than `seen` is refused, so a yes
+/// to a renewal never turns the assistant back on after an `off`.
+pub fn turn_on(record: &AssistantRecord, want: &Designate, seen: u64, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
     checked(want)?;
+    shown(record, seen)?;
     let mut next = record.clone();
     if let Some(d) = record.current() {
-        if d.device != me || want.device != d.device {
+        if want.device != d.device {
             return Err(DesignationRefusal::AlreadyOn { device: d.device.clone() });
         }
         next.designation = Some(Designation { account: want.account.clone(), reach: want.reach.clone(), brief: want.brief.clone(), lease_start: now.to_string(), ..d.clone() });
@@ -189,9 +206,11 @@ pub fn turn_on(record: &AssistantRecord, want: &Designate, me: &str, now: jiff::
     Ok((next, Turned::On))
 }
 
-/// `gruntas brief`'s renewal, a yes on a terminal (D13): the lease
-/// restarted `now`, the epoch and everything else kept.
-pub fn renew(record: &AssistantRecord, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
+/// `gruntas brief`'s renewal, a yes on a terminal to the record shown at
+/// epoch `seen` (D13): the lease restarted `now`, the epoch and everything
+/// else kept.
+pub fn renew(record: &AssistantRecord, seen: u64, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
+    shown(record, seen)?;
     let d = record.current().ok_or(DesignationRefusal::Off)?;
     let mut next = record.clone();
     next.designation = Some(Designation { lease_start: now.to_string(), ..d.clone() });
@@ -214,8 +233,9 @@ pub fn turn_off(record: &AssistantRecord) -> Result<(AssistantRecord, Turned), D
 /// epoch, naming the current designation as the one before it, whose
 /// notebook the new machine adopts; the plans in flight cancelled. The old
 /// machine stops when it sees the new epoch.
-pub fn move_to(record: &AssistantRecord, want: &Designate, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
+pub fn move_to(record: &AssistantRecord, want: &Designate, seen: u64, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
     checked(want)?;
+    shown(record, seen)?;
     let d = record.current().ok_or(DesignationRefusal::Off)?;
     if d.device == want.device {
         return Err(DesignationRefusal::AlreadyThere);
@@ -305,7 +325,9 @@ impl<E: std::fmt::Display> std::fmt::Display for UpdateError<E> {
 /// ever written.
 pub fn read<E>(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Opened<AssistantRecord>>, UpdateError<E>> {
     match store.get(RecordKind::Assistant, 0).map_err(UpdateError::Store)? {
-        Fetched::Absent | Fetched::Unchanged => Ok(None),
+        Fetched::Absent => Ok(None),
+        // Asked with nothing held, nothing is unchanged.
+        Fetched::Unchanged => Err(UpdateError::Store("the registry answered unchanged to a device holding no record".into())),
         Fetched::Record(row) => open_stored::<AssistantRecord>(&row, at).map(Some).map_err(UpdateError::Record),
     }
 }
@@ -328,4 +350,23 @@ pub fn update<T, E>(w: &Writer<'_>, mut change: impl FnMut(&AssistantRecord) -> 
         }
     }
     Err(UpdateError::Conflict { stored })
+}
+
+/// `gruntas assistant off` when the stored record does not open here (a
+/// device removed since rotated the key, or took its signer off the list):
+/// a record with the assistant off written over it, its epoch above any
+/// the old one can hold (an epoch never passes the revision it was written
+/// at), so every machine stops. The old record's rules and focus, which no
+/// device can read any more, are gone. Returns the revision replaced.
+pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), UpdateError<DesignationRefusal>> {
+    let Fetched::Record(row) = w.store.get(RecordKind::Assistant, 0).map_err(UpdateError::Store)? else {
+        return Err(UpdateError::Refused(DesignationRefusal::Off));
+    };
+    let next = AssistantRecord { epoch: row.revision + 1, ..AssistantRecord::default() };
+    let sealed = seal_record(&next, w.at.person, row.revision + 1, w.me, w.signing, w.at.keys, w.at.chain.generation()).map_err(UpdateError::Record)?;
+    match w.store.put(RecordKind::Assistant, &sealed, row.revision + 1, row.revision) {
+        Ok(_) => Ok((Opened { record: next, revision: row.revision + 1, signer: *w.me }, row.revision)),
+        Err(PutError::Conflict { stored }) => Err(UpdateError::Conflict { stored }),
+        Err(PutError::Refused { code, message }) => Err(UpdateError::Store(format!("{code}: {message}"))),
+    }
 }

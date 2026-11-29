@@ -39,13 +39,16 @@ struct World {
 }
 
 impl World {
-    fn load(ctx: &Ctx, what: &str) -> Result<World, Error> {
+    /// With `steer`, each machine's announced setting too: `off` and
+    /// `resume` go without, so stopping never waits on presences.
+    fn load(ctx: &Ctx, what: &str, steer: bool) -> Result<World, Error> {
         // The device list brought up to date before anything is sealed.
         super::synced::current(ctx)?;
         let k = keys(ctx)?;
         let api = signed(ctx, &k, what)?;
         let person = api.user_id()?;
         let presences = match api.list_presences() {
+            _ if !steer => Vec::new(),
             Ok(p) => p,
             Err(e) if e.status == 404 => Vec::new(),
             Err(e) => return Err(e),
@@ -81,7 +84,7 @@ impl World {
     }
 
     fn name(&self, device: &str) -> String {
-        self.machines.iter().find(|m| m.device == device).map_or_else(|| format!("device {}", &device[..device.len().min(8)]), |m| super::sync::printable(&m.name))
+        self.machines.iter().find(|m| m.device == device).map_or_else(|| format!("device {}", super::sync::printable(&device.chars().take(8).collect::<String>())), |m| super::sync::printable(&m.name))
     }
 
     /// The machine `given` names: its name (any case), or 8 or more
@@ -97,8 +100,13 @@ impl World {
         }
     }
 
+    /// The record, none when none was ever written.
+    fn stored(&self) -> Result<Option<AssistantRecord>, Error> {
+        designation::read::<DesignationRefusal>(&*self.store, &self.at()).map(|o| o.map(|o| o.record)).map_err(update_error)
+    }
+
     fn read(&self) -> Result<AssistantRecord, Error> {
-        designation::read::<DesignationRefusal>(&*self.store, &self.at()).map(|o| o.map(|o| o.record).unwrap_or_default()).map_err(update_error)
+        self.stored().map(Option::unwrap_or_default)
     }
 
     fn write(&self, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, Turned), DesignationRefusal>) -> Result<(AssistantRecord, Turned), Error> {
@@ -199,12 +207,14 @@ fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account
 pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "on")?;
     no_args(args, "on")?;
-    let w = World::load(ctx, "gruntas assistant on")?;
+    let w = World::load(ctx, "gruntas assistant on", true)?;
     let me = w.me();
     let host = if ctx.f.host.trim().is_empty() { me.clone() } else { w.machine(&ctx.f.host)?.device.clone() };
     let record = w.read()?;
     let current = record.current();
-    let renewing = current.is_some_and(|d| d.device == me && host == me);
+    // From any terminal, naming the designated machine (itself, or with
+    // --host): a renewal, keeping the epoch.
+    let renewing = current.is_some_and(|d| d.device == host);
     if let Some(d) = current.filter(|_| !renewing) {
         let r = DesignationRefusal::AlreadyOn { device: d.device.clone() };
         return Err(fail(r.code(), format!("the assistant is on {}: renew it with `gruntas assistant on` there, or move it with `gruntas assistant move <machine>`", w.name(&d.device))));
@@ -219,7 +229,10 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         b => b.to_string(),
     };
     designation::brief_time(&brief).map_err(|r| fail(r.code(), r.to_string()))?;
-    let reach = designation::reach(&w.machines, &named(ctx, &w, &host)?);
+    // A renewal keeps every machine in the reach now: it never shrinks it.
+    let mut named = named(ctx, &w, &host)?;
+    named.extend(current.filter(|_| renewing).map(|d| d.reach.clone()).unwrap_or_default());
+    let reach = designation::reach(&w.machines, &named);
     show_reach(ctx, &w, &reach, &host, &account);
     let question = match current {
         Some(d) if renewing => {
@@ -234,7 +247,7 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     yes(ctx, &question)?;
     let want = Designate { device: host, account, reach: reach.devices(), brief };
     let now = jiff::Timestamp::now();
-    let (written, turned) = w.write(|r| designation::turn_on(r, &want, &me, now))?;
+    let (written, turned) = w.write(|r| designation::turn_on(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)
 }
 
@@ -243,14 +256,23 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "off")?;
     no_args(args, "off")?;
-    let w = World::load(ctx, "gruntas assistant off")?;
-    match w.write(designation::turn_off) {
-        Ok((written, turned)) => report(ctx, &w, &written, turned),
-        Err(e) if e.code() == "assistant_off" => {
-            let r = w.read()?;
-            say(ctx, "The assistant is off already.", json!({ "on": false, "epoch": r.epoch }))
+    let w = World::load(ctx, "gruntas assistant off", false)?;
+    let signing = w.k.signing()?;
+    let at = w.at();
+    let writer = Writer { store: &*w.store, at: &at, me: &w.k.device, signing: &signing };
+    match designation::update(&writer, designation::turn_off) {
+        Ok((written, turned)) => report(ctx, &w, &written.record, turned),
+        Err(UpdateError::Refused(DesignationRefusal::Off)) => match w.stored()? {
+            Some(r) => say(ctx, "The assistant is off already.", json!({ "on": false, "epoch": r.epoch })),
+            None => say(ctx, "No assistant record was found: the assistant was never turned on.", json!({ "on": false, "epoch": 0 })),
+        },
+        // The record no longer opens here: stopping must not depend on it.
+        Err(UpdateError::Record(why)) => {
+            let (written, replaced) = designation::overwrite_off(&writer).map_err(update_error)?;
+            let _ = writeln!(ctx.io.stderr, "The assistant record at revision {replaced} does not open here ({why}); it was replaced with one that has the assistant off. Its rules and focus are gone.");
+            report(ctx, &w, &written.record, Turned::Off)
         }
-        Err(e) => Err(e),
+        Err(e) => Err(update_error(e)),
     }
 }
 
@@ -259,7 +281,7 @@ pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "move")?;
     let [target] = args else { return Err(fail("missing_argument", "pass the machine to move the assistant to: `gruntas assistant move <machine>`")) };
-    let w = World::load(ctx, "gruntas assistant move")?;
+    let w = World::load(ctx, "gruntas assistant move", true)?;
     let to = w.machine(target)?.device.clone();
     let record = w.read()?;
     let d = record.current().ok_or_else(|| fail("assistant_off", DesignationRefusal::Off.to_string()))?;
@@ -270,12 +292,15 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "" => d.account.clone(),
         a => a.to_string(),
     };
-    let reach = designation::reach(&w.machines, &named(ctx, &w, &to)?);
+    // Every machine in the reach now stays in it.
+    let mut named = named(ctx, &w, &to)?;
+    named.extend(d.reach.iter().cloned());
+    let reach = designation::reach(&w.machines, &named);
     show_reach(ctx, &w, &reach, &to, &account);
     yes(ctx, &format!("Move the assistant from {} to {}? Plans in flight are cancelled.", w.name(&d.device), w.name(&to)))?;
     let want = Designate { device: to, account, reach: reach.devices(), brief: d.brief.clone() };
     let now = jiff::Timestamp::now();
-    let (written, turned) = w.write(|r| designation::move_to(r, &want, now))?;
+    let (written, turned) = w.write(|r| designation::move_to(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)
 }
 
@@ -283,8 +308,11 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn resume(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "resume")?;
     no_args(args, "resume")?;
-    let w = World::load(ctx, "gruntas assistant resume")?;
-    let now = jiff::Timestamp::now();
+    let w = World::load(ctx, "gruntas assistant resume", false)?;
+    // Never before the pause it lifts, whatever this machine's clock says.
+    let record = w.read()?;
+    let since = pause(&w, &record).and_then(|p| p.since.parse::<jiff::Timestamp>().ok());
+    let now = since.map_or_else(jiff::Timestamp::now, |s| s.max(jiff::Timestamp::now()));
     let (written, turned) = w.write(|r| designation::resume(r, now))?;
     report(ctx, &w, &written, turned)
 }
@@ -363,22 +391,23 @@ fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pa
 
 /// `gruntas assistant`: the assistant's state.
 pub(super) fn show(ctx: &mut Ctx) -> Result<(), Error> {
-    let w = World::load(ctx, "gruntas assistant")?;
+    let w = World::load(ctx, "gruntas assistant", false)?;
     let r = w.read()?;
     let p = pause(&w, &r);
     let text = line(&w, &r, p.as_ref());
     say(ctx, &text, view(&w, &r, p.as_ref()))
 }
 
-/// The line `gruntas status` adds, when the record can be read here.
-pub(super) fn status_line(ctx: &Ctx) -> Option<String> {
+/// The line `gruntas status` adds, and its JSON, when the record can be
+/// read here.
+pub(super) fn status_line(ctx: &Ctx) -> Option<(String, serde_json::Value)> {
     if !reachable(ctx) {
         return None;
     }
-    let w = World::load(ctx, "gruntas status").ok()?;
+    let w = World::load(ctx, "gruntas status", false).ok()?;
     let r = w.read().ok()?;
     let p = pause(&w, &r);
-    Some(line(&w, &r, p.as_ref()))
+    Some((line(&w, &r, p.as_ref()), view(&w, &r, p.as_ref())))
 }
 
 /// The debug build's stand-in for the registry's records: one file per
