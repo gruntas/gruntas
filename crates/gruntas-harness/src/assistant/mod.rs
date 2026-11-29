@@ -37,12 +37,16 @@
 //!
 //! A run proposes a rule from two same answers of the person's, and
 //! answers a decision under an accepted rule (`rules`).
+//!
+//! The person's own requests (`/gruntas`) run as `request` says.
 
 pub mod caps;
 pub mod claude;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
 pub mod ledger;
+#[cfg(unix)]
+pub mod request;
 #[cfg(unix)]
 pub mod rules;
 #[cfg(unix)]

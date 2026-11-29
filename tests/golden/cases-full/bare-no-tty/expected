@@ -1691,6 +1691,19 @@ stdout:
           "usage": "gruntas assistant resume",
           "summary": "Lift a daily cap's pause on the assistant's runs",
           "hidden": false
+        },
+        {
+          "name": "ask",
+          "usage": "gruntas assistant ask <words…>",
+          "summary": "Ask Gruntas from a Claude Code session, as /gruntas <words> does",
+          "args": [
+            {
+              "name": "words",
+              "summary": "What to ask: brief me, an intent, or a question about what Gruntas did",
+              "required": true
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": true
@@ -4106,6 +4119,19 @@ tty:
           "name": "resume",
           "usage": "gruntas assistant resume",
           "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
+        },
+        {
+          "name": "ask",
+          "usage": "gruntas assistant ask <words…>",
+          "summary": "Ask Gruntas from a Claude Code session, as /gruntas <words> does",
+          "args": [
+            {
+              "name": "words",
+              "summary": "What to ask: brief me, an intent, or a question about what Gruntas did",
+              "required": true
+            }
+          ],
           "hidden": false
         }
       ],

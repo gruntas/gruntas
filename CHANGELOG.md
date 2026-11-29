@@ -21,6 +21,21 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Talk to Gruntas with `/gruntas` in Claude Code.** `/gruntas brief me`
+  returns a brief written by a run on the assistant's machine, from any of
+  your machines, with its open decisions numbered and the `gruntas decide
+  --brief` line that answers them. An intent ("billing ships today, the
+  rest waits") returns the plan Gruntas proposes, with its `gruntas ok
+  <plan>` command; approving it stays on a terminal. A question about what
+  Gruntas did is answered from its ledger. The reply comes when the run
+  ends, within about 10 minutes, and is shown to you alone, never to the
+  model. Only what you type at the prompt counts: the gruntas plugin's mod
+  answers it, and a session started unattended is refused, by this machine
+  and by the assistant's. You get 30 requests a day, apart from the
+  assistant's own runs. When the assistant's machine is offline, `/gruntas`
+  says so at once. `gruntas assistant ask <words…>` is the command behind
+  it. Codex has no `/gruntas`, because its plugins carry no slash commands:
+  ask from Claude Code, or read `gruntas brief` on a terminal.
 - **The assistant can read a list's repository, read-only and safely.** An
   assistant run can read a file, `git log` (the newest 50 commits) or
   `git diff` of a list's worktree, served by the machine that owns the list.
