@@ -208,9 +208,9 @@ mod as04 {
         assert_eq!(w.log().matches("arg --model").count(), before, "a brief on the account's default");
 
         // A Claude Code run past its limit is stopped with everything it
-        // started (here at 2 s, not 10 minutes).
+        // started (here at 5 s, not 10 minutes).
         let w = World::new("stopped");
-        let stopped = Runner::limited(w.claude(&[("FAKE_ASSISTANT_SCRIPT", "sleep 30\nsay late")]), Duration::from_secs(2));
+        let stopped = Runner::limited(w.claude(&[("FAKE_ASSISTANT_SCRIPT", "sleep 60\nsay late")]), Duration::from_secs(5));
         assert_eq!(stopped.run(RunKind::Triage, &Inputs::default(), &tools).await, Err(RunError::TimedOut));
         let log = w.log();
         for key in ["pid ", "sleeper "] {

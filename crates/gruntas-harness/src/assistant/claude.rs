@@ -140,7 +140,13 @@ impl Adapter for ClaudeAdapter {
         Box::pin(async move {
             let mut proc = self.spawn(run.model.as_deref())?;
             let ended = match drive(&mut proc.child, run, tools).await {
-                Err(RunError::Failed(why)) => Err(RunError::Failed(proc.with_stderr(&why))),
+                Err(RunError::Failed(why)) => {
+                    // What it said last, once read: its reason for exiting.
+                    if let Some(drained) = proc.drained.take() {
+                        let _ = tokio::time::timeout(Duration::from_secs(1), drained).await;
+                    }
+                    Err(RunError::Failed(proc.with_stderr(&why)))
+                }
                 other => other,
             };
             // The run is over: the process gets its grace to exit outside the
@@ -163,6 +169,8 @@ struct Proc {
     /// The end of what it wrote to stderr, read as it is written so a full
     /// pipe never stalls it.
     stderr: Arc<Mutex<String>>,
+    /// The task reading stderr, ending when the process closes it.
+    drained: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Proc {
@@ -212,7 +220,7 @@ impl ClaudeAdapter {
         let pid = child.id();
         crate::group::register(pid);
         let stderr = Arc::new(Mutex::new(String::new()));
-        if let Some(mut err) = child.stderr.take() {
+        let drained = child.stderr.take().map(|mut err| {
             let keep = stderr.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
@@ -227,9 +235,9 @@ impl ClaudeAdapter {
                         s.drain(..cut);
                     }
                 }
-            });
-        }
-        Ok(Proc { child, pid, stderr })
+            })
+        });
+        Ok(Proc { child, pid, stderr, drained })
     }
 }
 
