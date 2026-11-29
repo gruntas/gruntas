@@ -234,7 +234,7 @@ fn as08_on_off_move_and_the_setting_refuse_off_a_terminal_and_on_lists_the_reach
 #[cfg(all(feature = "harness", unix))]
 fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_epoch() {
     let w = as08::World::new("lease");
-    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work", "--brief", "07:15"], "Turn the assistant on? [y/N]", "y");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work", "--brief", "07:15", "--include", "server"], "Turn the assistant on? [y/N]", "y");
     assert!(ok, "{said}");
     let (first, revision) = w.record().unwrap();
     let start = first.current().unwrap().lease_start.clone();
@@ -259,7 +259,7 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     // From another terminal, naming the designated machine: a renewal too.
     let from_desktop = w.gruntas("desktop", &["assistant", "on", "--host", "laptop"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
     assert!(from_desktop.status.success() && String::from_utf8_lossy(&from_desktop.stdout).contains("The epoch is unchanged (1)"), "{from_desktop:?}");
-    assert_eq!(w.names(&w.record().unwrap().0.current().unwrap().reach), ["laptop", "desktop"], "a renewal keeps the reach");
+    assert_eq!(w.names(&w.record().unwrap().0.current().unwrap().reach), ["laptop", "desktop", "server"], "a renewal keeps the reach, the server named at `on` too");
 
     let resumed = w.gruntas("desktop", &["assistant", "resume"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
     assert!(resumed.status.success(), "{resumed:?}");
@@ -299,6 +299,13 @@ fn as08_a_steer_children_machine_not_named_at_on_refuses() {
     let (r, _) = w.record().unwrap();
     assert_eq!(w.names(&r.current().unwrap().reach), ["laptop", "desktop", "server"]);
     w.judged("server", "laptop").expect("named, the server is in the reach");
+
+    // A move keeps every machine in the reach, the server named at `on` too.
+    let moved = w.gruntas("laptop", &["assistant", "move", "desktop"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(moved.status.success(), "{moved:?}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!(w.names(&r.current().unwrap().reach), ["laptop", "desktop", "server"]);
+    w.judged("server", "desktop").expect("the moved assistant still reaches the server");
 }
 
 #[test]

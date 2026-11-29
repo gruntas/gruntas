@@ -149,7 +149,7 @@ impl DesignationRefusal {
 impl std::fmt::Display for DesignationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DesignationRefusal::AlreadyOn { device } => write!(f, "the assistant is on device {device}: renew it with `gruntas assistant on` there, or move it with `gruntas assistant move <machine>`"),
+            DesignationRefusal::AlreadyOn { device } => write!(f, "the assistant is on device {device}: renew it with `gruntas assistant on --host <that machine>`, or move it with `gruntas assistant move <machine>`"),
             DesignationRefusal::Off => f.write_str("the assistant is off: `gruntas assistant on` turns it on"),
             DesignationRefusal::AlreadyThere => f.write_str("the assistant is on that machine already"),
             DesignationRefusal::TooMany { machines } => write!(f, "the assistant reaches at most {MAX_REACH} machines, not {machines}"),
@@ -257,6 +257,16 @@ pub fn resume(record: &AssistantRecord, now: jiff::Timestamp) -> Result<(Assista
     Ok((next, Turned::Resumed))
 }
 
+/// Whether `sealed` opens under the person's keys as an assistant record
+/// signed by a device on their list now, whatever its body says.
+fn vouched(sealed: &[u8], at: &OpenRecord<'_>) -> bool {
+    let Ok(plain) = crate::e2e::open_from_person(sealed, RecordKind::Assistant.label(), at.person.as_bytes(), at.keys) else { return false };
+    let Ok(signed) = serde_json::from_slice::<super::SignedRecord>(&plain) else { return false };
+    let Some(signer) = DeviceId::parse(&signed.signer) else { return false };
+    let (Some(listed), Some(signature)) = (at.chain.devices().iter().find(|d| d.id() == signer && d.kind != crate::device_chain::Kind::Recovery), crate::e2e::unhex(&signed.signature)) else { return false };
+    signed.kind == RecordKind::Assistant && signed.person == at.person && listed.signing.verify_record(&signature, &super::signed_message(RecordKind::Assistant, at.person, signed.revision, &signer, signed.body.as_bytes())).is_ok()
+}
+
 fn designation(want: &Designate, epoch: u64, before: Option<&Designation>, now: jiff::Timestamp) -> Designation {
     Designation {
         device: want.device.clone(),
@@ -352,16 +362,29 @@ pub fn update<T, E>(w: &Writer<'_>, mut change: impl FnMut(&AssistantRecord) -> 
     Err(UpdateError::Conflict { stored })
 }
 
-/// `gruntas assistant off` when the stored record does not open here (a
-/// device removed since rotated the key, or took its signer off the list):
-/// a record with the assistant off written over it, its epoch above any
-/// the old one can hold (an epoch never passes the revision it was written
+/// `gruntas assistant off` when the stored record does not open here
+/// because no device of the person's can vouch for it any more (a device
+/// removed since rotated the key, or took its signer off the list): a
+/// record with the assistant off written over it, its epoch above any the
+/// old one can hold (an epoch never passes the revision it was written
 /// at), so every machine stops. The old record's rules and focus, which no
 /// device can read any more, are gone. Returns the revision replaced.
+///
+/// A record one of the person's devices signed, which this build cannot
+/// take (written by a newer gruntas), is never overwritten: that would
+/// lose rules a newer build reads. Nor is one that opens, written since
+/// the failed read: that is a conflict, to run again.
 pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), UpdateError<DesignationRefusal>> {
     let Fetched::Record(row) = w.store.get(RecordKind::Assistant, 0).map_err(UpdateError::Store)? else {
         return Err(UpdateError::Refused(DesignationRefusal::Off));
     };
+    match open_stored::<AssistantRecord>(&row, w.at) {
+        Ok(_) => return Err(UpdateError::Conflict { stored: row.revision }),
+        Err(why) if vouched(&row.sealed, w.at) => {
+            return Err(UpdateError::Record(RecordRefusal::Unreadable(format!("it is signed by one of your devices, but this gruntas cannot take it ({why}); upgrade gruntas here, or turn the assistant off from a machine that has"))));
+        }
+        Err(_) => {}
+    }
     let next = AssistantRecord { epoch: row.revision + 1, ..AssistantRecord::default() };
     let sealed = seal_record(&next, w.at.person, row.revision + 1, w.me, w.signing, w.at.keys, w.at.chain.generation()).map_err(UpdateError::Record)?;
     match w.store.put(RecordKind::Assistant, &sealed, row.revision + 1, row.revision) {

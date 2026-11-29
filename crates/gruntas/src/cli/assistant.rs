@@ -217,7 +217,8 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let renewing = current.is_some_and(|d| d.device == host);
     if let Some(d) = current.filter(|_| !renewing) {
         let r = DesignationRefusal::AlreadyOn { device: d.device.clone() };
-        return Err(fail(r.code(), format!("the assistant is on {}: renew it with `gruntas assistant on` there, or move it with `gruntas assistant move <machine>`", w.name(&d.device))));
+        let name = w.name(&d.device);
+        return Err(fail(r.code(), format!("the assistant is on {name}: renew it with `gruntas assistant on --host {name}`, or move it with `gruntas assistant move <machine>`")));
     }
     let last = record.designation.as_ref();
     let account = match ctx.f.account.trim() {

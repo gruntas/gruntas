@@ -1611,6 +1611,20 @@ mod as08 {
         assert!(written.record.epoch > desktop.record().epoch, "above any epoch the old record held");
         assert!(refresh(&p, &registry, &mut desktop), "machines follow the overwrite");
         assert_eq!(judge(&p, &desktop, "desktop", "laptop", 3, Setting::On, T0).unwrap_err(), BasisRefusal::Off);
+
+        // One the person's device signed that this build cannot take (a newer
+        // gruntas's): never overwritten, its rules kept for the build that reads them.
+        let body = r#"{"epoch":"a newer shape"}"#;
+        let laptop = p.device("laptop");
+        let revision = written.revision + 1;
+        let message = gruntas_client::assistant::signed_message(RecordKind::Assistant, &p.id, revision, &laptop.id(), body.as_bytes());
+        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::Assistant, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
+        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecord, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
+        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: laptop.id().to_string(), sealed });
+        assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
+        let kept = designation::overwrite_off(&w).unwrap_err();
+        assert!(kept.to_string().contains("upgrade gruntas"), "{kept}");
+        assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, revision, "nothing was written");
     }
 
     /// The lease's window, the brief's time, `resume` against a pause, and
