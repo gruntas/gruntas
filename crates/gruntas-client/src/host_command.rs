@@ -722,6 +722,7 @@ fn god_unfit(c: &HostCommand) -> Option<String> {
                 crate::assistant::basis::Cites::Rule { rule } => name_unfit("rule's id", rule, crate::lists::MAX_NAME),
                 crate::assistant::basis::Cites::Step { .. } => Some("a rule answer cites its rule".into()),
             }),
+        HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
         _ => None,
     }

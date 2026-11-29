@@ -761,7 +761,7 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     let mut bad = Vec::new();
     bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { origin: agent(), ..step.clone() }));
     bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { basis: rule.basis.clone(), ..step.clone() }));
-    let long = gruntas_client::assistant::Step::Message { machine: "m".into(), session: "s".into(), text: "x".repeat(2001) };
+    let long = gruntas_client::assistant::Step::Message { machine: "m".into(), session: GOD_SESSION.into(), text: "x".repeat(2001) };
     bad.push(HostCommand::PlanStep(gruntas_client::host_command::PlanStepRequest { step: long, ..step.clone() }));
     // An origin naming a session, attendance or relay of its own: none of
     // it is in the step's hash or the rule.
@@ -788,6 +788,7 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     bad.push(HostCommand::AssistantRequest(gruntas_client::host_command::AssistantAsk { text: "brief me".into(), origin: the_assistant() }));
     bad.push(HostCommand::Message { session: GOD_SESSION.into(), text: "go".into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
     bad.push(HostCommand::Interrupt { session: GOD_SESSION.into(), origin: gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() } });
+    bad.push(HostCommand::Take { session_id: GOD_SESSION.into(), cwd: "/w".into(), origin: Some(gruntas_client::protocol::Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent() }) });
     bad.push(HostCommand::Ledger(gruntas_client::host_command::LedgerQuery { page: Some(String::new()) }));
     for c in bad {
         assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");

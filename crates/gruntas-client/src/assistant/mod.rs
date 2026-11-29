@@ -233,9 +233,9 @@ impl Step {
         }
     }
 
-    /// Whether the step is one a plan takes: its names within bounds, its
-    /// text cleaned (no control or bidirectional characters) and within
-    /// `MAX_STEP_TEXT`.
+    /// Whether the step is one a plan takes: its session a session id, its
+    /// names within bounds, its text cleaned (no control or bidirectional
+    /// characters) and within `MAX_STEP_TEXT`.
     pub fn check(&self) -> Result<(), Refusal> {
         let (_, parts) = self.parts();
         let text_at = match self {
@@ -243,6 +243,12 @@ impl Step {
             Step::Delegate { .. } => Some(6),
             Step::Interrupt { .. } => None,
         };
+        // A session names a file on its machine: only ever a session id.
+        if let Step::Message { session, .. } | Step::Interrupt { session, .. } = self
+            && !crate::host_command::session_id_shaped(session)
+        {
+            return Err(Refusal::Invalid(format!("{:?} is not a session id", session.escape_debug().to_string())));
+        }
         for (i, p) in parts.iter().enumerate() {
             if Some(i) == text_at {
                 text("a step's text", p, MAX_STEP_TEXT, false)?;
@@ -883,20 +889,21 @@ pub struct OpenRecord<'a> {
     pub seen: Option<u64>,
 }
 
-/// The record `sealed`, opened and checked (D3): within `MAX_SEALED`,
-/// sealed under the device list's current generation, of the kind `T` and
-/// the person, signed by a device on the list that is not the recovery kit,
+/// The record `sealed`, opened and checked (D3): within `MAX_SEALED`, of
+/// the kind `T` and the person, signed by a device on the list that is not
+/// the recovery kit,
 /// at no lower a revision than `seen`, within its caps. It does not hold a
 /// notebook's signer to the designation: read a notebook with
-/// `open_notebook`, which does.
+/// `open_notebook`, which does. A record sealed under an older user key
+/// generation still opens: these records are written seldom (the assistant
+/// record only from a terminal), so a removed device must not leave them
+/// unreadable until rewritten. What vouches for a record is the signature
+/// of a device on the current list, which a removed device cannot make;
+/// writers always seal under the newest generation.
 pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let unreadable = |why: String| RecordRefusal::Unreadable(why);
     if sealed.len() > MAX_SEALED {
         return Err(RecordRefusal::Content(Refusal::Cap { what: format!("the sealed {} record ({} bytes)", T::KIND.wire(), sealed.len()), most: MAX_SEALED }));
-    }
-    let generation = e2e::person_generation(sealed).map_err(|e| unreadable(e.0))?;
-    if generation < at.chain.generation() {
-        return Err(unreadable(format!("it is sealed under user key generation {generation}, older than the generation {} your device list names current", at.chain.generation())));
     }
     let plain = e2e::open_from_person(sealed, T::KIND.label(), at.person.as_bytes(), at.keys).map_err(|e| unreadable(e.0))?;
     let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|e| unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;

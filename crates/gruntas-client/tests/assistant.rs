@@ -197,11 +197,14 @@ fn as01_content_over_a_cap_is_refused_naming_it() {
     let bidi = Rule { statement: "Merge \u{202e}now".into(), ..rule() };
     assert!(p.seal("phone", &AssistantRecord { rules: vec![bidi], ..record(&p) }, 1).unwrap_err().to_string().contains("bidirectional"));
     // A plan of 11 steps, and a step's text over 2,000 characters.
-    let msg = |text: String| Step::Message { machine: "m".into(), session: "s".into(), text };
+    let msg = |text: String| Step::Message { machine: "m".into(), session: "0190f3c2-0000-7000-8000-0000000000b1".into(), text };
     let plan = |steps| Notebook { plans: vec![Plan { id: "plan-1".into(), steps, proposed_at: NOW.into() }], ..Notebook::default() };
     assert!(p.seal("studio", &plan(vec![msg("go".into()); 11]), 1).unwrap_err().to_string().contains("cap of 10"));
     assert!(p.seal("studio", &plan(vec![msg("é".repeat(2001))]), 1).unwrap_err().to_string().contains("cap of 2000"));
     assert!(p.seal("studio", &plan(vec![msg("é".repeat(2000))]), 1).is_ok());
+    // A message or interrupt step whose session is no session id.
+    let away = Step::Interrupt { machine: "m".into(), session: "../../x".into() };
+    assert!(p.seal("studio", &plan(vec![away]), 1).unwrap_err().to_string().contains("not a session id"));
     // A plan approved twice in one record.
     let a = ApprovedPlan { plan: "plan-1".into(), steps: vec!["h".into()], approved_at: NOW.into(), epoch: 1, device: p.device("phone").id().to_string() };
     let twice = AssistantRecord { plans: vec![a.clone(), ApprovedPlan { epoch: 2, ..a }], ..record(&p) };
