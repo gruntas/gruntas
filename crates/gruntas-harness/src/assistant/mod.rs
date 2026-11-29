@@ -17,7 +17,11 @@
 //! Code adapter (`claude`) checks the tools the run reports before it
 //! answers any call, and stops a run whose tools are not the allow-list,
 //! naming the difference; the harness is then refused for the assistant,
-//! never run with a weaker sandbox. Codex and pi are AS06's.
+//! never run with a weaker sandbox.
+//!
+//! Codex and pi cannot prove it yet, so either is refused for the
+//! assistant, naming why (`Harness::refusal`), and no adapter is made for
+//! it (`adapter`): nothing of theirs is ever started for a run.
 //!
 //! Every call a run makes is written to the ledger by the daemon
 //! (`ledger`, through `ledger::Ledgered`), and the runs and rule answers a
@@ -36,6 +40,8 @@ pub mod ledger;
 pub mod shadow;
 
 use crate::engine::BoxFuture;
+use crate::instances::Backend;
+use std::path::PathBuf;
 use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
 use gruntas_client::lists::{Decision, DecisionState, List};
 use serde::Serialize;
@@ -274,6 +280,87 @@ pub trait Adapter: Send + Sync {
     /// tools are not exactly the allow-list is stopped before any call is
     /// answered, as `RunError::Refused`.
     fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>>;
+}
+
+impl Adapter for Box<dyn Adapter> {
+    fn harness(&self) -> &'static str {
+        (**self).harness()
+    }
+    fn model(&self, kind: RunKind) -> Option<String> {
+        (**self).model(kind)
+    }
+    fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+        (**self).run(run, tools)
+    }
+}
+
+/// The harness an assistant's account is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Harness {
+    ClaudeCode,
+    Codex,
+    Pi,
+}
+
+/// Why Codex is refused (D2), as found on Codex 0.172.0 and in its app
+/// server's schema (`schema/codex`, 0.154.0): `--disable shell_tool` takes
+/// the shell away, but with every feature that turns off turned off,
+/// `codex debug prompt-input` still declares `exec` (JavaScript calling
+/// Codex's other tools), the `collaboration` tools that start subagents and
+/// `request_user_input`; and `thread/start` reports no run's tools, so none
+/// could be checked. The live test `as06_live_codex_*` shows it again.
+const CODEX_REFUSED: &str = "Codex can't run with only the assistant's tools yet: with every Codex feature that can be turned off turned off, a run still has `exec` (JavaScript that calls Codex's other tools) and subagents, and Codex doesn't report a run's tools so they could be checked";
+
+/// Why pi is refused (D2): pi can start with only the tools it is named
+/// (`--no-extensions --no-mcp --tools …`), but its Claude turns run through
+/// gruntas's pi extension, which also loads gruntas's own hooks into the
+/// run, and whose Claude Code is never checked for the tools it was given.
+const PI_REFUSED: &str = "pi can't run with only the assistant's tools yet: its Claude turns go through gruntas's pi extension, which also loads gruntas's hooks into the run, and the tools Claude Code is given for those turns aren't checked";
+
+impl Harness {
+    /// The harness of `account`, an instance name as `gruntas providers
+    /// list` shows it: `claude` or `claude:<name>`, `codex` or
+    /// `codex:<name>`, `pi` or `pi:<name>`.
+    pub fn of(account: &str) -> Result<Harness, String> {
+        let account = account.trim();
+        let harness = account.split_once(':').map_or(account, |(h, _)| h);
+        match harness {
+            "claude" => Ok(Harness::ClaudeCode),
+            "codex" => Ok(Harness::Codex),
+            "pi" => Ok(Harness::Pi),
+            _ => Err(format!("{:?} is not an account of Claude Code, Codex or pi — e.g. claude or claude:work", account.escape_debug().to_string())),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "Claude Code",
+            Harness::Codex => "Codex",
+            Harness::Pi => "pi",
+        }
+    }
+
+    /// Why the assistant can't run on it, naming it; none when it can.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Harness::ClaudeCode => None,
+            Harness::Codex => Some(CODEX_REFUSED),
+            Harness::Pi => Some(PI_REFUSED),
+        }
+    }
+}
+
+/// The adapter for a run on `account`, whose process is `backend`, started
+/// in `cwd`. An account on a refused harness gets none, so nothing of the
+/// harness is started, and nothing runs in its place: `RunError::Refused`
+/// naming why.
+pub fn adapter(account: &str, backend: Backend, cwd: PathBuf) -> Result<Box<dyn Adapter>, RunError> {
+    let harness = Harness::of(account).map_err(RunError::Refused)?;
+    match (harness, harness.refusal()) {
+        (_, Some(why)) => Err(RunError::Refused(why.into())),
+        (Harness::ClaudeCode, None) => Ok(Box::new(claude::ClaudeAdapter::new(backend, cwd))),
+        (Harness::Codex | Harness::Pi, None) => Err(RunError::Refused(format!("{} has no adapter for the assistant", harness.name()))),
+    }
 }
 
 /// The designated daemon's runs: one at a time, the rest waiting their
