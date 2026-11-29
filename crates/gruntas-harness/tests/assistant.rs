@@ -1971,6 +1971,7 @@ mod as09 {
 mod as10 {
     use super::{keeper, reader, store, LEASE};
     use gruntas_client::assistant::fake::{MemoryRegistry, Person};
+    use gruntas_client::assistant::basis::Setting;
     use gruntas_client::assistant::{tool, Answered, AssistantRecord, Notebook, Rule};
     use gruntas_client::host_command::{HostAnswer, HostCommand};
     use gruntas_client::lists::{Choice, DecisionState, NewDecision};
@@ -2157,6 +2158,9 @@ mod as10 {
         let tools = Rules::new(from, &opened, w, send).clocked(now, TimeZone::UTC);
         let answered = serve(&tools, tool::ANSWER, &json!({"decision": id, "rule": "r1", "why": "the rule settles it"})).await.unwrap();
         assert_eq!(answered["answered"]["answer"], json!({"option": "b"}), "the option labelled Merge, the daemon's pick: {answered}");
+        // Once a decision: a run repeating itself spends no more of the cap.
+        let again = serve(&tools, tool::ANSWER, &json!({"decision": id, "rule": "r1"})).await.unwrap_err();
+        assert!(again.contains("already answered"), "{again}");
         drop(tools);
 
         let sent = sent.into_inner().unwrap();
@@ -2234,6 +2238,30 @@ mod as10 {
         // ...and the daemon refuses it itself from then on.
         let refused = serve(&tools, tool::ANSWER, &json!({"decision": fine, "rule": "r1"})).await.unwrap_err();
         assert!(refused.starts_with("no_rule"), "{refused}");
+        drop(tools);
+        assert_eq!(notebook(&laptop).caps.rule_answers, 0, "the answer the owning machine refused is taken back off the day's count");
+
+        // This machine's `assistant` setting: none named is on; off, or a
+        // value that does not read, refuses everything the assistant sends.
+        let home = dir("setting");
+        let sessions = home.join("sessions");
+        assert_eq!(gruntas_harness::sync::assistant::setting(&sessions), Setting::On);
+        for config in [r#"{"assistant": "off"}"#, r#"{"assistant": "maybe"}"#, "{not json"] {
+            std::fs::write(home.join("config.json"), config).unwrap();
+            assert_eq!(gruntas_harness::sync::assistant::setting(&sessions), Setting::Off, "{config}");
+        }
+        let fine = open(&lists, 5, asked("fine-2", Some("merge-order"), &["Merge", "Wait"], true));
+        let mut k = keeper(&p, "desktop", None);
+        k.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        let mut record = k.assistant().unwrap().record.clone();
+        record.rules = vec![rule("r1")];
+        let t = gruntas_client::assistant::basis::Target { record: &record, machine: p.device("desktop").id(), setting: Setting::Off, now: now() };
+        let req = gruntas_client::host_command::RuleAnswerRequest { decision: fine.clone(), choice: Choice::Option("a".into()), origin: rules::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: gruntas_client::assistant::basis::Cites::Rule { rule: "r1".into() } } };
+        let Err(HostAnswer::Refused { code, message }) = gruntas_harness::sync::rules::answer(&lists, &p.id, &t, &from, &req).unwrap() else { panic!("refused") };
+        assert_eq!(code, "assistant_setting_off", "{message}");
+        let t = gruntas_client::assistant::basis::Target { setting: Setting::On, ..t };
+        assert!(gruntas_harness::sync::rules::answer(&lists, &p.id, &t, &from, &req).unwrap().is_ok(), "on, the same answer passes");
+        let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(lists);
     }
 }

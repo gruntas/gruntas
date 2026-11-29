@@ -201,6 +201,9 @@ pub struct Rules<'a> {
     open: &'a [OpenDecision],
     writer: Mutex<Writer<'a>>,
     send: Mutex<Sender<'a>>,
+    /// The decisions this run sent an answer for: one each, so a run that
+    /// repeats itself spends no more of the day's cap.
+    sent: Mutex<BTreeSet<(String, String)>>,
     clock: fn() -> Timestamp,
     tz: TimeZone,
 }
@@ -208,7 +211,7 @@ pub struct Rules<'a> {
 impl<'a> Rules<'a> {
     /// For a run on `me` handed `open`, writing through `writer`.
     pub fn new(me: DeviceId, open: &'a [OpenDecision], writer: Writer<'a>, send: Sender<'a>) -> Rules<'a> {
-        Rules { me, open, writer: Mutex::new(writer), send: Mutex::new(send), clock: Timestamp::now, tz: TimeZone::system() }
+        Rules { me, open, writer: Mutex::new(writer), send: Mutex::new(send), sent: Mutex::new(BTreeSet::new()), clock: Timestamp::now, tz: TimeZone::system() }
     }
 
     /// With another clock and time zone than the system's: for tests.
@@ -240,7 +243,9 @@ impl<'a> Rules<'a> {
         Ok(json!({"proposed": {"id": p.id, "project": p.project, "kind": p.kind, "labels": p.labels, "answer": p.answer, "from": p.from}}))
     }
 
-    /// The `assistant_answer` call, answered: judged, counted, sent.
+    /// The `assistant_answer` call, answered: judged, counted, sent. An
+    /// answer the owning machine refused, or that did not reach it, is
+    /// taken back off the day's count.
     pub fn answer(&self, arguments: &Value) -> Result<Value, String> {
         let now = (self.clock)();
         let (to, req) = {
@@ -248,6 +253,10 @@ impl<'a> Rules<'a> {
             // Judged under the record as it is now, before a cap is spent.
             w.refresh();
             let (to, req) = request(&w.record(), &self.me, self.open, arguments, now)?;
+            let key = (to.to_string(), req.decision.clone());
+            if !self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+                return Err(format!("decision {} was already answered under a rule in this run", req.decision));
+            }
             let mut counted = Ok(());
             let tz = self.tz.clone();
             w.update(|n| counted = caps::rule_answer(n, now, &tz)).map_err(|p| format!("the answer was not counted, so it was not sent: {p}"))?;
@@ -256,12 +265,23 @@ impl<'a> Rules<'a> {
         };
         let decision = req.decision.clone();
         let sent = (self.send.lock().unwrap_or_else(|e| e.into_inner()))(&to, HostCommand::RuleAnswer(req));
-        match sent {
-            Ok(HostAnswer::Decided(d)) => Ok(json!({"answered": {"decision": d.id, "answer": d.answer.map(|a| a.choice)}})),
-            Ok(HostAnswer::Refused { code, message }) => Err(format!("{code}: {message}")),
-            Ok(other) => Err(format!("the machine that owns decision {decision} answered something else: {other:?}")),
-            Err((code, message)) => Err(format!("{code}: {message}")),
+        let refused = match sent {
+            Ok(HostAnswer::Decided(d)) => return Ok(json!({"answered": {"decision": d.id, "answer": d.answer.map(|a| a.choice)}})),
+            Ok(HostAnswer::Refused { code, message }) => format!("{code}: {message}"),
+            Ok(other) => format!("the machine that owns decision {decision} answered something else: {other:?}"),
+            Err((code, message)) => format!("{code}: {message}"),
+        };
+        // Not an answer: off the count again, the same day only.
+        let day = caps::day(now, &self.tz);
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(p) = w.update(|n| {
+            if n.caps.day == day {
+                n.caps.rule_answers = n.caps.rule_answers.saturating_sub(1);
+            }
+        }) {
+            eprintln!("gruntas: a refused rule answer stays counted against today's cap: {p}");
         }
+        Err(refused)
     }
 }
 

@@ -420,7 +420,7 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
         let out = run(args);
         assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
         let out = command(args).env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped()).output().unwrap();
-        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
     }
     assert_eq!(rules_now(), vec![kept.clone()], "nothing was written");
 
@@ -442,8 +442,9 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     assert_eq!((new.project.as_str(), new.kind.as_str(), new.list.as_deref(), new.labels.clone(), new.answer.as_str(), new.statement.as_str()), (project, "merge-order", Some("ship"), vec!["Merge".to_string(), "Wait".to_string()], "Merge", "Merge billing's PRs as they go green."));
     let out = run(&["rules", "--format", "human"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("proposed p1"), "an accepted proposal is no longer offered: {}", said(&out));
-    let out = run(&["rules", "accept", "p1"]);
-    assert!(!out.status.success(), "{}", said(&out));
+    let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1"]), 120, 40);
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("proposal_unknown") && !t.text().contains("[y/N]"), "{:?}", t.text());
 
     // And deletes, after a yes.
     let mut t = pty::Pty::spawn(command(&["rules", "delete", "r-old"]), 120, 40);
