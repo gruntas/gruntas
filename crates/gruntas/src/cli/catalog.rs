@@ -832,6 +832,7 @@ fn devices_command() -> Command {
 #[cfg(all(feature = "harness", unix))]
 fn assistant_command() -> Command {
     let include = repeatable("include", "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one");
+    let harness = flag("harness", STRING, "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today");
     Command {
         subcommands: vec![
             Command {
@@ -839,6 +840,7 @@ fn assistant_command() -> Command {
                     flag("host", STRING, "The machine the assistant runs on (default: this one)"),
                     flag("account", STRING, "The launcher's account its runs use, such as claude:work (default: the last one designated)"),
                     flag("brief", STRING, "When the brief is due, HH:MM in that machine's local time (default: 08:30)"),
+                    harness.clone(),
                     include.clone(),
                 ],
                 ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease")
@@ -846,7 +848,7 @@ fn assistant_command() -> Command {
             cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines"),
             Command {
                 args: vec![arg("machine", "The machine to move it to, by name or 8+ characters of its id", true)],
-                flags: vec![flag("account", STRING, "The launcher's account its runs use there (default: the one it uses now)"), include],
+                flags: vec![flag("account", STRING, "The launcher's account its runs use there (default: the one it uses now)"), harness, include],
                 ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine")
             },
             cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),

@@ -61,7 +61,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer) };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer) };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
@@ -183,6 +183,14 @@ mod as08 {
     impl Drop for World {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The accounts a machine announces: the desktop has a Codex one.
+    fn announced(machine: &str) -> Vec<presence::AnnouncedInstance> {
+        match machine {
+            "desktop" => vec![presence::AnnouncedInstance { name: "codex:desk".into(), kind: "codex-app-server".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None }],
+            _ => Vec::new(),
         }
     }
 
@@ -331,6 +339,36 @@ fn as08_a_steer_children_machine_not_named_at_on_refuses() {
     let (r, _) = w.record().unwrap();
     assert_eq!(w.names(&r.current().unwrap().reach), ["laptop", "desktop", "server"]);
     w.judged("server", "desktop").expect("the moved assistant still reaches the server");
+}
+
+/// D2 (AS08b): `on` and `move` refuse an account whose harness can't run
+/// the assistant (a Codex account, or pi named with `--harness`), naming
+/// why, before they list the reach or ask, and write nothing.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn as08b_on_and_move_refuse_a_harness_that_cant_run_the_assistant_naming_why() {
+    use gruntas_harness::assistant::Harness;
+    let w = as08::World::new("harness");
+    std::fs::write(w.global("laptop"), r#"{"instances": {"codex:team": {"kind": "codex-app-server"}}}"#).unwrap();
+    let answered = |machine: &str, args: &[&str]| w.gruntas(machine, args).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    let refused = |machine: &str, args: &[&str], why: &str| {
+        let out = answered(machine, args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("the assistant can't run on account") && err.contains(why), "{args:?}: {err}");
+        assert!(!err.contains("Gruntas will be able to act") && !err.contains("[y/N]"), "refused before the reach or the question: {err}");
+    };
+    let codex = Harness::Codex.refusal().unwrap();
+    refused("laptop", &["assistant", "on", "--account", "codex:team"], codex);
+    refused("laptop", &["assistant", "on", "--account", "claude:work", "--harness", "pi"], Harness::Pi.refusal().unwrap());
+    refused("laptop", &["assistant", "on", "--account", "codex:team", "--harness", "claude"], "not a Claude Code account");
+    assert!(w.record().is_none(), "nothing was written");
+
+    let on = answered("laptop", &["assistant", "on", "--account", "claude:work"]);
+    assert!(on.status.success(), "{on:?}");
+    refused("laptop", &["assistant", "move", "desktop", "--harness", "codex"], codex);
+    // The desktop's own Codex account, known from what it announced.
+    refused("laptop", &["assistant", "move", "desktop", "--account", "codex:desk"], codex);
+    assert_eq!(w.record().unwrap().0.epoch, 1, "nothing was moved");
 }
 
 /// AS10 (D8, R-AST-7): `gruntas rules` against the stand-in registry, as

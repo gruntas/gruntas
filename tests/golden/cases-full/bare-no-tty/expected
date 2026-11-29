@@ -1643,6 +1643,12 @@ stdout:
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
             },
             {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+            },
+            {
               "name": "include",
               "type": "string",
               "default": "",
@@ -1675,6 +1681,12 @@ stdout:
               "type": "string",
               "default": "",
               "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
             },
             {
               "name": "include",
@@ -4072,6 +4084,12 @@ tty:
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
             },
             {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+            },
+            {
               "name": "include",
               "type": "string",
               "default": "",
@@ -4104,6 +4122,12 @@ tty:
               "type": "string",
               "default": "",
               "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
             },
             {
               "name": "include",
