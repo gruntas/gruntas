@@ -74,7 +74,7 @@ fn as01_records_round_trip_with_signatures() {
         epoch: 1,
         follow_ups: vec![FollowUp { at: NOW.into(), on: FollowUpOn::Decision { machine: p.device("laptop").id().to_string(), id: DECISION.into() }, kind: "check-again".into() }],
         recommendations: vec![StoredRecommendation { machine: p.device("laptop").id().to_string(), decision: DECISION.into(), option: "a".into(), why: "It is green.".into(), evidence: vec!["art_1".into()] }],
-        briefs: vec![Brief { id: "brief-1".into(), at: NOW.into(), text: "Gruntas answered 4 overnight.\nTwo wait on you.".into(), decisions: Vec::new() }],
+        briefs: vec![Brief { id: "brief-1".into(), at: NOW.into(), text: "Gruntas answered 4 overnight.\nTwo wait on you.".into(), decisions: Vec::new(), gaps: Vec::new() }],
         ledger_head: Some("ab".repeat(32)),
         ..Notebook::default()
     };

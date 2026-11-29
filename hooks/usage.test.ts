@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code/testing'
-import { cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
+import { assistantFile, assistantSegment, cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
 import type { Choices } from './usage'
 
 const LIMITS = [
@@ -418,6 +418,27 @@ test('a narrow status line loses the device, then the resets, then the account, 
   expect(text(statusSegments('claude:elvinas-herder', 'thinkpad', l, 45, BEFORE))).toBe('elvinas-herder     91% weekly, 12% 5-hour')
   expect(text(statusSegments('claude:elvinas-herder', 'thinkpad', l, 30, BEFORE))).toBe('91% weekly, 12% 5-hour')
   expect(text(statusSegments('claude:elvinas-herder', 'thinkpad', l, 10, BEFORE))).toBe('91% weekly, 12% 5-hour')
+})
+
+test('the assistant\'s segment comes last, gives way first, and alone is a line of its own', () => {
+  const waiting = { text: '2 waiting on you · 3 answered by rules · paused', tone: 'warning' as const }
+  const l = windows(69, 12)
+  expect(text(statusSegments('claude:a', 'm', l, 120, BEFORE, waiting))).toBe('a, m     69% weekly, 12% 5-hour     2 waiting on you · 3 answered by rules · paused')
+  expect(statusSegments('claude:a', 'm', l, 120, BEFORE, waiting)?.at(-1)).toEqual(waiting)
+  // Too narrow for it: the line as it was.
+  expect(text(statusSegments('claude:a', 'm', l, 40, BEFORE, waiting))).toBe('a, m     69% weekly, 12% 5-hour')
+  expect(text(statusSegments(undefined, undefined, [], 120, BEFORE, waiting))).toBe('2 waiting on you · 3 answered by rules · paused')
+  expect(statusSegments(undefined, undefined, [], 10, BEFORE, waiting)).toBeUndefined()
+})
+
+test('the assistant\'s segment file is beside the inboxes, and only a well-formed one is drawn', () => {
+  expect(assistantFile('/run/user/1000/gruntas/abc/inbox')).toBe('/run/user/1000/gruntas/abc/assistant-status.json')
+  expect(assistantFile('/run/user/1000/gruntas/abc/inbox/')).toBe('/run/user/1000/gruntas/abc/assistant-status.json')
+  expect(assistantSegment('{"text":"1 waiting on you · 0 answered by rules","tone":"plain"}')).toEqual({ text: '1 waiting on you · 0 answered by rules', tone: 'plain' })
+  expect(assistantSegment('{"text":"a\\u001b[2Jb\\u202e","tone":"error"}')).toEqual({ text: 'a[2Jb', tone: 'error' })
+  expect(assistantSegment('{"text":"x","tone":"loud"}')).toBeUndefined()
+  expect(assistantSegment('{"text":"","tone":"dim"}')).toBeUndefined()
+  expect(assistantSegment('not json')).toBeUndefined()
 })
 
 test('the status line draws under the prompt from gruntas and Claude Code, a person\'s own line kept above it', async ($, on) => {

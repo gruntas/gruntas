@@ -19,6 +19,13 @@
 // started, which account comes next and that `/exit` continues there,
 // shown as a toast and kept in the status line.
 //
+// The assistant's segment (the assistant's D15) goes at the end of the
+// status line: `2 waiting on you · 3 answered by rules`, with `paused` or the
+// lists failed when so. Each machine's daemon keeps it in
+// `assistant-status.json` beside the steer inboxes, from the records it reads
+// at its presence refresh; the mod reads that file every 2 seconds with
+// $.fs.read, so no draw spawns a process or reaches the network.
+//
 // It answers `/gruntas:account` itself (D8), so the command costs no turn and
 // leaves nothing to the model: the plugin's `commands/account.md` gives the
 // name, and this module's `command.run` hook runs `gruntas hook claude
@@ -359,8 +366,29 @@ export function cells(text: string): number {
   return n
 }
 
+/** The assistant's segment file, beside the inbox directory `inboxDir` (`assistant::status::FILE`). */
+export function assistantFile(inboxDir: string): string {
+  return `${inboxDir.replace(/\/+$/, '').replace(/\/[^/]*$/, '')}/assistant-status.json`
+}
+
+/** The most of the segment the line shows. */
+const ASSISTANT_MOST = 120
+
+/** The segment `raw` (the file's text) holds, or none: well formed, one line, a tone the line knows. */
+export function assistantSegment(raw: string): Segment | undefined {
+  try {
+    const s = JSON.parse(raw) as { text?: unknown; tone?: unknown }
+    if (typeof s?.text !== 'string' || !['dim', 'plain', 'warning', 'error'].includes(s.tone as string)) return undefined
+    const text = s.text.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, ASSISTANT_MOST)
+    return text === '' ? undefined : { text, tone: s.tone as Segment['tone'] }
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * The status line: `elvinas-herder, thinkpad     69% weekly, 12% 5-hour`.
+ * The status line: `elvinas-herder, thinkpad     69% weekly, 12% 5-hour`,
+ * and the assistant's segment after it when there is one.
  * Who and where dim; each window's use, weekly first, its number amber from
  * `NEAR_PERCENT` and red when full, with its reset once it is near; a window
  * not reported, or reported before a reset that has passed by `now`, is
@@ -369,12 +397,15 @@ export function cells(text: string): number {
  * then the resets, then the account, never the numbers. None with nothing
  * to say.
  */
-export function statusSegments(account: string | null | undefined, device: string | null | undefined, limits: readonly SessionRateLimit[] | undefined, columns: number, now: number): Segment[] | undefined {
+export function statusSegments(account: string | null | undefined, device: string | null | undefined, limits: readonly SessionRateLimit[] | undefined, columns: number, now: number, assistant?: Segment): Segment[] | undefined {
   const name = account?.replace(/^claude:/, '') || undefined
   const host = device?.trim() || undefined
   const windows = (['seven_day', 'five_hour'] as const).map(kind => ({ kind, label: kind === 'seven_day' ? 'weekly' : '5-hour', limit: limits?.find(l => l.kind === kind && Number.isFinite(l.percentUsed) && !(Date.parse(l.resetsAt ?? '') <= now)) }))
   const usage = windows.some(w => w.limit !== undefined)
-  if (name === undefined && host === undefined && !usage) return undefined
+  if (name === undefined && host === undefined && !usage && assistant === undefined) return undefined
+  // The assistant's segment last: a line too narrow for it loses it first.
+  const withAssistant = (s: Segment[]): Segment[] => (assistant === undefined ? s : s.length === 0 ? [assistant] : [...s, { text: GAP, tone: 'dim' }, assistant])
+  const width = (s: Segment[]) => s.reduce((n, x) => n + cells(x.text), 0)
   const build = (withHost: boolean, withResets: boolean, withName: boolean): Segment[] => {
     const out: Segment[] = []
     const who = [withName ? name : undefined, withHost ? host : undefined].filter(w => w !== undefined).join(', ')
@@ -391,13 +422,33 @@ export function statusSegments(account: string | null | undefined, device: strin
     })
     return out
   }
-  const width = (s: Segment[]) => s.reduce((n, x) => n + cells(x.text), 0)
-  const tries = [build(true, true, true), build(false, true, true), build(false, false, true), build(false, false, false)]
-  return tries.find(t => width(t) <= columns) ?? tries[tries.length - 1]
+  const bare = [build(true, true, true), build(false, true, true), build(false, false, true), build(false, false, false)]
+  const tries = [...bare.map(withAssistant), ...bare]
+  const fits = tries.find(t => t.length > 0 && width(t) <= columns) ?? bare[bare.length - 1]
+  return fits.length === 0 ? undefined : fits
 }
 
 /** What the status line shows: the account and device gruntas names, and the windows Claude Code last reported. */
-const shown: { account?: string | null; device?: string; limits?: readonly SessionRateLimit[] } = {}
+const shown: { account?: string | null; device?: string; limits?: readonly SessionRateLimit[]; assistant?: Segment } = {}
+
+/** Whether a read of the assistant's segment is under way. */
+let reading = false
+
+/** One read of the assistant's segment in `file`: drawn again when it changed. */
+async function readAssistant($: EngineInterface, file: string): Promise<void> {
+  if (reading) return
+  reading = true
+  try {
+    const raw = await $.fs.read(file).catch(() => '')
+    const next = typeof raw === 'string' && raw !== '' ? assistantSegment(raw) : undefined
+    if (next?.text !== shown.assistant?.text || next?.tone !== shown.assistant?.tone) {
+      shown.assistant = next
+      redraw($)
+    }
+  } finally {
+    reading = false
+  }
+}
 
 /** The account this session runs on and this machine's name, from gruntas, once a session. */
 async function identify($: EngineInterface): Promise<void> {
@@ -463,7 +514,11 @@ export const register: Register = on => {
     $.clock.every(EVERY_MS, () => void report($))
     // Not awaited: the session starts at once.
     void inboxDir($).then(dir => {
-      if (dir !== undefined) $.clock.every(POLL_MS, () => void poll($, dir))
+      if (dir === undefined) return
+      $.clock.every(POLL_MS, () => void poll($, dir))
+      const file = assistantFile(dir)
+      void readAssistant($, file)
+      $.clock.every(POLL_MS, () => void readAssistant($, file))
     })
     return started
   })
@@ -491,7 +546,7 @@ export const register: Register = on => {
   // statusLine command keeps its row; this line goes under it where there
   // is room for both, and gives way where there is not.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
-    const segments = statusSegments(shown.account, shown.device, shown.limits, e.props.columns, await $.clock.now())
+    const segments = statusSegments(shown.account, shown.device, shown.limits, e.props.columns, await $.clock.now(), shown.assistant)
     if (segments === undefined || e.props.maxRows < 1) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     const mine = Text({

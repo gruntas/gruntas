@@ -445,6 +445,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["assistant", "resume", ..] => assistant::resume(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
+        ["brief", ..] => assistant::brief(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["focus", ..] => assistant::focus(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
         ["lists", ..] => agents::lists(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["rules"] => rules::list(ctx),
@@ -860,7 +864,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"]))];
+        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));

@@ -33,6 +33,20 @@ breaking changes may affect it without notice.
   exact option labels match and the agent marked it reversible; the machine
   that owns the decision checks this against your latest rules and refuses
   otherwise, naming which condition failed.
+- **`gruntas brief` and `gruntas focus`.** `gruntas brief` shows Gruntas's
+  latest brief: what changed, the decisions waiting on you numbered with
+  Gruntas's recommendation on each, how often it recommended what you chose
+  in the last 30 days, any gap in what it saw and any pause, with the
+  brief's id for `gruntas decide --brief`. It reads the records, so it works
+  while the assistant's machine is offline, and says its runs wait for it.
+  `gruntas brief --refresh` asks for a new one. In the lease's last 3 days
+  it asks on a terminal whether to keep the assistant on for 30 more days;
+  the answer defaults to no. `gruntas focus "<text>"` tells Gruntas what
+  matters now. `--refresh` and `focus` need you at a terminal.
+- **The assistant on the status line.** The status line the gruntas plugin
+  draws in Claude Code ends with `N waiting on you · M answered by rules`,
+  and `paused` or the lists that failed when so. It is read from a file the
+  daemon keeps, so drawing it makes no network call.
 - **Turn the assistant on, off and move it, from a terminal.** `gruntas
   assistant on --account <account>` lists every machine Gruntas will be
   able to act on, says whose usage its runs use, and asks for a yes. A

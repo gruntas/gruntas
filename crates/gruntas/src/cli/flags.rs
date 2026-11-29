@@ -89,6 +89,9 @@ pub struct Flags {
     /// `providers list --check`: the readiness check, exit 3 when none is ready.
     #[cfg(feature = "harness")]
     pub check: bool,
+    /// `brief --refresh`: ask the assistant for a new brief.
+    #[cfg(feature = "harness")]
+    pub refresh: bool,
     /// `sync init`, `sync recovery new`: the file the recovery kit is
     /// written to (0600) instead of the screen.
     #[cfg(feature = "harness")]
@@ -432,6 +435,8 @@ impl Flags {
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]
                     "check" => &mut self.check,
+                    #[cfg(feature = "harness")]
+                    "refresh" => &mut self.refresh,
                     #[cfg(feature = "harness")]
                     "start-over" => &mut self.start_over,
                     #[cfg(feature = "harness")]

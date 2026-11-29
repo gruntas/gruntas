@@ -453,7 +453,7 @@
       ]
     },
     "Brief": {
-      "description": "A brief as the daemon kept it (D2): the run's final output, and the\ndecisions it numbered itself.",
+      "description": "A brief as the daemon kept it (D2): the run's final output, the\ndecisions it numbered itself, and the gaps it was handed.",
       "type": "object",
       "properties": {
         "id": {
@@ -469,6 +469,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/BriefItem"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
           }
         }
       },
@@ -497,6 +503,16 @@
         "fingerprint": {
           "description": "`fingerprint` of the decision as the brief showed it.",
           "type": "string"
+        },
+        "question": {
+          "description": "The question and the options as the brief showed them: what\n`gruntas brief` prints under the number, an agent's words, so\ncleaned when printed.",
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionOption"
+          }
         }
       },
       "required": [
@@ -504,6 +520,42 @@
         "machine",
         "decision",
         "fingerprint"
+      ]
+    },
+    "DecisionOption": {
+      "description": "One of a decision's options: an id gruntas assigned, `a`…`f` in the\norder given, and the agent's label.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Gap": {
+      "description": "A span of a machine's changes the assistant may never have seen (D2):\nfrom its last answer to where its change log starts now, RFC 3339, by\nthe designated machine's clock. A brief reports each.",
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "from",
+        "to"
       ]
     },
     "CapCounters": {

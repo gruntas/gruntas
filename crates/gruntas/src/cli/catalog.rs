@@ -630,6 +630,16 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(assistant_command());
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(rules_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        flags: vec![flag("refresh", BOOL, "Ask the assistant for a new brief")],
+        ..cmd("brief", "gruntas brief [--refresh]", "Gruntas's latest brief: what changed and what waits on you")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("text", "What matters now, in your words; \"\" clears it", false)],
+        ..cmd("focus", "gruntas focus [\"<text>\"]", "What Gruntas should keep in mind: your focus")
+    });
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
     #[cfg(feature = "harness")]
@@ -1288,6 +1298,19 @@ two such decisions the same way, Gruntas proposes one. `gruntas rules` shows
 each rule's and proposal's fields as well as its statement; what a rule
 answers is its fields. `accept` and `delete` need you at a terminal.",
         #[cfg(all(feature = "harness", unix))]
+        "brief" => "\
+Gruntas's latest brief, kept in the assistant's notebook: what changed, the
+decisions waiting on you numbered with Gruntas's recommendations, how often
+it recommended what you chose, and any gap or pause. Its id is what
+`gruntas decide --brief` answers. `--refresh` asks the assistant's machine
+for a new one, and needs you at a terminal. On a terminal, in the lease's
+last 3 days, it asks whether to keep the assistant on for 30 more days.",
+        #[cfg(all(feature = "harness", unix))]
+        "focus" => "\
+What Gruntas should keep in mind, in your words, kept in the assistant record
+and handed to every run. Bare, it says the focus; with words, it sets it, and
+needs you at a terminal; \"\" clears it.",
+        #[cfg(all(feature = "harness", unix))]
         "lists" => "\
 The lists agents declare for their work, read from this machine and from each
 of your others: each list's state, its counts (done, total, blocked, failed),
@@ -1524,6 +1547,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "assistant",
             #[cfg(all(feature = "harness", unix))]
             "rules",
+            #[cfg(all(feature = "harness", unix))]
+            "brief",
+            #[cfg(all(feature = "harness", unix))]
+            "focus",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1573,6 +1600,10 @@ pub const ALL_ONLY: &[&str] = &[
     "assistant",
     #[cfg(all(feature = "harness", unix))]
     "rules",
+    #[cfg(all(feature = "harness", unix))]
+    "brief",
+    #[cfg(all(feature = "harness", unix))]
+    "focus",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",
