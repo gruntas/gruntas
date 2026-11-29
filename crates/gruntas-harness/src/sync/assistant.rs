@@ -7,8 +7,9 @@
 //! (`super::commands`), each told `from`, the device that sent it as the
 //! command opened.
 //!
-//! Each slice fills its own: `repoRead` (AS13), `ledger` (AS07, a page
-//! of `crate::assistant::ledger`),
+//! Each slice fills its own: `repoRead` (AS13, a read of the list's
+//! worktree, `crate::assistant::repo`), `ledger` (AS07, a page of
+//! `crate::assistant::ledger`),
 //! `planStep` (AS12), `ruleAnswer` (AS10, `super::rules`, judged with the
 //! record `followed` re-reads), `assistantRequest` (AS15).
 //! Until a slice lands, its answer is `not_yet`, naming the ticket.
@@ -68,7 +69,10 @@ pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, settin
 /// The answer to one of the assistant's commands from the device `from`.
 pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostAnswer {
     match command {
-        HostCommand::RepoRead(_) => not_yet("repository reads", "AS13"),
+        HostCommand::RepoRead(r) => match c.socket.parent() {
+            Some(dir) => crate::assistant::repo::answer(dir, &c.sessions, &r),
+            None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its lists in"),
+        },
         HostCommand::Ledger(q) => match c.socket.parent() {
             Some(dir) => crate::assistant::ledger::answer(dir, &q),
             None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),

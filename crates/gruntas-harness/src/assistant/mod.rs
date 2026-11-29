@@ -27,6 +27,10 @@
 //! (`ledger`, through `ledger::Ledgered`), and the runs and rule answers a
 //! day are capped (`caps`).
 //!
+//! A run reads a list's repository through the list's owning daemon
+//! (`repo`), within D6's limits, git never running what the repository
+//! configures.
+//!
 //! In shadow mode (`shadow`) a run stores a recommendation per open
 //! decision, and the daemon records whether the person's option answer
 //! matched it.
@@ -41,6 +45,8 @@ pub mod claude;
 pub mod ledger;
 #[cfg(unix)]
 pub mod rules;
+#[cfg(unix)]
+pub mod repo;
 #[cfg(unix)]
 pub mod shadow;
 
