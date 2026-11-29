@@ -32,6 +32,14 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = "binary(relay_conformance)"
 priority = 100
 
+# The assistant across two machines (AS17) waits on its designated daemon's
+# runs as the person would: a change is collected every 2 minutes and
+# batched for 1, twice. Started first, beside the rest.
+[[profile.default.overrides]]
+filter = "binary(assistant_two_machines)"
+priority = 90
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 [[profile.default.overrides]]
 filter = "binary(claude_backend)"
 test-group = "claude-backend"
