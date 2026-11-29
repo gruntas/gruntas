@@ -675,8 +675,19 @@ impl Records {
         if self.person.is_none() {
             self.person = a.api.user_id().ok();
         }
-        let Some(person) = &self.person else { return };
+        let Some(person) = &self.person else {
+            // Whose records are unknown: the status line shows none.
+            if let Some(dir) = c.socket.parent() {
+                crate::assistant::status::keep(dir, None, jiff::Timestamp::now());
+            }
+            return;
+        };
         let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person, keys: &a.keys, chain: &a.chain });
+        // The status line's segment, kept for the plugin to read (D15).
+        if let Some(dir) = c.socket.parent() {
+            let segment = crate::assistant::status::segment(keeper.assistant().map(|o| &o.record), keeper.notebook().map(|o| &o.record));
+            crate::assistant::status::keep(dir, segment.as_ref(), jiff::Timestamp::now());
+        }
         if problems.iter().all(|p| matches!(p, super::records::Problem::Refused { .. })) {
             self.said.clear();
         }

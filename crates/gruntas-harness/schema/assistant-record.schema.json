@@ -46,6 +46,13 @@
         "string",
         "null"
       ]
+    },
+    "briefAsked": {
+      "description": "When the person last asked for a brief with `gruntas brief\n--refresh`, RFC 3339: the designated daemon starts one brief run for\neach newer ask, as the person's own request (D14, D15); one that was\noffline starts it on its return.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "$defs": {

@@ -1735,6 +1735,33 @@ stdout:
       "hidden": true
     },
     {
+      "name": "brief",
+      "usage": "gruntas brief [--refresh]",
+      "summary": "Gruntas's latest brief: what changed and what waits on you",
+      "flags": [
+        {
+          "name": "refresh",
+          "type": "bool",
+          "default": "false",
+          "usage": "Ask the assistant for a new brief"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "focus",
+      "usage": "gruntas focus [\"<text>\"]",
+      "summary": "What Gruntas should keep in mind: your focus",
+      "args": [
+        {
+          "name": "text",
+          "summary": "What matters now, in your words; \"\" clears it",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sync",
       "summary": "Sync sessions between your machines, end-to-end encrypted",
       "subcommands": [
@@ -4106,6 +4133,33 @@ tty:
             }
           ],
           "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "brief",
+      "usage": "gruntas brief [--refresh]",
+      "summary": "Gruntas's latest brief: what changed and what waits on you",
+      "flags": [
+        {
+          "name": "refresh",
+          "type": "bool",
+          "default": "false",
+          "usage": "Ask the assistant for a new brief"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "focus",
+      "usage": "gruntas focus [\"<text>\"]",
+      "summary": "What Gruntas should keep in mind: your focus",
+      "args": [
+        {
+          "name": "text",
+          "summary": "What matters now, in your words; \"\" clears it",
+          "required": false
         }
       ],
       "hidden": true

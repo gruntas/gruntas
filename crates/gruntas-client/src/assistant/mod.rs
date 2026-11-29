@@ -351,6 +351,12 @@ pub struct AssistantRecord {
     /// `designation::pause_lifted`). The epoch is untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_at: Option<String>,
+    /// When the person last asked for a brief with `gruntas brief
+    /// --refresh`, RFC 3339: the designated daemon starts one brief run for
+    /// each newer ask, as the person's own request (D14, D15); one that was
+    /// offline starts it on its return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_asked: Option<String>,
 }
 
 impl AssistantRecord {
@@ -500,7 +506,7 @@ pub struct RuleProposal {
 /// One open decision as a brief numbers it (D2, D15): what `gruntas decide
 /// --brief` answers, only while the decision is open and its
 /// `fingerprint` unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefItem {
     /// From 1, in the brief's order.
@@ -509,11 +515,28 @@ pub struct BriefItem {
     pub decision: String,
     /// `fingerprint` of the decision as the brief showed it.
     pub fingerprint: String,
+    /// The question and the options as the brief showed them: what
+    /// `gruntas brief` prints under the number, an agent's words, so
+    /// cleaned when printed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<crate::lists::DecisionOption>,
 }
 
-/// A brief as the daemon kept it (D2): the run's final output, and the
-/// decisions it numbered itself.
+/// A span of a machine's changes the assistant may never have seen (D2):
+/// from its last answer to where its change log starts now, RFC 3339, by
+/// the designated machine's clock. A brief reports each.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Gap {
+    pub machine: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// A brief as the daemon kept it (D2): the run's final output, the
+/// decisions it numbered itself, and the gaps it was handed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Brief {
     pub id: String,
@@ -521,6 +544,8 @@ pub struct Brief {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<BriefItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Gap>,
 }
 
 /// A decision's fingerprint, lowercase hex: what a brief keeps of it

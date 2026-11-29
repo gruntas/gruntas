@@ -49,10 +49,12 @@ pub mod rules;
 pub mod repo;
 #[cfg(unix)]
 pub mod shadow;
+#[cfg(unix)]
+pub mod status;
 
 use crate::engine::BoxFuture;
 use crate::instances::Resolved;
-use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
+use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Gap, Notebook, StatusCounts, MAX_BRIEFS, MAX_BRIEF_TEXT};
 use gruntas_client::lists::{Decision, DecisionState, List};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -155,6 +157,10 @@ pub struct Inputs {
     /// The person's request or intent, for a request or plan run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// For a brief run: the spans of machines' changes that may have been
+    /// missed (the trigger's), which the brief keeps and shows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Gap>,
 }
 
 /// The run's prompt: the instructions, then the inputs as JSON inside a
@@ -434,8 +440,12 @@ pub enum Kept {
 
 /// The run's output as the daemon keeps it (D2). A brief run's becomes
 /// brief `id` in `notebook`, its open decisions numbered from 1 in the
-/// inputs' order with their fingerprints, the oldest brief dropped past
-/// `MAX_BRIEFS`; a request run's is the reply. Both are model-written text:
+/// inputs' order with their fingerprints, questions and options, with the
+/// inputs' gaps, the oldest brief dropped past `MAX_BRIEFS`. The status
+/// counts start again from it (D15: the open decisions it numbered, and no
+/// rule answers or failed lists since); between briefs `caps::rule_answer`
+/// counts an answer, and `status::changed` takes list changes in.
+/// A request run's is the reply. Both are model-written text:
 /// kept without control or bidirectional characters (line breaks stay),
 /// within `MAX_BRIEF_TEXT` characters.
 pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, notebook: &mut Notebook) -> Kept {
@@ -450,9 +460,17 @@ pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, no
                 .iter()
                 .filter(|d| d.decision.state == DecisionState::Open)
                 .zip(1..)
-                .map(|(d, number)| BriefItem { number, machine: d.machine.clone(), decision: d.decision.id.clone(), fingerprint: assistant::fingerprint(&d.decision) })
-                .collect();
-            let brief = Brief { id: id.into(), at: at.into(), text, decisions };
+                .map(|(d, number)| BriefItem {
+                    number,
+                    machine: d.machine.clone(),
+                    decision: d.decision.id.clone(),
+                    fingerprint: assistant::fingerprint(&d.decision),
+                    question: d.decision.question.clone(),
+                    options: d.decision.options.clone(),
+                })
+                .collect::<Vec<_>>();
+            notebook.counts = StatusCounts { open_decisions: decisions.len() as u32, rule_answers: 0, failed_lists: 0, at: Some(at.into()) };
+            let brief = Brief { id: id.into(), at: at.into(), text, decisions, gaps: inputs.gaps.clone() };
             notebook.briefs.push(brief.clone());
             let over = notebook.briefs.len().saturating_sub(MAX_BRIEFS);
             notebook.briefs.drain(..over);

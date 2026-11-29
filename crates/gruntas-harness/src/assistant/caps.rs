@@ -97,7 +97,8 @@ pub fn start_run(n: &mut Notebook, by: Started, now: Timestamp, tz: &TimeZone) -
 
 /// Whether an answer under a rule may be sent at `now`: counted when it
 /// may, refused while paused or once the day's `RULE_ANSWERS` are used,
-/// which pauses.
+/// which pauses. One counted is one more answered by rules since the last
+/// brief, on the status line (`Notebook::counts`, D15).
 pub fn rule_answer(n: &mut Notebook, now: Timestamp, tz: &TimeZone) -> Result<(), Paused> {
     roll(n, now, tz);
     if let Some(p) = &n.pause {
@@ -107,6 +108,7 @@ pub fn rule_answer(n: &mut Notebook, now: Timestamp, tz: &TimeZone) -> Result<()
         return Err(pause(n, PauseReason::RuleAnswers, now));
     }
     n.caps.rule_answers += 1;
+    n.counts.rule_answers = n.counts.rule_answers.saturating_add(1);
     Ok(())
 }
 

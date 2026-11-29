@@ -87,6 +87,10 @@ pub enum Trigger {
     Changes(Vec<Collected>),
     /// The brief, with the spans the change logs may no longer cover.
     Brief { gaps: Vec<Gap> },
+    /// The brief the person asked for (`gruntas brief --refresh`, the
+    /// record's `brief_asked`): a request of theirs, never counted against
+    /// the day's runs (D14).
+    Asked { gaps: Vec<Gap> },
     /// A follow-up came due.
     FollowUp(FollowUp),
 }
@@ -100,13 +104,8 @@ pub struct Collected {
 
 /// A span of a machine's changes the assistant may never have seen: from
 /// its last answer to where its log starts now, RFC 3339, by the
-/// designated machine's clock.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Gap {
-    pub machine: String,
-    pub from: String,
-    pub to: String,
-}
+/// designated machine's clock. The brief keeps it (`Brief::gaps`).
+pub use gruntas_client::assistant::Gap;
 
 /// Whether `change` starts a run (D2).
 pub fn starts_a_run(change: &Change) -> bool {
@@ -149,6 +148,10 @@ struct State {
     /// The local day of the last brief started, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     briefed: Option<String>,
+    /// The person's last ask for a brief that was started
+    /// (`AssistantRecord::brief_asked`), as the record wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
     /// The follow-ups started, while the notebook holds them or for
     /// `KEPT` after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -212,6 +215,25 @@ impl Triggers {
         if moved {
             self.save();
         }
+    }
+
+    /// The person's ask for a brief (`AssistantRecord::brief_asked`, as
+    /// the record read at `now` holds it): a brief started for each ask
+    /// other than the last one started, once, while it is at most `KEPT`
+    /// old by this machine's clock, so a daemon back after a day away
+    /// starts it. Asks are told apart by value, never ordered: they are
+    /// stamped by the clocks of different devices. `move` and `off` clear
+    /// the ask, so a new designated machine starts none it never saw.
+    pub fn asked(&mut self, now: Timestamp, asked: Option<&str>, starter: &mut dyn Starter) {
+        let Some(at) = asked.and_then(|a| a.parse::<Timestamp>().ok()) else { return };
+        if time(&self.state.asked) == Some(at) {
+            return;
+        }
+        self.state.asked = Some(at.to_string());
+        if now.duration_since(at) <= KEPT {
+            starter.start(Trigger::Asked { gaps: std::mem::take(&mut self.state.gaps) });
+        }
+        self.save();
     }
 
     /// Whether the open batch would close at `now`: quiet for `BATCH`, past

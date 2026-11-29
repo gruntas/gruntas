@@ -161,6 +161,13 @@ mod as08 {
             basis::rule_answer(&target, &Sent { from: &self.device(from), origin: &origin, basis: &b }, &d, &gruntas_client::lists::Choice::Option("a".into())).map(|_| ())
         }
 
+        /// The registry as `machine` calls it, signed by its device.
+        pub fn client(&self, machine: &str) -> gruntas_api::Client {
+            let ks = Keystore::new(&self.home(machine).join(".gruntas"));
+            let signer = gruntas_client::e2e::DeviceSigner::new(ks.device().unwrap().unwrap().id(), ks.signing_key().unwrap()).shared();
+            gruntas_api::Client::new(&self.api, &device_list::key(TOKEN, machine)).signed_by(signer)
+        }
+
         pub fn global(&self, machine: &str) -> PathBuf {
             self.home(machine).join(".gruntas").join("config.json")
         }
@@ -522,8 +529,8 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     let me = laptop.device().unwrap().unwrap().id();
     let there = desktop.device().unwrap().unwrap().id();
     let signing = laptop.signing_key().unwrap();
-    let mut items: Vec<BriefItem> = ids.iter().take(4).enumerate().map(|(n, id)| BriefItem { number: n as u32 + 1, machine: me.to_string(), decision: id.clone(), fingerprint: fingerprint(store.decision(id).unwrap()) }).collect();
-    items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32) });
+    let mut items: Vec<BriefItem> = ids.iter().take(4).enumerate().map(|(n, id)| BriefItem { number: n as u32 + 1, machine: me.to_string(), decision: id.clone(), fingerprint: fingerprint(store.decision(id).unwrap()), ..BriefItem::default() }).collect();
+    items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32), ..BriefItem::default() });
     let record = AssistantRecord {
         epoch: 1,
         designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string(), there.to_string()], lease_start: now.to_string(), brief: "08:30".into() }),
@@ -531,7 +538,7 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     };
     let mut k = Keeper::new(me, None);
     k.update_assistant(&Registry(&api), &reader, &signing, |r| *r = record.clone()).unwrap();
-    let brief = Brief { id: "b-1".into(), at: now.to_string(), text: "Five decisions wait on you.".into(), decisions: items };
+    let brief = Brief { id: "b-1".into(), at: now.to_string(), text: "Five decisions wait on you.".into(), decisions: items, ..Brief::default() };
     k.update_notebook(&Registry(&api), &reader, &signing, |n| n.briefs = vec![brief.clone()]).unwrap();
     // The fourth changed after the brief showed it.
     let mut changed: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("lists.json")).unwrap()).unwrap();
@@ -635,22 +642,270 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     unimplemented!("AS12")
 }
 
+/// AS14's world: AS08's, with the assistant on the laptop, and the
+/// laptop's daemon writing the notebook as the designated machine does.
+#[cfg(all(feature = "harness", unix))]
+mod as14 {
+    use super::as08::World;
+    use super::pty::Pty;
+    use gruntas_client::assistant::{Notebook, StoredRecommendation};
+    use gruntas_client::keystore::Keystore;
+    use gruntas_client::lists::{Decision, DecisionOption, DecisionState};
+    use gruntas_harness::assistant::{keep, Inputs, OpenDecision, RunKind};
+    use gruntas_harness::sync::records::{Keeper, Reader, Registry};
+    use std::time::Duration;
+
+    pub fn on(name: &str) -> World {
+        let w = World::new(name);
+        let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+        assert!(ok, "{said}");
+        w
+    }
+
+    /// `machine`'s keeper of the records, read through the registry as
+    /// that machine, and what it signs with: `f` given them.
+    pub fn as_machine<T>(w: &World, machine: &str, f: impl FnOnce(&mut Keeper, &Registry<'_>, &Reader<'_>, &gruntas_client::e2e::SigningKey) -> T) -> T {
+        let ks = Keystore::new(&w.home(machine).join(".gruntas"));
+        let (keys, chain, signing) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap(), ks.signing_key().unwrap());
+        let client = w.client(machine);
+        let mut k = Keeper::new(w.device(machine), None);
+        let reader = Reader { person: w.person(), keys: &keys, chain: &chain };
+        f(&mut k, &Registry(&client), &reader, &signing)
+    }
+
+    /// The notebook changed by `change`, written by the designated laptop.
+    pub fn notebook(w: &World, change: impl FnMut(&mut Notebook)) {
+        as_machine(w, "laptop", |k, store, reader, signing| k.update_notebook(store, reader, signing, change).unwrap());
+    }
+
+    pub fn decision(id: &str, question: &str, labels: &[&str]) -> Decision {
+        Decision {
+            id: id.into(),
+            key: "k".into(),
+            project: "github.com/acme/app".into(),
+            list: "train".into(),
+            task: None,
+            kind: Some("merge-order".into()),
+            question: question.into(),
+            context: None,
+            options: labels.iter().zip(["a", "b", "c"]).map(|(l, id)| DecisionOption { id: id.into(), label: (*l).into() }).collect(),
+            recommendation: None,
+            reversible: true,
+            evidence: Vec::new(),
+            blocks: Vec::new(),
+            opened_by: "0190f3c2-0000-7000-8000-0000000000aa".into(),
+            opened_at: "2026-11-29T08:00:00Z".into(),
+            state: DecisionState::Open,
+            answer: None,
+            resolved_at: None,
+            asked_again: None,
+        }
+    }
+
+    /// A brief run's output kept as brief `id`, the way the designated
+    /// daemon keeps it (`assistant::keep`), over two open decisions, one
+    /// on the laptop and one on the desktop, the first recommended on.
+    pub fn brief(w: &World, id: &str, text: &str) {
+        let decisions = vec![
+            OpenDecision { machine: w.device("laptop").to_string(), decision: decision("0190f3c2-0000-7000-8000-000000000001", "Which merge order?", &["merge", "wait"]) },
+            OpenDecision { machine: w.device("desktop").to_string(), decision: decision("0190f3c2-0000-7000-8000-000000000002", "Ship billing today?", &["ship", "hold"]) },
+        ];
+        let inputs = Inputs { decisions, ..Inputs::default() };
+        let (laptop, now) = (w.device("laptop").to_string(), jiff::Timestamp::now().to_string());
+        notebook(w, |n| {
+            keep(RunKind::Brief, &inputs, text, id, &now, n);
+            n.recommendations = vec![StoredRecommendation { machine: laptop.clone(), decision: "0190f3c2-0000-7000-8000-000000000001".into(), option: "a".into(), why: "Both are green and reviewed.".into(), evidence: Vec::new() }];
+            n.matches = (0..4).map(|i| gruntas_client::assistant::Match { decision: format!("d{i}"), at: now.clone(), matched: i < 3 }).collect();
+        });
+    }
+
+    /// `gruntas <args>` on `machine`'s terminal, asking nothing: what it
+    /// showed, and whether it succeeded.
+    pub fn at_terminal(w: &World, machine: &str, args: &[&str]) -> (String, bool) {
+        let mut t = Pty::spawn(w.gruntas(machine, args), 160, 50);
+        let status = t.wait(Duration::from_secs(30)).unwrap_or_else(|| panic!("{args:?} did not end: {:?}", t.text()));
+        (t.text(), status.success())
+    }
+
+    /// `gruntas <args>` off a terminal, in human words unless it asks for
+    /// JSON: its stdout, its stderr, and whether it succeeded.
+    pub fn out(w: &World, machine: &str, args: &[&str]) -> (String, String, bool) {
+        let mut c = w.gruntas(machine, args);
+        if !args.contains(&"--json") {
+            c.args(["--format", "human"]);
+        }
+        let o = c.output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into(), o.status.success())
+    }
+}
+
+/// D15, R-AST-13: `gruntas brief` shows the latest brief: its id, what
+/// Gruntas wrote, the open decisions numbered with its recommendations and
+/// the match score, and how to answer them in one line. `--refresh` asks
+/// for a new one through the assistant record, on a terminal only; the
+/// designated daemon starts one brief run for the ask, whose brief
+/// `gruntas brief` then shows.
 #[test]
-#[ignore = "AS14: `gruntas brief` shows changes, numbered decisions with recommendations, the score and its id; `--refresh` produces a new brief"]
+#[cfg(all(feature = "harness", unix))]
 fn as14_gruntas_brief_shows_numbered_decisions_the_score_and_its_id_and_refresh_makes_one() {
-    unimplemented!("AS14")
+    use gruntas_harness::sync::triggers::{Starter, Trigger, Triggers};
+    let w = as14::on("brief");
+    let (said, _, ok) = as14::out(&w, "desktop", &["brief"]);
+    assert!(ok && said.contains("No brief yet: Gruntas writes the first at 08:30 on laptop"), "{said}");
+
+    as14::brief(&w, "b-1", "Gruntas answered 4 overnight.\nBilling is waiting on you.");
+    let (said, err, ok) = as14::out(&w, "desktop", &["brief"]);
+    assert!(ok, "{err}");
+    for line in [
+        "Brief b-1 · ",
+        "Gruntas answered 4 overnight.\nBilling is waiting on you.",
+        "Waiting on you:",
+        "  1. Which merge order?  (on laptop)",
+        "     a) merge   b) wait",
+        "     Gruntas recommends a (merge): Both are green and reviewed.",
+        "  2. Ship billing today?  (on desktop)",
+        "Answer them in one line: gruntas decide --brief b-1 <a-f|-> <a-f|->",
+        "Gruntas recommended what you chose 3 of 4 times in the last 30 days.",
+    ] {
+        assert!(said.contains(line), "{line:?} in {said}");
+    }
+    assert!(!said.contains("offline") && !err.contains("Keep it on"), "{said}{err}");
+    let (json, _, _) = as14::out(&w, "desktop", &["brief", "--json"]);
+    let v: serde_json::Value = serde_json::from_str::<serde_json::Value>(&json).unwrap()["data"].clone();
+    assert_eq!((v["brief"]["id"].as_str(), v["brief"]["decisions"][0]["recommendation"]["option"].as_str(), v["score"]["matched"].as_u64()), (Some("b-1"), Some("a"), Some(3)), "{json}");
+
+    // --refresh writes the record: off a terminal, refused before anything.
+    as08::refused_off_a_terminal(&w, "desktop", &["brief", "--refresh"]);
+    assert!(w.record().unwrap().0.brief_asked.is_none());
+    let (said, ok) = as14::at_terminal(&w, "desktop", &["brief", "--refresh"]);
+    assert!(ok && said.contains("Asked laptop for a new brief"), "{said}");
+    let (record, _) = w.record().unwrap();
+    let asked = record.brief_asked.clone().expect("the ask is in the record");
+    assert_eq!(record.epoch, 1, "an ask keeps the epoch");
+
+    // The designated daemon starts one brief for the ask, once.
+    #[derive(Default)]
+    struct Runs(Vec<Trigger>);
+    impl Starter for Runs {
+        fn start(&mut self, t: Trigger) {
+            self.0.push(t);
+        }
+    }
+    let dir = w.home("laptop").join("daemon");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut triggers = Triggers::load(&dir, jiff::tz::TimeZone::UTC);
+    let mut runs = Runs::default();
+    for _ in 0..2 {
+        triggers.asked(jiff::Timestamp::now(), Some(&asked), &mut runs);
+    }
+    assert_eq!(runs.0, [Trigger::Asked { gaps: Vec::new() }], "one brief for one ask");
+    // Asks are told apart, not ordered (another device's clock may be
+    // behind); one older than a day starts nothing.
+    let behind = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_mins(30)).unwrap().to_string();
+    triggers.asked(jiff::Timestamp::now(), Some(&behind), &mut runs);
+    assert_eq!(runs.0.len(), 2, "a second ask, from a clock behind, starts a second brief");
+    triggers.asked(jiff::Timestamp::now(), Some("2026-01-01T00:00:00Z"), &mut runs);
+    assert_eq!(runs.0.len(), 2, "a stale ask starts none");
+    as14::brief(&w, "b-2", "Nothing new since this morning.");
+    let (said, _, ok) = as14::out(&w, "desktop", &["brief"]);
+    assert!(ok && said.contains("Brief b-2 · ") && said.contains("Nothing new since this morning.") && !said.contains("b-1"), "{said}");
+
+    // With the designated machine offline, it still shows, and says runs wait.
+    w.client("laptop").delete_presence().unwrap();
+    let (said, _, ok) = as14::out(&w, "desktop", &["brief"]);
+    assert!(ok && said.contains("Brief b-2") && said.contains("laptop is offline: Gruntas's runs wait until it is back."), "{said}");
 }
 
+/// D13: `gruntas brief` asks to keep the assistant on only in the lease's
+/// last 3 days and only on a terminal; Enter is a no and renews nothing,
+/// a yes renews the lease and keeps the epoch.
 #[test]
-#[ignore = "AS14: the lease prompt appears only in the lease's last 3 days and only on a terminal, defaulting to no"]
+#[cfg(all(feature = "harness", unix))]
 fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal() {
-    unimplemented!("AS14")
+    let w = as14::on("lease-prompt");
+    let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
+    assert!(ok && !said.contains("Keep it on"), "a fresh lease asks nothing: {said}");
+
+    let lease_started = |days: i64| {
+        let started = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(days * 24)).unwrap().to_string();
+        as14::as_machine(&w, "laptop", |k, store, reader, signing| {
+            k.update_assistant(store, reader, signing, |r| r.designation.as_mut().unwrap().lease_start = started.clone()).unwrap()
+        });
+        started
+    };
+    // 26 days in: 4 days left, no question yet.
+    lease_started(26);
+    let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
+    assert!(ok && !said.contains("Keep it on"), "before the last 3 days it asks nothing: {said}");
+    // 28 days in.
+    let started = lease_started(28);
+    let (_, revision) = w.record().unwrap();
+    let (said, err, ok) = as14::out(&w, "laptop", &["brief"]);
+    assert!(ok && !said.contains("Keep it on") && !err.contains("Keep it on"), "off a terminal it never asks: {said}{err}");
+
+    let (said, ok) = w.on_terminal("desktop", &["brief"], "Keep it on for 30 more days? [y/N]", "");
+    assert!(ok && said.contains("The assistant has been on since") && said.contains("on laptop") && said.contains("Not renewed"), "{said}");
+    assert_eq!(w.record().unwrap().1, revision, "Enter is a no");
+
+    let (said, ok) = w.on_terminal("desktop", &["brief"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
+    let (r, _) = w.record().unwrap();
+    let d = r.current().unwrap();
+    assert!(r.epoch == 1 && d.lease_start > started, "renewed, the epoch kept: {r:?}");
+    let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
+    assert!(ok && !said.contains("Keep it on"), "renewed, it asks no more: {said}");
 }
 
+/// D15: `gruntas focus` writes the record on a terminal only, and says when
+/// the designated machine is offline; bare, it says the focus anywhere.
+/// The status line's segment is the notebook's counts, with `paused` until
+/// a `resume`.
 #[test]
-#[ignore = "AS14: `gruntas focus` writes on a terminal only; the status line shows `N waiting on you · M answered by rules` and `paused`"]
+#[cfg(all(feature = "harness", unix))]
 fn as14_focus_writes_on_a_terminal_only_and_the_status_line_shows_the_segment_and_paused() {
-    unimplemented!("AS14")
+    use gruntas_client::assistant::{Pause, PauseReason, StatusCounts};
+    use gruntas_harness::assistant::status;
+    let w = as14::on("focus");
+    as08::refused_off_a_terminal(&w, "desktop", &["focus", "billing ships today"]);
+    assert_eq!(w.record().unwrap().0.focus, None);
+    let (said, ok) = as14::at_terminal(&w, "desktop", &["focus", "billing", "ships", "today"]);
+    assert!(ok && said.contains("Gruntas's focus is now: billing ships today") && !said.contains("offline"), "{said}");
+    assert_eq!(w.record().unwrap().0.focus.as_deref(), Some("billing ships today"));
+    let (said, _, ok) = as14::out(&w, "server", &["focus"]);
+    assert!(ok && said.contains("Gruntas's focus: billing ships today"), "{said}");
+
+    w.client("laptop").delete_presence().unwrap();
+    let (said, ok) = as14::at_terminal(&w, "desktop", &["focus", "the rest waits"]);
+    assert!(ok && said.contains("laptop is offline: Gruntas's runs wait until it is back"), "{said}");
+    assert_eq!(w.record().unwrap().0.focus.as_deref(), Some("the rest waits"));
+
+    // The status line: what each machine's daemon keeps for the plugin.
+    as14::notebook(&w, |n| {
+        n.counts = StatusCounts { open_decisions: 2, rule_answers: 3, failed_lists: 0, at: None };
+        n.pause = Some(Pause { reason: PauseReason::RuleAnswers, since: jiff::Timestamp::now().to_string() });
+    });
+    let segment = |w: &as08::World| {
+        as14::as_machine(w, "desktop", |k, store, reader, _| {
+            // Off, the notebook is refused as the designated machine's no more.
+            let _ = k.refresh(store, reader);
+            status::segment(k.assistant().map(|o| &o.record), k.notebook().map(|o| &o.record))
+        })
+    };
+    let s = segment(&w).expect("a segment while the assistant is on");
+    assert_eq!((s.text.as_str(), s.tone), ("2 waiting on you · 3 answered by rules · paused", status::Tone::Warning));
+    let dir = w.home("desktop").join("daemon");
+    std::fs::create_dir_all(&dir).unwrap();
+    status::keep(&dir, Some(&s), jiff::Timestamp::now());
+    let held: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(status::FILE)).unwrap()).unwrap();
+    assert_eq!((&held["text"], &held["tone"]), (&serde_json::json!("2 waiting on you · 3 answered by rules · paused"), &serde_json::json!("warning")));
+
+    let resumed = w.gruntas("desktop", &["assistant", "resume"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(segment(&w).unwrap().text, "2 waiting on you · 3 answered by rules", "a resume lifts the pause");
+
+    let off = w.gruntas("server", &["assistant", "off"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(off.status.success(), "{off:?}");
+    assert_eq!(segment(&w), None, "off, no segment");
 }
 
 #[test]

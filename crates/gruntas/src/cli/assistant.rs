@@ -29,6 +29,9 @@ use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::DeviceId;
 use serde_json::json;
 
+mod brief;
+pub(super) use brief::{brief, focus};
+
 /// What every subcommand works with: this machine's keys, the person, the
 /// machines on the device list with their announced `steer`, and the store.
 struct World {
@@ -39,6 +42,11 @@ struct World {
     /// The highest revision of the assistant record this machine accepted
     /// (`sync::records`): a lower one read is refused, never built on.
     seen: u64,
+    /// The devices with a presence up, loaded with `steer`: those online.
+    online: Vec<String>,
+    /// The highest notebook revision this machine accepted: the floor a
+    /// notebook read here is held to.
+    seen_notebook: u64,
 }
 
 impl World {
@@ -56,6 +64,7 @@ impl World {
             Err(e) if e.status == 404 => Vec::new(),
             Err(e) => return Err(e),
         };
+        let online = presences.iter().map(|p| p.device.to_ascii_lowercase()).collect();
         let steer: Vec<(String, Option<gruntas_client::presence::Steer>)> = presences
             .into_iter()
             .filter_map(|p| {
@@ -74,8 +83,10 @@ impl World {
                 Machine { device, name: d.name.clone(), steer }
             })
             .collect();
-        let seen = super::chain::home(ctx).map(|h| gruntas_harness::sync::records::seen_assistant(&h, &person, &k.device)).unwrap_or(0);
-        Ok(World { k, person, machines, api, seen })
+        let home = super::chain::home(ctx).ok();
+        let seen = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant(h, &person, &k.device));
+        let seen_notebook = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_notebook(h, &person, &k.device));
+        Ok(World { k, person, machines, api, seen, online, seen_notebook })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -116,7 +127,7 @@ impl World {
         self.stored().map(Option::unwrap_or_default)
     }
 
-    fn write(&self, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, Turned), DesignationRefusal>) -> Result<(AssistantRecord, Turned), Error> {
+    fn write<T>(&self, change: impl FnMut(&AssistantRecord) -> Result<(AssistantRecord, T), DesignationRefusal>) -> Result<(AssistantRecord, T), Error> {
         let signing = self.k.signing()?;
         let at = self.at();
         designation::update(&Writer { store: &self.store(), at: &at, me: &self.k.device, signing: &signing }, change).map(|(o, t)| (o.record, t)).map_err(update_error)
@@ -369,12 +380,33 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
     format!("The assistant: on {} · {} · {mode} · {lease}{paused}", w.name(&d.device), super::sync::printable(&d.account))
 }
 
-/// The notebook's pause, if the designated device wrote one under the
-/// current epoch and no `resume` since lifted it.
+/// The notebook as the designated device wrote it under `r`'s current
+/// epoch (with `adopting`, or the one before's, which a new writer takes
+/// over): none before it was written, or when the only one is a
+/// superseded designation's (signed, but not the writer's now); why, when
+/// it does not open here. It is held to the notebook revision this machine
+/// accepted, not the assistant record's.
+fn notebook(w: &World, r: &AssistantRecord, adopting: bool) -> Result<Option<gruntas_client::assistant::Notebook>, Error> {
+    let row = match w.store().get(RecordKind::Notebook, 0) {
+        Ok(Fetched::Record(row)) => row,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(fail("records_unreachable", format!("the assistant's notebook could not be read: {}: {}", e.code, e.message))),
+    };
+    let at = OpenRecord { seen: Some(w.seen_notebook).filter(|&s| s > 0), ..w.at() };
+    match open_notebook(&row, &at, r, adopting) {
+        Ok(o) => Ok(Some(o.record)),
+        // Signed by one of the person's devices, but not by the writer now:
+        // no notebook yet. A forged or unverifiable one stays an error.
+        Err(gruntas_client::assistant::RecordRefusal::WrongSigner { .. }) if gruntas_client::assistant::open_record::<gruntas_client::assistant::Notebook>(&row.sealed, &at).is_ok() => Ok(None),
+        Err(why) => Err(fail(why.code(), format!("the assistant's notebook does not open here: {why}"))),
+    }
+}
+
+/// The notebook's pause, if the designated device wrote one (or the one
+/// before it, in the notebook a new machine takes over, as `gruntas brief`
+/// reads it) and no `resume` since lifted it.
 fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pause> {
-    let Ok(Fetched::Record(row)) = w.store().get(RecordKind::Notebook, 0) else { return None };
-    let opened = open_notebook(&row, &w.at(), r, false).ok()?;
-    opened.record.pause.filter(|p| !designation::pause_lifted(p, r))
+    notebook(w, r, true).ok()??.pause.filter(|p| !designation::pause_lifted(p, r))
 }
 
 /// `gruntas assistant`: the assistant's state.
