@@ -850,6 +850,10 @@ fn assistant_command() -> Command {
                 ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine")
             },
             cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),
+            Command {
+                args: vec![arg("words", "What to ask: brief me, an intent, or a question about what Gruntas did", true)],
+                ..cmd("ask", "gruntas assistant ask <words…>", "Ask Gruntas, as /gruntas <words> in Claude Code does")
+            },
         ],
         ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")
     }
@@ -1293,7 +1297,15 @@ says whose usage its runs use, and asks for a yes; on the machine it is on,
 `on` renews its 30-day lease instead. `off`, from any of your machines, stops
 it everywhere; `move` puts it on another machine and cancels plans in flight;
 `resume` lifts a daily cap's pause. Each needs you at a terminal. A machine's
-own `config set assistant off` refuses everything it sends there.",
+own `config set assistant off` refuses everything it sends there.
+
+`/gruntas <words>` in Claude Code (`ask`, from a session you are at, never
+an unattended one; 30 a day) hands your words to Gruntas on its machine:
+`brief me` for a brief, an intent for a plan you approve with `gruntas ok
+<plan>`, or a question about what it did. It answers when its run ends, and
+says at once when that machine is offline. Codex has no `/gruntas`: its
+plugins carry no slash commands, so ask from Claude Code, or read `gruntas
+brief` on a terminal.",
         #[cfg(all(feature = "harness", unix))]
         "rules" => "\
 A rule is a standing answer of yours: decisions of one project and kind (and

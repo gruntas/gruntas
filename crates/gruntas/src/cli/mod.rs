@@ -5,6 +5,8 @@ mod agent;
 #[cfg(all(feature = "harness", unix))]
 mod agents;
 #[cfg(all(feature = "harness", unix))]
+mod ask;
+#[cfg(all(feature = "harness", unix))]
 mod assistant;
 mod auth;
 mod billing;
@@ -450,6 +452,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["focus", ..] => assistant::focus(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["ok", ..] => assistant::ok(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["assistant", "ask", ..] => ask::run(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["lists", ..] => agents::lists(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]

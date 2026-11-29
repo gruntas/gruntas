@@ -161,6 +161,7 @@ More
   assistant off       Turn the assistant off, from any of your machines
   assistant move      Move the assistant to another machine
   assistant resume    Lift a daily cap's pause on the assistant's runs
+  assistant ask       Ask Gruntas, as /gruntas <words> in Claude Code does
   rules accept        Accept a rule Gruntas proposed
   rules delete        Delete a rule
   brief               Gruntas's latest brief: what changed and what waits on you

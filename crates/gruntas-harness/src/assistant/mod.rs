@@ -37,12 +37,16 @@
 //!
 //! A run proposes a rule from two same answers of the person's, and
 //! answers a decision under an accepted rule (`rules`).
+//!
+//! The person's own requests (`/gruntas`) run as `request` says.
 
 pub mod caps;
 pub mod claude;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
 pub mod ledger;
+#[cfg(unix)]
+pub mod request;
 #[cfg(unix)]
 pub mod rules;
 #[cfg(unix)]
@@ -409,7 +413,8 @@ impl<A: Adapter> Runner<A> {
         Runner::limited(adapter, RUN_LIMIT)
     }
 
-    /// With another limit than `RUN_LIMIT`: for tests.
+    /// With another limit than `RUN_LIMIT`: a request's, cut to what the
+    /// registry leaves it, and tests'.
     pub fn limited(adapter: A, limit: Duration) -> Runner<A> {
         Runner { adapter, turn: tokio::sync::Mutex::new(()), limit }
     }

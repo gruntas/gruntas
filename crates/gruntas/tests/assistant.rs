@@ -962,26 +962,362 @@ fn as14_focus_writes_on_a_terminal_only_and_the_status_line_shows_the_segment_an
     assert_eq!(segment(&w), None, "off, no segment");
 }
 
+/// AS15's world: the stand-in registry and the person's machines, each a
+/// home of its own with its `gruntas host serve` up, as `/gruntas` meets
+/// them. The desk is the assistant's machine, its account `claude:work`
+/// the fake `claude` (gruntas-harness's `fake-claude-assistant`) playing
+/// `script`; the laptop is where the person asks, from an attended
+/// session this test stands in for (the session's harness is this test).
+#[cfg(all(feature = "harness", unix))]
+mod as15 {
+    use super::device_list::{self, People};
+    use gruntas_client::assistant::{AssistantRecord, Designation, Notebook};
+    use gruntas_client::keystore::Keystore;
+    use gruntas_client::protocol::Attendance;
+    use gruntas_harness::sync::records::{Keeper, Reader, Registry};
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    pub const TOKEN: &str = "krowk_sk_assistant_ask_000000000000000";
+    pub const DESK: usize = 0;
+    pub const LAPTOP: usize = 1;
+    /// A third machine, on the list and never up.
+    pub const GONE: usize = 2;
+    pub const SESSION: &str = "01a0ec7b-0000-7000-8000-0000000000e1";
+    pub const DECISION: &str = "0190f3c2-0000-4000-8000-0000000000e1";
+
+    pub struct Home {
+        pub home: PathBuf,
+        run: PathBuf,
+        serve: Option<Child>,
+    }
+
+    pub struct World {
+        _registry: gruntas_devregistry::Running,
+        pub api: String,
+        root: PathBuf,
+        pub people: People,
+        pub homes: Vec<Home>,
+    }
+
+    impl World {
+        /// The machines, the desk's account playing `script`.
+        pub fn new(name: &str, script: &str) -> World {
+            let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+            let api = format!("{}/v1", registry.url());
+            let root = std::env::temp_dir().join(format!("gruntas-as15-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let account = gruntas_client::e2e::AccountKey::generate();
+            let mut w = World { _registry: registry, api, root, people: People::default(), homes: Vec::new() };
+            for machine in ["desk", "laptop", "gone"] {
+                let home = w.root.join(machine);
+                std::fs::create_dir_all(home.join(".gruntas")).unwrap();
+                let ks = Keystore::new(&home.join(".gruntas"));
+                ks.recover(gruntas_client::e2e::AccountKey::from_bytes(*account.as_bytes())).unwrap();
+                w.people.enlist(&ks, machine);
+                // Short, for the daemon's socket.
+                let run = PathBuf::from(format!("/tmp/gruntas-as15-{name}-{machine}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&run);
+                std::fs::create_dir_all(&run).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+                w.homes.push(Home { home, run, serve: None });
+            }
+            w.people.publish(&w.api.clone(), TOKEN);
+            w.account(script);
+            std::fs::write(w.homes[LAPTOP].home.join(".gruntas/config.json"), "{}").unwrap();
+            w
+        }
+
+        /// The desk's account `claude:work`, the fake playing `script`.
+        pub fn account(&self, script: &str) {
+            let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude-assistant");
+            let config = serde_json::json!({ "instances": { "claude:work": {
+                "kind": "claude-code",
+                "binary": fake.display().to_string(),
+                "configDir": self.root.join("desk/claude-work").display().to_string(),
+                "env": { "FAKE_ASSISTANT_SCRIPT": script, "FAKE_ASSISTANT_LOG": self.root.join("fake.log").display().to_string() },
+            } } });
+            std::fs::write(self.homes[DESK].home.join(".gruntas/config.json"), config.to_string()).unwrap();
+        }
+
+        pub fn env(&self, i: usize) -> Vec<(String, String)> {
+            let h = &self.homes[i];
+            vec![
+                ("HOME".into(), h.home.display().to_string()),
+                ("XDG_RUNTIME_DIR".into(), h.run.display().to_string()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
+                ("GRUNTAS_HOST_IDLE".into(), "0".into()),
+                ("GRUNTAS_API_URL".into(), self.api.clone()),
+                ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, ["desk", "laptop", "gone"][i])),
+                ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
+                ("GRUNTAS_TAILSCALE_SOCKET".into(), h.run.join("no-tailscaled.sock").display().to_string()),
+            ]
+        }
+
+        pub fn command(&self, i: usize, args: &[&str]) -> Command {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+            c.args(args).env_clear().envs(self.env(i)).current_dir(&self.homes[i].home);
+            c
+        }
+
+        /// `gruntas <args>` on machine `i`, off a terminal: its code, stdout and stderr.
+        pub fn run(&self, i: usize, args: &[&str]) -> (i32, String, String) {
+            let out = self.command(i, args).stdin(Stdio::null()).output().unwrap();
+            (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
+        }
+
+        pub fn device(&self, i: usize) -> String {
+            self.people.chain().devices()[i].id().to_string()
+        }
+
+        /// Machine `i`'s host daemon up, and announced.
+        pub fn serve(&mut self, i: usize) {
+            let log = std::fs::File::create(self.homes[i].run.join("serve.log")).unwrap();
+            let c = self.command(i, &["host", "serve"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().unwrap();
+            self.homes[i].serve = Some(c);
+            let device = self.device(i);
+            self.until(&format!("machine {i} announced"), i, || self.people.client(&self.api, TOKEN, LAPTOP).list_presences().is_ok_and(|p| p.iter().any(|p| p.online && p.device.eq_ignore_ascii_case(&device))));
+        }
+
+        pub fn until(&self, what: &str, i: usize, mut done: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}: never\n{}", self.logs(i));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+
+        pub fn logs(&self, i: usize) -> String {
+            let mut out = std::fs::read_to_string(self.homes[i].run.join("serve.log")).unwrap_or_default();
+            out += &std::fs::read_to_string(self.homes[i].home.join(".gruntas/host.log")).unwrap_or_default();
+            out + &std::fs::read_to_string(self.root.join("fake.log")).unwrap_or_default()
+        }
+
+        /// A session on machine `i` whose harness is this test, registered
+        /// with its daemon as `attendance` says.
+        pub fn session(&self, i: usize, attendance: Option<Attendance>) {
+            use gruntas_harness::protocol::{Activity, PluginHarness, Registration};
+            let env: std::collections::HashMap<String, String> = self.env(i).into_iter().collect();
+            let socket = gruntas_harness::daemon::socket(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            let reg = Registration { session_id: SESSION.into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: Some(self.homes[i].home.display().to_string()), repository: None, transcript_path: None, attendance };
+            gruntas_harness::hook::send(&socket, &self.homes[i].home.display().to_string(), "test", Activity::Register(reg)).unwrap();
+        }
+
+        /// An open decision in the desk's lists.
+        pub fn decision(&self) {
+            use gruntas_client::lists::NewDecision;
+            use gruntas_harness::daemon::lists::{Claim, Store};
+            let env: std::collections::HashMap<String, String> = self.env(DESK).into_iter().collect();
+            let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            let now = jiff::Timestamp::now();
+            Store::update(&dir, now, |s| {
+                s.put("github.com/someone/billing", "train", Claim { title: "Train".into(), holder: "01a0ec7b-0000-7000-8000-0000000000b2".into(), ..Claim::default() }, now)?;
+                let ask = NewDecision { key: "q".into(), question: "Merge billing now?".into(), options: vec!["Merge".into(), "Wait".into()], ..NewDecision::default() };
+                s.ask("github.com/someone/billing", "train", ask, "01a0ec7b-0000-7000-8000-0000000000b2", now, || DECISION.into()).map(drop)
+            })
+            .unwrap()
+            .unwrap();
+        }
+
+        fn keeper(&self, i: usize, change: impl FnOnce(&mut Keeper, &Registry<'_>, &Reader<'_>, &gruntas_client::e2e::SigningKey)) {
+            let ks = Keystore::new(&self.homes[i].home.join(".gruntas"));
+            let api = self.people.client(&self.api, TOKEN, i);
+            let person = api.user_id().unwrap();
+            let chain = ks.device_list().unwrap().unwrap();
+            let keys = ks.user_keys().unwrap().unwrap().verified_by(&chain).unwrap();
+            let reader = Reader { person: &person, keys: &keys, chain: &chain };
+            let mut k = Keeper::new(ks.device().unwrap().unwrap().id(), None);
+            change(&mut k, &Registry(&api), &reader, &ks.signing_key().unwrap());
+        }
+
+        /// The assistant on machine `on`, reaching the desk and the laptop,
+        /// its lease started now; `notebook` its notebook to start from, if any.
+        pub fn designate(&self, on: usize, notebook: Option<Notebook>) {
+            let now = jiff::Timestamp::now();
+            let record = AssistantRecord {
+                epoch: 1,
+                designation: Some(Designation { device: self.device(on), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![self.device(DESK), self.device(LAPTOP)], lease_start: now.to_string(), brief: "08:30".into() }),
+                ..AssistantRecord::default()
+            };
+            // Written from the laptop's terminal; the notebook by the
+            // designated machine, as only it may.
+            self.keeper(LAPTOP, |k, store, reader, signing| {
+                k.update_assistant(store, reader, signing, |r| *r = record.clone()).unwrap();
+            });
+            if let Some(notebook) = notebook {
+                self.keeper(on, |k, store, reader, signing| {
+                    k.update_notebook(store, reader, signing, |n| *n = notebook.clone()).unwrap();
+                });
+            }
+        }
+
+        /// The notebook as the laptop reads it.
+        pub fn notebook(&self) -> Notebook {
+            let mut held = None;
+            self.keeper(LAPTOP, |k, store, reader, _| {
+                assert!(k.refresh(store, reader).is_empty());
+                held = k.notebook().map(|o| o.record.clone());
+            });
+            held.unwrap_or_default()
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            for i in 0..self.homes.len() {
+                let _ = self.command(i, &["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                if let Some(mut c) = self.homes[i].serve.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.homes[i].run);
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// AS15 (D15, R-AST-13): `/gruntas brief me` (the mod's
+/// `gruntas assistant ask brief me`) in an attended session on the laptop
+/// returns the brief a run on the desk wrote, with the desk's open
+/// decision numbered and the command that answers it; the brief is the
+/// notebook's newest, and the request is counted.
+#[cfg(all(feature = "harness", unix))]
 #[test]
-#[ignore = "AS15: `/gruntas brief me` in Claude Code on a non-designated machine returns a brief from a run on the designated one"]
 fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_one() {
-    unimplemented!("AS15")
+    use as15::{World, DECISION, DESK, LAPTOP};
+    let mut w = World::new("brief", "say Morning. Billing waits on you; the rest moves.");
+    w.decision();
+    w.serve(DESK);
+    w.serve(LAPTOP);
+    w.designate(DESK, Some(Default::default()));
+    w.session(LAPTOP, None);
+
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me", "--format", "human"]);
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
+    assert!(!err.contains("asked Gruntas"), "the progress line is for a terminal: {err}");
+    let nb = w.notebook();
+    let brief = nb.briefs.last().expect("the brief is kept in the notebook");
+    assert_eq!((brief.text.as_str(), brief.decisions.len()), ("Morning. Billing waits on you; the rest moves.", 1));
+    assert_eq!(brief.decisions[0].decision, DECISION);
+    assert!(out.starts_with("Morning. Billing waits on you; the rest moves.\n"), "{out}");
+    assert!(out.contains("1. Merge billing now? — a Merge · b Wait"), "{out}");
+    assert!(out.contains(&format!("gruntas decide --brief {} <option|-…>", brief.id)), "{out}");
+    assert_eq!(nb.caps.requests, 1, "the request is counted");
+    // The run was a brief run on the desk, on the account's default model.
+    let log = w.logs(DESK);
+    assert!(log.contains("This is the brief run.") && log.contains("Merge billing now?"), "{log}");
+
+    // JSON says which brief.
+    let (code, out, _) = w.run(LAPTOP, &["assistant", "ask", "brief", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["data"]["machine"], "desk");
+    assert_eq!(v["data"]["brief"].as_str(), w.notebook().briefs.last().map(|b| b.id.as_str()));
 }
 
+/// AS15 (D11, D15): an intent comes back with the plan the run proposed,
+/// its id and the `gruntas ok` command that approves it; the plan is kept
+/// in the notebook, proposed, and nothing is approved.
+#[cfg(all(feature = "harness", unix))]
 #[test]
-#[ignore = "AS15: an intent returns a plan id and its `gruntas ok` command"]
 fn as15_an_intent_returns_a_plan_id_and_its_gruntas_ok_command() {
-    unimplemented!("AS15")
+    use as15::{World, DESK, LAPTOP};
+    let mut w = World::new("plan", "");
+    // The fake's script names the desk by its device id.
+    let step = serde_json::json!({ "steps": [{ "type": "message", "machine": w.device(DESK), "session": "01a0ec7b-0000-7000-8000-0000000000b2", "text": "Ship billing first; the rest waits." }] });
+    w.account(&format!("call mcp__gruntas-assistant__assistant_propose_plan {step}\nsay Billing ships today; I would tell its session so."));
+    w.serve(DESK);
+    w.serve(LAPTOP);
+    w.designate(DESK, Some(Default::default()));
+    w.session(LAPTOP, None);
+
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "billing", "ships", "today,", "the", "rest", "waits", "--json"]);
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let plan = v["data"]["plan"].as_str().expect("a plan id").to_string();
+    let text = v["data"]["text"].as_str().unwrap();
+    assert!(text.starts_with("Billing ships today; I would tell its session so."), "{text}");
+    assert!(text.contains(&format!("`gruntas ok {plan}`")), "{text}");
+    let nb = w.notebook();
+    let kept = nb.plans.iter().find(|p| p.id == plan).expect("the plan is kept, proposed");
+    assert_eq!(kept.steps.len(), 1);
+    assert!(w.logs(DESK).contains("This is a request run"), "a request run, not a brief");
+    assert_eq!(nb.caps.requests, 1);
 }
 
+/// AS15 (D15): Codex has no `/gruntas` — its plugin carries no slash
+/// commands — and the help says so; `/gruntas` is Claude Code's, answered
+/// by the plugin's mod as the skill's command.
 #[test]
-#[ignore = "AS15: Codex either runs `/gruntas` the same way or the limitation is documented and refused cleanly"]
 fn as15_codex_runs_gruntas_or_the_limitation_is_documented() {
-    unimplemented!("AS15")
+    let codex: serde_json::Value = serde_json::from_str(include_str!("../../../.codex-plugin/plugin.json")).unwrap();
+    assert!(codex.get("commands").is_none(), "Codex's plugin declares no commands: {codex}");
+    let module = include_str!("../../../hooks/usage.ts");
+    assert!(module.contains("export const ASK_COMMAND = 'gruntas:gruntas'") && module.contains("'gruntas', 'assistant', 'ask', '--format', 'human', '--', words"), "the mod answers /gruntas");
+    #[cfg(all(feature = "harness", unix))]
+    {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
+        let help = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("Codex has no `/gruntas`: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
+        assert!(help.contains("ask <words…> Ask Gruntas, as /gruntas <words> in Claude Code does"), "{help}");
+    }
 }
 
+/// AS15 (D15): a request from an unattended session is refused, by the
+/// asking machine and by the designated one; the 31st of the day is
+/// refused; and a designated machine that is offline is said at once.
+#[cfg(all(feature = "harness", unix))]
 #[test]
-#[ignore = "AS15: a request from an unattended session is refused; the 31st request in a day is refused"]
 fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
-    unimplemented!("AS15")
+    use as15::{World, DESK, GONE, LAPTOP};
+    use gruntas_client::assistant::{CapCounters, Notebook};
+    use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand};
+    use gruntas_client::protocol::{Attendance, Origin, OriginKind};
+    let mut w = World::new("refused", "say nothing");
+    w.serve(DESK);
+    w.serve(LAPTOP);
+    let today = gruntas_harness::assistant::caps::day(jiff::Timestamp::now(), &jiff::tz::TimeZone::system());
+    w.designate(DESK, Some(Notebook { caps: CapCounters { day: today, requests: 29, ..CapCounters::default() }, ..Notebook::default() }));
+
+    // Not from a session at all (a script), nor from an unattended one.
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert!(code != 0 && err.contains("unattended") && err.contains("/gruntas <words>"), "{err}");
+    w.session(LAPTOP, Some(Attendance::Unattended));
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert!(code != 0 && err.contains("unattended") && err.contains("runs unattended"), "{err}");
+    // The designated machine refuses one that says so itself.
+    let laptop = w.people.chain().devices()[LAPTOP].id();
+    let a = gruntas_harness::sync::announce::Announcer { api: std::sync::Arc::new(w.people.client(&w.api, as15::TOKEN, LAPTOP)), keys: gruntas_client::user_key::UserKeys::new(w.people.user().clone(), []).unwrap(), chain: w.people.chain().clone(), device: laptop };
+    let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(as15::SESSION.into()), device: None, attendance: Some(Attendance::Unattended), via: None };
+    let desk = w.people.chain().devices()[DESK].id();
+    let answer = gruntas_harness::sync::god::ask(&a, &desk, "desk", &HostCommand::AssistantRequest(AssistantAsk { text: "brief me".into(), origin }), std::time::Duration::from_secs(60)).unwrap();
+    assert!(matches!(&answer, HostAnswer::Refused { code, .. } if code == "unattended"), "{answer:?}");
+    assert_eq!(w.notebook().caps.requests, 29, "nothing counted");
+
+    // The 30th runs; the 31st is refused, saying why.
+    w.session(LAPTOP, None);
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
+    assert_eq!(w.notebook().caps.requests, 30);
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "what", "did", "you", "do?"]);
+    assert!(code != 0 && err.contains("requests_used") && err.contains("today's 30 requests to Gruntas are used"), "{err}");
+    assert_eq!(w.notebook().caps.requests, 30);
+
+    // The assistant on a machine that is not up: said at once, nothing sent.
+    w.designate(GONE, None);
+    let at = std::time::Instant::now();
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert!(at.elapsed() < std::time::Duration::from_secs(10), "at once");
+    assert!(code != 0 && err.contains("assistant_offline") && err.contains("gone, the assistant's machine, is offline, so nothing was sent"), "{err}");
+
+    // Turned off, the record keeps its last designation under the old
+    // epoch: off is said, and nothing is sent.
+    let mut t = pty::Pty::spawn(w.command(LAPTOP, &["assistant", "off"]), 120, 40);
+    assert!(t.wait(std::time::Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
+    let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
+    assert!(code != 0 && err.contains("assistant_off") && err.contains("the assistant is off"), "{err}");
 }

@@ -276,6 +276,7 @@ impl Commands {
                 }
                 Ok((from, Ok(command))) => {
                     me.lock().working.insert(id.clone());
+                    let sent = sent_at(&d.created_at);
                     let (me2, c2, id2, host) = (me.clone(), c.clone(), id.clone(), host.to_string());
                     let spawned = std::thread::Builder::new().name("gruntas-host-command".into()).spawn(move || {
                         let told = std::cell::Cell::new(false);
@@ -283,7 +284,7 @@ impl Commands {
                             told.set(true);
                             finish(&me2, &c2, &id2, from, answer);
                         };
-                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, command, &tell)));
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, sent, command, &tell)));
                         if ran.is_err() && !told.get() {
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tell(HostAnswer::refused("host_failed", "the host's command panicked — see host.log on it, and send it again"))));
                         }
@@ -404,11 +405,28 @@ fn not_gruntas_own(dir: &Path, worktrees: Option<&Path>) -> bool {
     worktrees.is_none_or(|w| !dir.starts_with(w))
 }
 
+/// How long the registry holds a command: the most a command is aged by
+/// its `createdAt` (`sent_at`).
+const HELD: Duration = Duration::from_secs(10 * 60);
+
+/// When a command the registry stamped `created_at` was sent, as an instant
+/// on this machine's clock: now, less its age, held to 0 to `HELD`. A clock
+/// that runs ahead of the registry's ages it too much, so a request is
+/// refused `busy` rather than answered after the registry dropped it. The
+/// registry drops a command 10 minutes after it was sent; what answers late
+/// (`super::assistant`'s requests) times itself by this.
+fn sent_at(created_at: &str) -> Instant {
+    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| jiff::Timestamp::now().duration_since(at).as_secs().clamp(0, HELD.as_secs() as i64));
+    let now = Instant::now();
+    now.checked_sub(Duration::from_secs(age as u64)).unwrap_or(now)
+}
+
 /// A command, run: a start's answer told to `tell` once known, then held
 /// for the bridge (`hold`); a take's once it moved or was refused.
 /// `from` is the device that sent it, as the command opened: never what
-/// the command says.
-fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
+/// the command says; `sent`, when it was sent (`sent_at`).
+#[allow(clippy::too_many_arguments)]
+fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, sent: Instant, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
@@ -417,7 +435,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
-        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, command)),
+        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
     };
     let policy = match (c.policy)() {

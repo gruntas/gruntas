@@ -12,8 +12,7 @@
 //! `crate::assistant::ledger`),
 //! `planStep` (AS12, `super::plans`, answered by `super::commands`, as a
 //! delegation starts as a `start` does), `ruleAnswer` (AS10, `super::rules`),
-//! each judged with the record `followed` re-reads, `assistantRequest` (AS15).
-//! Until a slice lands, its answer is `not_yet`, naming the ticket.
+//! each judged with the record `followed` re-reads, `assistantRequest` (AS15, `request`).
 //!
 //! What every target judges with (D12, D13): the machine's own
 //! `assistant` setting (`setting`), and the assistant record as this
@@ -26,7 +25,7 @@ use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
 use gruntas_client::assistant::{open_stored, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordRefusal, RecordStore};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{refusal, HostAnswer, HostCommand, RuleAnswerRequest};
+use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
 use std::path::Path;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
@@ -68,7 +67,8 @@ pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, settin
 }
 
 /// The answer to one of the assistant's commands from the device `from`.
-pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostAnswer {
+/// `sent` is when the command was sent, by which a request times itself.
+pub(crate) fn answer(c: &Config, from: &DeviceId, sent: std::time::Instant, command: HostCommand) -> HostAnswer {
     match command {
         HostCommand::RepoRead(r) => match c.socket.parent() {
             Some(dir) => crate::assistant::repo::answer(dir, &c.sessions, &r),
@@ -79,7 +79,7 @@ pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostA
             None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),
         },
         HostCommand::RuleAnswer(r) => rule_answer(c, from, &r),
-        HostCommand::AssistantRequest(_) => not_yet("the assistant's requests", "AS15"),
+        HostCommand::AssistantRequest(a) => request(c, sent, &a),
         _ => HostAnswer::refused("bad_command", "not one of the assistant's commands"),
     }
 }
@@ -150,7 +150,248 @@ pub fn unjudgeable(problems: &[super::records::Problem]) -> Option<&super::recor
     problems.iter().find(|p| !matches!(p, super::records::Problem::Refused { kind: gruntas_client::assistant::RecordKind::Notebook, .. }))
 }
 
-/// The answer of a slice not built yet.
-fn not_yet(what: &str, ticket: &str) -> HostAnswer {
-    HostAnswer::refused(refusal::NOT_YET, format!("this machine's gruntas does not answer {what} yet ({ticket})"))
+/// One run of the person's requests at a time on this machine (D2); the
+/// rest wait their turn, taking it as it frees.
+static REQUEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How long after it was sent a request is answered at the latest, its
+/// delivery, its wait for the turn and its run together: the registry
+/// drops a command it holds 10 minutes after it was sent, and with it any
+/// answer later, so the run is cut to what is left of that.
+pub const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(9 * 60);
+
+/// What a run leaves of the budget for the notebook's write and the answer.
+const ANSWER_ROOM: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The least a counted run is given: a request with less left once its
+/// inputs are read is refused `busy`, uncounted.
+const LEAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The least a run is started with: a request that waited longer for its
+/// turn is refused `busy`, uncounted, to be asked again.
+const LEAST_RUN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
+/// This machine as the assistant's, judged now for a request: the keys,
+/// the person, the record re-read from the registry, held by `keeper`.
+struct Designated {
+    a: super::announce::Announcer,
+    person: String,
+    signing: gruntas_client::e2e::SigningKey,
+    keeper: super::records::Keeper,
+    record: AssistantRecord,
+    designation: gruntas_client::assistant::Designation,
+}
+
+impl Designated {
+    /// Refused when the assistant is off, on another machine, or its lease
+    /// lapsed, by the assistant record read again now.
+    fn judge(c: &Config, home: &Path, now: jiff::Timestamp) -> Result<Designated, HostAnswer> {
+        let failed = |why: String| HostAnswer::refused("host_failed", why);
+        let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant's records: {why}"));
+        let Some(o) = c.announce.as_ref() else { return Err(failed("this host takes no requests".into())) };
+        let a = (o.keys)(false).map_err(|(_, why)| unreachable(why))?;
+        let person = a.api.user_id().map_err(|e| unreachable(e.fix()))?;
+        let signing = gruntas_client::keystore::Keystore::new(home).signing_key().map_err(|why| failed(format!("this machine's signing key could not be read: {why}")))?;
+        let mut keeper = super::records::Keeper::new(a.device, Some(home.to_path_buf()));
+        if let Some(p) = unjudgeable(&keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person: &person, keys: &a.keys, chain: &a.chain })) {
+            return Err(unreachable(p.to_string()));
+        }
+        let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
+        let designation = designated(&record, &a.device, now)?;
+        Ok(Designated { a, person, signing, keeper, record, designation })
+    }
+
+    /// The record as the keeper holds it now (read again by every write),
+    /// judged again: an `off`, a `move` or a lapse while a request waited
+    /// refuses it as at the start.
+    fn again(&mut self, now: jiff::Timestamp) -> Result<(), HostAnswer> {
+        let record = self.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
+        self.designation = designated(&record, &self.a.device, now)?;
+        self.record = record;
+        Ok(())
+    }
+
+    /// The notebook changed by `change`, written as this machine, the
+    /// designated one.
+    fn write(&mut self, change: impl FnMut(&mut gruntas_client::assistant::Notebook)) -> Result<u64, super::records::Problem> {
+        let reader = super::records::Reader { person: &self.person, keys: &self.a.keys, chain: &self.a.chain };
+        self.keeper.update_notebook(&super::records::Registry(&self.a.api), &reader, &self.signing, change)
+    }
+}
+
+/// The designation in `record` if it is this machine's (`me`) and its
+/// lease runs at `now`; refused naming which it isn't.
+fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> Result<gruntas_client::assistant::Designation, HostAnswer> {
+    let Some(d) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
+    if !d.device.eq_ignore_ascii_case(&me.to_string()) {
+        return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
+    }
+    if gruntas_client::assistant::designation::lease_lapses(&d).is_none_or(|at| now > at) {
+        return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it"));
+    }
+    Ok(d)
+}
+
+/// The adapter for the designated `account` on this machine (its
+/// `config.json` beside `home`), its runs started in the daemon's `dir`.
+fn request_adapter(home: &Path, dir: &Path, account: &str) -> Result<Box<dyn crate::assistant::Adapter>, HostAnswer> {
+    let refused = |why: String| HostAnswer::refused("harness_refused", why);
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
+    // The parser's own words may quote a value, a key in an env say: never sent.
+    let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read: `gruntas providers list` there says why".into())) };
+    let instances = crate::instances::Registry::resolve(&cfg, &env);
+    let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` there shows them", account.escape_debug().to_string()))) };
+    let Some(harness) = crate::assistant::Harness::of_kind(resolved.kind) else { return Err(refused(format!("{:?} is no harness's account", account.escape_debug().to_string()))) };
+    let cwd = dir.join("assistant");
+    std::fs::create_dir_all(&cwd).map_err(|e| HostAnswer::refused("host_failed", format!("the assistant's run directory could not be made: {e}")))?;
+    crate::assistant::adapter(harness, resolved, cwd).map_err(|e| refused(e.to_string()))
+}
+
+/// The request turn, waited for until `until`: none once less than
+/// `LEAST_RUN` would be left with it, taken or not.
+fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        if until.saturating_duration_since(std::time::Instant::now()) < LEAST_RUN {
+            return None;
+        }
+        match REQUEST_TURN.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// An `assistantRequest` (D15): the person's words, run on this machine
+/// when it is the designated one, answered with the run's reply once it
+/// ends. Refused, naming why, from a session that runs unattended (as it
+/// says, or as this machine's own logs say of it or the session it is a
+/// subagent of), when the assistant is off, on another machine or its lease
+/// lapsed, when its account can't run it, and once the day's
+/// `caps::REQUESTS` are used; `busy`, uncounted, when the runs before it
+/// or a late delivery leave too little of `REQUEST_BUDGET`.
+fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnswer {
+    use gruntas_client::protocol::Attendance;
+    let until = sent + REQUEST_BUDGET;
+    let unattended_here = ask.origin.session_id.as_deref().is_some_and(|s| crate::steer::unattended_here(&c.sessions, s));
+    if ask.origin.attendance == Some(Attendance::Unattended) || unattended_here {
+        return HostAnswer::refused("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended");
+    }
+    let (Some(dir), Some(home)) = (c.socket.parent(), c.gruntas_home.clone()) else { return HostAnswer::refused("host_failed", "this host takes no requests") };
+    let mut d = match Designated::judge(c, &home, jiff::Timestamp::now()) {
+        Ok(d) => d,
+        Err(refused) => return refused,
+    };
+    let adapter = match request_adapter(&home, dir, &d.designation.account) {
+        Ok(a) => a,
+        Err(refused) => return refused,
+    };
+    let Some(_turn) = request_turn(until) else { return busy() };
+    run_request(&mut d, dir, adapter, &ask.text, until)
+}
+
+/// Refused, uncounted: too little of the request's time is left to run it.
+fn busy() -> HostAnswer {
+    HostAnswer::refused("busy", "too little of this request's time is left to run it, after the requests before it: ask again in a few minutes (this one was not counted)")
+}
+
+/// The request's run, ending by `until` with `ANSWER_ROOM` left, on
+/// inputs read now under the record judged again, and what it kept: the
+/// brief, or the plan it proposed (one at most), and the ledger's head,
+/// written in the notebook; the reply. Counted once its inputs are read,
+/// with at least `LEAST_LIMIT` left to run; a run that then fails counted
+/// too.
+fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, until: std::time::Instant) -> HostAnswer {
+    use crate::assistant::{ledger, request as asked, Inputs, RunError, Runner};
+    let failed = |why: String| HostAnswer::refused("host_failed", why);
+    let now = jiff::Timestamp::now();
+    if let Err(refused) = d.again(now) {
+        return refused;
+    }
+    let kind = asked::kind(text);
+    let decisions = open_decisions(&d.a, &d.designation.reach, dir, now);
+    let head = d.keeper.notebook().and_then(|o| o.record.ledger_head.clone());
+    let opened = match head.as_deref() {
+        Some(head) => ledger::Ledger::adopt(dir, head, now),
+        None => ledger::Ledger::open(dir, now),
+    };
+    let book = match opened {
+        Ok(l) => l,
+        Err(e) => return failed(format!("this machine's ledger could not be opened: {e}")),
+    };
+    let left = || until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
+    if left() < LEAST_LIMIT {
+        return busy();
+    }
+    let tz = jiff::tz::TimeZone::system();
+    let mut used = None;
+    if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
+        // Off or moved since: the record the write read again says so.
+        return match (&p, d.again(now)) {
+            (super::records::Problem::NotWriter(_), Err(refused)) => refused,
+            _ => HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}")),
+        };
+    }
+    if let Some(u) = used {
+        return HostAnswer::refused("requests_used", u.to_string());
+    }
+    let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
+    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
+    let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
+    let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
+    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: &tools };
+    let limit = left();
+    let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
+        Err(e) => return failed(format!("the request's run could not start: {e}")),
+    };
+    let end = match ended {
+        Ok(end) => end,
+        Err(e @ RunError::Refused(_)) => return HostAnswer::refused("harness_refused", e.to_string()),
+        Err(e @ RunError::TimedOut) => return HostAnswer::refused("run_timed_out", e.to_string()),
+        Err(e @ RunError::Failed(_)) => return HostAnswer::refused("run_failed", e.to_string()),
+    };
+    let plan = tools.proposed();
+    let (record, brief, at) = (d.record.clone(), format!("b-{}", id()), jiff::Timestamp::now());
+    let mut reply = None;
+    let kept = d.write(|n| {
+        asked::store(n, &record, plan.as_ref(), at);
+        n.ledger_head = book.head();
+        reply = Some(asked::reply(kind, &inputs, &end.output, &brief, &at.to_string(), n, plan.as_ref()));
+    });
+    match (kept, reply) {
+        (Ok(_), Some(r)) => HostAnswer::Reply(Box::new(r)),
+        (Err(p), _) => failed(format!("the run ended, but the notebook could not be written: {p}")),
+        (Ok(_), None) => failed("the run ended with nothing kept".into()),
+    }
+}
+
+/// The open decisions across the machines in `reach` that are announced
+/// now (this one's read here, the others' asked with a `lists`), each with
+/// the machine that owns it: what a request's run is handed. A machine
+/// that doesn't answer is left out.
+fn open_decisions(a: &super::announce::Announcer, reach: &[String], dir: &Path, now: jiff::Timestamp) -> Vec<crate::assistant::OpenDecision> {
+    use gruntas_client::host_command::ListsQuery;
+    use gruntas_client::lists::DecisionState;
+    let me = a.device.to_string();
+    let online: Vec<String> = a.api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
+    let open = |machine: &str, decisions: Vec<gruntas_client::lists::Decision>| decisions.into_iter().filter(|d| d.state == DecisionState::Open).map(|decision| crate::assistant::OpenDecision { machine: machine.to_string(), decision }).collect::<Vec<_>>();
+    let mut found = crate::daemon::lists::read_page(dir, &ListsQuery::default(), now).map(|p| open(&me, p.decisions)).unwrap_or_default();
+    let others: Vec<DeviceId> = reach.iter().filter(|r| !r.eq_ignore_ascii_case(&me) && online.contains(&r.to_ascii_lowercase())).filter_map(|r| DeviceId::parse(r)).collect();
+    let asked: Vec<Vec<crate::assistant::OpenDecision>> = std::thread::scope(|s| {
+        let threads: Vec<_> = others
+            .iter()
+            .map(|d| {
+                s.spawn(move || match super::god::ask(a, d, &d.to_string(), &HostCommand::Lists(ListsQuery::default()), super::god::ASK_WAIT) {
+                    Ok(HostAnswer::Lists(page)) => open(&d.to_string(), page.decisions),
+                    _ => Vec::new(),
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap_or_default()).collect()
+    });
+    found.extend(asked.into_iter().flatten());
+    found
 }

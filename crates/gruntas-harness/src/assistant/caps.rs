@@ -8,6 +8,7 @@
 //! A breach pauses (`Notebook::pause`): the runs the caps count, and
 //! answers under a rule, are refused until the next local day or until
 //! `gruntas assistant resume` (`resume`), which leaves the epoch alone.
+//! The person's own requests have their own `REQUESTS` a day (`request`).
 //! The functions change the notebook as given; the daemon writes it.
 //!
 //! The seams: whatever starts a run (the triggers) asks `start_run`
@@ -23,6 +24,9 @@ use jiff::Timestamp;
 pub const RUNS: u32 = 100;
 /// Answers under a rule a day (D14).
 pub const RULE_ANSWERS: u32 = 50;
+/// The person's `/gruntas` requests a day (D15): counted apart from the
+/// runs, never paused by them.
+pub const REQUESTS: u32 = 30;
 
 /// What started a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,28 @@ pub fn rule_answer(n: &mut Notebook, now: Timestamp, tz: &TimeZone) -> Result<()
     }
     n.caps.rule_answers += 1;
     n.counts.rule_answers = n.counts.rule_answers.saturating_add(1);
+    Ok(())
+}
+
+/// Refused: the day's `REQUESTS` are used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestsUsed;
+
+impl std::fmt::Display for RequestsUsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "today's {REQUESTS} requests to Gruntas are used: ask again tomorrow, or read `gruntas brief` on a terminal")
+    }
+}
+
+/// Whether one of the person's requests may run at `now` (D15): counted
+/// when it may, refused once the day's `REQUESTS` are used. A pause of the
+/// runs leaves requests be, and a request's refusal pauses nothing.
+pub fn request(n: &mut Notebook, now: Timestamp, tz: &TimeZone) -> Result<(), RequestsUsed> {
+    roll(n, now, tz);
+    if n.caps.requests >= REQUESTS {
+        return Err(RequestsUsed);
+    }
+    n.caps.requests += 1;
     Ok(())
 }
 

@@ -36,7 +36,14 @@
 // connected account: arrows move, Enter on one this session can move to
 // queues it and runs `/exit`, and the Launcher resumes the same session there
 // in the same terminal; Enter on another says why not; Esc changes nothing.
-import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
+//
+// And it answers `/gruntas <words>` (the assistant's D15): the person's words,
+// as they entered them at the prompt (any other run of `/gruntas`, the SDK's
+// or a plugin's, is the skill's, as before), handed to `gruntas assistant ask`, which sends them
+// to the assistant's machine and prints the reply once its run ends: a brief,
+// a plan with its `gruntas ok` command, or what Gruntas did. Shown to the
+// person alone; the model reads none of it.
+import type { CommandRunInput, EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
 /** One window as `gruntas hook claude usage` takes it. */
 export type Window = { kind: 'fiveHour' | 'sevenDay'; usedPercent: number; resetsAtMs?: number }
@@ -238,6 +245,42 @@ async function account($: EngineInterface, args: string): Promise<string> {
   const said = r.stdout.trimEnd() || r.stderr.trim() || 'gruntas said nothing'
   if (r.exitCode === 0 && words.length === 1) void Promise.resolve($.ui.status(words[0] === '--cancel' ? undefined : said)).catch(() => undefined)
   return said
+}
+
+/**
+ * How long `/gruntas` waits on gruntas: the most a mod's process may run,
+ * and as long as the registry holds the request, within which the
+ * assistant's machine answers it.
+ */
+export const ASK_MS = 10 * 60_000
+
+/** The command `/gruntas` runs: the plugin's skill's, by its full name. */
+export const ASK_COMMAND = 'gruntas:gruntas'
+
+/** What `/gruntas` says with no words. */
+export const ASK_USAGE = 'Ask Gruntas: /gruntas brief me · /gruntas <an intent, such as "billing ships today, the rest waits"> · /gruntas <a question about what it did>'
+
+/**
+ * Whether a `/gruntas` came from the person: Enter at the prompt, or their
+ * message through Remote Control. Never a plugin's, the SDK's, a scheduled
+ * prompt's or a task's: those are no person at the session.
+ */
+export function asked(origin: CommandRunInput['origin'] | undefined): boolean {
+  return origin?.kind === 'composer' || origin?.kind === 'bridge'
+}
+
+/** `/gruntas <words>`: what Gruntas answers, or why not. */
+async function ask($: EngineInterface, args: string): Promise<string> {
+  const words = (args ?? '').trim()
+  if (words === '') return ASK_USAGE
+  let r
+  try {
+    r = await $.process.run(['gruntas', 'assistant', 'ask', '--format', 'human', '--', words], { timeoutMs: ASK_MS })
+  } catch {
+    return 'gruntas is not on the PATH, or did not answer within 10 minutes: install it with curl -fsSL https://gruntas.com/install | bash'
+  }
+  if (r.exitCode === 0) return r.stdout.trimEnd() || 'Gruntas said nothing'
+  return r.stderr.trim() || r.stdout.trim() || 'gruntas said nothing'
 }
 
 /** One row of the picker, as `gruntas hook claude account <session> --choices` gives it. */
@@ -484,6 +527,14 @@ export const register: Register = on => {
   on('command.run', { command: 'gruntas:account' }, async ($, e) => {
     const text = (e.args ?? '').trim() === '' ? await picker($) : await account($, e.args)
     return text === undefined ? {} : { text, isTextDisplayOnly: true }
+  })
+
+  // `/gruntas` is the plugin's skill's command by name, `gruntas:gruntas`
+  // (a command the mod registered as `gruntas` would lose to it). What the
+  // person enters is the assistant's; any other run, the skill's as before.
+  on('command.run', { command: ASK_COMMAND }, async ($, e, next) => {
+    if (!asked(e.origin)) return next(e)
+    return { text: await ask($, e.args), isTextDisplayOnly: true }
   })
 
   on('ui.render', { component: 'Pane', requestId: PICKER }, ($, e) => {
