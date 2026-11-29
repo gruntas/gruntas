@@ -41,6 +41,15 @@ breaking changes may affect it without notice.
   reversible will ever be answered by a standing answer of yours. Older
   machines read a decision with a kind as before.
 
+- **The assistant starts in shadow mode.** For every open decision it keeps
+  a recommendation: the option it would pick, why in a sentence, and the
+  evidence. It answers nothing. When you answer with an option, Gruntas
+  records whether the recommendation matched, and keeps a match score over
+  the last 30 days. Answers in words, answers by an agent or under a rule,
+  and withdrawn decisions don't count. Gruntas also keeps the decisions you
+  answered (project, kind, options and your choice) for 30 days, which is
+  what it will learn your standing answers from.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

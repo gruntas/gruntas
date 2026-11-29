@@ -898,16 +898,206 @@ fn as08_assistant_off_on_a_machine_refuses_there() {
     unimplemented!("AS08")
 }
 
-#[test]
-#[ignore = "AS09: a recommendation is stored per open decision; a person's option answer records a match or a miss"]
-fn as09_a_recommendation_is_stored_per_open_decision_and_an_option_answer_records_a_match() {
-    unimplemented!("AS09")
-}
+// AS09: shadow mode. A run's recommendations land in the notebook through
+// the `assistant_recommend` tool; the daemon, seeing decisions closed,
+// records whether the person's option answer matched.
 
-#[test]
-#[ignore = "AS09: the match score counts only option answers in the last 30 days: free text and withdrawn decisions don't count"]
-fn as09_the_score_counts_only_option_answers_in_the_last_30_days() {
-    unimplemented!("AS09")
+#[cfg(unix)]
+mod as09 {
+    use super::{keeper, reader, store, turned_on};
+    use gruntas_client::assistant::fake::{decision, MemoryRegistry, Person};
+    use gruntas_client::assistant::{tool, Answered, Match};
+    use gruntas_client::lists::{Answer, Answerer, Choice, Decision, DecisionState};
+    use gruntas_client::protocol::{OriginKind, OriginRole};
+    use gruntas_harness::assistant::shadow::{score, Score, Shadow, Writer};
+    use gruntas_harness::assistant::{serve, OpenDecision};
+    use jiff::{SignedDuration, Timestamp};
+    use serde_json::json;
+
+    const NOW: &str = "2026-11-29T12:00:00Z";
+
+    fn now() -> Timestamp {
+        NOW.parse().unwrap()
+    }
+
+    fn ago(days: i64) -> String {
+        (now() - SignedDuration::from_hours(days * 24)).to_string()
+    }
+
+    fn on(machine: &str, decision: Decision) -> OpenDecision {
+        OpenDecision { machine: machine.into(), decision }
+    }
+
+    /// `d` answered with `choice` at `at` by `kind`, under a rule when
+    /// `role` is the assistant's.
+    fn answered(d: &Decision, choice: Choice, at: &str, kind: OriginKind, role: Option<OriginRole>) -> Decision {
+        let mut d = d.clone();
+        d.state = DecisionState::Answered;
+        d.answer = Some(Answer { choice, by: Answerer { user: "person-1".into(), device: "00".repeat(16), kind, session: None, via: None, role }, at: at.into() });
+        d
+    }
+
+    fn by_person(d: &Decision, option: &str, at: &str) -> Decision {
+        answered(d, Choice::Option(option.into()), at, OriginKind::Person, None)
+    }
+
+    #[tokio::test]
+    async fn as09_a_recommendation_is_stored_per_open_decision_and_an_option_answer_records_a_match() {
+        let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+        let r = MemoryRegistry::new();
+        turned_on(&p, &r, "desktop");
+        let mut laptop = keeper(&p, "laptop", None);
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let merge = decision("d-1", "github.com/acme/app", "billing", Some("merge-order"), &["Merge", "Wait"]);
+        let copy = decision("d-2", "github.com/acme/web", "landing", None, &["Short", "Long"]);
+        let open = vec![on("laptop", merge.clone()), on("desktop", copy.clone())];
+        let laptop_store = store(&p, &r, "laptop");
+        {
+            let shadow = Shadow::clocked(&open, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            for (d, option) in [("d-1", "a"), ("d-2", "a")] {
+                let stored = serve(&shadow, tool::RECOMMEND, &json!({"decision": d, "option": option, "why": "It is what the last two did.", "evidence": ["art_1"]})).await;
+                assert_eq!(stored, Ok(json!({"stored": {"decision": d, "option": option}})));
+            }
+            // A second one replaces the first.
+            serve(&shadow, tool::RECOMMEND, &json!({"decision": "d-2", "option": "b", "why": "The long copy tested \u{202e}better.\n"})).await.unwrap();
+            // Refused, naming why: not an open decision, not its option,
+            // no why, a why too long, evidence that is not an artifact.
+            for (args, named) in [
+                (json!({"decision": "d-9", "option": "a", "why": "x"}), "no open decision"),
+                (json!({"decision": "d-1", "option": "c", "why": "x"}), "no option"),
+                (json!({"decision": "d-1", "option": "a", "why": " "}), "says why"),
+                (json!({"decision": "d-1", "option": "a", "why": "x".repeat(301)}), "300"),
+                (json!({"decision": "d-1", "option": "a", "why": "x", "evidence": ["/etc/passwd"]}), "artifact"),
+                (json!({"decision": "d-1"}), "takes decision"),
+            ] {
+                let refused = serve(&shadow, tool::RECOMMEND, &args).await.unwrap_err();
+                assert!(refused.contains(named), "{args}: {refused}");
+            }
+            assert!(serve(&shadow, tool::ANSWER, &json!({})).await.is_err(), "shadow mode answers nothing");
+        }
+        // Stored in the notebook, one per open decision, as another device
+        // reads it.
+        let mut desktop = keeper(&p, "desktop", None);
+        assert!(desktop.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let nb = desktop.notebook().unwrap().record.clone();
+        let recs: Vec<(&str, &str, &str, &str)> = nb.recommendations.iter().map(|r| (r.machine.as_str(), r.decision.as_str(), r.option.as_str(), r.why.as_str())).collect();
+        assert_eq!(recs, [("laptop", "d-1", "a", "It is what the last two did."), ("desktop", "d-2", "b", "The long copy tested better.")]);
+        assert_eq!(nb.recommendations[0].evidence, ["art_1"]);
+        nb.check().unwrap();
+
+        // The person answers: d-1 as recommended, d-2 not.
+        let seen = vec![on("laptop", by_person(&merge, "a", &ago(0))), on("desktop", by_person(&copy, "a", &ago(0)))];
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        assert!(w.observe(now(), &seen).unwrap().is_some());
+        assert_eq!(w.observe(now(), &seen), Ok(None), "seen again, nothing to write");
+        let mut applied = seen[0].decision.clone();
+        applied.state = DecisionState::Applied;
+        assert_eq!(w.observe(now(), &[on("laptop", applied)]), Ok(None), "applied later, counted once");
+        assert!(desktop.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let nb = desktop.notebook().unwrap().record.clone();
+        assert_eq!(nb.matches, [Match { decision: "d-1".into(), at: ago(0), matched: true }, Match { decision: "d-2".into(), at: ago(0), matched: false }]);
+        assert!(nb.recommendations.is_empty(), "dropped once their decisions closed");
+        // The answered decision rules learn from, for the one with a kind.
+        assert_eq!(
+            nb.answered,
+            [Answered { decision: "d-1".into(), project: "github.com/acme/app".into(), kind: "merge-order".into(), list: Some("billing".into()), labels: vec!["Merge".into(), "Wait".into()], chosen: "Merge".into(), at: ago(0) }]
+        );
+        assert_eq!(score(&nb, now()), Score { matched: 1, answered: 2 });
+        assert_eq!(score(&nb, now()).to_string(), "Gruntas recommended what you chose 1 of 2 times in the last 30 days.");
+
+        // A run that started before the answer still lists d-1 as open: its
+        // late recommendation is refused, so it can't score after the fact.
+        {
+            let shadow = Shadow::clocked(&open, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            let late = serve(&shadow, tool::RECOMMEND, &json!({"decision": "d-1", "option": "a", "why": "Merge."})).await.unwrap_err();
+            assert!(late.contains("already answered"), "{late}");
+        }
+        assert!(laptop.notebook().unwrap().record.recommendations.is_empty());
+        // So is one on a decision with no kind the person answered before
+        // any recommendation: seen again, it does not score.
+        let plain = decision("d-3", "github.com/acme/web", "landing", None, &["Now", "Later"]);
+        let open3 = vec![on("desktop", plain.clone())];
+        let answered3 = [on("desktop", by_person(&plain, "a", &ago(0)))];
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.observe(now(), &answered3).unwrap();
+        {
+            let shadow = Shadow::clocked(&open3, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            let late = serve(&shadow, tool::RECOMMEND, &json!({"decision": "d-3", "option": "a", "why": "Now."})).await.unwrap_err();
+            assert!(late.contains("already answered"), "{late}");
+        }
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        assert_eq!(w.observe(now(), &answered3), Ok(None));
+
+        // Taken in again by a keeper that held an older notebook, which
+        // reads the newer one and applies the change to it, twice here, the
+        // answers still count once.
+        let mut restarted = keeper(&p, "laptop", None);
+        restarted.refresh(&laptop_store, &reader(&p));
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.update(now(), |n| n.follow_ups.clear()).unwrap();
+        restarted
+            .update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| {
+                for d in seen.iter().chain(&seen) {
+                    gruntas_harness::assistant::shadow::observe(n, &d.machine, &d.decision, now());
+                }
+            })
+            .unwrap();
+        assert_eq!(score(&restarted.notebook().unwrap().record, now()), Score { matched: 1, answered: 2 });
+    }
+
+    #[tokio::test]
+    async fn as09_the_score_counts_only_option_answers_in_the_last_30_days() {
+        let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+        let r = MemoryRegistry::new();
+        turned_on(&p, &r, "desktop");
+        let mut laptop = keeper(&p, "laptop", None);
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let ds: Vec<Decision> = (1..=8).map(|i| decision(&format!("d-{i}"), "github.com/acme/app", "billing", Some("merge-order"), &["Merge", "Wait"])).collect();
+        let open: Vec<OpenDecision> = ds.iter().map(|d| on("laptop", d.clone())).collect();
+        let laptop_store = store(&p, &r, "laptop");
+        {
+            let shadow = Shadow::clocked(&open, Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing }, now);
+            for d in &ds {
+                serve(&shadow, tool::RECOMMEND, &json!({"decision": d.id, "option": "a", "why": "Merge as it goes green."})).await.unwrap();
+            }
+        }
+        let mut withdrawn = ds[6].clone();
+        withdrawn.state = DecisionState::Withdrawn;
+        let ahead = (now() + SignedDuration::from_mins(1)).to_string();
+        let seen = vec![
+            // Counted: a match a day ago, a miss 29 days ago, and a match
+            // the owning machine's clock, a minute ahead, put after now.
+            on("laptop", by_person(&ds[0], "a", &ago(1))),
+            on("laptop", by_person(&ds[1], "b", &ago(29))),
+            on("laptop", by_person(&ds[7], "a", &ahead)),
+            // Not counted: 31 days ago, free text, an agent's answer, a rule
+            // answer, a withdrawn decision.
+            on("laptop", by_person(&ds[2], "a", &ago(31))),
+            on("laptop", answered(&ds[3], Choice::Text("Merge, but after lunch".into()), &ago(1), OriginKind::Person, None)),
+            on("laptop", answered(&ds[4], Choice::Option("a".into()), &ago(1), OriginKind::Agent, None)),
+            on("laptop", answered(&ds[5], Choice::Option("a".into()), &ago(1), OriginKind::Person, Some(OriginRole::Assistant))),
+            on("laptop", withdrawn),
+        ];
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.observe(now(), &seen).unwrap();
+        let nb = laptop.notebook().unwrap().record.clone();
+        assert_eq!(score(&nb, now()), Score { matched: 2, answered: 3 });
+        let kept: Vec<&str> = nb.matches.iter().map(|m| m.decision.as_str()).collect();
+        assert_eq!(kept, ["d-1", "d-2", "d-8"], "the 31-day-old one is not kept");
+        assert_eq!(nb.matches[2].at, NOW, "a time ahead of this clock kept as now");
+        assert!(nb.recommendations.is_empty(), "every closed decision's recommendation dropped");
+        // A day later the 29-day-old miss is still in; two days later it is not.
+        assert_eq!(score(&nb, now() + SignedDuration::from_hours(24)), Score { matched: 2, answered: 3 });
+        assert_eq!(score(&nb, now() + SignedDuration::from_hours(48)), Score { matched: 2, answered: 2 });
+        // A decision withdrawn after its answer was seen takes its match back.
+        let mut gone = by_person(&ds[0], "a", &ago(1));
+        gone.state = DecisionState::Withdrawn;
+        let mut w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        w.observe(now(), &[on("laptop", gone)]).unwrap();
+        let nb = laptop.notebook().unwrap().record.clone();
+        assert_eq!(score(&nb, now()), Score { matched: 1, answered: 2 });
+        assert_eq!(score(&nb, now() + SignedDuration::from_hours(24 * 40)).to_string(), "Gruntas has no answers of yours to compare with in the last 30 days.");
+    }
 }
 
 #[test]
