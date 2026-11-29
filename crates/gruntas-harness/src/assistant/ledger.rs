@@ -103,16 +103,23 @@ impl Ledger {
     /// the notebook of the previous designation, whose ledger head is
     /// `head`. Unless that head is this ledger's own (adopted already),
     /// this machine's earlier ledger is set aside as `FILE.<time>.old` and
-    /// the new one starts by citing `head`. Set-aside ledgers older than
-    /// `KEPT` are removed.
+    /// the new one starts by citing `head`; so is one that does not read.
+    /// Set-aside ledgers older than `KEPT` are removed.
     pub fn adopt(dir: &Path, head: &str, now: Timestamp) -> std::io::Result<Ledger> {
-        let ledger = Ledger::read(dir)?;
+        let aside = dir.join(format!("{FILE}.{}.old", now.as_nanosecond()));
+        let ledger = match Ledger::read(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                std::fs::rename(dir.join(FILE), &aside)?;
+                Ledger::read(dir)?
+            }
+            read => read?,
+        };
         {
             let mut h = ledger.held.lock().unwrap_or_else(|p| p.into_inner());
             let ours = h.start.prev.as_deref() == Some(head) || h.entries.iter().any(|e| e.hash() == head);
             if !ours {
                 if dir.join(FILE).exists() {
-                    std::fs::rename(dir.join(FILE), dir.join(format!("{FILE}.{}.old", now.as_second())))?;
+                    std::fs::rename(dir.join(FILE), &aside)?;
                 }
                 *h = Held { start: Start { seq: 0, prev: Some(head.to_string()), pruned: None }, ..Held::default() };
             }
@@ -212,7 +219,7 @@ impl Ledger {
         };
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
         let cutoff = now - KEPT;
-        let mut older = h.entries.iter().rev().filter(|e| e.seq < before).take_while(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at >= cutoff)).peekable();
+        let mut older = h.entries.iter().rev().filter(|e| e.seq < before).filter(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at >= cutoff)).peekable();
         let (mut entries, mut bytes) = (Vec::new(), 0);
         while let Some(e) = older.peek() {
             let size = serde_json::to_vec(e).map_or(usize::MAX, |v| v.len() + 1);

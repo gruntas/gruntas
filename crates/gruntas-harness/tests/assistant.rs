@@ -863,7 +863,9 @@ mod as07 {
         caps::start_run(&mut n, Started::Changes, t("2026-11-29T22:00:00Z"), &tz).expect("the next day");
         assert_eq!((n.caps.day.as_str(), n.caps.runs, n.pause.clone()), ("2026-11-30", 1, None));
         caps::start_run(&mut n, Started::Changes, t("2026-11-29T21:00:00Z"), &tz).expect("a clock set back starts no new day");
-        assert_eq!((n.caps.day.as_str(), n.caps.runs), ("2026-11-30", 2));
+        assert_eq!((n.caps.day.as_str(), n.caps.runs), ("2026-11-29", 2), "kept, counted as the earlier day's");
+        caps::start_run(&mut n, Started::Changes, t("2026-11-29T22:00:00Z"), &tz).unwrap();
+        assert_eq!((n.caps.day.as_str(), n.caps.runs), ("2026-11-30", 1), "and the day after it starts again");
 
         // The rule answer cap pauses the same way.
         let noon = t("2026-11-30T10:00:00Z");
