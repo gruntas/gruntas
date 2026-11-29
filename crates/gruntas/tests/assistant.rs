@@ -1263,7 +1263,7 @@ fn as15_codex_runs_gruntas_or_the_limitation_is_documented() {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
         let help = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(help.contains("Codex has no `/gruntas`: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
-        assert!(help.contains("ask <words…> Ask Gruntas from a Claude Code session, as /gruntas <words> does"), "{help}");
+        assert!(help.contains("ask <words…> Ask Gruntas, as /gruntas <words> in Claude Code does"), "{help}");
     }
 }
 

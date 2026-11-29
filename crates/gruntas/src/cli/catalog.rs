@@ -852,7 +852,7 @@ fn assistant_command() -> Command {
             cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),
             Command {
                 args: vec![arg("words", "What to ask: brief me, an intent, or a question about what Gruntas did", true)],
-                ..cmd("ask", "gruntas assistant ask <words…>", "Ask Gruntas from a Claude Code session, as /gruntas <words> does")
+                ..cmd("ask", "gruntas assistant ask <words…>", "Ask Gruntas, as /gruntas <words> in Claude Code does")
             },
         ],
         ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")

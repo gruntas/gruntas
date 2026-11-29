@@ -1695,7 +1695,7 @@ stdout:
         {
           "name": "ask",
           "usage": "gruntas assistant ask <words…>",
-          "summary": "Ask Gruntas from a Claude Code session, as /gruntas <words> does",
+          "summary": "Ask Gruntas, as /gruntas <words> in Claude Code does",
           "args": [
             {
               "name": "words",
@@ -4124,7 +4124,7 @@ tty:
         {
           "name": "ask",
           "usage": "gruntas assistant ask <words…>",
-          "summary": "Ask Gruntas from a Claude Code session, as /gruntas <words> does",
+          "summary": "Ask Gruntas, as /gruntas <words> in Claude Code does",
           "args": [
             {
               "name": "words",
