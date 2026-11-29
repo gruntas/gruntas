@@ -22,6 +22,8 @@
 //!   that published it and checked against the device list.
 //! - `status`: each agent session's A2A Task, the sealed board a machine
 //!   publishes of them, and the counts the registry sees.
+//! - `assistant`: the assistant's two records sealed to the person, its
+//!   rules, plans and allow-list, and the basis check every target runs.
 //! - `lists`: lists, their tasks, and decisions — the records the daemon
 //!   of the machine where work runs keeps, and their wire shapes.
 //! - `presence`: a host's announcement of itself — its instances, models,
@@ -38,6 +40,7 @@
 //! The design, and what a hostile server can and cannot learn from it, is
 //! `docs/security/crypto.md` (R-OSS-1).
 
+pub mod assistant;
 pub mod e2e;
 pub mod host_command;
 pub mod keystore;

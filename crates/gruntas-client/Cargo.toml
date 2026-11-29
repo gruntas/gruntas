@@ -83,3 +83,14 @@ hkdf = "0.13"
 hmac = "0.13"
 unicode-security = "0.1.2"
 unicode-normalization = "0.1.25"
+
+[features]
+# The assistant's fakes (`assistant::fake`): a person, the registry's
+# records in memory and a scripted run. For tests only: turned on by the
+# dev-dependencies of the crates whose tests use them, never in a build
+# gruntas ships.
+fakes = []
+
+[dev-dependencies]
+# Itself, with the assistant's fakes: no new crate, nothing in a shipped build.
+gruntas-client = { path = ".", features = ["fakes"] }

@@ -211,6 +211,76 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A file, the log or a diff of a list's repository (the assistant's\nD6), served by the list's owning daemon within D6's limits. Answered\n`repository`, or refused naming the limit.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "repoRead"
+        }
+      },
+      "$ref": "#/$defs/RepoReadRequest",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A page of the assistant's ledger (D4), on the designated machine.\nAnswered `ledger`, through the answer record when over 4 KB.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ledger"
+        }
+      },
+      "$ref": "#/$defs/LedgerQuery",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "One step of a plan the person approved (D11), on the machine it\nnames, held to the basis check (`assistant::basis::plan_step`).\nAnswered `delivered` for a message or an interrupt, `started` for a\ndelegation, or refused with a `BasisRefusal`'s code.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "planStep"
+        }
+      },
+      "$ref": "#/$defs/PlanStepRequest",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "An answer to one of this machine's decisions under a rule (D9),\nheld to the basis check (`assistant::basis::rule_answer`). Answered\n`decided`, or refused with a `BasisRefusal`'s code.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ruleAnswer"
+        }
+      },
+      "$ref": "#/$defs/RuleAnswerRequest",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The person's words to the assistant (D15), on the designated\nmachine: answered `reply` when the run they start ends.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "assistantRequest"
+        }
+      },
+      "$ref": "#/$defs/AssistantAsk",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -270,6 +340,17 @@
             "string",
             "null"
           ]
+        },
+        "role": {
+          "description": "The part of gruntas an agent's command comes from, when it is not an\nordinary agent's: `assistant` for the assistant's answers and plan\nsteps (the assistant's D12), which carry their basis beside it and\nare judged by it, never by `decide` or `steer`. Absent: an ordinary\nagent's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -290,6 +371,22 @@
       "enum": [
         "attended",
         "unattended"
+      ]
+    },
+    "OriginRole": {
+      "description": "Who, within the agents, sent a command (`Origin::role`). A role this\nbuild does not know reads as `other`, which no basis check accepts.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "The assistant (the assistant's D12): the designated machine's\ndaemon, acting on a basis the person signed.",
+          "type": "string",
+          "const": "assistant"
+        }
       ]
     },
     "JobRef": {
@@ -480,6 +577,323 @@
       "required": [
         "decision",
         "choice",
+        "origin"
+      ]
+    },
+    "RepoRead": {
+      "description": "One read of a repository: a file, `git log` or `git diff`. Paths are\nrelative to the worktree; `revisions` is an object name or a range\n(`a..b`), which the owning daemon validates.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "file"
+            }
+          },
+          "required": [
+            "what",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revisions": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "what": {
+              "type": "string",
+              "const": "log"
+            }
+          },
+          "required": [
+            "what"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revisions": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "what": {
+              "type": "string",
+              "const": "diff"
+            }
+          },
+          "required": [
+            "what"
+          ]
+        }
+      ]
+    },
+    "RepoReadRequest": {
+      "description": "What a `repoRead` asks (the assistant's D6): one read of the repository\nof the list `list` in `project`, on the machine that owns it.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "list": {
+          "type": "string"
+        },
+        "read": {
+          "$ref": "#/$defs/RepoRead"
+        }
+      },
+      "required": [
+        "project",
+        "list",
+        "read"
+      ]
+    },
+    "LedgerQuery": {
+      "description": "What a `ledger` asks: the page after `page`, none for the newest.",
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Step": {
+      "description": "One step of a plan (D11): exactly what the daemon sends, to exactly\nwhom. `machine` is the target's device id in hex.",
+      "oneOf": [
+        {
+          "description": "`text` given to `session` on `machine`, as a message is.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "session",
+            "text"
+          ]
+        },
+        {
+          "description": "`session`'s running turn on `machine` stopped.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "interrupt"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "session"
+          ]
+        },
+        {
+          "description": "New work started on `machine`: `text` as the first prompt, in\n`directory`, a clone of `repository` there, on `harness`'s\n`account` and `model`.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "directory": {
+              "type": "string"
+            },
+            "harness": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "delegate"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "repository",
+            "directory",
+            "harness",
+            "account",
+            "model",
+            "text"
+          ]
+        }
+      ]
+    },
+    "Basis": {
+      "description": "What an action of the assistant's cites (D12), carried beside its\norigin's role `assistant`.",
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "description": "The epoch the designated daemon sent it under: anything but the\ntarget's current one is refused.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cites": {
+          "$ref": "#/$defs/Cites"
+        }
+      },
+      "required": [
+        "epoch",
+        "cites"
+      ]
+    },
+    "Cites": {
+      "description": "The rule or the approved plan step a basis cites.",
+      "oneOf": [
+        {
+          "description": "A rule of the assistant record, by its id.",
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "rule"
+            }
+          },
+          "required": [
+            "type",
+            "rule"
+          ]
+        },
+        {
+          "description": "Step `index`, from 0, of the approved plan `plan`.",
+          "type": "object",
+          "properties": {
+            "plan": {
+              "type": "string"
+            },
+            "index": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "step"
+            }
+          },
+          "required": [
+            "type",
+            "plan",
+            "index"
+          ]
+        }
+      ]
+    },
+    "PlanStepRequest": {
+      "description": "What a `planStep` carries: the step as approved, the origin (an\nagent's, role `assistant`) and the basis citing its plan and place.",
+      "type": "object",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/Step"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        }
+      },
+      "required": [
+        "step",
+        "origin",
+        "basis"
+      ]
+    },
+    "RuleAnswerRequest": {
+      "description": "What a `ruleAnswer` carries: the decision, the option, the origin (an\nagent's, role `assistant`) and the basis citing the rule.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "choice": {
+          "$ref": "#/$defs/Choice"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        }
+      },
+      "required": [
+        "decision",
+        "choice",
+        "origin",
+        "basis"
+      ]
+    },
+    "AssistantAsk": {
+      "description": "What an `assistantRequest` carries: the person's words and the session\nthey came from (an attended agent session's, D15).",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "required": [
+        "text",
         "origin"
       ]
     }

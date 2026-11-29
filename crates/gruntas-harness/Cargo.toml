@@ -111,6 +111,8 @@ test-hooks = []
 gruntas-devregistry = { path = "../gruntas-devregistry" }
 # Itself, with the test hooks: no new crate, nothing in a shipped build.
 gruntas-harness = { path = ".", features = ["test-hooks"] }
+# The assistant's fakes (`assistant::fake`): nothing in a shipped build.
+gruntas-client = { path = "../gruntas-client", features = ["fakes"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "macros", "io-util", "time"] }
 
 [target.'cfg(unix)'.dev-dependencies]

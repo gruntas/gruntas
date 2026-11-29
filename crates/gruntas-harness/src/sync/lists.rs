@@ -72,7 +72,7 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
     let o = &request.origin;
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
-    let by = Answerer { user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
+    let by = Answerer { role: None, user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
     let done = Store::update(dir, now, |s| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         permitted(s, d, o, &request.choice, sessions)?;
@@ -215,11 +215,11 @@ mod tests {
     }
 
     fn agent(session: &str) -> Origin {
-        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("claims to be the desk".into()), attendance: None, via: Some("chat\u{7}".into()) }
+        Origin { role: None, kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("claims to be the desk".into()), attendance: None, via: Some("chat\u{7}".into()) }
     }
 
     fn person() -> Origin {
-        Origin { kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None }
+        Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None }
     }
 
     fn setting(home: &Path, decide: &str, steer: &str) {
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(first.state, DecisionState::Answered);
         let a = first.answer.clone().unwrap();
         assert_eq!(a.choice, Choice::Option("b".into()));
-        assert_eq!(a.by, Answerer { user: USER.into(), device: DESK.into(), kind: OriginKind::Agent, session: Some(ATTENDED.into()), via: Some("chat".into()) });
+        assert_eq!(a.by, Answerer { role: None, user: USER.into(), device: DESK.into(), kind: OriginKind::Agent, session: Some(ATTENDED.into()), via: Some("chat".into()) });
         // The same answer again, from anyone permitted, is the decision as it stands.
         assert_eq!(give(&sessions, &dir, D1, Choice::Option("b".into()), agent(PARENT)).unwrap(), first);
         let other = give(&sessions, &dir, D1, Choice::Option("a".into()), agent(ATTENDED)).unwrap_err();
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(Store::load(&dir, jiff::Timestamp::now()).unwrap().decision(D1).unwrap().answer.as_ref(), Some(&a));
         // Free text is the same answer once cleaned; a person's has no session.
         let text = give(&sessions, &dir, D2, Choice::Text("sqlite,\tbut later".into()), person()).unwrap();
-        assert_eq!(text.answer.as_ref().unwrap().by, Answerer { user: USER.into(), device: DESK.into(), kind: OriginKind::Person, session: None, via: None });
+        assert_eq!(text.answer.as_ref().unwrap().by, Answerer { role: None, user: USER.into(), device: DESK.into(), kind: OriginKind::Person, session: None, via: None });
         assert_eq!(give(&sessions, &dir, D2, Choice::Text("sqlite, but later".into()), person()).unwrap().answer, text.answer);
         let refused = give(&sessions, &dir, D2, Choice::Text("json".into()), person()).unwrap_err();
         assert_eq!(refused.to_string(), r#"already answered: "sqlite, but later""#);

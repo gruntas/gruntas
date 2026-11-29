@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AssistantRecord",
+  "description": "What the person decides (D3), written only from a terminal by any of\ntheir devices.",
+  "type": "object",
+  "properties": {
+    "epoch": {
+      "description": "The current epoch: raised by `on`, `off` and `move`, kept by a\nrenewal and by `resume`. 0 before the assistant was ever on.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "default": 0
+    },
+    "designation": {
+      "description": "The latest designation; current only while its epoch is `epoch`\n(`AssistantRecord::current`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Designation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Rule"
+      }
+    },
+    "focus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "plans": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ApprovedPlan"
+      }
+    }
+  },
+  "$defs": {
+    "Designation": {
+      "description": "Who the assistant is (D13): the designated machine and account, under\nan epoch, reaching the machines listed, on a lease.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "description": "The designated device, in hex: the notebook's one writer, the one\nsender every target accepts the assistant's actions from.",
+          "type": "string"
+        },
+        "account": {
+          "description": "The launcher's account the runs use (`claude:work`, say).",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The epoch it was made under. It is current while it equals the\nrecord's `epoch`; `off` raises the record's and leaves this one, so\nthe next `on` can name it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "previous": {
+          "description": "The designation before this one, if one was: whose notebook a new\nwriter adopts (D3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviousDesignation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reach": {
+          "description": "The machines, device ids in hex, the assistant may act on: every\nother refuses its actions (D13).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "leaseStart": {
+          "description": "When the lease started, RFC 3339: it lapses `LEASE_SECONDS` later.\nRenewing moves it and keeps the epoch.",
+          "type": "string"
+        },
+        "brief": {
+          "description": "The brief's time, `HH:MM` in the designated machine's local time.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "account",
+        "epoch",
+        "leaseStart",
+        "brief"
+      ]
+    },
+    "PreviousDesignation": {
+      "description": "The designation one names as before it.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "device",
+        "epoch"
+      ]
+    },
+    "Rule": {
+      "description": "A rule (D8): a standing answer the person accepted. It answers a\ndecision whose project and kind (and list key, if it names one) are its\nown, whose option labels are exactly `labels`, marked reversible, with\nthe option labelled `answer` (D9).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Minted when the person accepts it: what an answer under it cites.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The repository's normalised origin.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The decisions' kind (`lists::kind_shaped`).",
+          "type": "string"
+        },
+        "list": {
+          "description": "The list's key, when the person narrowed it to one list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "description": "The option labels it was learned from, sorted, each once.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "description": "The label it answers with: one of `labels`.",
+          "type": "string"
+        },
+        "statement": {
+          "description": "One sentence, the run's words (`MAX_STATEMENT`).",
+          "type": "string"
+        },
+        "acceptedAt": {
+          "description": "When the person accepted it, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "labels",
+        "answer",
+        "statement",
+        "acceptedAt"
+      ]
+    },
+    "ApprovedPlan": {
+      "description": "A plan the person approved on a terminal (D11): its steps' hashes, when,\nunder which epoch, and from which device.",
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "string"
+        },
+        "steps": {
+          "description": "`Plan::hashes`, in the plan's order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approvedAt": {
+          "description": "RFC 3339, the approving device's clock.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was approved under: void under any other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "device": {
+          "description": "The approving device, in hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan",
+        "steps",
+        "approvedAt",
+        "epoch",
+        "device"
+      ]
+    }
+  }
+}
