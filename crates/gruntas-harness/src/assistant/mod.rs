@@ -22,6 +22,10 @@
 //! Every call a run makes is written to the ledger by the daemon
 //! (`ledger`, through `ledger::Ledgered`), and the runs and rule answers a
 //! day are capped (`caps`).
+//!
+//! In shadow mode (`shadow`) a run stores a recommendation per open
+//! decision, and the daemon records whether the person's option answer
+//! matched it.
 
 pub mod caps;
 pub mod claude;

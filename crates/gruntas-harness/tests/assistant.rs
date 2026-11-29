@@ -902,6 +902,7 @@ fn as08_assistant_off_on_a_machine_refuses_there() {
 // the `assistant_recommend` tool; the daemon, seeing decisions closed,
 // records whether the person's option answer matched.
 
+#[cfg(unix)]
 mod as09 {
     use super::{keeper, reader, store, turned_on};
     use gruntas_client::assistant::fake::{decision, MemoryRegistry, Person};
