@@ -1018,26 +1018,8 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         // Every answer it hasn't applied, at each turn's
                         // end the hook may block (R-DEC-3).
                         if !s.tasks.is_capped(session_id) {
-                            // blocking: a small file, read as the registry is.
-                            let read = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id));
-                            // A person's answer replacing a rule answer
-                            // blocks even right after another block, once;
-                            // a store not read leaves what was handed.
-                            if let Ok(read) = read {
-                                answered = read;
-                                let mut handed = s.handed.remove(session_id).unwrap_or_default();
-                                renewed = super::lists::Store::renewed(&mut handed, &answered);
-                                if !handed.is_empty() {
-                                    s.handed.insert(session_id.clone(), handed);
-                                }
-                            }
+                            (answered, renewed) = s.answered_at_turn_end(session_id);
                         }
-                    }
-                    // A session rollover moves goes on under the same id.
-                    if let Activity::Deregister { session_id } = &activity
-                        && !s.moving.values().any(|(moved, _, _)| moved == session_id)
-                    {
-                        s.handed.remove(session_id);
                     }
                     let blocked = report_due || !answered.is_empty();
                     s.activity(&activity, blocked);
@@ -1473,6 +1455,22 @@ impl State {
         *n
     }
 
+    /// What `session`'s turn's end hands it: its answered decisions not
+    /// yet applied, and whether a person's answer replacing a rule answer
+    /// among them was not handed before, which blocks even right after
+    /// another block, once (the assistant's D10). A store not read hands
+    /// nothing and leaves what was handed.
+    fn answered_at_turn_end(&mut self, session: &str) -> (Vec<gruntas_client::lists::Decision>, bool) {
+        // blocking: a small file, read as the registry is.
+        let Ok(answered) = super::lists::Store::read(self.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session)) else { return (Vec::new(), false) };
+        let mut handed = self.handed.remove(session).unwrap_or_default();
+        let renewed = super::lists::Store::renewed(&mut handed, &answered);
+        if !handed.is_empty() {
+            self.handed.insert(session.to_string(), handed);
+        }
+        (answered, renewed)
+    }
+
     /// Takes one session's activity: its heavy commands counted
     /// (`builds::RUNNING`), its account's usage windows written to the usage
     /// record (R-KIT-7), the registry, with the entries whose harness has
@@ -1487,6 +1485,10 @@ impl State {
             && self.moving.values().any(|(s, _, _)| s == session_id)
         {
             return;
+        }
+        // Ended, not moved: the replacements it was handed are forgotten.
+        if let Activity::Deregister { session_id } = a {
+            self.handed.remove(session_id);
         }
         {
             let mut running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner());
