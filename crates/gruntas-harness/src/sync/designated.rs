@@ -64,6 +64,10 @@ pub const TICK: Duration = Duration::from_secs(10);
 pub const FOLLOW_UP_SOONEST: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 pub const FOLLOW_UP_LATEST: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
 
+/// How much of the notebook the follow-ups may take, as JSON: well inside
+/// D3's 256 KB, beside the briefs' room (`assistant::keep`).
+pub const FOLLOW_UPS_ROOM: usize = 32 * 1024;
+
 /// The most pages of one machine's lists read for one look.
 const LIST_PAGES: usize = 16;
 
@@ -127,6 +131,8 @@ pub struct Designated {
     /// The previous designation's ledger head adopted last.
     adopted: Option<String>,
     limit: Duration,
+    /// Set when the daemon stops: no further run of a look starts.
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What host.log was told since, so a repeat is said once.
     said: HashSet<String>,
 }
@@ -135,7 +141,13 @@ impl Designated {
     /// For the device `me`, its records kept in `home` (`Keeper::new`),
     /// telling the time in `tz` (the system's).
     pub fn new(me: DeviceId, home: Option<PathBuf>, tz: TimeZone) -> Designated {
-        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, said: HashSet::new() }
+        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, stop: None, said: HashSet::new() }
+    }
+
+    /// Stopping when `stop` is set, between one run and the next.
+    pub fn stopping(mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Designated {
+        self.stop = Some(stop);
+        self
     }
 
     /// With another run limit than `RUN_LIMIT`: for tests.
@@ -152,7 +164,10 @@ impl Designated {
     /// One look at `now` (module docs). Answers the runs started, in order.
     pub fn look(&mut self, w: &World<'_>, now: Timestamp) -> Vec<Ran> {
         // A look on records that did not read would judge, adopt and
-        // schedule on what may be stale: none this time.
+        // schedule on what may be stale: none this time. (A record refused
+        // is said once per revision, so it costs one look; a registry that
+        // doesn't answer stops the looks until it does, as it would every
+        // notebook write.)
         let problems = self.keeper.refresh(w.store, &w.reader());
         if !problems.is_empty() {
             for p in problems {
@@ -212,7 +227,21 @@ impl Designated {
                 self.observe(w, now, &all);
             }
         }
-        queue.0.into_iter().map(|t| self.run(w, &record, &d, t, &reach, now)).collect()
+        let mut ran = Vec::new();
+        for (nth, t) in queue.0.into_iter().enumerate() {
+            // Each run judged again: a stop, a move, an `off` or a lapsed
+            // lease since the look began starts nothing more.
+            if nth > 0 {
+                let stopped = self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst));
+                let _ = self.keeper.refresh(w.store, &w.reader());
+                let still = self.keeper.assistant().and_then(|o| designated(&o.record, &self.me, Timestamp::now().max(now)));
+                if stopped || still.is_none() {
+                    break;
+                }
+            }
+            ran.push(self.run(w, &record, &d, t, nth, &reach, now));
+        }
+        ran
     }
 
     fn notebook(&self) -> Notebook {
@@ -242,7 +271,8 @@ impl Designated {
     /// that started it is dropped from the notebook whether it ran or not:
     /// the schedule never starts one twice, so one left would only hold a
     /// place.
-    fn run(&mut self, w: &World<'_>, record: &AssistantRecord, d: &Designation, trigger: Trigger, reach: &Reach<'_>, now: Timestamp) -> Ran {
+    #[allow(clippy::too_many_arguments)]
+    fn run(&mut self, w: &World<'_>, record: &AssistantRecord, d: &Designation, trigger: Trigger, nth: usize, reach: &Reach<'_>, now: Timestamp) -> Ran {
         let (kind, by) = match &trigger {
             Trigger::Changes(_) => (RunKind::Triage, caps::Started::Changes),
             Trigger::Brief { .. } => (RunKind::Brief, caps::Started::Schedule),
@@ -290,22 +320,22 @@ impl Designated {
             Trigger::FollowUp(f) => (vec![json!({ "followUp": f })], Vec::new()),
         };
         let inputs = Inputs { decisions: open, changes, record: Some(record.clone()), notebook: Some(notebook.clone()), gaps, ..Inputs::default() };
-        let run = format!("{}-{}", word(kind), now.as_millisecond());
-        let ran = {
-            let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
-            Ledger::open(w.dir, now).map_err(|e| format!("this machine's ledger could not be opened: {e}")).map(|ledger| {
-                let ended = self.serve(w, now, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook);
-                (ended, ledger.head())
-            })
-        };
-        let (ended, head) = match ran {
-            Ok(r) => r,
-            Err(why) => {
+        // Named apart from the look's other runs, which share its time.
+        let nth = if nth == 0 { String::new() } else { format!("-{nth}") };
+        let run = format!("{}-{}{nth}", word(kind), now.as_millisecond());
+        // The ledger's head written while the turn is still held, so a run
+        // after this one never has its head overwritten by this one's.
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let ledger = match Ledger::open(w.dir, now) {
+            Ok(l) => l,
+            Err(e) => {
                 self.write(w, now, drop_follow_up);
-                return Ran { trigger, kind, run: String::new(), ended: Err(why) };
+                return Ran { trigger, kind, run: String::new(), ended: Err(format!("this machine's ledger could not be opened: {e}")) };
             }
         };
-        let id = format!("b{}", now.as_millisecond());
+        let ended = self.serve(w, now, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook);
+        let head = ledger.head();
+        let id = format!("b{}{nth}", now.as_millisecond());
         let at = now.to_string();
         self.write(w, now, |n| {
             if let Ok(end) = &ended {
@@ -333,6 +363,7 @@ impl Designated {
         let ask: &Ask<'_> = &ask;
         let tools = RunTools {
             started,
+            limit: self.limit,
             shadow: Shadow::new(&inputs.decisions, writer(&mut ks)),
             rules: Rules::new(self.me, &inputs.decisions, writer(&mut kr), send).clocked(Timestamp::now, self.tz.clone()),
             repository: Repository { ask },
@@ -461,8 +492,10 @@ impl Machines for Reach<'_> {
 /// A run's tools: each of the assistant's, answered by the slice that
 /// owns it.
 struct RunTools<'a> {
-    /// When the run started: what a follow-up's time is judged from.
+    /// When the run started, and how long it may take: what a
+    /// follow-up's time is judged from.
     started: Timestamp,
+    limit: Duration,
     shadow: Shadow<'a>,
     rules: Rules<'a>,
     repository: Repository<'a>,
@@ -489,15 +522,18 @@ impl Tools for RunTools<'_> {
 impl RunTools<'_> {
     /// `assistant_follow_up`: a follow-up kept in the notebook, which
     /// starts a run when it comes due (`Triggers`), up to `MAX_FOLLOW_UPS`.
-    /// Its time is `FOLLOW_UP_SOONEST` to `FOLLOW_UP_LATEST` after the run
-    /// started, so a run can't chain runs back to back; what it is on is a
-    /// list or a decision on a machine the assistant reaches, its names
-    /// cleaned and bounded, so the notebook stays sealable.
+    /// Its time is `FOLLOW_UP_SOONEST` after the run's limit (when it can
+    /// have ended at the latest) to `FOLLOW_UP_LATEST` after it started, so
+    /// a run can't chain runs back to back; what it is on is a list or a
+    /// decision on a machine the assistant reaches, its names cleaned and
+    /// bounded, and all of them within `FOLLOW_UPS_ROOM`, so the notebook
+    /// stays sealable.
     fn follow_up(&self, arguments: &Value) -> Result<Value, String> {
         let f: FollowUp = serde_json::from_value(arguments.clone()).map_err(|e| format!("{} takes at, on and kind: {e}", tool::FOLLOW_UP))?;
         let at = f.at.parse::<Timestamp>().map_err(|_| format!("a follow-up's time {:?} is not an RFC 3339 time", clean(&f.at)))?;
-        if at < self.started + FOLLOW_UP_SOONEST || at > self.started + FOLLOW_UP_LATEST {
-            return Err(format!("a follow-up is due {} minutes to {} days from now", FOLLOW_UP_SOONEST.as_mins(), FOLLOW_UP_LATEST.as_hours() / 24));
+        let soonest = self.started + self.limit + FOLLOW_UP_SOONEST;
+        if at < soonest || at > self.started + FOLLOW_UP_LATEST {
+            return Err(format!("a follow-up is due from {soonest} (5 minutes after this run's own limit) to {} days from now", FOLLOW_UP_LATEST.as_hours() / 24));
         }
         if !kind_shaped(&f.kind) {
             return Err(format!("a follow-up's kind {:?} is not a kind", clean(&f.kind)));
@@ -520,6 +556,10 @@ impl RunTools<'_> {
             }
             if n.follow_ups.len() >= MAX_FOLLOW_UPS {
                 refused = Some(format!("the notebook holds {MAX_FOLLOW_UPS} follow-ups, the most it takes"));
+                return;
+            }
+            if serde_json::to_vec(&n.follow_ups).map_or(usize::MAX, |v| v.len()) + serde_json::to_vec(&f).map_or(usize::MAX, |v| v.len()) > FOLLOW_UPS_ROOM {
+                refused = Some(format!("the notebook's follow-ups take {} KB, the most they may", FOLLOW_UPS_ROOM / 1024));
                 return;
             }
             n.follow_ups.push(f.clone());
@@ -653,7 +693,7 @@ pub(crate) fn spawn(c: std::sync::Arc<super::auto::Config>, stop: std::sync::Arc
     }
 }
 
-fn serve(c: &super::auto::Config, stop: &std::sync::atomic::AtomicBool) {
+fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
     let (Some(o), Some(dir), Some(home)) = (c.announce.as_ref(), c.socket.parent(), c.gruntas_home.clone()) else { return };
     let mut designated: Option<Designated> = None;
@@ -667,7 +707,7 @@ fn serve(c: &super::auto::Config, stop: &std::sync::atomic::AtomicBool) {
             if let (Some((_, p)), Ok(signing)) = (&person, signing) {
                 let d = match &mut designated {
                     Some(d) if d.me == a.device => d,
-                    slot => slot.insert(Designated::new(a.device, Some(home.clone()), TimeZone::system())),
+                    slot => slot.insert(Designated::new(a.device, Some(home.clone()), TimeZone::system()).stopping(stop.clone())),
                 };
                 let store = super::records::Registry(&a.api);
                 let adapter = |des: &Designation| account_adapter(&home, dir, des);
