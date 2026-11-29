@@ -5,27 +5,37 @@
 //! each of the person's machines for its changes (the `changes` host
 //! command, `super::god::changes`) since the last answer it handled, every
 //! `COLLECT_EVERY` and at once after a presence change
-//! (`Triggers::presence_changed`). Four of a list's events start a run: a
-//! decision opened, a list finished, a list failed and a holder gone
-//! (`starts_a_run`). The first one collected opens a batch; whatever any
-//! machine reports before `BATCH` has passed joins it, collected once more
-//! as the batch closes, so changes within 60 seconds of each other start
-//! one run, and one made elsewhere starts a run within 3 minutes.
+//! (`Triggers::presence_changed`). An answer's `at` is the last change it
+//! holds, by that machine's clock (or the `since` asked, when it holds
+//! none), so a `since` never skips a change whatever the clocks say. A
+//! machine first seen is asked from the start of its log, and that answer
+//! is where it starts: none of what it already held starts a run.
+//!
+//! Four of a list's events start a run: a decision opened, a list finished,
+//! a list failed and a holder gone (`starts_a_run`). The first collected
+//! opens a batch. The batch starts its run once `BATCH` has passed with
+//! nothing joining it, every machine asked once more as it would close, so
+//! changes within 60 seconds of each other start one run; it starts by
+//! `BATCH_MOST` after it opened whatever keeps joining, so a change made
+//! elsewhere starts a run within 3 minutes of being made (2 minutes until
+//! it is collected, 60 seconds of batch).
 //!
 //! The brief starts at the designation's time (08:30 by default), the
-//! designated machine's local time, once a day; a follow-up in the
-//! notebook starts a run when it comes due, once. A machine whose answer
-//! is more than the change log's `KEPT` past the `since` it was asked
-//! (the designated machine was offline that long, or the other was) may
-//! have dropped changes: the span is kept as a `Gap` and handed to the
-//! next brief.
+//! designated machine's local time, once a day: a daemon that was down at
+//! that time starts it when it is back. A follow-up in the notebook starts
+//! a run when it comes due, once. A machine this daemon has had no answer
+//! from for longer than its change log keeps a change (`KEPT`), because
+//! either machine was offline, may have dropped some: the span, by this
+//! machine's clock, is kept as a `Gap` and handed to the next brief.
 //!
-//! Kept in `FILE` beside the daemon's other state: each machine's `since`,
-//! the open batch, the gaps, the last brief's day and the follow-ups
-//! fired, so a restarted daemon resumes from the last change it handled
-//! and starts nothing twice. The run itself is the `Starter`'s: one at a
-//! time, queued, timed out and on the right model (AS04's runner), and so
-//! is asking a machine (`Machines`), so this module is the schedule alone.
+//! Kept in `FILE` beside the daemon's other state: each machine's `since`
+//! and last answer, the open batch, the gaps, the last brief's day and the
+//! follow-ups started, so a restarted daemon resumes from the last change
+//! it handled. A run is started before that is written: a daemon stopped
+//! in between starts it again rather than never. The run itself is the
+//! `Starter`'s, one at a time, queued, timed out and on the right model
+//! (AS04's runner), and asking a machine is `Machines`', so this module is
+//! the schedule alone.
 
 use crate::daemon::registry::write_private;
 use gruntas_client::assistant::FollowUp;
@@ -39,10 +49,14 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "assistant-triggers.json";
 /// How often every machine is asked for its changes (D2).
 pub const COLLECT_EVERY: SignedDuration = SignedDuration::from_mins(2);
-/// How long a batch stays open after its first change (D2).
+/// How long a batch waits with nothing joining it (D2).
 pub const BATCH: SignedDuration = SignedDuration::from_secs(60);
+/// How long a batch stays open at most, however much keeps joining.
+pub const BATCH_MOST: SignedDuration = SignedDuration::from_mins(2);
 /// How long a machine's change log keeps a change (`god::changes`).
 pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
+/// What a machine first seen is asked since: the start of its log.
+const FIRST: &str = "1970-01-01T00:00:00Z";
 
 /// The person's machines, as the designated daemon reaches them.
 pub trait Machines {
@@ -63,7 +77,7 @@ pub trait Starter {
 pub enum Trigger {
     /// A batch of changes, oldest collected first: a triage run.
     Changes(Vec<Collected>),
-    /// The brief, with the spans the change logs could no longer cover.
+    /// The brief, with the spans the change logs may no longer cover.
     Brief { gaps: Vec<Gap> },
     /// A follow-up came due.
     FollowUp(FollowUp),
@@ -76,9 +90,9 @@ pub struct Collected {
     pub change: Change,
 }
 
-/// A span of a machine's changes the assistant never saw: from the
-/// `since` it last handled to where the machine's log now starts, both
-/// RFC 3339 by that machine's clock.
+/// A span of a machine's changes the assistant may never have seen: from
+/// its last answer to where its log starts now, RFC 3339, by the
+/// designated machine's clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     pub machine: String,
@@ -91,18 +105,29 @@ pub fn starts_a_run(change: &Change) -> bool {
     change.list.as_ref().is_some_and(|l| matches!(l.event, ListEvent::DecisionOpened | ListEvent::ListFinished | ListEvent::ListFailed | ListEvent::HolderGone))
 }
 
+/// What this daemon holds of one machine.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Seen {
+    /// The `at` of the last answer handled: that machine's clock.
+    since: String,
+    /// When that answer came, by this machine's clock.
+    answered: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
-    /// Each machine's `since`: the `at` of the last answer handled.
     #[serde(default)]
-    since: BTreeMap<String, String>,
+    machines: BTreeMap<String, Seen>,
     /// The last collection, RFC 3339, by this machine's clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collected_at: Option<String>,
-    /// When the open batch opened, by this machine's clock.
+    /// When the open batch opened, and when a change last joined it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     batch_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joined_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     batch: Vec<Collected>,
     /// For the next brief.
@@ -111,7 +136,8 @@ struct State {
     /// The local day of the last brief started, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     briefed: Option<String>,
-    /// The follow-ups started, while the notebook still holds them.
+    /// The follow-ups started, while the notebook holds them or they came
+    /// due within `KEPT`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fired: Vec<FollowUp>,
 }
@@ -144,21 +170,21 @@ impl Triggers {
 
     /// One look at `now`: collect when due, start the batch when it
     /// closes, the brief at `brief` (`HH:MM`, local) and each of
-    /// `follow_ups` (the notebook's) come due. Written only when something
-    /// moved.
+    /// `follow_ups` come due. `follow_ups` is the notebook's, as read: a
+    /// notebook that did not read is no tick. Written when something moved.
     pub fn tick(&mut self, now: Timestamp, brief: &str, follow_ups: &[FollowUp], machines: &dyn Machines, starter: &mut dyn Starter) {
-        let mut moved = false;
-        let closing = time(&self.state.batch_at).is_some_and(|b| now >= b + BATCH);
+        let closing = self.closing(now);
         let due = self.presence || closing || time(&self.state.collected_at).is_none_or(|c| now >= c + COLLECT_EVERY || now < c);
+        let mut moved = due;
         if due {
             self.presence = false;
-            self.collect(now, machines);
-            moved = true;
-        }
-        if time(&self.state.batch_at).is_some_and(|b| now >= b + BATCH) {
-            self.state.batch_at = None;
-            starter.start(Trigger::Changes(std::mem::take(&mut self.state.batch)));
-            moved = true;
+            let joined = self.collect(now, machines);
+            let most = time(&self.state.batch_at).is_none_or(|b| now >= b + BATCH_MOST || now < b);
+            if closing && (!joined || most) {
+                self.state.batch_at = None;
+                self.state.joined_at = None;
+                starter.start(Trigger::Changes(std::mem::take(&mut self.state.batch)));
+            }
         }
         moved |= self.brief(now, brief, starter);
         moved |= self.follow_ups(now, follow_ups, starter);
@@ -167,24 +193,41 @@ impl Triggers {
         }
     }
 
-    /// Every machine asked since its last answer handled. An answer whose
-    /// time does not read is dropped: its `at` would be no `since`.
-    fn collect(&mut self, now: Timestamp, machines: &dyn Machines) {
+    /// Whether the open batch would close at `now`: quiet for `BATCH`, open
+    /// for `BATCH_MOST`, or opened in what is now the future.
+    fn closing(&self, now: Timestamp) -> bool {
+        let (Some(opened), Some(joined)) = (time(&self.state.batch_at), time(&self.state.joined_at)) else { return false };
+        now >= joined + BATCH || now >= opened + BATCH_MOST || now < opened
+    }
+
+    /// Every machine asked since its last answer handled: whether a change
+    /// that starts a run joined the batch. An answer whose time does not
+    /// read is dropped, as its `at` would be no `since`.
+    fn collect(&mut self, now: Timestamp, machines: &dyn Machines) -> bool {
         self.state.collected_at = Some(now.to_string());
+        let mut joined = false;
         for m in machines.machines() {
-            let since = self.state.since.get(&m).cloned().unwrap_or_else(|| now.to_string());
-            let Ok(answer) = machines.changes(&m, &since) else { continue };
-            let Ok(at) = answer.at.parse::<Timestamp>() else { continue };
-            if since.parse::<Timestamp>().is_ok_and(|s| at.duration_since(s) > KEPT) {
-                self.state.gaps.push(Gap { machine: m.clone(), from: since.clone(), to: (at - KEPT).to_string() });
+            let seen = self.state.machines.get(&m).cloned();
+            let Ok(answer) = machines.changes(&m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
+            if answer.at.parse::<Timestamp>().is_err() {
+                continue;
             }
-            let new: Vec<Collected> = answer.changes.into_iter().filter(starts_a_run).map(|change| Collected { machine: m.clone(), change }).collect();
-            if !new.is_empty() && self.state.batch_at.is_none() {
-                self.state.batch_at = Some(now.to_string());
+            if let Some(last) = seen.as_ref().and_then(|s| s.answered.parse::<Timestamp>().ok()).filter(|last| now.duration_since(*last) > KEPT) {
+                self.state.gaps.push(Gap { machine: m.clone(), from: last.to_string(), to: (now - KEPT).to_string() });
             }
-            self.state.batch.extend(new);
-            self.state.since.insert(m, answer.at);
+            let new: Vec<Collected> = match seen {
+                None => Vec::new(),
+                Some(_) => answer.changes.into_iter().filter(starts_a_run).map(|change| Collected { machine: m.clone(), change }).collect(),
+            };
+            if !new.is_empty() {
+                joined = true;
+                self.state.batch_at.get_or_insert_with(|| now.to_string());
+                self.state.joined_at = Some(now.to_string());
+                self.state.batch.extend(new);
+            }
+            self.state.machines.insert(m, Seen { since: answer.at, answered: now.to_string() });
         }
+        joined
     }
 
     /// The brief started once a day at its local time. A schedule with no
@@ -209,11 +252,12 @@ impl Triggers {
         }
     }
 
-    /// Each follow-up due started once; those the notebook dropped
-    /// forgotten.
+    /// Each follow-up due started once. One started is remembered while
+    /// the notebook holds it, or for `KEPT` after it came due, so a
+    /// notebook read short once starts none again.
     fn follow_ups(&mut self, now: Timestamp, follow_ups: &[FollowUp], starter: &mut dyn Starter) -> bool {
         let before = self.state.fired.len();
-        self.state.fired.retain(|f| follow_ups.contains(f));
+        self.state.fired.retain(|f| follow_ups.contains(f) || f.at.parse::<Timestamp>().is_ok_and(|at| now.duration_since(at) <= KEPT));
         let mut moved = self.state.fired.len() != before;
         for f in follow_ups {
             let due = f.at.parse::<Timestamp>().is_ok_and(|at| at <= now);
