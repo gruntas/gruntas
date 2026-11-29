@@ -63,7 +63,10 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Err(r) if r.code() == "unknown_decision" => return Err(fail(r.code(), format!("{r} — `gruntas decide` answers this machine's decisions; one on another machine is answered there, or by an agent with gruntas_decide"))),
         Err(r) => return Err(fail(r.code(), r.to_string())),
     };
-    let summary = format!("Decision {} is answered: {}", d.id, won(&d));
+    let mut summary = format!("Decision {} is answered: {}", d.id, won(&d));
+    if let Some(Choice::Option(was)) = d.answer.as_ref().and_then(|a| a.replaced.as_ref()) {
+        summary += &format!(", replacing Gruntas's answer under a rule (option {}): the agent is handed yours to apply instead", clean(was));
+    }
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
         return Ok(());
@@ -117,17 +120,24 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
     }
     let me = k.device.to_string();
     let my_name = k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone());
+    // A machine by the name the device list gives it, else as the brief kept it.
+    let machine = |m: &str| k.chain.devices().iter().find(|d| d.id().to_string().eq_ignore_ascii_case(m)).map_or_else(|| clean(m), |d| clean(&d.name));
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
     let mut outcomes = Vec::new();
-    for (item, word) in b.decisions.iter().zip(words) {
+    for (i, item) in b.decisions.iter().enumerate() {
         let mut o = Outcome { number: item.number, decision: clean(&item.decision), answered: None, skipped: None };
         let here = item.machine.eq_ignore_ascii_case(&me) || my_name.as_deref() == Some(item.machine.as_str());
+        let Some(word) = words.get(i) else {
+            o.skipped = Some("no answer given".into());
+            outcomes.push(o);
+            continue;
+        };
         if word == "-" {
-            o.skipped = Some("skipped, as you asked".into());
+            o.skipped = Some("as you asked".into());
         } else if !here {
-            o.skipped = Some(format!("it is on {}, which takes your answer on its own terminal: `gruntas decide {} {word}` there", clean(&item.machine), o.decision));
+            o.skipped = Some(format!("it is on {}, which takes your answer on its own terminal: `gruntas decide {} {word}` there", machine(&item.machine), o.decision));
         } else {
             let request = DecideRequest { decision: item.decision.clone(), choice: Choice::Option(word.clone()), origin: origin.clone() };
             let fits = |d: &gruntas_client::lists::Decision| {

@@ -561,10 +561,10 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     for want in [
         "Brief b-1: 2 answered, 3 skipped",
         &format!("1. decision {} answered option a (Merge)", ids[0]),
-        &format!("2. decision {} skipped: skipped, as you asked", ids[1]),
+        &format!("2. decision {} skipped: as you asked", ids[1]),
         &format!("3. decision {} answered option b (Wait)", ids[2]),
         &format!("4. decision {} skipped: it changed since the brief", ids[3]),
-        &format!("5. decision {} skipped: it is on {there}", ids[4]),
+        "5. decision 0190f3c2-0000-4000-8000-000000000005 skipped: it is on desktop, which takes your answer on its own terminal",
     ] {
         assert!(shown.contains(want), "{want:?} in {shown}");
     }
@@ -583,6 +583,7 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     let data = v.get("data").unwrap_or(&v);
     assert_eq!(data["decisions"][0]["skipped"], "it is answered already", "{v}");
     assert_eq!(data["decisions"][1]["answered"], "option a (Merge)", "{v}");
+    assert_eq!(data["decisions"][2]["skipped"], "no answer given", "the rest are named too: {v}");
     assert_eq!(held().decision(&ids[0]).unwrap().answer.as_ref().unwrap().choice, Choice::Option("a".into()));
 
     // Wrong words, too many answers and an unknown brief are refused, answering nothing.

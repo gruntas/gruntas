@@ -238,7 +238,8 @@ pub(super) struct State {
     /// keeps it from being moved again.
     moving: HashMap<String, (String, Instant, bool)>,
     /// By session: the replacements of rule answers its turn ends were
-    /// handed (`lists::Store::renewed`), dropped as it deregisters.
+    /// handed and that still wait (`lists::Store::renewed`), dropped as it
+    /// deregisters.
     handed: HashMap<String, std::collections::HashSet<(String, String)>>,
 }
 
@@ -1021,10 +1022,17 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                             answered = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id)).unwrap_or_default();
                             // A person's answer replacing a rule answer
                             // blocks even right after another block, once.
-                            renewed = super::lists::Store::renewed(s.handed.entry(session_id.clone()).or_default(), &answered);
+                            let mut handed = s.handed.remove(session_id).unwrap_or_default();
+                            renewed = super::lists::Store::renewed(&mut handed, &answered);
+                            if !handed.is_empty() {
+                                s.handed.insert(session_id.clone(), handed);
+                            }
                         }
                     }
-                    if let Activity::Deregister { session_id } = &activity {
+                    // A session rollover moves goes on under the same id.
+                    if let Activity::Deregister { session_id } = &activity
+                        && !s.moving.values().any(|(moved, _, _)| moved == session_id)
+                    {
                         s.handed.remove(session_id);
                     }
                     let blocked = report_due || !answered.is_empty();

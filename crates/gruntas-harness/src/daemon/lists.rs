@@ -139,6 +139,8 @@ impl Store {
     /// `replaced`, the decision answered still, for the holder to apply the
     /// new one. Once applied, it is refused `already_applied`. An agent's
     /// answer never replaces one, nor does a person's replace a person's.
+    /// The person giving the rule's own answer changes nothing: it stays
+    /// the rule's, still the person's to replace until applied.
     pub fn answer(&mut self, id: &str, choice: &Choice, by: Answerer, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
         self.prune(now);
         let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
@@ -364,14 +366,12 @@ impl Store {
     /// person's answer that replaced a rule answer and that `handed`, the
     /// replacements this session's turn ends were handed already, doesn't
     /// (the assistant's D10): a Stop-hook block for it counts as new even
-    /// right after another. Each is handed once; `handed` keeps them.
+    /// right after another. Each is handed once: `handed` becomes the
+    /// replacements still waiting, so one applied is forgotten.
     pub fn renewed(handed: &mut std::collections::HashSet<(String, String)>, answered: &[Decision]) -> bool {
-        let mut new = false;
-        for d in answered {
-            if let Some(a) = d.answer.as_ref().filter(|a| a.replaced.is_some()) {
-                new |= handed.insert((d.id.clone(), a.at.clone()));
-            }
-        }
+        let waiting: std::collections::HashSet<(String, String)> = answered.iter().filter_map(|d| d.answer.as_ref().filter(|a| a.replaced.is_some()).map(|a| (d.id.clone(), a.at.clone()))).collect();
+        let new = !waiting.is_subset(handed);
+        *handed = waiting;
         new
     }
 
