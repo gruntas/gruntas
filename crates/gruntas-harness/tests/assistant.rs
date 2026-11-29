@@ -3155,7 +3155,7 @@ mod as13 {
 mod as05b {
     use super::{keeper, reader, store, LEASE};
     use gruntas_client::assistant::fake::{MemoryRegistry, Person, ScriptedRun};
-    use gruntas_client::assistant::{tool, Designation, TOOLS};
+    use gruntas_client::assistant::{tool, Designation};
     use gruntas_client::e2e::DeviceId;
     use gruntas_client::host_command::{HostAnswer, HostCommand};
     use gruntas_client::lists::NewDecision;
@@ -3240,7 +3240,6 @@ mod as05b {
         }
     }
 
-
     /// The desktop's daemon directory: a list held there, its change log
     /// watching it.
     fn desktop_lists(d: &Path, watch: &mut Watch, now: Timestamp) {
@@ -3264,6 +3263,8 @@ mod as05b {
             .call(tool::STATUS, json!({}))
             .call(tool::RECOMMEND, json!({"decision": DECISION, "option": "a", "why": "Postgres is what the other services run.", "machine": desktop}))
             .call(tool::FOLLOW_UP, json!({"at": "2026-11-29T12:00:00Z", "on": {"list": {"project": PROJECT, "key": "billing"}}, "kind": "check-ci"}))
+            // Due before the run even started: refused, so a run can't chain runs.
+            .call(tool::FOLLOW_UP, json!({"at": "2026-11-29T09:00:00Z", "on": {"list": {"project": PROJECT, "key": "billing"}}, "kind": "check-ci"}))
             .call("Bash", json!({"command": "id"}))
             .saying("Recommended Postgres for billing's database.");
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -3314,8 +3315,8 @@ mod as05b {
         let ledger = Ledger::read(&laptop_dir).unwrap();
         let calls: Vec<(String, String, String)> = ledger.entries().iter().map(|e| (e.run.clone(), e.tool.clone(), e.outcome.clone())).collect();
         let ok = |t: &str| (run.run.clone(), t.to_string(), "ok".to_string());
-        assert_eq!(calls, [ok(tool::STATUS), ok(tool::RECOMMEND), ok(tool::FOLLOW_UP)]);
-        assert!(!TOOLS.contains(&"Bash"));
+        let refused = (run.run.clone(), tool::FOLLOW_UP.to_string(), "refused".to_string());
+        assert_eq!(calls, [ok(tool::STATUS), ok(tool::RECOMMEND), ok(tool::FOLLOW_UP), refused], "Bash, never one of the run's tools, never reached the daemon");
 
         // The recommendation, the follow-up, the run counted and the
         // ledger's head are in the notebook, as another device reads it.
@@ -3334,7 +3335,7 @@ mod as05b {
 
     #[test]
     fn as05b_only_the_designated_machine_runs_a_resumed_pause_lifts_and_a_move_continues_the_ledger() {
-        use gruntas_client::assistant::{Pause, PauseReason, PreviousDesignation};
+        use gruntas_client::assistant::{FollowUp, FollowUpOn, Pause, PauseReason, PreviousDesignation};
         let p = Person::new("person-1", &["laptop", "desktop"]);
         let r = MemoryRegistry::new();
         let on = p.designated("laptop", &["laptop", "desktop"], LEASE);
@@ -3365,11 +3366,17 @@ mod as05b {
             n.caps.runs = gruntas_harness::assistant::caps::RUNS;
             n.pause = Some(Pause { reason: PauseReason::Runs, since: t0().to_string() });
             n.ledger_head = head.clone();
+            n.follow_ups = vec![FollowUp { at: t0().to_string(), on: FollowUpOn::List { project: PROJECT.into(), key: "billing".into() }, kind: "check-ci".into() }];
         })
         .unwrap();
         let later = t0() + SignedDuration::from_mins(1);
-        assert!(laptop.look(&laptop_w, later).is_empty());
-        assert!(laptop.keeper().notebook().unwrap().record.pause.is_some(), "still paused: not resumed");
+        // A follow-up due while paused starts no run (the adapter would
+        // panic), counts nothing, and is dropped.
+        let ran = laptop.look(&laptop_w, later);
+        assert!(matches!(&ran[..], [r] if matches!(r.trigger, Trigger::FollowUp(_)) && r.ended.as_ref().is_err_and(|e| e.contains("paused"))), "{ran:?}");
+        let nb = laptop.keeper().notebook().unwrap().record.clone();
+        assert!(nb.pause.is_some(), "still paused: not resumed");
+        assert_eq!((nb.caps.runs, nb.follow_ups.len()), (gruntas_harness::assistant::caps::RUNS, 0));
         terminal(&|rec| rec.resumed_at = Some(later.to_string()));
         laptop.look(&laptop_w, later + SignedDuration::from_secs(10));
         let nb = laptop.keeper().notebook().unwrap().record.clone();

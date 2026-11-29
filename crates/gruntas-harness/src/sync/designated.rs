@@ -42,11 +42,11 @@ use crate::assistant::shadow::{Shadow, Writer};
 use crate::assistant::{caps, keep, status, Adapter, Inputs, OpenDecision, RunError, RunKind, Runner, Tools, RUN_LIMIT};
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::designation::{lease_lapses, pause_lifted};
-use gruntas_client::assistant::{tool, AssistantRecord, Designation, FollowUp, Notebook, RecordStore, MAX_FOLLOW_UPS};
+use gruntas_client::assistant::{tool, AssistantRecord, Designation, FollowUp, FollowUpOn, Notebook, RecordStore, MAX_FOLLOW_UPS};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
-use gruntas_client::lists::{clean, kind_shaped, DecisionState};
+use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, MAX_NAME, MAX_NOTE};
 use gruntas_client::user_key::UserKeys;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -59,6 +59,10 @@ use std::time::Duration;
 /// How often the designated daemon looks: the schedule's own times are its
 /// (`triggers::COLLECT_EVERY`, `BATCH`), this is only how finely they fall.
 pub const TICK: Duration = Duration::from_secs(10);
+
+/// How soon after its run started a follow-up may come due, and how late.
+pub const FOLLOW_UP_SOONEST: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+pub const FOLLOW_UP_LATEST: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
 
 /// The most pages of one machine's lists read for one look.
 const LIST_PAGES: usize = 16;
@@ -147,8 +151,14 @@ impl Designated {
 
     /// One look at `now` (module docs). Answers the runs started, in order.
     pub fn look(&mut self, w: &World<'_>, now: Timestamp) -> Vec<Ran> {
-        for p in self.keeper.refresh(w.store, &w.reader()) {
-            self.say(format!("the assistant's records were not read: {p}"));
+        // A look on records that did not read would judge, adopt and
+        // schedule on what may be stale: none this time.
+        let problems = self.keeper.refresh(w.store, &w.reader());
+        if !problems.is_empty() {
+            for p in problems {
+                self.say(format!("the assistant's records were not read: {p}"));
+            }
+            return Vec::new();
         }
         let record = self.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
         let Some(d) = designated(&record, &self.me, now).cloned() else { return Vec::new() };
@@ -159,7 +169,11 @@ impl Designated {
             && let Some(head) = notebook.ledger_head.clone()
             && self.adopted.as_ref() != Some(&head)
         {
-            match Ledger::adopt(w.dir, &head, now) {
+            let adopted = {
+                let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+                Ledger::adopt(w.dir, &head, now)
+            };
+            match adopted {
                 Ok(_) => self.adopted = Some(head),
                 Err(e) => {
                     // No run without its ledger.
@@ -224,7 +238,10 @@ impl Designated {
         }
     }
 
-    /// One run `trigger` started, as the module docs say.
+    /// One run `trigger` started, as the module docs say. A follow-up
+    /// that started it is dropped from the notebook whether it ran or not:
+    /// the schedule never starts one twice, so one left would only hold a
+    /// place.
     fn run(&mut self, w: &World<'_>, record: &AssistantRecord, d: &Designation, trigger: Trigger, reach: &Reach<'_>, now: Timestamp) -> Ran {
         let (kind, by) = match &trigger {
             Trigger::Changes(_) => (RunKind::Triage, caps::Started::Changes),
@@ -232,49 +249,69 @@ impl Designated {
             Trigger::Asked { .. } => (RunKind::Brief, caps::Started::Request),
             Trigger::FollowUp(_) => (RunKind::Triage, caps::Started::FollowUp),
         };
-        let not_run = |why: String| Ran { trigger: trigger.clone(), kind, run: String::new(), ended: Err(why) };
-        let tz = self.tz.clone();
-        let mut paused = None;
-        if !self.write(w, now, |n| paused = caps::start_run(n, by, now, &tz).err()) {
-            return not_run("the run was not counted, so it was not started".into());
-        }
-        if let Some(p) = paused {
-            return not_run(p.to_string());
-        }
-        let adapter = match (w.adapter)(d) {
-            Ok(a) => a,
-            Err(e) => return not_run(e.to_string()),
+        let follow_up = match &trigger {
+            Trigger::FollowUp(f) => Some(f.clone()),
+            _ => None,
         };
+        let drop_follow_up = |n: &mut Notebook| {
+            if let Some(f) = &follow_up {
+                n.follow_ups.retain(|g| g != f);
+            }
+        };
+        // The decisions as they are now, taken into shadow mode whether the
+        // run starts or not.
         let all = reach.decisions();
         self.observe(w, now, &all);
+        let tz = self.tz.clone();
+        let mut paused = None;
+        let counted = self.write(w, now, |n| {
+            paused = caps::start_run(n, by, now, &tz).err();
+            if paused.is_some() {
+                drop_follow_up(n);
+            }
+        });
+        let started = match (counted, paused) {
+            (false, _) => Err("the run was not counted, so it was not started".to_string()),
+            (true, Some(p)) => return Ran { trigger, kind, run: String::new(), ended: Err(p.to_string()) },
+            (true, None) => (w.adapter)(d).map_err(|e| e.to_string()),
+        };
+        let adapter = match started {
+            Ok(a) => a,
+            Err(why) => {
+                self.write(w, now, drop_follow_up);
+                return Ran { trigger, kind, run: String::new(), ended: Err(why) };
+            }
+        };
         let open: Vec<OpenDecision> = all.into_iter().filter(|o| o.decision.state == DecisionState::Open).collect();
         let notebook = self.notebook();
-        let (changes, gaps, follow_up) = match &trigger {
-            Trigger::Changes(batch) => (batch.iter().filter_map(|c| serde_json::to_value(c).ok()).collect(), Vec::new(), None),
-            Trigger::Brief { gaps } | Trigger::Asked { gaps } => (Vec::new(), gaps.clone(), None),
-            Trigger::FollowUp(f) => (vec![json!({ "followUp": f })], Vec::new(), Some(f.clone())),
+        let (changes, gaps) = match &trigger {
+            Trigger::Changes(batch) => (batch.iter().filter_map(|c| serde_json::to_value(c).ok()).collect(), Vec::new()),
+            Trigger::Brief { gaps } | Trigger::Asked { gaps } => (Vec::new(), gaps.clone()),
+            Trigger::FollowUp(f) => (vec![json!({ "followUp": f })], Vec::new()),
         };
         let inputs = Inputs { decisions: open, changes, record: Some(record.clone()), notebook: Some(notebook.clone()), gaps, ..Inputs::default() };
         let run = format!("{}-{}", word(kind), now.as_millisecond());
-        let ended = {
+        let ran = {
             let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
-            let ledger = match Ledger::open(w.dir, now) {
-                Ok(l) => l,
-                Err(e) => return not_run(format!("this machine's ledger could not be opened: {e}")),
-            };
-            let ended = self.serve(w, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook);
-            (ended, ledger.head())
+            Ledger::open(w.dir, now).map_err(|e| format!("this machine's ledger could not be opened: {e}")).map(|ledger| {
+                let ended = self.serve(w, now, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook);
+                (ended, ledger.head())
+            })
         };
-        let (ended, head) = ended;
+        let (ended, head) = match ran {
+            Ok(r) => r,
+            Err(why) => {
+                self.write(w, now, drop_follow_up);
+                return Ran { trigger, kind, run: String::new(), ended: Err(why) };
+            }
+        };
         let id = format!("b{}", now.as_millisecond());
         let at = now.to_string();
         self.write(w, now, |n| {
             if let Ok(end) = &ended {
                 keep(kind, &inputs, &end.output, &id, &at, n);
             }
-            if let Some(f) = &follow_up {
-                n.follow_ups.retain(|g| g != f);
-            }
+            drop_follow_up(n);
             n.ledger_head = head.clone();
         });
         Ran { trigger, kind, run, ended: ended.map(|e| e.output).map_err(|e| e.to_string()) }
@@ -282,7 +319,7 @@ impl Designated {
 
     /// The run itself, its tools answered by `RunTools` through `ledger`.
     #[allow(clippy::too_many_arguments)]
-    fn serve(&self, w: &World<'_>, ledger: &Ledger, run: &str, kind: RunKind, inputs: &Inputs, adapter: Box<dyn Adapter>, reach: &Reach<'_>, record: &AssistantRecord, notebook: &Notebook) -> Result<crate::assistant::RunEnd, RunError> {
+    fn serve(&self, w: &World<'_>, started: Timestamp, ledger: &Ledger, run: &str, kind: RunKind, inputs: &Inputs, adapter: Box<dyn Adapter>, reach: &Reach<'_>, record: &AssistantRecord, notebook: &Notebook) -> Result<crate::assistant::RunEnd, RunError> {
         // Each tool writes the notebook through a keeper of its own: each
         // write re-reads what another wrote (`Keeper::update_notebook`).
         let (mut ks, mut kr, mut kf) = (Keeper::new(self.me, self.home.clone()), Keeper::new(self.me, self.home.clone()), Keeper::new(self.me, self.home.clone()));
@@ -295,6 +332,7 @@ impl Designated {
         };
         let ask: &Ask<'_> = &ask;
         let tools = RunTools {
+            started,
             shadow: Shadow::new(&inputs.decisions, writer(&mut ks)),
             rules: Rules::new(self.me, &inputs.decisions, writer(&mut kr), send).clocked(Timestamp::now, self.tz.clone()),
             repository: Repository { ask },
@@ -313,10 +351,11 @@ impl Designated {
     }
 }
 
-/// The designation in `record` when it is `me`'s, under the current epoch,
-/// its lease not lapsed at `now`.
+/// The designation in `record` when it is `me`'s (as `Keeper` judges the
+/// notebook's writer), under the current epoch, its lease not lapsed at
+/// `now`.
 pub fn designated<'r>(record: &'r AssistantRecord, me: &DeviceId, now: Timestamp) -> Option<&'r Designation> {
-    record.current().filter(|d| d.device.eq_ignore_ascii_case(&me.to_string()) && lease_lapses(d).is_some_and(|at| now <= at))
+    record.current().filter(|d| d.device == me.to_string() && lease_lapses(d).is_some_and(|at| now <= at))
 }
 
 fn word(kind: RunKind) -> &'static str {
@@ -422,6 +461,8 @@ impl Machines for Reach<'_> {
 /// A run's tools: each of the assistant's, answered by the slice that
 /// owns it.
 struct RunTools<'a> {
+    /// When the run started: what a follow-up's time is judged from.
+    started: Timestamp,
     shadow: Shadow<'a>,
     rules: Rules<'a>,
     repository: Repository<'a>,
@@ -448,14 +489,28 @@ impl Tools for RunTools<'_> {
 impl RunTools<'_> {
     /// `assistant_follow_up`: a follow-up kept in the notebook, which
     /// starts a run when it comes due (`Triggers`), up to `MAX_FOLLOW_UPS`.
+    /// Its time is `FOLLOW_UP_SOONEST` to `FOLLOW_UP_LATEST` after the run
+    /// started, so a run can't chain runs back to back; what it is on is a
+    /// list or a decision on a machine the assistant reaches, its names
+    /// cleaned and bounded, so the notebook stays sealable.
     fn follow_up(&self, arguments: &Value) -> Result<Value, String> {
         let f: FollowUp = serde_json::from_value(arguments.clone()).map_err(|e| format!("{} takes at, on and kind: {e}", tool::FOLLOW_UP))?;
-        if f.at.parse::<Timestamp>().is_err() {
-            return Err(format!("a follow-up's time {:?} is not an RFC 3339 time", clean(&f.at)));
+        let at = f.at.parse::<Timestamp>().map_err(|_| format!("a follow-up's time {:?} is not an RFC 3339 time", clean(&f.at)))?;
+        if at < self.started + FOLLOW_UP_SOONEST || at > self.started + FOLLOW_UP_LATEST {
+            return Err(format!("a follow-up is due {} minutes to {} days from now", FOLLOW_UP_SOONEST.as_mins(), FOLLOW_UP_LATEST.as_hours() / 24));
         }
         if !kind_shaped(&f.kind) {
             return Err(format!("a follow-up's kind {:?} is not a kind", clean(&f.kind)));
         }
+        let bad = |e: gruntas_client::lists::Refusal| e.to_string();
+        let on = match &f.on {
+            FollowUpOn::List { project, key } => FollowUpOn::List { project: required("a follow-up's project", project, MAX_NOTE).map_err(bad)?, key: required("a follow-up's list", key, MAX_NAME).map_err(bad)? },
+            FollowUpOn::Decision { machine, id } => {
+                self.reads.reach.named(Some(machine))?;
+                FollowUpOn::Decision { machine: machine.to_ascii_lowercase(), id: required("a follow-up's decision", id, MAX_NAME).map_err(bad)? }
+            }
+        };
+        let f = FollowUp { at: at.to_string(), on, kind: f.kind };
         let mut refused = None;
         let mut w = self.follow_ups.lock().unwrap_or_else(|p| p.into_inner());
         w.update(Timestamp::now(), |n| {

@@ -363,12 +363,16 @@ impl Publisher {
         let (me2, c, c2, commands) = (me.clone(), c.clone(), c.clone(), run.commands.clone());
         run.stopping = Arc::default();
         let stopping = run.stopping.clone();
+        let ended = run.stopping.clone();
         let spawned = std::thread::Builder::new().name("gruntas-presence".into()).spawn(move || {
             let _done = done_tx;
             let revoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands))).unwrap_or_else(|_| {
                 eprintln!("gruntas: this machine stopped announcing itself to your other devices: its publisher panicked");
                 false
             });
+            // Ended by itself (revoked, sync off, a panic): what runs beside
+            // it ends too.
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut run = me2.lock();
             run.stop = None;
             run.revoked |= revoked;
