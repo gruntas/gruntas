@@ -653,12 +653,28 @@ mod as06 {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
-    /// A fresh directory only this user can enter, never one found there.
-    fn dir(name: &str) -> PathBuf {
+    /// A fresh directory only this user can enter, never one found there,
+    /// removed when the test lets go of it.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir(name: &str) -> Scratch {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("gruntas-as06-{name}-{}-{nanos}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        dir
+        Scratch(dir)
     }
 
     /// A binary that leaves `started` beside it when anything runs it.
@@ -742,7 +758,7 @@ mod as06 {
         let why = refused(&d, &registry, Harness::ClaudeCode, "codex:team");
         assert_eq!(why, "\"codex:team\" is not a Claude Code account");
         for word in ["gemini", "", "Claude", "claude:work"] {
-            assert!(Harness::parse(word).unwrap_err().contains("claude, codex or pi"), "{word:?}");
+            assert!(Harness::parse(word).unwrap_err().contains("harness is claude, codex or pi"), "{word:?}");
         }
 
         // Claude Code proves its allow-list on every run (AS04): on its own
@@ -770,7 +786,7 @@ mod as06 {
         let d = dir("live-codex");
         std::fs::DirBuilder::new().mode(0o700).create(d.join("home")).unwrap();
         let codex = |args: &[&str]| {
-            let out = std::process::Command::new("codex").args(args).current_dir(&d).env("CODEX_HOME", d.join("home")).output().expect("codex runs");
+            let out = std::process::Command::new("codex").args(args).current_dir(&*d).env("CODEX_HOME", d.join("home")).output().expect("codex runs");
             assert!(out.status.success(), "codex {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         };

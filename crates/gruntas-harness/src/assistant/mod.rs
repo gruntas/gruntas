@@ -325,7 +325,7 @@ impl Harness {
             "claude" => Ok(Harness::ClaudeCode),
             "codex" => Ok(Harness::Codex),
             "pi" => Ok(Harness::Pi),
-            other => Err(format!("the assistant runs on claude, codex or pi, not {other:?}")),
+            other => Err(format!("the assistant's harness is claude, codex or pi, not {other:?}")),
         }
     }
 
