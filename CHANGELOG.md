@@ -19,6 +19,60 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Answer a decision from any of your devices, once.** `gruntas_decide`
+  answers with an option or in words, and `gruntas decide <id>
+  <option|text>` answers on a terminal as you. The machine that owns the
+  decision checks the answer and records who gave it: your user id, the
+  device it came from, and the answering session for an agent. The first
+  answer wins. Sending the same answer again succeeds, and a different one
+  is refused with the answer that won. A new setting, `gruntas config set
+  decide children|attended|any` (default `attended`), says which agents may
+  answer, judged as `steer` judges a steer of the list's holder. An answer
+  in words must also pass `steer`, and the session that asked can never
+  answer its own decision. Like `steer`, the setting is changed only with
+  a yes on a terminal.
+- **Lists: an agent declares its work's tasks, and any of your devices reads
+  how far along it is.** `gruntas_list` creates a list for the session's
+  project by a key it picks (the train's branch, say), with tasks, their
+  dependencies and estimates; called again with the same key by a new
+  session (after a restart or rollover, once the old one has ended), it
+  takes the list over with everything on it. `gruntas_list_task` reports
+  each task's state, pull request, note and evidence. Only the list's
+  holder and the sessions it started write to it, and an unknown task, an
+  unknown dependency or a dependency cycle is refused naming which.
+  `gruntas_lists` and, on a terminal, `gruntas lists [project] [list] [page]` read
+  every machine's lists: each one's state, counts (done, total, blocked,
+  failed), holder health — `gone` once that session ended — and open
+  decisions, and one list's tasks 50 at a time; a machine that doesn't
+  answer is listed as unknown.
+- **Agents ask decisions instead of stopping, and get the answer even
+  after the session that asked is gone.** `gruntas_ask` opens a question
+  with its options on a list the session holds, and the tasks it blocks
+  show as blocked; `gruntas_decisions` lists the open and answered ones
+  and can wait up to 10 minutes for an answer; `gruntas_resolve` marks one
+  applied or withdrawn. An answer is kept on the machine that owns the
+  list until it is applied: whichever session holds the list then is
+  handed it at its turn's end, in the same Stop hook block as the report
+  reminder (one block, never two in a row), and an idle holder gets a
+  one-line nudge. A `gruntas_report` of `input-required` with no decision
+  open now hints at `gruntas_ask`; the report is kept as before.
+- **`gruntas_changes` reports what happens on your lists.** Besides
+  sessions' transitions and reports, it now says when a decision was opened
+  or answered, when a list finished or failed, and when a list's holder
+  session is gone while the list isn't finished (once no session has
+  claimed the list for 2 minutes), each with the list's key and title. An
+  agent catching up notices a question waiting, or work left behind,
+  without reading every list.
+- **The gruntas skill teaches lists and decisions, so any workflow can use
+  them.** The skill installed into your agents now says when to create a
+  list (work with several steps or several agents), that a subagent reports
+  its own task rather than the session's status, when to ask a decision
+  instead of stopping, and how to apply an answer: claim, apply, resolve,
+  applying an agent's answer only where the workflow's rules allow it. The
+  tools' descriptions say when to use each.
+
 ### Removed
 
 - **v1 signing of registry calls, which the registry has retired.** gruntas

@@ -22,6 +22,10 @@ use std::path::{Path, PathBuf};
 #[cfg(all(feature = "harness", unix))]
 mod god;
 
+/// Lists and decisions' tools (lists-and-decisions spec, D12).
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod lists;
+
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LINE: usize = 4 << 20;
 
@@ -284,7 +288,7 @@ impl Server<'_> {
             "gruntas_report" => report(self.env, &self.version, &args),
             other => {
                 #[cfg(all(feature = "harness", unix))]
-                let god = god::call(other, &args);
+                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version));
                 #[cfg(not(all(feature = "harness", unix)))]
                 let god: Option<Outcome> = None;
                 match god {
@@ -905,6 +909,17 @@ mod session {
         }
     }
 
+    /// The registered session whose harness is any ancestor of this
+    /// process, a few levels up at most, whatever runs between (a shell,
+    /// `script`, `sudo`): `gruntas decide` run from an agent's session is
+    /// that agent's answer, on a pseudo-terminal or not (lists-and-decisions
+    /// D9). The nearest such harness wins.
+    pub fn enclosing_session(env: &dyn Fn(&str) -> String) -> Option<gruntas_harness::protocol::Registration> {
+        let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
+        let line = starters(std::process::id(), parent, |_| true);
+        line.iter().find_map(|pid| registry.sessions().find(|r| r.harness_pid == Some(*pid)).cloned())
+    }
+
     pub fn session_info(env: &dyn Fn(&str) -> String) -> Outcome {
         let dir = gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))?;
         let registry = Registry::load(&dir);
@@ -962,6 +977,22 @@ mod session {
         v.as_str().unwrap_or_default().trim_start_matches("TASK_STATE_").to_ascii_lowercase().replace('_', "-")
     }
 
+    /// The registration of the session this server runs in: refused when
+    /// none names its harness process (`so` saying what it then lacks), or
+    /// more than one does.
+    pub fn registered(env: &dyn Fn(&str) -> String, so: &str) -> Result<gruntas_harness::protocol::Registration, Error> {
+        let dir = gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))?;
+        let registry = Registry::load(&dir);
+        let (found, _) = mine(&registry);
+        match found.as_slice() {
+            [] => Err(fail("not_registered", format!("this session is not registered with gruntas, so {so}: the gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts"))),
+            [r] => Ok((*r).clone()),
+            // Never a guess: a report on another session's Task misleads
+            // whoever reads it.
+            many => Err(fail("ambiguous_session", format!("{} sessions are registered for the process that started this MCP server (a Codex app-server running several threads, or a session ended without its SessionEnd hook), so gruntas cannot tell which one is calling: one that has ended without its SessionEnd hook goes when its harness process does", many.len()))),
+        }
+    }
+
     /// gruntas_report (SL03, D2): the calling session's agent reports its
     /// status to its machine's daemon, which keeps it as the session's A2A
     /// Task (agent provenance, the last `status::MAX_HISTORY` reports) and
@@ -981,16 +1012,7 @@ mod session {
         {
             return Err(fail("bad_arguments", format!("pr is the pull request's URL: an http or https link of at most {} characters", gruntas_harness::daemon::registry::PR_MOST)));
         }
-        let dir = gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))?;
-        let registry = Registry::load(&dir);
-        let (found, _) = mine(&registry);
-        let r = match found.as_slice() {
-            [] => return Err(fail("not_registered", "this session is not registered with gruntas, so it has no status to report to: the gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts")),
-            [r] => *r,
-            // Never a guess: a report on another session's Task misleads
-            // whoever reads it.
-            many => return Err(fail("ambiguous_session", format!("{} sessions are registered for the process that started this MCP server (a Codex app-server running several threads, or a session ended without its SessionEnd hook), so gruntas cannot tell which one is reporting: one that has ended without its SessionEnd hook goes when its harness process does", many.len()))),
-        };
+        let r = registered(env, "it has no status to report to")?;
         let socket = gruntas_harness::daemon::socket(env).map_err(|why| fail("no_daemon_dir", why))?;
         let report = gruntas_client::status::Report { state, phase: a.phase, blocked_on: a.blocked_on, pr: a.pr, next: a.next, timestamp: String::new() };
         let activity = gruntas_harness::protocol::Activity::Report { session_id: r.session_id.clone(), summary: summary.to_string(), report };
@@ -1006,8 +1028,20 @@ mod session {
             }
         }
         lines.push(format!("{} report(s) kept, the last {} at most.", task.history.len(), gruntas_client::status::MAX_HISTORY));
-        Ok((lines.join("\n"), json!({ "task": task })))
+        let mut structured = json!({ "task": task });
+        // Waiting on the person with no decision open (lists-and-decisions
+        // R-DEC-7): the report stands, and the agent is pointed at a
+        // question the person can answer from any device.
+        let asking = || gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok()).is_some_and(|s| s.asking(&r.session_id));
+        if state == Some(TaskState::InputRequired) && !asking() {
+            lines.push(ASK_HINT.to_string());
+            structured["hint"] = json!(ASK_HINT);
+        }
+        Ok((lines.join("\n"), structured))
     }
+
+    /// What an input-required report with no decision open adds (R-DEC-7).
+    pub const ASK_HINT: &str = "If you are waiting on the person's call, ask it with gruntas_ask on your list (gruntas_list makes one), so it can be answered from any of their devices, even after this session ends; then wait with gruntas_decisions.";
 
     /// The processes that could have started `pid`, nearest first: its
     /// parent, and past it only while the one reached is a launcher. Never
@@ -1114,7 +1148,9 @@ mod session {
 }
 
 #[cfg(all(feature = "harness", unix))]
-use session::{report, session_info, this_session};
+pub use session::enclosing_session;
+#[cfg(all(feature = "harness", unix))]
+use session::{registered, report, session_info, this_session};
 
 fn tool_schemas() -> Value {
     let slug = "Artifact slug, e.g. art_9f3c2e1a7b04d6c8e5f1a2b3 — or any link carrying it, like https://gruntas.com/a/art_9f3c2e1a7b04d6c8e5f1a2b3.";
@@ -1211,6 +1247,7 @@ fn tool_schemas() -> Value {
         }));
         list.extend(delegation_schemas());
         list.extend(god::schemas());
+        list.extend(lists::schemas());
     }
     tools
 }
@@ -1315,7 +1352,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

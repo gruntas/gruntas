@@ -22,6 +22,8 @@
 //!   that published it and checked against the device list.
 //! - `status`: each agent session's A2A Task, the sealed board a machine
 //!   publishes of them, and the counts the registry sees.
+//! - `lists`: lists, their tasks, and decisions — the records the daemon
+//!   of the machine where work runs keeps, and their wire shapes.
 //! - `presence`: a host's announcement of itself — its instances, models,
 //!   directories and session ids — sealed to the person's devices.
 //! - `host_command`: a command one device sends a host (`start`), and the
@@ -39,6 +41,7 @@
 pub mod e2e;
 pub mod host_command;
 pub mod keystore;
+pub mod lists;
 pub mod pairing;
 pub mod pairing_join;
 pub mod pairing_payload;

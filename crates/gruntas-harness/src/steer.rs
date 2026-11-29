@@ -69,6 +69,12 @@ impl Setting {
 /// file or value that cannot be read is the strictest, `children`, never
 /// the loosest, so a broken config does not widen anyone's reach.
 pub fn read(sessions: &Path) -> Setting {
+    read_key(sessions, KEY)
+}
+
+/// The setting `key` names, `steer` or `decide` (lists-and-decisions D9,
+/// which takes `steer`'s values), read as `read` reads `steer`.
+pub fn read_key(sessions: &Path, key: &str) -> Setting {
     let Some(file) = sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG)) else { return Setting::default() };
     let raw = match std::fs::read(&file) {
         Ok(raw) => raw,
@@ -76,7 +82,7 @@ pub fn read(sessions: &Path) -> Setting {
         Err(_) => return Setting::Children,
     };
     match serde_json::from_slice::<serde_json::Value>(&raw) {
-        Ok(v) => match v.get(KEY).filter(|v| !v.is_null()) {
+        Ok(v) => match v.get(key).filter(|v| !v.is_null()) {
             None => Setting::default(),
             Some(v) => v.as_str().and_then(|s| Setting::parse(s).ok()).unwrap_or(Setting::Children),
         },
@@ -138,19 +144,23 @@ pub fn steers(c: &Command) -> Option<(&str, Option<&Origin>)> {
 /// Whether `origin` may steer `target` under `setting`, `Err` with the
 /// refusal, which names the setting and how a person changes it.
 pub fn allow(setting: Setting, origin: Option<&Origin>, target: &str, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| {
-        Err(format!(
-            "{who} may not steer session {target}: this machine's steer setting is {}. A person changes it with `gruntas config set steer <{}>` on a terminal",
-            setting.name(),
-            Setting::NAMES.join("|")
-        ))
-    };
+    let parent = start_of(sessions, target).and_then(|s| s.parent);
+    judge(setting, KEY, &format!("steer session {target}"), origin, parent.as_deref(), sessions)
+}
+
+/// `allow`'s judgement under the setting `key` names, for an origin that
+/// would `act` on a session whose parent is `parent` (lists-and-decisions
+/// D9 judges an answer as a steer of the list's holder, its parent the one
+/// its start record names or, once that is gone, the list's word of it).
+/// The refusal names the setting and how a person changes it.
+pub fn judge(setting: Setting, key: &str, act: &str, origin: Option<&Origin>, parent: Option<&str>, sessions: &Path) -> Result<(), String> {
+    let refuse = |who: &str| Err(format!("{who} may not {act}: this machine's {key} setting is {}. A person changes it with `gruntas config set {key} <{}>` on a terminal", setting.name(), Setting::NAMES.join("|")));
     let Some(o) = origin.filter(|o| o.kind == OriginKind::Agent) else { return Ok(()) };
     if setting == Setting::Any {
         return Ok(());
     }
     let Some(from) = o.session_id.as_deref() else { return refuse("an agent with no session of its own") };
-    if start_of(sessions, target).and_then(|s| s.parent).as_deref() == Some(from) {
+    if parent == Some(from) {
         return Ok(());
     }
     let unattended = o.attendance == Some(Attendance::Unattended) || unattended_here(sessions, from);
@@ -175,7 +185,7 @@ pub fn check(c: &Command, sessions: &Path) -> Result<(), String> {
 /// own — a script or an agent's shell piping lines in — which the host holds
 /// to the `steer` setting like any other agent.
 pub fn attach_origin(terminal: bool, device: Option<String>) -> Origin {
-    Origin { kind: if terminal { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device, attendance: None }
+    Origin { kind: if terminal { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device, attendance: None, via: None }
 }
 
 /// `c` with `origin` as the one it carries, when it is a steering command.
@@ -223,7 +233,7 @@ mod tests {
     }
 
     fn agent(session: Option<&str>) -> Origin {
-        Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance: None }
+        Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance: None, via: None }
     }
 
     /// R-SEC-4, D4: each setting against a person, the parent, an attended
@@ -233,7 +243,7 @@ mod tests {
     fn r_sec_4_each_setting_decides_by_origin() {
         let home = home("matrix");
         let sessions = home.join("sessions");
-        let person = Origin { kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None };
+        let person = Origin { kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None, via: None };
         let says_unattended = Origin { attendance: Some(Attendance::Unattended), ..agent(Some(STRANGER)) };
         // (who, children, attended, any)
         let cases: Vec<(&str, Option<Origin>, [bool; 3])> = vec![

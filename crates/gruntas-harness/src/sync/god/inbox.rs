@@ -159,6 +159,16 @@ pub fn notify(daemon: &Path, session: &str, text: &str) -> std::io::Result<()> {
     write(daemon, session, &Steer::Notice { id: gruntas_store::new_id(), text: text.to_string(), at: jiff::Timestamp::now().to_string() })
 }
 
+/// `text` written to `session`'s inbox as a message from `origin`, framed
+/// with it, not waited on: a nudge that may not arrive (lists-and-decisions
+/// D7).
+pub fn nudge(daemon: &Path, session: &str, text: &str, origin: Origin) -> std::io::Result<()> {
+    if !host_command::session_id_shaped(session) {
+        return Err(std::io::Error::other(format!("{session:?} is not a session id")));
+    }
+    write(daemon, session, &Steer::Message { id: gruntas_store::new_id(), text: text.to_string(), origin, at: jiff::Timestamp::now().to_string() })
+}
+
 /// `s` appended to `session`'s inbox, a message's text framed with its
 /// origin, the lines past `STALE` dropped.
 fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
@@ -169,6 +179,13 @@ fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
     let dir = daemon.join(DIR);
     gruntas_api::home::make(&dir).map_err(std::io::Error::other)?;
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    // And one process at a time: the daemon, the sync bridge and `gruntas
+    // decide` (its nudge) each write here.
+    let lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!("{session}.lock")))?
+    };
+    lock.lock()?;
     let file = path(daemon, session);
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     let now = jiff::Timestamp::now();
@@ -194,7 +211,7 @@ mod tests {
 
     #[test]
     fn ga01_an_inbox_line_and_its_ack_read_as_the_mod_reads_them() {
-        let origin = Origin { kind: OriginKind::Agent, session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()), device: Some("laptop".into()), attendance: None };
+        let origin = Origin { kind: OriginKind::Agent, session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()), device: Some("laptop".into()), attendance: None, via: None };
         let m = Steer::Message { id: "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f".into(), text: "rebase first".into(), origin: origin.clone(), at: "2026-11-24T10:00:00Z".into() };
         let line = serde_json::to_string(&m).unwrap();
         assert_eq!(line, r#"{"type":"message","id":"0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f","text":"rebase first","origin":{"kind":"agent","sessionId":"01a0ec7b-0000-7000-8000-0000000000a1","device":"laptop"},"at":"2026-11-24T10:00:00Z"}"#);
@@ -254,7 +271,7 @@ mod tests {
     }
 
     fn agent(session: &str) -> Origin {
-        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("laptop".into()), attendance: None }
+        Origin { kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("laptop".into()), attendance: None, via: None }
     }
 
     /// GA05 (D5, R-GOD-6): each `steer` setting value, checked in the

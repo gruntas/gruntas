@@ -306,7 +306,7 @@ impl Tasks {
                 };
                 old | new
             }
-            Activity::Usage { .. } => false,
+            Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
         }
     }
 
@@ -321,6 +321,11 @@ impl Tasks {
             _ => Turn::Ended,
         };
         std::mem::replace(&mut e.turn, turn) != turn
+    }
+
+    /// Whether `session_id`'s turn is over: it waits on a prompt.
+    pub fn idle(&self, session_id: &str) -> bool {
+        self.tasks.get(session_id).is_some_and(|e| e.turn == Turn::Ended)
     }
 
     /// The launched sessions that are done, taken out to be stopped: their
@@ -510,7 +515,9 @@ pub fn activity_session(a: &Activity) -> Option<&str> {
         | Activity::ToolEnd { session_id }
         | Activity::Report { session_id, .. }
         | Activity::PermissionRequest { session_id }
-        | Activity::Active { session_id } => Some(session_id),
+        | Activity::Active { session_id }
+        | Activity::List { session_id, .. }
+        | Activity::ListTask { session_id, .. } => Some(session_id),
         Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } => None,
     }
 }

@@ -68,6 +68,20 @@ impl Registry {
         Registry::from_file(dir, false)
     }
 
+    /// `read`, or none when the file is there but doesn't read: for a
+    /// reader that must tell no sessions from a file it could not read
+    /// (`changes`' gone holders).
+    // blocking: a file read.
+    pub fn try_read(dir: &Path) -> Option<Registry> {
+        let mut r = match std::fs::read(dir.join(FILE)) {
+            Ok(b) => serde_json::from_slice(&b).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
+            Err(_) => return None,
+        };
+        r.prune(alive);
+        Some(r)
+    }
+
     fn from_file(dir: &Path, say: bool) -> Registry {
         let path = dir.join(FILE);
         let mut r = match std::fs::read(&path) {
@@ -132,7 +146,7 @@ impl Registry {
             Activity::ToolEnd { session_id } | Activity::HeavyEnd { session_id, .. } => self.sessions.contains_key(session_id) && self.unreported.insert(session_id.clone()),
             Activity::TurnEnd { session_id } => self.unreported.remove(session_id),
             Activity::Report { session_id, summary, report } => self.report(session_id, summary, report, jiff::Timestamp::now()),
-            Activity::HeavyStart { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } => false,
+            Activity::HeavyStart { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
         }
     }
 
@@ -281,13 +295,32 @@ pub fn save_json(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Writes `bytes` as `dir`'s `file`, `0600`, as `save_json` writes the
 /// registry. One writer at a time: the temporary file is per process.
 pub fn write_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_private_as(dir, file, bytes, false)
+}
+
+/// `write_private`, the file on the disk before it takes `file`'s place
+/// and the rename after it: for a record that has to outlive a crash, as
+/// the lists do (`daemon::lists`). An error after the rename means it is in
+/// place, its durability unknown.
+pub fn write_private_synced(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_private_as(dir, file, bytes, true)
+}
+
+fn write_private_as(dir: &Path, file: &str, bytes: &[u8], synced: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
     let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
+    if synced {
+        f.sync_all()?;
+    }
     drop(f);
-    std::fs::rename(&tmp, dir.join(file))
+    std::fs::rename(&tmp, dir.join(file))?;
+    if synced {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Whether process `pid` is still there: one that exists but is another

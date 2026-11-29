@@ -23,6 +23,8 @@ mod first_run;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
+mod decide;
+#[cfg(all(feature = "harness", unix))]
 mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
@@ -152,10 +154,10 @@ pub use delegate::{machines, placer};
 pub use agents::ask_holder;
 /// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{ask_every, boards, ping_data, span, state_word, tree, Asked, Machine};
+pub(crate) use agents::{ask_every, ask_some, boards, ping_data, span, state_word, tree, Asked, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
-pub use god::this_machine;
+pub use god::{this_device, this_machine};
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -426,6 +428,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["status", ..] | ["agents", ..] => agents::agents(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["ping", ..] => agents::ping(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["decide", ..] => decide::run(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["lists", ..] => agents::lists(ctx, rest(1)),
         #[cfg(feature = "harness")]
         ["mcp", "login", ..] => mcp::login(ctx, rest(2)),
         #[cfg(feature = "harness")]

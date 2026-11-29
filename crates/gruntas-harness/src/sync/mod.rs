@@ -18,6 +18,7 @@ pub mod handoff;
 pub mod host;
 pub mod hosts;
 pub mod introduce;
+pub mod lists;
 pub mod mdns;
 pub mod placement;
 pub mod store;

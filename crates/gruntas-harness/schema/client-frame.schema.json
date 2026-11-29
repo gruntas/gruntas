@@ -354,6 +354,29 @@
       ]
     },
     {
+      "description": "A session's call on the lists and decisions this machine owns\n(lists-and-decisions spec): answered by `lists`. Taken only on the\nunix socket. A daemon that does not know it skips the line and\nanswers nothing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "call": {
+          "$ref": "#/$defs/LocalCall"
+        },
+        "type": {
+          "type": "string",
+          "const": "lists"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "call"
+      ]
+    },
+    {
       "description": "Reads the instances again — config.json and the credentials file —\nfor every host, after a client connected or signed one out\n(`gruntas connect`): `changed` is that instance, whose backend processes are\nnot reused; `renamedFrom` and `renamedTo` a rename, whose are.\nAnswered by `done` once applied; a command sent after it runs on\nwhat it read, answered or not.",
       "type": "object",
       "properties": {
@@ -923,6 +946,13 @@
               "type": "null"
             }
           ]
+        },
+        "via": {
+          "description": "The channel a decision's answer came through, when it says (a chat,\nsay: lists-and-decisions D10), recorded with the answer. Never who\nanswered: the owning daemon takes the device from the command's\nauthenticated sender.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1225,6 +1255,116 @@
             "configHome",
             "windows"
           ]
+        },
+        {
+          "description": "The session's agent creates or claims the list `key` in its\nproject, its registration's repository (`gruntas_list`,\nlists-and-decisions R-LIST-1), and sets its state and pull request\nwhere given: answered with the list and its answered decisions not\nyet applied, or refused with a `lists::Refusal`'s code.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "reference": {
+              "description": "Left out: the list keeps its own; given empty: cleared.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NewTask"
+              }
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ListState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pr": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "key",
+            "title"
+          ]
+        },
+        {
+          "description": "The session's agent reports one task's progress on the list `key`\nin its project (`gruntas_list_task`, R-LIST-2): answered with the\nlist, or refused with a `lists::Refusal`'s code. Each field left out\nis kept.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "task": {
+              "type": "string"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ListTaskState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pr": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "listTask"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "key",
+            "task"
+          ]
         }
       ]
     },
@@ -1388,6 +1528,244 @@
       "required": [
         "kind",
         "usedPercent"
+      ]
+    },
+    "NewTask": {
+      "description": "A task as the agent gives it, creating or claiming a list (R-LIST-1).\nOn a claim, a field left out keeps what the task had (D2); a reference\ngiven empty clears it.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "depends_on": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimate_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ]
+    },
+    "ListState": {
+      "description": "A list's state (D3). The agent sets each but `waiting`, which the\ndaemon shows while the list has an open decision and no task is\n`working` (`List::shown_state`).",
+      "type": "string",
+      "enum": [
+        "working",
+        "waiting",
+        "completed",
+        "failed",
+        "canceled"
+      ]
+    },
+    "ListTaskState": {
+      "description": "A task's state (D3).",
+      "type": "string",
+      "enum": [
+        "pending",
+        "working",
+        "done",
+        "blocked",
+        "failed",
+        "dropped"
+      ]
+    },
+    "LocalCall": {
+      "description": "What a session on this machine asks of its own daemon's lists and\ndecisions, as a `lists` frame on the daemon's unix socket (R-DEC-1,\nR-DEC-3, R-DEC-4). `session` is the calling session, which the daemon\nholds to the list's holder and the sessions it started (D3).",
+      "oneOf": [
+        {
+          "description": "Open a decision on the list `list` (its key), answered with it.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "list": {
+              "type": "string"
+            },
+            "decision": {
+              "$ref": "#/$defs/NewDecision"
+            },
+            "type": {
+              "type": "string",
+              "const": "ask"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "list",
+            "decision"
+          ]
+        },
+        {
+          "description": "The open and answered decisions on this machine, or on the list\n`list`. With `wait`, up to that many seconds (at most\n`MAX_WAIT_SECONDS`) for an answer to one on a list `session` holds:\nanswered at once when there is one, else as soon as one lands, else\nwhen the wait is over.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "list": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wait": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "decisions"
+            }
+          },
+          "required": [
+            "type",
+            "session"
+          ]
+        },
+        {
+          "description": "Close the decision `decision` (D5).",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/Resolution"
+            },
+            "askedAgain": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "resolve"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "decision",
+            "outcome"
+          ]
+        }
+      ]
+    },
+    "NewDecision": {
+      "description": "A decision as the agent asks it (R-DEC-1): option labels in order, the\nrecommendation naming an option by the id it will get. Unknown fields\nare refused, so the tool's `list` is taken off its arguments first.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recommendation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reversible": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "question",
+        "options"
+      ]
+    },
+    "Recommendation": {
+      "description": "The option the asking agent recommends, and why.",
+      "type": "object",
+      "properties": {
+        "option": {
+          "description": "One of the options' ids.",
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "option",
+        "why"
+      ]
+    },
+    "Resolution": {
+      "description": "How the holder closes a decision (D5): applied once it acted on the\nanswer, or withdrawn.",
+      "type": "string",
+      "enum": [
+        "applied",
+        "withdrawn"
       ]
     }
   }

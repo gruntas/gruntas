@@ -44,8 +44,9 @@ impl Rig {
         }
         let out = root.display();
         let claude = root.join("claude");
+        // `resumed` appears whole, as the tests wait for it to exist.
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = stop ]; then printf '%s %s\\n' \"$2\" \"$CLAUDE_CONFIG_DIR\" >> '{out}/stopped'; exit 0; fi\n{{ printf 'CLAUDE_CONFIG_DIR=%s\\n' \"$CLAUDE_CONFIG_DIR\"; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }} > '{out}/resumed'\necho 'backgrounded · {ID}'\n"
+            "#!/bin/sh\nif [ \"$1\" = stop ]; then printf '%s %s\\n' \"$2\" \"$CLAUDE_CONFIG_DIR\" >> '{out}/stopped'; exit 0; fi\n{{ printf 'CLAUDE_CONFIG_DIR=%s\\n' \"$CLAUDE_CONFIG_DIR\"; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }} > '{out}/resumed.part' && mv '{out}/resumed.part' '{out}/resumed'\necho 'backgrounded · {ID}'\n"
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();

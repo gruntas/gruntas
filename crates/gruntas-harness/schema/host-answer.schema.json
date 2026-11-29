@@ -1,0 +1,938 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HostAnswer",
+  "description": "The host's answer to a command.",
+  "oneOf": [
+    {
+      "description": "The session started: its first turn runs on the host.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "started"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId"
+      ]
+    },
+    {
+      "description": "The session moved here: this host holds it now.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "taken"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId"
+      ]
+    },
+    {
+      "description": "Nothing started, or nothing moved. `message` is the fix line.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "refused"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ]
+    },
+    {
+      "description": "The answer to a `ping`: empty for a machine, a session's status for\na session.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "pong"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer is in the command's answer record (`open_record`): it\ndid not fit the 4 KB an answer is.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "recorded"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to a `read`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "page"
+        }
+      },
+      "$ref": "#/$defs/TranscriptPage",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to a `changes`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "changes"
+        }
+      },
+      "$ref": "#/$defs/ChangesSince",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A `message` or `interrupt` reached the session.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "delivered"
+        }
+      },
+      "required": [
+        "type",
+        "session"
+      ]
+    },
+    {
+      "description": "The answer to a `lists`. Its text is another machine's: the asker\ncleans it again (`lists::clean`) and frames it as the sessions' own\nbefore an agent reads it (D11).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "lists"
+        }
+      },
+      "$ref": "#/$defs/ListsPage",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to a `decide`: the decision with the answer that won,\nwhich is the one sent (D8), read as a `lists` answer is.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "decided"
+        }
+      },
+      "$ref": "#/$defs/Decision",
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "$defs": {
+    "SessionPing": {
+      "description": "What a host knows of a session a `ping` named (D5): its health, and its\nlast activity and the time it answered, both by the host's clock, so a\nreader computes how long it has been quiet without comparing clocks\n(D6). A session not registered there is `UNKNOWN` with no activity.",
+      "type": "object",
+      "properties": {
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
+        "lastActivity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When the host answered, RFC 3339, its own clock.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "health",
+        "at"
+      ]
+    },
+    "Health": {
+      "description": "The gRPC Health Checking Protocol's serving status (D4): an agent is\n`SERVING` while its harness process lives, `NOT_SERVING` once it is\ngone; a machine is `SERVING` while its presence is live, `UNKNOWN` once\nit lapses. One this build does not know reads as `UNKNOWN`.",
+      "type": "string",
+      "enum": [
+        "SERVING",
+        "NOT_SERVING",
+        "UNKNOWN"
+      ]
+    },
+    "TranscriptPage": {
+      "description": "One page of a session's transcript (D3, R-GOD-4): redacted and framed\nas foreign text by the host, newest first, about 12 KB.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "next": {
+          "description": "The cursor a `read` names for the page before this one in time;\nnone at the start of what the host reads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "text"
+      ]
+    },
+    "Change": {
+      "description": "One session's state transition or report.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "at": {
+          "description": "RFC 3339, the host's clock.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The state it moved to, for a transition, or the one a report set.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "description": "A report's summary.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "list": {
+          "description": "For one of a list's events (R-CHG-1), what happened to which list;\n`session` is then the session it concerns (the asking one for a\ndecision opened, the holder otherwise).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "at"
+      ]
+    },
+    "TaskState": {
+      "description": "A2A's `TaskState`, as ProtoJSON writes it. A state this build does not\nknow reads as `Unspecified`, rather than refusing the whole board.",
+      "type": "string",
+      "enum": [
+        "TASK_STATE_SUBMITTED",
+        "TASK_STATE_WORKING",
+        "TASK_STATE_COMPLETED",
+        "TASK_STATE_FAILED",
+        "TASK_STATE_CANCELED",
+        "TASK_STATE_INPUT_REQUIRED",
+        "TASK_STATE_REJECTED",
+        "TASK_STATE_AUTH_REQUIRED",
+        "TASK_STATE_UNSPECIFIED"
+      ]
+    },
+    "ListChange": {
+      "description": "One of a list's events in `changes` (D13, R-CHG-1).",
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/ListEvent"
+        },
+        "project": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "decision": {
+          "description": "The decision, for a decision's event.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "project",
+        "key",
+        "title"
+      ]
+    },
+    "ListEvent": {
+      "description": "What happened to a list. One this build does not know reads as\n`other`, rather than refusing the whole answer.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "decisionOpened",
+            "decisionAnswered",
+            "listFinished",
+            "listFailed",
+            "other"
+          ]
+        },
+        {
+          "description": "The holder's session was deregistered, and no session claimed the\nunfinished list within 2 minutes.",
+          "type": "string",
+          "const": "holderGone"
+        }
+      ]
+    },
+    "ChangesSince": {
+      "description": "What a host's sessions did since a time (D4, R-GOD-3).",
+      "type": "object",
+      "properties": {
+        "since": {
+          "description": "The `since` asked.",
+          "type": "string"
+        },
+        "at": {
+          "description": "When the host answered, RFC 3339, its own clock: the next `since`.",
+          "type": "string"
+        },
+        "changes": {
+          "description": "Oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        }
+      },
+      "required": [
+        "since",
+        "at",
+        "changes"
+      ]
+    },
+    "ListSummary": {
+      "description": "One list as `gruntas_lists` shows it across machines (R-LIST-4): no\ntasks, their counts instead, and how many decisions are open on it.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`List::shown_state`.",
+          "$ref": "#/$defs/ListState"
+        },
+        "holder": {
+          "$ref": "#/$defs/Holder"
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/ListCounts"
+        },
+        "openDecisions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "key",
+        "title",
+        "state",
+        "holder",
+        "counts",
+        "openDecisions",
+        "updatedAt"
+      ]
+    },
+    "ListState": {
+      "description": "A list's state (D3). The agent sets each but `waiting`, which the\ndaemon shows while the list has an open decision and no task is\n`working` (`List::shown_state`).",
+      "type": "string",
+      "enum": [
+        "working",
+        "waiting",
+        "completed",
+        "failed",
+        "canceled"
+      ]
+    },
+    "Holder": {
+      "description": "The session working on a list (D2, D3): its id, and, as a reader gets\nit, the health and last activity the harness observes of it. A holder\nthe daemon has deregistered is `NOT_SERVING`: gone (R-LIST-5).",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "startedBy": {
+          "description": "The session that started the holder, if one did, as the owning\ndaemon knew it when the holder claimed the list: what the `decide`\nsetting judges by once the holder's own records are gone (D9).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When it claimed the list, RFC 3339, the owning machine's clock: how\nlong a gone holder has gone unreplaced (D13).",
+          "type": "string"
+        },
+        "health": {
+          "description": "Filled in as the list is read, never kept.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastActivity": {
+          "description": "RFC 3339, the owning machine's clock. Filled in as `health` is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "since"
+      ]
+    },
+    "ListCounts": {
+      "description": "What gruntas computes of a list (D3): critical path and ETA are the\nreader's, from the dependencies and estimates.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "blocked": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "done",
+        "total",
+        "blocked",
+        "failed"
+      ]
+    },
+    "TaskPage": {
+      "description": "Some of one list's tasks, in the list's order: at most `TASKS_PAGE`,\nfewer when a page would be over `PAGE_BUDGET` (D12).",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "from": {
+          "description": "The index of the first task here, from 0.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total": {
+          "description": "How many tasks the list has.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListTask"
+          }
+        }
+      },
+      "required": [
+        "project",
+        "key",
+        "from",
+        "total",
+        "tasks"
+      ]
+    },
+    "ListTask": {
+      "description": "One item on a list (D3).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The agent's id for it, for example a ticket ref.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "description": "The ids of the tasks on the same list it waits for.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/ListTaskState"
+        },
+        "estimateMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "gruntas artifact ids (`art_…`), at most `MAX_EVIDENCE`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "decision": {
+          "description": "The id of the decision blocking it, if one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state"
+      ]
+    },
+    "ListTaskState": {
+      "description": "A task's state (D3).",
+      "type": "string",
+      "enum": [
+        "pending",
+        "working",
+        "done",
+        "blocked",
+        "failed",
+        "dropped"
+      ]
+    },
+    "Decision": {
+      "description": "A decision (D4): a question on a list, and optionally on one of its\ntasks, waiting for an answer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Minted by gruntas: a UUID.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The agent's key for it: asking again with the same key on the same\nlist returns this decision.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The list it belongs to: its project and key.",
+          "type": "string"
+        },
+        "list": {
+          "type": "string"
+        },
+        "task": {
+          "description": "The task it is about, if one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionOption"
+          }
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recommendation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reversible": {
+          "description": "Display only: never decides a permission (D11).",
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blocks": {
+          "description": "The ids of the tasks it blocks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "openedBy": {
+          "description": "The session that opened it.",
+          "type": "string"
+        },
+        "openedAt": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/DecisionState"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Answer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolvedAt": {
+          "description": "When it was applied or withdrawn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "askedAgain": {
+          "description": "For one withdrawn: the decision that asks again, if one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "project",
+        "list",
+        "question",
+        "options",
+        "openedBy",
+        "openedAt",
+        "state"
+      ]
+    },
+    "DecisionOption": {
+      "description": "One of a decision's options: an id gruntas assigned, `a`…`f` in the\norder given, and the agent's label.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Recommendation": {
+      "description": "The option the asking agent recommends, and why.",
+      "type": "object",
+      "properties": {
+        "option": {
+          "description": "One of the options' ids.",
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "option",
+        "why"
+      ]
+    },
+    "DecisionState": {
+      "description": "A decision's state (D5): `open → answered → applied`, and `open` or\n`answered → withdrawn`.",
+      "type": "string",
+      "enum": [
+        "open",
+        "answered",
+        "applied",
+        "withdrawn"
+      ]
+    },
+    "Answer": {
+      "description": "A decision's answer: what, who, and when (the owning machine's clock).",
+      "type": "object",
+      "properties": {
+        "choice": {
+          "$ref": "#/$defs/Choice"
+        },
+        "by": {
+          "$ref": "#/$defs/Answerer"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "choice",
+        "by",
+        "at"
+      ]
+    },
+    "Choice": {
+      "description": "A decision's answer as given: one of its options, or free text.",
+      "oneOf": [
+        {
+          "description": "An option's id: `{\"option\": \"b\"}`.",
+          "type": "object",
+          "properties": {
+            "option": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "option"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Free text, at most `MAX_ANSWER_TEXT` characters: `{\"text\": \"…\"}`.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Answerer": {
+      "description": "Who answered a decision (D10): the person and the device, never just a\ndevice name, so several people answering the same list later needs no\nnew record. The owning daemon fills `user` and `device` from the\nanswer's authenticated sender (or from itself, for an answer given on\nit); `kind`, `session` and `via` are the answer's `Origin`'s.",
+      "type": "object",
+      "properties": {
+        "user": {
+          "description": "The person's user id, as the registry names them.",
+          "type": "string"
+        },
+        "device": {
+          "description": "The device id, in hex.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginKind"
+        },
+        "session": {
+          "description": "The answering session, when `kind` is `agent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "via": {
+          "description": "The channel the answer came through, for example a chat.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "user",
+        "device",
+        "kind"
+      ]
+    },
+    "OriginKind": {
+      "description": "Who a steering command came from.",
+      "type": "string",
+      "enum": [
+        "person",
+        "agent"
+      ]
+    },
+    "ListsPage": {
+      "description": "A machine's answer to a `lists` host command (R-LIST-4, R-DEC-2): its\nlists, one list's tasks when one was asked for, and its open and\nanswered decisions, of that list alone when one was; filled up to\n`PAGE_BUDGET`, in that order, `next` saying where the rest starts.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When the machine answered, RFC 3339, its own clock.",
+          "type": "string"
+        },
+        "lists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListSummary"
+          },
+          "default": []
+        },
+        "tasks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Decision"
+          },
+          "default": []
+        },
+        "next": {
+          "description": "The cursor a `lists` names for the rest, the owning daemon's own,\nat most `host_command::MAX_CURSOR` bytes; none when this is all.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ]
+    }
+  }
+}

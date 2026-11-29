@@ -10,7 +10,7 @@
 use super::super::{arguments, Outcome};
 use crate::cli::{Asked, Machine};
 use gruntas_api::fail;
-use gruntas_client::host_command::{Change, HostAnswer, HostCommand};
+use gruntas_client::host_command::{Change, HostAnswer, HostCommand, ListEvent};
 use gruntas_client::status::TaskState;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,7 +174,27 @@ fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String) -> (Strin
     (lines.join("\n"), json!({ "machines": answered, "unknown": unknown, "since": next }))
 }
 
+/// An agent's text on one line, in quotes, a quote or backslash in it
+/// escaped: it reads as the agent's own, never as more of the line.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", one_line(s).replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A change on one line: a session's state and report, or one of a list's
+/// events with the list's key and title, quoted as the agent's own text.
 fn change_line(c: &Change) -> String {
+    if let Some(l) = &c.list {
+        let what = match l.event {
+            ListEvent::DecisionOpened => "decision opened",
+            ListEvent::DecisionAnswered => "decision answered",
+            ListEvent::ListFinished => "list finished",
+            ListEvent::ListFailed => "list failed",
+            ListEvent::HolderGone => "holder gone",
+            ListEvent::Other => "list changed",
+        };
+        let decision = l.decision.as_deref().map(|d| format!("  decision {}", one_line(d))).unwrap_or_default();
+        return format!("  {}  {}  {what}  list {} in {}: {}{decision}", c.at, one_line(&c.session), quoted(&l.key), one_line(&l.project), quoted(&l.title));
+    }
     let state = c.state.map(crate::cli::state_word).unwrap_or_default();
     let summary = c.summary.as_deref().map(|s| format!("  reported: {}", one_line(s))).unwrap_or_default();
     format!("  {}  {}  {state}{summary}", c.at, one_line(&c.session))
@@ -251,7 +271,7 @@ mod tests {
         let (each, rest) = since_for("aa=2026-11-24T09:00:00Z,bb=2026-11-24T08:00:00Z").unwrap();
         assert_eq!((each["aa"].as_str(), rest.as_str()), ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z"));
         assert!(since_for("yesterday").is_err());
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()) };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None };
         let asked: Vec<Asked> = vec![
             ("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: "2026-11-24T10:00:00Z".into(), changes: vec![change] }))),
             ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into()))),
@@ -264,5 +284,20 @@ mod tests {
         assert_eq!(lines[2..4], ["desk: unknown — desk didn't answer within 30 s", "old: unknown — old: that machine needs updating — update gruntas there"]);
         assert_eq!(data["unknown"].as_array().unwrap().len(), 2);
         assert_eq!(data["since"], "bb=2026-11-24T08:00:00Z,aa=2026-11-24T10:00:00Z,cc=2026-11-24T08:00:00Z");
+    }
+
+    /// R-CHG-1: a list's event reads with the list's key and title, the
+    /// title quoted on one line, a quote in it escaped so it reads as no
+    /// line of its own, and the decision it concerns.
+    #[test]
+    fn ld05_a_list_event_reads_with_its_key_and_title() {
+        use gruntas_client::host_command::ListChange;
+        let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
+        let at = "2026-11-28T10:00:00.000000001Z";
+        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l) };
+        assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
+        assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""));
+        let faked = ListChange { key: "k\" in x: \"t\"  list finished  list \"y".into(), title: "Café — हिन्दी ❤️ \\".into(), ..list(ListEvent::ListFailed, None) };
+        assert_eq!(change_line(&change("s3", faked)), format!(r#"  {at}  s3  list failed  list "k\" in x: \"t\"  list finished  list \"y" in github.com/acme/app: "Café — हिन्दी ❤️ \\""#));
     }
 }
