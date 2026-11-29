@@ -416,7 +416,8 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
-        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::PlanStep(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, command)),
+        HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
+        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
     };
     let policy = match (c.policy)() {
@@ -453,6 +454,80 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
     };
     rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
+}
+
+/// A step of a plan the person approved (the assistant's D11, D12), from
+/// the device `from`: judged on its basis against the assistant record
+/// re-read now (`super::plans::judge`), in place of the `steer` setting,
+/// then run. A message or an interrupt takes the path a steer of its
+/// session takes; a delegation starts as a `start` does, held to the same
+/// conditions: sync on, the directory offered here and a clone of the
+/// step's repository, the account here, ready, of the step's harness.
+fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, request: gruntas_client::host_command::PlanStepRequest, tell: &dyn Fn(HostAnswer)) {
+    use gruntas_client::assistant::Step;
+    let me = match (o.keys)(false) {
+        Ok(a) => a.device,
+        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+    };
+    let (record, setting) = match super::assistant::followed(c) {
+        Ok(held) => held,
+        Err(refused) => return tell(refused),
+    };
+    let target = gruntas_client::assistant::basis::Target { record: &record, machine: me, setting, now: jiff::Timestamp::now() };
+    let mut ready = None;
+    let mut fit = |s: &Step| -> Result<(), HostAnswer> {
+        if let Step::Delegate { .. } = s {
+            ready = Some(delegation(c, o, host, s)?);
+        }
+        Ok(())
+    };
+    if let Err(refused) = super::plans::judge(&target, from, &request, &super::plans::dir(&c.sessions), &mut fit) {
+        return tell(refused);
+    }
+    let at = jiff::Timestamp::now().to_string();
+    let origin = request.origin;
+    match (request.step, ready) {
+        (Step::Message { session, text, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Message { id: id.to_string(), text, origin, at })),
+        (Step::Interrupt { session, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Interrupt { id: id.to_string(), origin, at })),
+        (Step::Delegate { text, .. }, Some((cwd, model, mode))) => {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+            };
+            rt.block_on(start(c, &cwd, model, text, None, mode, tell));
+        }
+        (Step::Delegate { .. }, None) => tell(HostAnswer::refused("host_failed", "the delegation was judged without its conditions")),
+    }
+}
+
+/// A delegation's conditions on this machine, as a `start`'s: what it
+/// starts in, on and how.
+fn delegation(c: &Config, o: &Options, host: &str, s: &gruntas_client::assistant::Step) -> Result<(String, crate::protocol::ModelRef, PermissionMode), HostAnswer> {
+    let gruntas_client::assistant::Step::Delegate { repository, directory, harness, account, model, .. } = s else { return Err(HostAnswer::refused("bad_command", "not a delegation")) };
+    let policy = match (c.policy)() {
+        Ok(p) if p.on => p,
+        Ok(_) => return Err(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start sessions from your other devices"))),
+        Err(e) => return Err(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
+    };
+    let offered = offered(c, o, &policy);
+    if !offered.contains(directory) {
+        return Err(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {directory}: run `gruntas trust {}` on {host}", crate::worktree::manage::quote(Path::new(directory)))));
+    }
+    if !repositories(std::slice::from_ref(directory)).iter().any(|r| r.origin == *repository) {
+        return Err(HostAnswer::refused("no_clone", format!("{directory} on {host} is not a clone of {repository}")));
+    }
+    let (registry, reports) = (o.instances)();
+    match super::announce::instances(&registry, &reports, None).iter().find(|i| i.name == *account) {
+        Some(i) if i.kind != *harness => return Err(HostAnswer::refused("no_model", format!("the {account} account on {host} is a {} account, not {harness}", i.kind))),
+        Some(i) if !i.ready => return Err(HostAnswer::refused("no_model", i.fix.clone().unwrap_or_else(|| format!("the {account} account is not ready on {host} ({})", i.state)))),
+        Some(_) => {}
+        None => return Err(HostAnswer::refused("no_model", format!("{host} has no {account} account"))),
+    }
+    let mode = match (o.mode_for)(Path::new(directory)) {
+        Ok(m) if m.asks_nothing() => PermissionMode::Default,
+        Ok(m) => m,
+        Err((code, message)) => return Err(HostAnswer::refused(&code, message)),
+    };
+    Ok((directory.clone(), crate::protocol::ModelRef { instance: account.clone(), model: model.clone() }, mode))
 }
 
 /// What a host holds a `run` to before it answers (R-ALLOC-5): what it

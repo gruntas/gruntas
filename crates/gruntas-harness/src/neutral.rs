@@ -87,6 +87,9 @@ pub fn steer_framed(text: &str, origin: &crate::protocol::Origin) -> String {
     let on = origin.device.as_deref().map(|d| format!(" on {}", name(d))).unwrap_or_default();
     let head = match (origin.kind, origin.session_id.as_deref()) {
         (OriginKind::Person, _) => format!("steer from a person{on}"),
+        // The assistant's plan steps (the assistant's D11): the person's
+        // approval is the step's basis, the text is still the model's.
+        (OriginKind::Agent, _) if origin.role == Some(crate::protocol::OriginRole::Assistant) => format!("steer from Gruntas{on}, a step of a plan the person approved"),
         (OriginKind::Agent, Some(s)) => format!("steer from {}{on}, by an agent", name(s)),
         (OriginKind::Agent, None) => format!("steer from an agent{on}"),
     };

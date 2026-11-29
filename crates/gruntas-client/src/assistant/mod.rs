@@ -35,6 +35,7 @@ pub mod basis;
 pub mod designation;
 #[cfg(feature = "fakes")]
 pub mod fake;
+pub mod plans;
 
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey};

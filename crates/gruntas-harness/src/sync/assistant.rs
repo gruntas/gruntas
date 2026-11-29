@@ -10,8 +10,9 @@
 //! Each slice fills its own: `repoRead` (AS13, a read of the list's
 //! worktree, `crate::assistant::repo`), `ledger` (AS07, a page of
 //! `crate::assistant::ledger`),
-//! `planStep` (AS12), `ruleAnswer` (AS10, `super::rules`, judged with the
-//! record `followed` re-reads), `assistantRequest` (AS15).
+//! `planStep` (AS12, `super::plans`, answered by `super::commands`, as a
+//! delegation starts as a `start` does), `ruleAnswer` (AS10, `super::rules`),
+//! each judged with the record `followed` re-reads, `assistantRequest` (AS15).
 //! Until a slice lands, its answer is `not_yet`, naming the ticket.
 //!
 //! What every target judges with (D12, D13): the machine's own
@@ -77,7 +78,6 @@ pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostA
             Some(dir) => crate::assistant::ledger::answer(dir, &q),
             None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),
         },
-        HostCommand::PlanStep(_) => not_yet("plan steps", "AS12"),
         HostCommand::RuleAnswer(r) => rule_answer(c, from, &r),
         HostCommand::AssistantRequest(_) => not_yet("the assistant's requests", "AS15"),
         _ => HostAnswer::refused("bad_command", "not one of the assistant's commands"),
