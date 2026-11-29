@@ -9,10 +9,14 @@
 //! conversion, file-system monitor, pager, includes or alternates. Each
 //! read gets a git directory of its own (`GitView`), made fresh and removed
 //! after: a fixed config; copies of the worktree's `HEAD` and index and the
-//! repository's `packed-refs` and `shallow`, each taken only when it is a
-//! plain file and no symlink; its refs; and its objects linked in entry by
+//! repository's `packed-refs`, `shallow` and refs, each taken only when it
+//! is a plain file and no symlink; and its objects linked in entry by
 //! entry, no symlink among them, with no `info` (where alternates are
-//! named). A linked worktree's git directory must name it back, so a `.git`
+//! named). The git directories are opened part by part with no symlink
+//! followed, and everything is read through what was opened; on Linux git
+//! reads the objects through descriptors the daemon holds open
+//! (`/proc/self/fd`), so swapping a directory for a link once the view is
+//! made changes nothing it reads. A linked worktree's git directory must name it back, so a `.git`
 //! file can't point the read at another repository. Submodules are never
 //! looked into (git would run `git status` in one, with its own config).
 //! The environment is cleared, so no system or global config, pager or
@@ -241,7 +245,7 @@ fn file(root: &Path, view: &GitView, path: &str) -> Result<String, Refused> {
     if view.ignored(&inside)? {
         return Err(Refused::limit(format!("{:?} is ignored by git, which is not read", clean(path))));
     }
-    let f = open_beneath(root, Path::new(&inside)).map_err(|e| Refused("no_file", format!("{:?} could not be read: {e}", clean(path))))?;
+    let f = open_beneath(root, Path::new(&inside), false).map_err(|e| Refused("no_file", format!("{:?} could not be read: {e}", clean(path))))?;
     if f.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1 && m.is_file()) {
         return Err(Refused::limit(format!("{:?} has another name (a hard link), which is not read", clean(path))));
     }
@@ -255,29 +259,44 @@ fn file(root: &Path, view: &GitView, path: &str) -> Result<String, Refused> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// `rel` (no symlinks, no `..`) opened under `root`, one part at a time,
-/// following no symlink and blocking on nothing.
-fn open_beneath(root: &Path, rel: &Path) -> std::io::Result<std::fs::File> {
+/// `name`, one part of a path, opened in the directory `at`, following no
+/// symlink; `flags` beside `O_NOFOLLOW` and `O_CLOEXEC`.
+fn open_at(at: &std::fs::File, name: &std::ffi::OsStr, flags: libc::c_int) -> std::io::Result<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: openat(2) on a NUL-terminated name and a descriptor `at`
+    // holds; the one it returns is owned by the File made here.
+    let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just opened and nothing else owns it.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+const DIR: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
+const FILE: libc::c_int = libc::O_RDONLY | libc::O_NONBLOCK;
+
+/// `rel` (no symlinks, no `..`) opened under `root`, one part at a time,
+/// following no symlink and blocking on nothing: the last part a directory
+/// when `dir`.
+fn open_beneath(root: &Path, rel: &Path, dir: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut at = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(root)?;
-    let parts: Vec<_> = rel.components().collect();
+    let parts: Vec<_> = rel.components().filter(|c| !matches!(c, Component::RootDir)).collect();
     for (i, part) in parts.iter().enumerate() {
         let Component::Normal(name) = part else { return Err(std::io::Error::other("not a plain path")) };
-        let name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
-        let last = i + 1 == parts.len();
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | if last { libc::O_NONBLOCK } else { libc::O_DIRECTORY };
-        // SAFETY: openat(2) on a NUL-terminated name and a descriptor this
-        // function holds; the one it returns is owned by the File made here.
-        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just opened and nothing else owns it.
-        at = unsafe { std::fs::File::from_raw_fd(fd) };
+        at = open_at(&at, name, if i + 1 == parts.len() && !dir { FILE } else { DIR })?;
     }
     Ok(at)
+}
+
+/// A directory by its resolved path, each part of it opened with no
+/// symlink followed: what is read through it stays that directory's, even
+/// if a part of its path is swapped for a link afterwards.
+fn pin(path: &Path) -> std::io::Result<std::fs::File> {
+    open_beneath(Path::new("/"), path, true)
 }
 
 /// The whole of `f` when it is a regular file of at most `most` bytes with
@@ -302,24 +321,84 @@ fn plain(mut f: std::fs::File, most: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A file of the repository's git directory, when it is one: a regular
-/// file, no symlink, opened without blocking, within `most` bytes.
+/// The file `name` in the git directory `at`, when there is one: a regular
+/// file with one name, no symlink, opened without blocking, within `most`.
+fn read_at(at: &std::fs::File, name: &str, most: u64) -> std::io::Result<Option<Vec<u8>>> {
+    match open_at(at, name.as_ref(), FILE) {
+        Ok(f) => plain(f, most).map(Some).map_err(|e| std::io::Error::other(format!("{name}: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(std::io::Error::other(format!("{name}: {e}"))),
+    }
+}
+
+/// `git_dir`'s file `name` by its path, as `read_at` reads it.
 fn git_file(path: &Path, most: u64) -> std::io::Result<Option<Vec<u8>>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(path) {
-        Ok(f) => {
-            use std::os::unix::fs::MetadataExt;
-            let meta = f.metadata()?;
-            // Git's own files have one name; a hard link here would be a
-            // file from elsewhere, so the same rule as the worktree's.
-            if !meta.is_file() || meta.nlink() > 1 {
-                return Err(std::io::Error::other(format!("{} is not a plain file", path.display())));
-            }
-            plain(f, most).map(Some)
-        }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Ok(None) };
+    match pin(dir) {
+        Ok(d) => read_at(&d, &name.to_string_lossy(), most),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// What an entry of a directory is, not following a symlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Dir,
+    File,
+    Other,
+}
+
+/// The entries of the open directory `at`, each with its kind.
+fn entries(at: &std::fs::File) -> std::io::Result<Vec<(std::ffi::OsString, Kind)>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: dup(2) of a descriptor `at` holds; fdopendir takes the copy
+    // and closedir closes it.
+    let fd = unsafe { libc::dup(at.as_raw_fd()) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is ours, given to the stream.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        // SAFETY: fdopendir failed, so `fd` is still ours to close.
+        unsafe { libc::close(fd) };
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the stream is open; rewound, as the copy shares its offset.
+    unsafe { libc::rewinddir(stream) };
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: readdir on the open stream; the entry is read before the
+        // next call.
+        let e = unsafe { libc::readdir(stream) };
+        if e.is_null() {
+            break;
+        }
+        // SAFETY: `d_name` is NUL-terminated.
+        let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) };
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        // SAFETY: an all-zero stat is a valid value; fstatat fills it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fstatat(2) on the stream's descriptor and a NUL-terminated
+        // name, not following a symlink.
+        let kind = if unsafe { libc::fstatat(libc::dirfd(stream), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            Kind::Other
+        } else {
+            match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => Kind::Dir,
+                libc::S_IFREG => Kind::File,
+                _ => Kind::Other,
+            }
+        };
+        out.push((std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string(), kind));
+    }
+    // SAFETY: the stream is open and not used after.
+    unsafe { libc::closedir(stream) };
+    Ok(out)
 }
 
 /// The newest `LOG_MOST` commits of `revisions` (`HEAD` when none), one
@@ -347,11 +426,15 @@ fn log(view: &GitView, revisions: Option<&str>, paths: &[String]) -> Result<Stri
 /// The diff of `revisions` (the worktree against the index when none),
 /// limited to `paths` when it names any. Paths the path rules refuse are
 /// left out of it, and so are worktree files with another name (a hard
-/// link), each said to be withheld and why. Submodules are not looked
-/// into: git would run `git status` in one with its own config.
+/// link), each said to be withheld and why; the diff git prints is then
+/// held to the paths kept, section by section, so a path that is a file on
+/// one side and a directory on the other shows nothing beneath it.
+/// Submodules are not looked into: git would run `git status` in one with
+/// its own config.
 fn diff(root: &Path, view: &GitView, revisions: Option<&str>, paths: &[String]) -> Result<String, Refused> {
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::MetadataExt;
-    let mut head = vec!["--no-color".to_string(), "--no-renames".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--ignore-submodules=all".into(), "--end-of-options".into()];
+    let mut head: Vec<std::ffi::OsString> = ["--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--end-of-options"].map(Into::into).into();
     if let Some(r) = revisions {
         revisions_refused(r)?;
         head.push(r.into());
@@ -361,10 +444,10 @@ fn diff(root: &Path, view: &GitView, revisions: Option<&str>, paths: &[String]) 
     }
     head.push("--".into());
     let mut names = head.clone();
-    names.splice(0..0, ["--name-only".to_string(), "-z".into()]);
-    names.extend(paths.iter().cloned());
+    names.splice(0..0, ["--name-only".into(), "-z".into()]);
+    names.extend(paths.iter().map(Into::into));
     let listed = view.git("diff", &names, revisions)?;
-    let files: Vec<String> = listed.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    let files: Vec<&[u8]> = listed.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
     if files.len() > DIFF_FILES_MOST {
         return Err(Refused::limit(format!("the diff names over {DIFF_FILES_MOST} files: name paths")));
     }
@@ -372,20 +455,37 @@ fn diff(root: &Path, view: &GitView, revisions: Option<&str>, paths: &[String]) 
     let worktree_side = !revisions.is_some_and(|r| r.contains(".."));
     let (mut shown, mut withheld) = (Vec::new(), Vec::new());
     for f in files {
-        match path_refused(&f) {
-            Err(Refused(_, why)) => withheld.push((f, why)),
-            Ok(()) if worktree_side && std::fs::symlink_metadata(root.join(&f)).is_ok_and(|m| m.is_file() && m.nlink() > 1) => {
-                let why = format!("{:?} has another name (a hard link), which is not read", clean(&f));
-                withheld.push((f, why));
+        let name = String::from_utf8_lossy(f).into_owned();
+        match path_refused(&name) {
+            Err(Refused(_, why)) => withheld.push((name, why)),
+            Ok(()) if worktree_side && std::fs::symlink_metadata(root.join(std::ffi::OsString::from_vec(f.to_vec()))).is_ok_and(|m| m.is_file() && m.nlink() > 1) => {
+                let why = format!("{:?} has another name (a hard link), which is not read", clean(&name));
+                withheld.push((name, why));
             }
-            Ok(()) => shown.push(f),
+            Ok(()) => shown.push(f.to_vec()),
         }
     }
     let mut out = String::new();
     if !shown.is_empty() {
+        let headers: std::collections::HashSet<Vec<u8>> = shown.iter().map(|f| [b"diff --git ".as_slice(), &quoted(b"a/", f), b" ", &quoted(b"b/", f)].concat()).collect();
         let mut args = head;
-        args.extend(shown);
-        out = String::from_utf8_lossy(&view.git("diff", &args, revisions)?).into_owned();
+        args.extend(shown.into_iter().map(std::ffi::OsString::from_vec));
+        let printed = view.git("diff", &args, revisions)?;
+        let (mut keep, mut dropped) = (false, false);
+        let mut kept = Vec::new();
+        for line in printed.split_inclusive(|b| *b == b'\n') {
+            if line.starts_with(b"diff --git ") {
+                keep = headers.contains(line.strip_suffix(b"\n").unwrap_or(line));
+                dropped |= !keep;
+            }
+            if keep {
+                kept.extend_from_slice(line);
+            }
+        }
+        out = String::from_utf8_lossy(&kept).into_owned();
+        if dropped {
+            out.push_str("(a part of the diff under a path that is a file on one side and a directory on the other is withheld: name the files beneath it)\n");
+        }
     }
     for (f, why) in withheld {
         out.push_str(&format!("(the diff of {:?} is withheld: {why})\n", clean(&f)));
@@ -393,11 +493,41 @@ fn diff(root: &Path, view: &GitView, revisions: Option<&str>, paths: &[String]) 
     Ok(out)
 }
 
+/// `prefix` and `name` as git prints them in a diff's header with
+/// `core.quotePath`: as they are, or in quotes, C-escaped, when either has
+/// a quote, a backslash, a control character or a byte past ASCII.
+fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    let full = [prefix, name].concat();
+    if !full.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\' || b >= 0x7f) {
+        return full;
+    }
+    let mut out = vec![b'"'];
+    for b in full {
+        match b {
+            0x07 => out.extend_from_slice(b"\\a"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            0x0b => out.extend_from_slice(b"\\v"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b if !(0x20..0x7f).contains(&b) => out.extend_from_slice(format!("\\{b:03o}").as_bytes()),
+            b => out.push(b),
+        }
+    }
+    out.push(b'"');
+    out
+}
+
 /// A git directory of the read's own, removed when dropped: git reads its
-/// fixed config and never the repository's.
+/// fixed config and never the repository's. `held` keeps open the object
+/// directories and packs git reads through.
 struct GitView {
     dir: PathBuf,
     worktree: PathBuf,
+    held: Vec<std::fs::File>,
 }
 
 /// The config every read runs with: nothing the repository's names.
@@ -405,31 +535,41 @@ const CONFIG: &str = "[core]\n\trepositoryformatversion = {version}\n\tbare = fa
 
 /// The most a copied index, `packed-refs` or `shallow` may be.
 const GIT_FILE_MOST: u64 = 256 * 1024 * 1024;
+/// The most refs, and object directories and pack files, a read takes.
+const REFS_MOST: usize = 20_000;
+const HELD_MOST: usize = 768;
 /// How long one git may run before it is stopped.
 const GIT_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl GitView {
+    /// The view of `worktree`: its git directories pinned (`pin`), and
+    /// every file of theirs git needs read through those, never by a path
+    /// a part of which could be swapped for a link meanwhile. The objects
+    /// git reads as it runs: on Linux through the descriptors held here
+    /// (`/proc/self/fd`), which git inherits; elsewhere by their resolved
+    /// paths.
     fn new(worktree: &Path) -> Result<GitView, Refused> {
         let failed = |e: std::io::Error| Refused("host_failed", format!("this machine could not prepare the read: {e}"));
         let odd = |e: std::io::Error| Refused(UNAVAILABLE, format!("the list's worktree has a git directory this machine does not read: {e}"));
         let (git_dir, common) = git_dirs(worktree)?;
+        let (gd, cm) = (pin(&git_dir).map_err(odd)?, pin(&common).map_err(odd)?);
         // The repository's format, read here, never by git: the object
         // format is taken over; refs kept in reftable are not read.
-        let theirs = git_file(&common.join("config"), 1024 * 1024).map_err(odd)?.unwrap_or_default();
+        let theirs = read_at(&cm, "config", 1024 * 1024).map_err(odd)?.unwrap_or_default();
         let theirs = String::from_utf8_lossy(&theirs).to_ascii_lowercase().replace([' ', '\t'], "");
         if theirs.lines().any(|l| l.starts_with("refstorage=") && l != "refstorage=files") {
             return Err(Refused(UNAVAILABLE, "the list's repository keeps its refs in a format this machine does not read yet (reftable)".into()));
         }
         let sha256 = theirs.lines().any(|l| l == "objectformat=sha256");
         let dir = private_dir().map_err(failed)?;
-        let view = GitView { dir, worktree: worktree.to_path_buf() };
-        let d = &view.dir;
+        let mut view = GitView { dir, worktree: worktree.to_path_buf(), held: Vec::new() };
+        let d = view.dir.clone();
         let mut config = CONFIG.replace("{version}", if sha256 { "1" } else { "0" });
         if sha256 {
             config.push_str("[extensions]\n\tobjectFormat = sha256\n");
         }
         std::fs::write(d.join("config"), config).map_err(failed)?;
-        let head = git_file(&git_dir.join("HEAD"), 4096).map_err(odd)?.ok_or_else(|| Refused(UNAVAILABLE, "the list's worktree has no HEAD".into()))?;
+        let head = read_at(&gd, "HEAD", 4096).map_err(odd)?.ok_or_else(|| Refused(UNAVAILABLE, "the list's worktree has no HEAD".into()))?;
         let head = String::from_utf8_lossy(&head).trim().to_string();
         let ok = head.strip_prefix("ref: refs/").is_some_and(ref_name_ok) || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()));
         if !ok {
@@ -437,60 +577,82 @@ impl GitView {
         }
         std::fs::write(d.join("HEAD"), format!("{head}\n")).map_err(failed)?;
         // Copied, never linked: each a plain file of the repository's.
-        let copy = |from: &Path, to: &str| -> Result<(), Refused> {
-            if let Some(bytes) = git_file(from, GIT_FILE_MOST).map_err(odd)? {
-                std::fs::write(d.join(to), bytes).map_err(failed)?;
+        let copy = |from: &std::fs::File, name: &str, to: &Path| -> Result<(), Refused> {
+            if let Some(bytes) = read_at(from, name, GIT_FILE_MOST).map_err(odd)? {
+                std::fs::write(to, bytes).map_err(failed)?;
             }
             Ok(())
         };
-        copy(&git_dir.join("index"), "index")?;
-        copy(&common.join("packed-refs"), "packed-refs")?;
-        copy(&common.join("shallow"), "shallow")?;
+        copy(&gd, "index", &d.join("index"))?;
+        copy(&cm, "packed-refs", &d.join("packed-refs"))?;
+        copy(&cm, "shallow", &d.join("shallow"))?;
         std::fs::create_dir(d.join("info")).map_err(failed)?;
-        copy(&common.join("info").join("exclude"), "info/exclude")?;
+        if let Ok(info) = open_at(&cm, "info".as_ref(), DIR) {
+            copy(&info, "exclude", &d.join("info/exclude"))?;
+        }
         // A split index's shared part, beside the index.
-        for e in std::fs::read_dir(&git_dir).map_err(odd)?.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("sharedindex.") && name.len() <= 80 {
-                copy(&e.path(), &name)?;
+        for (name, kind) in entries(&gd).map_err(odd)? {
+            let name = name.to_string_lossy().to_string();
+            if kind == Kind::File && name.starts_with("sharedindex.") && name.len() <= 80 {
+                copy(&gd, &name, &d.join(&name))?;
             }
         }
-        std::os::unix::fs::symlink(common.join("refs"), d.join("refs")).map_err(failed)?;
+        // The refs, copied: plain files and directories only.
+        let refs = open_at(&cm, "refs".as_ref(), DIR).map_err(odd)?;
+        let mut budget = REFS_MOST;
+        copy_refs(&refs, &d.join("refs"), &mut budget, 0)?;
         // The objects: the loose ones' directories and each pack file,
         // none a symlink, and no `info`, where alternates are named.
+        let objects_at = open_at(&cm, "objects".as_ref(), DIR).map_err(odd)?;
         let objects = d.join("objects");
         std::fs::create_dir_all(objects.join("pack")).map_err(failed)?;
-        let real_entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, Refused> {
-            Ok(std::fs::read_dir(dir).map_err(odd)?.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink())).collect())
-        };
-        for e in real_entries(&common.join("objects"))? {
-            let name = e.file_name();
-            if name != "info" && name != "pack" && e.file_type().is_ok_and(|t| t.is_dir()) {
-                std::os::unix::fs::symlink(e.path(), objects.join(&name)).map_err(failed)?;
+        let real = common.join("objects");
+        for (name, kind) in entries(&objects_at).map_err(odd)? {
+            if kind != Kind::Dir || name == "info" {
+                continue;
             }
-        }
-        if common.join("objects/pack").is_dir() {
-            for e in real_entries(&common.join("objects/pack"))? {
-                std::os::unix::fs::symlink(e.path(), objects.join("pack").join(e.file_name())).map_err(failed)?;
+            let f = open_at(&objects_at, &name, DIR).map_err(odd)?;
+            if name == "pack" {
+                for (pack, kind) in entries(&f).map_err(odd)? {
+                    if kind == Kind::File {
+                        let p = open_at(&f, &pack, FILE).map_err(odd)?;
+                        view.hold(p, real.join("pack").join(&pack), &objects.join("pack").join(&pack))?;
+                    }
+                }
+            } else {
+                view.hold(f, real.join(&name), &objects.join(&name))?;
             }
         }
         Ok(view)
     }
 
+    /// `f`, opened at `real`, linked in at `at`: through the descriptor
+    /// on Linux, held for git to inherit; by `real` elsewhere.
+    fn hold(&mut self, f: std::fs::File, real: PathBuf, at: &Path) -> Result<(), Refused> {
+        if self.held.len() >= HELD_MOST {
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} object directories and packs: it needs `git gc`")));
+        }
+        let to = if cfg!(target_os = "linux") { PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))) } else { real };
+        std::os::unix::fs::symlink(to, at).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
+        self.held.push(f);
+        Ok(())
+    }
+
     /// Whether `HEAD` names a commit (a repository with none has no log).
     fn has_head(&self) -> Result<bool, Refused> {
-        Ok(self.run("rev-parse", &["-q".into(), "--verify".into(), "--end-of-options".into(), "HEAD^{commit}".into()])?.0 == 0)
+        Ok(self.run("rev-parse", &["-q", "--verify", "--end-of-options", "HEAD^{commit}"])?.0 == 0)
     }
 
     /// `git <sub> <args>` on this read's git directory, its stdout up to
     /// just past the limit. A failure never carries what git said, which
     /// can quote the repository's files: only whether `revisions` named no
     /// commit. What it said is logged on this machine, redacted.
-    fn git(&self, sub: &str, args: &[String], revisions: Option<&str>) -> Result<Vec<u8>, Refused> {
+    fn git<A: AsRef<std::ffi::OsStr>>(&self, sub: &str, args: &[A], revisions: Option<&str>) -> Result<Vec<u8>, Refused> {
         match self.run(sub, args)? {
             (0, out, _) => Ok(out),
             (_, _, said) => {
-                eprintln!("gruntas: a repository read's git {sub} failed: {}", crate::redact::redacted(&said));
+                let shown: String = clean(crate::redact::redacted(said.trim()).as_str()).chars().take(300).collect();
+                eprintln!("gruntas: a repository read's git {sub} failed: {shown}");
                 let unknown = ["unknown revision", "bad revision", "ambiguous argument", "bad object", "invalid revision range", "not a valid object name", "does not have any commits"];
                 match revisions {
                     Some(r) if unknown.iter().any(|u| said.to_ascii_lowercase().contains(u)) => Err(Refused("no_revision", format!("{:?} names no commit in the list's repository", clean(r)))),
@@ -502,7 +664,7 @@ impl GitView {
 
     /// `git <sub> <args>`: its exit code, stdout and what it said on stderr,
     /// stopped after `GIT_TIME`.
-    fn run(&self, sub: &str, args: &[String]) -> Result<(i32, Vec<u8>, String), Refused> {
+    fn run<A: AsRef<std::ffi::OsStr>>(&self, sub: &str, args: &[A]) -> Result<(i32, Vec<u8>, String), Refused> {
         let errors = self.dir.join("stderr");
         let failed = |e: std::io::Error| Refused("host_failed", format!("git could not run here: {e}"));
         let err_file = std::fs::File::create(&errors).map_err(failed)?;
@@ -529,6 +691,25 @@ impl GitView {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(err_file);
+        // The object directories and packs the view links to through
+        // `/proc/self/fd`, inherited by git under the same numbers.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            let fds: Vec<libc::c_int> = self.held.iter().map(std::os::fd::AsRawFd::as_raw_fd).collect();
+            // SAFETY: only fcntl(2), async-signal-safe, between fork and
+            // exec, on descriptors this process holds open.
+            unsafe {
+                c.pre_exec(move || {
+                    for fd in &fds {
+                        if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child = c.spawn().map_err(failed)?;
         // Stopped past its time: the child is ours to reap, so its pid is
         // still its own when it is killed.
@@ -553,16 +734,16 @@ impl GitView {
             return Err(Refused::limit(format!("git {sub}'s output is over the {} KB a read answers: name a narrower path or range", MAX_REPO_READ / 1024)));
         }
         read.transpose().map_err(failed)?;
-        let said = std::fs::read_to_string(&errors).unwrap_or_default();
-        let said: String = clean(said.trim()).chars().take(300).collect();
-        Ok((status.code().unwrap_or(-1), out, said))
+        let mut said = Vec::new();
+        let _ = std::fs::File::open(&errors).and_then(|f| f.take(64 * 1024).read_to_end(&mut said));
+        Ok((status.code().unwrap_or(-1), out, String::from_utf8_lossy(&said).into_owned()))
     }
 
     /// Whether git ignores `path`, which has no symlink in it (a tracked
     /// file is not ignored). One git can't judge (inside a submodule) is
     /// not read.
     fn ignored(&self, path: &str) -> Result<bool, Refused> {
-        match self.run("check-ignore", &["-q".into(), "--".into(), format!("./{path}")])?.0 {
+        match self.run("check-ignore", &["-q".to_string(), "--".into(), format!("./{path}")])?.0 {
             0 => Ok(true),
             1 => Ok(false),
             _ => Err(Refused::limit(format!("git can't say whether {:?} is ignored (inside a submodule?), so it is not read", clean(path)))),
@@ -574,6 +755,32 @@ impl Drop for GitView {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The refs under the open directory `from` copied to `to`: directories
+/// and plain files only, each ref at most 4 KB, `budget` refs in all.
+fn copy_refs(from: &std::fs::File, to: &Path, budget: &mut usize, depth: usize) -> Result<(), Refused> {
+    let odd = |e: std::io::Error| Refused(UNAVAILABLE, format!("the list's repository has refs this machine does not read: {e}"));
+    std::fs::create_dir(to).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
+    if depth > 16 {
+        return Ok(());
+    }
+    for (name, kind) in entries(from).map_err(odd)? {
+        if *budget == 0 {
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {REFS_MOST} refs: it needs `git pack-refs`")));
+        }
+        match kind {
+            Kind::Dir => copy_refs(&open_at(from, &name, DIR).map_err(odd)?, &to.join(&name), budget, depth + 1)?,
+            Kind::File => {
+                *budget -= 1;
+                if let Some(bytes) = read_at(from, &name.to_string_lossy(), 4096).map_err(odd)? {
+                    std::fs::write(to.join(&name), bytes).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
+                }
+            }
+            Kind::Other => {}
+        }
+    }
+    Ok(())
 }
 
 /// The worktree's own git directory (its `HEAD` and index) and the
@@ -597,7 +804,7 @@ fn git_dirs(worktree: &Path) -> Result<(PathBuf, PathBuf), Refused> {
         let commondir = git_file(&git_dir.join("commondir"), 4096).ok().flatten().ok_or_else(gone)?;
         let common = git_dir.join(String::from_utf8_lossy(&commondir).trim()).canonicalize().map_err(|_| gone())?;
         let back = git_file(&git_dir.join("gitdir"), 4096).ok().flatten().ok_or_else(gone)?;
-        let back = PathBuf::from(String::from_utf8_lossy(&back).trim()).canonicalize().map_err(|_| gone())?;
+        let back = git_dir.join(String::from_utf8_lossy(&back).trim()).canonicalize().map_err(|_| gone())?;
         if git_dir.parent() != Some(common.join("worktrees").as_path()) || back != dot {
             return Err(gone());
         }

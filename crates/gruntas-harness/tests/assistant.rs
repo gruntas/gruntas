@@ -2697,6 +2697,27 @@ mod as13 {
         let range = o.text(RepoRead::Diff { revisions: Some("HEAD~1..HEAD".into()), paths: Vec::new() });
         assert!(!range.contains("first") && range.contains("the diff of \".env\" is withheld"), "{range}");
 
+        // A path that is a file on one side and a directory on the other:
+        // nothing beneath it that the rules refuse is shown.
+        std::fs::write(w.join("foo"), "a file\n").unwrap();
+        git(w, &["add", "foo"]);
+        git(w, &["commit", "-qm", "Foo"]);
+        git(w, &["rm", "-q", "foo"]);
+        std::fs::create_dir_all(w.join("foo")).unwrap();
+        std::fs::write(w.join("foo/.env"), format!("TOKEN=hunter2-{TOKEN}\n")).unwrap();
+        git(w, &["add", "-f", "foo/.env"]);
+        git(w, &["commit", "-qm", "Foo is a directory"]);
+        let diff = o.text(RepoRead::Diff { revisions: Some("HEAD~1..HEAD".into()), paths: Vec::new() });
+        assert!(!diff.contains("hunter2") && diff.contains("the diff of \"foo/.env\" is withheld"), "{diff}");
+        assert!(diff.contains("-a file"), "the file's own part is shown: {diff}");
+        // A name git quotes in a diff's header is still shown.
+        std::fs::write(w.join("naïve \"file\".txt"), "before\n").unwrap();
+        git(w, &["add", "."]);
+        git(w, &["commit", "-qm", "Naive"]);
+        std::fs::write(w.join("naïve \"file\".txt"), "after\n").unwrap();
+        let diff = o.text(RepoRead::Diff { revisions: None, paths: Vec::new() });
+        assert!(diff.contains("+after") && !diff.contains("is a file on one side"), "{diff}");
+
         // Over 32 KB: a file, and a diff.
         std::fs::write(w.join("big.txt"), "x".repeat(33 * 1024)).unwrap();
         limit(file("big.txt"), "32 KB");
@@ -2768,5 +2789,27 @@ mod as13 {
         // Nor one naming a real linked worktree's directory from elsewhere.
         std::fs::write(posing.join(".git"), format!("gitdir: {}\n", w.join(".git/worktrees/linked").display())).unwrap();
         assert_eq!(refused(&posing, log()).0, UNAVAILABLE);
+        // A worktree whose links are relative, where this git makes them.
+        let relative = w.parent().unwrap().join("relative");
+        let made = Command::new("git").args(["worktree", "add", "-q", "--relative-paths", "-b", "rel"]).arg(&relative).current_dir(&w).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        if made.status.success() {
+            assert!(repo::read(&relative, &log()).unwrap().contains(": A"));
+        }
+
+        // Refs and packs linked in from another repository are not read.
+        std::fs::write(other.join("p"), "PRIVATE body\n").unwrap();
+        git(&other, &["add", "p"]);
+        git(&other, &["commit", "-qm", "PRIVATE subject"]);
+        git(&other, &["gc", "-q"]);
+        std::os::unix::fs::symlink(other.join(".git/refs/heads/main"), w.join(".git/refs/heads/evil")).unwrap();
+        let pack = w.join(".git/objects/pack");
+        let _ = std::fs::remove_dir_all(&pack);
+        std::os::unix::fs::symlink(other.join(".git/objects/pack"), &pack).unwrap();
+        for r in [RepoRead::Log { revisions: Some("evil".into()), paths: Vec::new() }, RepoRead::Diff { revisions: Some("evil~1..evil".into()), paths: Vec::new() }] {
+            match repo::read(&w, &r) {
+                Ok(t) => assert!(!t.contains("PRIVATE"), "{t}"),
+                Err(repo::Refused(_, why)) => assert!(!why.contains("PRIVATE"), "{why}"),
+            }
+        }
     }
 }
