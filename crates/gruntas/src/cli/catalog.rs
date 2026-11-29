@@ -619,7 +619,7 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
         flags: vec![flag("brief", STRING, "A brief's id: answer its decisions in order, an option or - (skip) each")],
-        ..cmd("decide", "gruntas decide <decision> <option|text> | --brief <id> <option|-…>", "Answer one of this machine's decisions, or a brief's, as yourself")
+        ..cmd("decide", "gruntas decide <decision> <option|text> | --brief <id> <option|-…>", "Answer one of this machine's decisions, or a brief's")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {

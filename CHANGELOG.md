@@ -51,7 +51,20 @@ breaking changes may affect it without notice.
   Every one of these needs you at a terminal. Machines now announce their
   `steer` setting to your other machines so `on` can weigh it. The
   assistant's runs arrive in the releases ahead.
-
+- **Your answer replaces one Gruntas gave under a rule, until it is applied.**
+  An answer under one of your rules reaches the agent as your standing
+  answer. Until the agent marks it applied, `gruntas decide <id> <option>`
+  on the decision's machine replaces it: the agent is handed your answer
+  as a new one, even at the turn's end right after another, and told to
+  apply it instead. Once applied, it is refused as already applied. No
+  agent can replace it. The gruntas skill now tells agents to give each
+  decision a `kind` and to treat an answer under a rule as yours.
+- **Answer a brief's decisions in one line.** `gruntas decide --brief <id>
+  a - b` answers the decisions a brief numbered, in its order, one option
+  each, `-` skipping one. It answers only those still open and unchanged
+  since the brief showed them, and names each one it skipped and why,
+  including any on another machine, which takes your answer on its own
+  terminal.
 - **Everything the assistant does is in a ledger, and its day is capped.**
   The designated machine's daemon writes each call an assistant run makes
   to a ledger kept 30 days, each entry chained to the one before by hash,

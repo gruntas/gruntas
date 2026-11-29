@@ -1567,8 +1567,8 @@ stdout:
     },
     {
       "name": "decide",
-      "usage": "gruntas decide <decision> <option|text>",
-      "summary": "Answer one of this machine's decisions, as yourself",
+      "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
+      "summary": "Answer one of this machine's decisions, or a brief's",
       "args": [
         {
           "name": "decision",
@@ -1579,6 +1579,14 @@ stdout:
           "name": "answer",
           "summary": "An option's id (a to f), or your answer in words",
           "required": true
+        }
+      ],
+      "flags": [
+        {
+          "name": "brief",
+          "type": "string",
+          "default": "",
+          "usage": "A brief's id: answer its decisions in order, an option or - (skip) each"
         }
       ],
       "hidden": true
@@ -3935,8 +3943,8 @@ tty:
     },
     {
       "name": "decide",
-      "usage": "gruntas decide <decision> <option|text>",
-      "summary": "Answer one of this machine's decisions, as yourself",
+      "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
+      "summary": "Answer one of this machine's decisions, or a brief's",
       "args": [
         {
           "name": "decision",
@@ -3947,6 +3955,14 @@ tty:
           "name": "answer",
           "summary": "An option's id (a to f), or your answer in words",
           "required": true
+        }
+      ],
+      "flags": [
+        {
+          "name": "brief",
+          "type": "string",
+          "default": "",
+          "usage": "A brief's id: answer its decisions in order, an option or - (skip) each"
         }
       ],
       "hidden": true
