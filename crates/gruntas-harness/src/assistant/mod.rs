@@ -22,7 +22,7 @@
 pub mod claude;
 
 use crate::engine::BoxFuture;
-use gruntas_client::assistant::{self, basis, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
+use gruntas_client::assistant::{self, AssistantRecord, Brief, BriefItem, Notebook, MAX_BRIEFS, MAX_BRIEF_TEXT};
 use gruntas_client::lists::{Decision, DecisionState, List};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -322,7 +322,7 @@ pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, no
                 .iter()
                 .filter(|d| d.decision.state == DecisionState::Open)
                 .zip(1..)
-                .map(|(d, number)| BriefItem { number, machine: d.machine.clone(), decision: d.decision.id.clone(), fingerprint: basis::fingerprint(&d.decision) })
+                .map(|(d, number)| BriefItem { number, machine: d.machine.clone(), decision: d.decision.id.clone(), fingerprint: assistant::fingerprint(&d.decision) })
                 .collect();
             let brief = Brief { id: id.into(), at: at.into(), text, decisions };
             notebook.briefs.push(brief.clone());

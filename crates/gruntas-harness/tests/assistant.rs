@@ -38,7 +38,7 @@ fn as03_after_a_move_the_new_machine_adopts_the_previous_notebook() {
 
 #[cfg(unix)]
 mod as04 {
-    use gruntas_client::assistant::{self, basis, fake, Notebook, TOOLS};
+    use gruntas_client::assistant::{self, fake, Notebook, TOOLS};
     use gruntas_client::lists::DecisionState;
     use gruntas_harness::assistant::claude::{ClaudeAdapter, TRIAGE_MODEL};
     use gruntas_harness::assistant::{self as runs, keep, mcp, serve, Adapter, Inputs, Kept, OpenDecision, Run, RunEnd, RunError, RunKind, Runner, Tools, SERVER};
@@ -316,7 +316,7 @@ mod as04 {
         assert_eq!(brief.text, "Morning.\nBilling is waiting on you.", "model text kept clean");
         let numbered: Vec<(u32, &str, &str)> = brief.decisions.iter().map(|d| (d.number, d.machine.as_str(), d.decision.as_str())).collect();
         assert_eq!(numbered, [(1, "laptop", "d-1"), (2, "desktop", "d-3")], "the open ones, numbered by the daemon");
-        assert_eq!(brief.decisions[1].fingerprint, basis::fingerprint(&open2));
+        assert_eq!(brief.decisions[1].fingerprint, assistant::fingerprint(&open2));
         assert_eq!(notebook.briefs.len(), assistant::MAX_BRIEFS, "the oldest dropped");
         assert_eq!(notebook.briefs.last(), Some(&brief));
         notebook.check().unwrap();
