@@ -641,6 +641,9 @@ struct Records {
     person: Option<String>,
     /// The registry's error codes said since the last read that went.
     said: HashSet<String>,
+    /// When they were last asked for: at most once every `EVERY`, the
+    /// quick refreshes after a command (`Responsive`) included.
+    at: Option<Instant>,
 }
 
 impl Records {
@@ -648,6 +651,10 @@ impl Records {
     /// host.log (once per revision, as it is fetched once), a failed call
     /// once per code.
     fn refresh(&mut self, c: &Config, a: &Announcer) {
+        if self.at.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
         let keeper = match &mut self.keeper {
             Some(k) if k.device() == a.device => k,
             k => {

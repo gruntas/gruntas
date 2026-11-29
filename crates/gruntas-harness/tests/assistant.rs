@@ -180,6 +180,15 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     other.refresh(&store(&p, &r, "host"), &reader(&p));
     assert_eq!(other.assistant().map(|o| o.revision), Some(2));
     let _ = std::fs::remove_dir_all(fresh);
+    // What was seen is the person's: another account signed in on the same
+    // home starts afresh.
+    let q = Person::new("person-2", &["laptop", "desktop", "host"]);
+    let rq = MemoryRegistry::new();
+    turned_on(&q, &rq, "desktop");
+    let mut theirs = Keeper::new(p.device("host").id(), Some(dir.clone()));
+    let problems = theirs.refresh(&rq.as_device(p.device("host").id()), &reader(&q));
+    assert!(!problems.iter().any(|p| matches!(p, Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
+    assert_eq!(theirs.assistant().map(|o| o.revision), Some(1));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -260,10 +269,21 @@ fn as03_after_a_move_the_new_machine_adopts_the_previous_notebook() {
     let problems = host.refresh(&store(&p, &r, "host"), &reader(&p));
     assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 3, why: RecordRefusal::WrongSigner { .. } }]), "{problems:?}");
     // ...after a restart too.
+    // The new writer writes over it from the notebook it holds.
+    let written = host.update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |n| n.follow_ups.clear()).unwrap();
+    assert_eq!(written, 4);
+    assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+    let nb = phone.notebook().unwrap();
+    assert_eq!((nb.revision, nb.signer, nb.record.ledger_head.clone()), (4, p.device("host").id(), Some(head.clone())), "the stale write is gone, the history is not");
+    // ...and after a restart the old writer's is still refused.
+    r.set_row(RecordKind::Notebook, Stored { revision: 5, device: None, sealed: p.seal("laptop", &stale, 5).unwrap() });
     drop(host);
     let mut restarted = keeper(&p, "host", Some(dir.clone()));
     let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
-    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 3, .. }]), "{problems:?}");
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, revision: 5, .. }]), "{problems:?}");
+    // With nothing held to write over it from, it is reported, not wiped.
+    let written = restarted.update_notebook(&store(&p, &r, "host"), &reader(&p), &p.device("host").signing, |_| {});
+    assert!(matches!(written, Err(Problem::Refused { kind: RecordKind::Notebook, revision: 5, .. })), "{written:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

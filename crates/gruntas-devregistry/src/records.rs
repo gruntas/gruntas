@@ -41,7 +41,17 @@ fn kind_of(kind: &str) -> Result<(), Resp> {
     if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant or notebook", None)) }
 }
 
-fn too_large() -> Resp {
+/// Room for the hex of a full record and its JSON around it
+/// (`RecordsController::BODY_BYTES`).
+const BODY_BYTES: u64 = 1 << 20;
+
+/// Whether the body is over `BODY_BYTES`, refused as the registry does,
+/// before the signature is checked.
+pub fn oversized(req: &Req) -> bool {
+    req.header("Content-Length").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > BODY_BYTES)
+}
+
+pub fn too_large() -> Resp {
     error(413, "record_too_large", &format!("a record is at most {SEALED_BYTES} bytes sealed"), None)
 }
 
@@ -101,7 +111,8 @@ pub fn put(app: &App, req: &mut Req, kind: &str, device: &str) -> Resp {
 pub fn show(app: &App, req: &Req, kind: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         kind_of(kind)?;
-        let known = match req.query.split('&').any(|p| p == "known" || p.starts_with("known=")) {
+        // A bare `known`, as Rack reads it, is none.
+        let known = match req.query.split('&').any(|p| p.starts_with("known=")) {
             false => None,
             true => Some(req.query_get("known").parse::<u64>().ok().filter(|n| *n <= MOST_REVISION).ok_or_else(|| invalid("known", &format!("must be a whole number from 0 to {MOST_REVISION}")))?),
         };

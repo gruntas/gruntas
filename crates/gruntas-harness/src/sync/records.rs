@@ -118,10 +118,16 @@ impl std::fmt::Display for Problem {
     }
 }
 
-/// What this device has seen of the records, kept across restarts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What this device has seen of the person's records, kept across
+/// restarts: for one person and device, so another account signed in here,
+/// or the device set up again, starts afresh.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Seen {
+    #[serde(default)]
+    person: String,
+    #[serde(default)]
+    device: String,
     #[serde(default)]
     assistant: u64,
     #[serde(default)]
@@ -133,8 +139,17 @@ struct Seen {
 }
 
 impl Seen {
-    fn max(self, o: Seen) -> Seen {
-        Seen { assistant: self.assistant.max(o.assistant), notebook: self.notebook.max(o.notebook), notebook_epoch: self.notebook_epoch.max(o.notebook_epoch) }
+    fn of(person: &str, device: &DeviceId) -> Seen {
+        Seen { person: person.into(), device: device.to_string(), ..Seen::default() }
+    }
+
+    /// The highest of each, when `o` is the same person's and device's.
+    fn merge(&mut self, o: &Seen) {
+        if (&o.person, &o.device) == (&self.person, &self.device) {
+            self.assistant = self.assistant.max(o.assistant);
+            self.notebook = self.notebook.max(o.notebook);
+            self.notebook_epoch = self.notebook_epoch.max(o.notebook_epoch);
+        }
     }
 }
 
@@ -142,7 +157,9 @@ impl Seen {
 struct Slot<T> {
     held: Option<Opened<T>>,
     /// The revision to ask past: the held one, or a later one refused, so a
-    /// refused record is not downloaded and logged again every refresh.
+    /// refused record is not downloaded and logged again every refresh. Put
+    /// back to the held one when the device list moves, since a signer this
+    /// device did not know yet may be on it now.
     asked: u64,
 }
 
@@ -163,6 +180,8 @@ pub struct Keeper {
     device: DeviceId,
     home: Option<PathBuf>,
     seen: Seen,
+    /// The device list's head the records were last judged under.
+    list: Option<[u8; 32]>,
     assistant: Slot<AssistantRecord>,
     notebook: Slot<Notebook>,
 }
@@ -172,8 +191,7 @@ impl Keeper {
     /// `home`'s `SEEN_FILE` (none without a home: a test's, or a terminal's
     /// that has none).
     pub fn new(device: DeviceId, home: Option<PathBuf>) -> Keeper {
-        let seen = home.as_deref().map(read_seen).unwrap_or_default();
-        Keeper { device, home, seen, assistant: Slot::default(), notebook: Slot::default() }
+        Keeper { device, home, seen: Seen::default(), list: None, assistant: Slot::default(), notebook: Slot::default() }
     }
 
     /// The device it keeps them for.
@@ -196,14 +214,9 @@ impl Keeper {
     /// what was refused or failed, for host.log.
     pub fn refresh(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Vec<Problem> {
         let mut problems = Vec::new();
-        match self.fetch_assistant(store, r) {
-            Ok(true) => {
-                // Judged again against the new record: a move changes who
-                // writes the notebook.
-                self.notebook = Slot::default();
-            }
-            Ok(false) => {}
-            Err(p) => problems.push(p),
+        self.judged_under(r);
+        if let Err(p) = self.fetch_assistant(store, r) {
+            problems.push(p);
         }
         if self.assistant.held.as_ref().is_some_and(|a| a.record.designation.is_some())
             && let Err(p) = self.fetch_notebook(store, r)
@@ -218,20 +231,20 @@ impl Keeper {
     /// again. Answers the revision written.
     pub fn update_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, mut change: impl FnMut(&mut AssistantRecord)) -> Result<u64, Problem> {
         let mut stored = 0;
+        self.judged_under(r);
         for _ in 0..ATTEMPTS {
-            // A later revision refused before is read again, so its
-            // refusal is what the write reports.
+            // A later revision refused before is read again.
             self.assistant.asked = self.assistant.revision();
-            if self.fetch_assistant(store, r)? {
-                self.notebook = Slot::default();
-            }
+            let fetched = self.fetch_assistant(store, r);
+            let replaces = over(fetched, self.assistant.held.is_some(), self.assistant.revision())?;
             let mut next = self.assistant.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
-            match self.write(store, r, signing, &next, self.assistant.revision()) {
+            match self.write(store, r, signing, &next, replaces, self.seen.assistant) {
                 Ok(revision) => {
+                    let was = self.assistant.held.take();
                     self.assistant = Slot { held: Some(Opened { record: next, revision, signer: self.device }), asked: revision };
-                    self.notebook = Slot::default();
-                    self.saw(|s| s.assistant = revision);
+                    self.moved(was.as_ref());
+                    self.saw(r, |s| s.assistant = s.assistant.max(revision));
                     return Ok(revision);
                 }
                 Err(Written::Conflict(s)) => stored = s,
@@ -246,21 +259,21 @@ impl Keeper {
     /// previous designation becomes this one's with it.
     pub fn update_notebook(&mut self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, mut change: impl FnMut(&mut Notebook)) -> Result<u64, Problem> {
         let mut stored = 0;
+        self.judged_under(r);
         for _ in 0..ATTEMPTS {
-            if self.fetch_assistant(store, r)? {
-                self.notebook = Slot::default();
-            }
+            self.fetch_assistant(store, r)?;
             let epoch = self.writer()?;
             self.notebook.asked = self.notebook.revision();
-            self.fetch_notebook(store, r)?;
+            let fetched = self.fetch_notebook(store, r);
+            let replaces = over(fetched, self.notebook.held.is_some(), self.notebook.revision())?;
             let mut next = self.notebook.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
             change(&mut next);
             next.epoch = epoch;
-            match self.write(store, r, signing, &next, self.notebook.revision()) {
+            match self.write(store, r, signing, &next, replaces, self.seen.notebook) {
                 Ok(revision) => {
                     self.notebook = Slot { held: Some(Opened { record: next, revision, signer: self.device }), asked: revision };
-                    self.saw(|s| {
-                        s.notebook = revision;
+                    self.saw(r, |s| {
+                        s.notebook = s.notebook.max(revision);
                         s.notebook_epoch = s.notebook_epoch.max(epoch);
                     });
                     return Ok(revision);
@@ -282,10 +295,11 @@ impl Keeper {
         }
     }
 
-    /// `body` sealed by this device at `replaces + 1` and written against
-    /// `replaces`.
-    fn write<T: Body>(&self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, body: &T, replaces: u64) -> Result<u64, Written> {
-        let revision = replaces + 1;
+    /// `body` sealed by this device one revision above both `replaces` and
+    /// `seen` (so every device, this one included, takes it) and written
+    /// against `replaces`.
+    fn write<T: Body>(&self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, body: &T, replaces: u64, seen: u64) -> Result<u64, Written> {
+        let revision = replaces.max(seen) + 1;
         let sealed = assistant::seal_record(body, r.person, revision, &self.device, signing, r.keys, r.chain.generation()).map_err(|e| Written::Problem(Problem::Unsealed(e)))?;
         match store.put(T::KIND, &sealed, revision, replaces) {
             Ok(_) => Ok(revision),
@@ -294,47 +308,95 @@ impl Keeper {
         }
     }
 
-    /// The assistant record read past the one held: whether it changed.
-    fn fetch_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Result<bool, Problem> {
-        let seen = self.seen.assistant;
-        let Some(row) = fetch(&mut self.assistant, store, RecordKind::Assistant)? else { return Ok(false) };
+    /// The assistant record read past the one held.
+    fn fetch_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Result<(), Problem> {
+        let Some(row) = fetch(&mut self.assistant, store, RecordKind::Assistant)? else { return Ok(()) };
+        let seen = self.seen_now(r).assistant;
         let opened = assistant::open_stored(&row, &reader(r, seen)).map_err(|why| Problem::Refused { kind: RecordKind::Assistant, revision: row.revision, why })?;
         let revision = opened.revision;
-        self.assistant.held = Some(opened);
-        self.saw(|s| s.assistant = s.assistant.max(revision));
-        Ok(true)
+        let was = self.assistant.held.replace(opened);
+        self.moved(was.as_ref());
+        self.saw(r, |s| s.assistant = s.assistant.max(revision));
+        Ok(())
+    }
+
+    /// The notebook judged again, from the registry, when the assistant
+    /// record that held it is no longer `was` in who writes it: a move, an
+    /// `off`, an `on`.
+    fn moved(&mut self, was: Option<&Opened<AssistantRecord>>) {
+        let now = self.assistant.held.as_ref().map(|o| (o.record.epoch, &o.record.designation));
+        if was.map(|o| (o.record.epoch, &o.record.designation)) != now {
+            self.notebook = Slot::default();
+        }
+    }
+
+    /// The records judged under `r`'s device list: when it moved since,
+    /// a record refused may be signed by a device it now lists, so it is
+    /// asked for again.
+    fn judged_under(&mut self, r: &Reader<'_>) {
+        let head = r.chain.head().hash;
+        if self.list != Some(head) {
+            self.list = Some(head);
+            self.assistant.asked = self.assistant.revision();
+            self.notebook.asked = self.notebook.revision();
+        }
     }
 
     /// The notebook read past the one held, judged against the assistant
     /// record held: written by its designated device, or adopted from the
     /// previous designation by that device until it writes its own.
     fn fetch_notebook(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Result<(), Problem> {
-        let seen = self.seen.notebook;
         let Some(record) = self.assistant.held.as_ref().map(|o| o.record.clone()) else { return Ok(()) };
-        let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && self.seen.notebook_epoch < d.epoch);
         let Some(row) = fetch(&mut self.notebook, store, RecordKind::Notebook)? else { return Ok(()) };
+        let Seen { notebook: seen, notebook_epoch, .. } = *self.seen_now(r);
+        let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && notebook_epoch < d.epoch);
         let opened = assistant::open_notebook(&row, &reader(r, seen), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
         let (revision, epoch) = (opened.revision, opened.record.epoch);
         self.notebook.held = Some(opened);
-        self.saw(|s| {
+        self.saw(r, |s| {
             s.notebook = s.notebook.max(revision);
             s.notebook_epoch = s.notebook_epoch.max(epoch);
         });
         Ok(())
     }
 
-    /// `seen` changed by `f`, and kept: merged with the file's, which
-    /// another process of this device (a terminal's command) may have
-    /// raised meanwhile.
-    fn saw(&mut self, f: impl FnOnce(&mut Seen)) {
+    /// What this device has seen of `r`'s person, the file's included,
+    /// which another process of this device (a terminal's command) may have
+    /// raised since.
+    fn seen_now(&mut self, r: &Reader<'_>) -> &Seen {
+        if (self.seen.person.as_str(), self.seen.device.as_str()) != (r.person, self.device.to_string().as_str()) {
+            self.seen = Seen::of(r.person, &self.device);
+        }
+        if let Some(home) = &self.home {
+            self.seen.merge(&read_seen(home));
+        }
+        &self.seen
+    }
+
+    /// `seen` changed by `f`, and kept, merged with the file's.
+    fn saw(&mut self, r: &Reader<'_>, f: impl FnOnce(&mut Seen)) {
+        self.seen_now(r);
         f(&mut self.seen);
         let Some(home) = &self.home else { return };
-        self.seen = self.seen.max(read_seen(home));
         if let Ok(json) = serde_json::to_vec(&self.seen)
             && let Err(e) = write_private_synced(home, SEEN_FILE, &json)
         {
             eprintln!("gruntas: the assistant's records' revisions could not be kept in {}: {e}", home.display());
         }
+    }
+}
+
+/// What a write replaces, from the read before it: the record held, or a
+/// later one refused for who signed it or for not reading (a device since
+/// removed wrote it, or the previous writer after a move), written over
+/// from the one held. With none held there is nothing to write over it
+/// from; a lower revision than seen is a registry rolling it back. Both
+/// are reported.
+fn over(fetched: Result<(), Problem>, held: bool, revision: u64) -> Result<u64, Problem> {
+    match fetched {
+        Ok(()) => Ok(revision),
+        Err(Problem::Refused { revision, why, .. }) if held && !matches!(why, RecordRefusal::LowerRevision { .. }) => Ok(revision),
+        Err(p) => Err(p),
     }
 }
 

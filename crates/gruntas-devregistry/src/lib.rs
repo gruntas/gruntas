@@ -333,6 +333,7 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("PUT", ["statistics", id]) => status::put_statistics(a, req, id),
         // The person's sealed records, the assistant's and its notebook
         // (the assistant's spec, D3), signed by one of their devices.
+        ("PUT", ["records", _]) if records::oversized(req) => records::too_large(),
         ("PUT", ["records", kind]) => sync::signed(a, req, |a, req, by| records::put(a, req, kind, by)),
         (_, ["records", kind]) if get => sync::signed(a, req, |a, req, _| records::show(a, req, kind)),
         (_, ["statistics", id]) if get => status::show_statistics(a, req, id),
