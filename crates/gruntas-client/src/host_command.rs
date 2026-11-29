@@ -340,7 +340,8 @@ pub struct TranscriptPage {
 pub struct ChangesSince {
     /// The `since` asked.
     pub since: String,
-    /// When the host answered, RFC 3339, its own clock: the next `since`.
+    /// The last change's time (the `since` asked, when there are none),
+    /// RFC 3339, the host's clock: the next `since`, which skips nothing.
     pub at: String,
     /// Oldest first.
     pub changes: Vec<Change>,

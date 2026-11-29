@@ -624,22 +624,321 @@ mod as04 {
     }
 }
 
+/// AS05 (D2): a decision opened on another machine reaches a run within
+/// 3 minutes, however the 2-minute collection falls; a second change 30 s
+/// after the first joins the same run.
 #[test]
-#[ignore = "AS05: a decision opened on another machine starts a run within 3 minutes; two changes 30 s apart start one run"]
 fn as05_a_decision_opened_elsewhere_starts_a_run_within_3_minutes_and_changes_30_s_apart_start_one() {
-    unimplemented!("AS05")
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    let t0 = at("2026-11-29T10:00:00Z");
+    // Wherever the change falls in the collection's 2 minutes.
+    for offset in [1, 59, 119, 121] {
+        let dir = scratch(&format!("within-{offset}"));
+        let (fleet, mut runs) = (Fleet::new(&["laptop", "server"]), Runs::default());
+        let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+        let mut now = t0;
+        fleet.clock(now);
+        triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+        let opened = now + secs(offset);
+        let mut second = None;
+        while runs.started.is_empty() {
+            now += secs(1);
+            if now == opened {
+                fleet.change("server", now, opened_change("d1"));
+            }
+            if now == opened + secs(30) {
+                fleet.change("server", now, opened_change("d2"));
+                second = Some(now);
+            }
+            fleet.clock(now);
+            triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+            assert!(now.duration_since(opened) <= secs(180), "no run 3 minutes after the decision opened");
+        }
+        assert!(second.is_some(), "the run waited for its batch");
+        let [Trigger::Changes(batch)] = runs.started.as_slice() else { panic!("one triage run: {:?}", runs.started) };
+        let decisions: Vec<_> = batch.iter().map(|c| c.change.list.as_ref().and_then(|l| l.decision.clone()).unwrap()).collect();
+        assert_eq!(decisions, ["d1", "d2"], "both changes in one run");
+        assert!(batch.iter().all(|c| c.machine == fleet.id("server")));
+        // Nothing more starts, and a session's own transition starts nothing.
+        fleet.change("server", now + secs(1), Change { session: "s".into(), at: String::new(), state: Some(TaskState::Working), summary: None, list: None });
+        for _ in 0..400 {
+            now += secs(1);
+            fleet.clock(now);
+            triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+        }
+        assert_eq!(runs.started.len(), 1, "no second run: {:?}", runs.started);
+    }
+    as05_a_change_joining_as_its_batch_closes(t0);
+    as05_a_machine_first_seen_starts_nothing_it_held(t0);
+    // A restarted daemon resumes from the last change it handled: a change
+    // made while it was down still starts a run, once.
+    let dir = scratch("restart");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    fleet.clock(t0);
+    Triggers::load(&dir, TimeZone::UTC).tick(t0, "08:30", &[], &fleet, &mut runs);
+    fleet.change("server", t0 + secs(300), opened_change("d3"));
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    for s in [600, 700] {
+        fleet.clock(t0 + secs(s));
+        triggers.tick(t0 + secs(s), "08:30", &[], &fleet, &mut runs);
+    }
+    assert!(matches!(runs.started.as_slice(), [Trigger::Changes(b)] if b.len() == 1), "{:?}", runs.started);
 }
 
+/// AS05: d1 early in a collection's wait and d2 joining as its batch
+/// closes: d1's run still starts within 3 minutes, and each is run once.
+fn as05_a_change_joining_as_its_batch_closes(t0: jiff::Timestamp) {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    let dir = scratch("joining");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    for s in 0..600 {
+        let now = t0 + secs(s);
+        match s {
+            1 => fleet.change("server", now, opened_change("d1")),
+            125 => fleet.change("server", now, opened_change("d2")),
+            _ => {}
+        }
+        fleet.clock(now);
+        triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+        if s == 181 {
+            assert!(matches!(runs.started.first(), Some(Trigger::Changes(b)) if b[0].change.list.as_ref().unwrap().decision.as_deref() == Some("d1")), "d1's run within 3 minutes: {:?}", runs.started);
+        }
+    }
+    let ids: Vec<_> = runs.started.iter().flat_map(|t| match t { Trigger::Changes(b) => b.clone(), _ => vec![] }).map(|c| c.change.list.unwrap().decision.unwrap()).collect();
+    assert_eq!(ids, ["d1", "d2"], "each change in a run, once");
+}
+
+/// AS05: a machine first seen with a log longer than an answer holds:
+/// none of what it held starts a run, and its next change does, alone.
+fn as05_a_machine_first_seen_starts_nothing_it_held(t0: jiff::Timestamp) {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    let dir = scratch("first-sight");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    for i in 0..7 {
+        fleet.change("server", t0 - secs(600 - i), opened_change(&format!("old{i}")));
+    }
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    fleet.clock(t0);
+    // Its second answer fails: what it held is still not new next time.
+    fleet.fail_after(1);
+    triggers.tick(t0, "08:30", &[], &fleet, &mut runs);
+    fleet.fail_after(usize::MAX);
+    fleet.change("server", t0 + secs(10), opened_change("new"));
+    for s in (1..400).step_by(10) {
+        fleet.clock(t0 + secs(s));
+        triggers.tick(t0 + secs(s), "08:30", &[], &fleet, &mut runs);
+    }
+    assert!(matches!(runs.started.as_slice(), [Trigger::Changes(b)] if b.len() == 1 && b[0].change.list.as_ref().unwrap().decision.as_deref() == Some("new")), "{:?}", runs.started);
+}
+
+/// AS05 (D2): the brief starts at its set time, local, once a day; a
+/// follow-up a run scheduled starts a run when it comes due, once.
 #[test]
-#[ignore = "AS05: the brief run starts at the set time; a due follow-up starts a run"]
 fn as05_the_brief_starts_at_its_time_and_a_due_follow_up_starts_a_run() {
-    unimplemented!("AS05")
+    use as05::*;
+    use gruntas_client::assistant::FollowUpOn;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    // 09:15 in a zone two hours east: 07:15 UTC.
+    let tz = TimeZone::fixed(jiff::tz::offset(2));
+    let dir = scratch("brief");
+    let (fleet, mut runs) = (Fleet::new(&["laptop"]), Runs::default());
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    let mut now = at("2026-11-29T06:00:00Z");
+    while now < at("2026-11-29T07:20:00Z") {
+        fleet.clock(now);
+        triggers.tick(now, "09:15", &[], &fleet, &mut runs);
+        if runs.started.is_empty() {
+            assert!(now < at("2026-11-29T07:15:00Z"), "no brief at 09:15 local");
+        }
+        now += secs(5);
+    }
+    assert_eq!(runs.started, [Trigger::Brief { gaps: vec![] }], "one brief at 09:15 local");
+    // A restart doesn't brief twice the same day; the next day briefs again.
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    triggers.tick(at("2026-11-29T12:00:00Z"), "09:15", &[], &fleet, &mut runs);
+    assert_eq!(runs.started.len(), 1);
+    triggers.tick(at("2026-11-30T07:15:00Z"), "09:15", &[], &fleet, &mut runs);
+    assert_eq!(runs.started.len(), 2, "the next day's brief");
+
+    // The brief's run schedules a follow-up through its tool; the daemon
+    // keeps it in the notebook and starts a run when it is due, once.
+    let follow_up = FollowUp { at: "2026-12-01T09:00:00Z".into(), on: FollowUpOn::List { project: "github.com/acme/app".into(), key: "billing".into() }, kind: "check-ci".into() };
+    runs.script = ScriptedRun::new().call(tool::FOLLOW_UP, serde_json::to_value(&follow_up).unwrap()).saying("Billing waits on CI; Gruntas looks again at 09:00.");
+    triggers.tick(at("2026-12-01T07:15:00Z"), "09:15", &[], &fleet, &mut runs);
+    assert_eq!(runs.notebook, std::slice::from_ref(&follow_up), "the run's follow-up is in the notebook");
+    runs.script = ScriptedRun::new();
+    runs.started.clear();
+    let notebook = runs.notebook.clone();
+    triggers.tick(at("2026-12-01T08:59:59Z"), "09:15", &notebook, &fleet, &mut runs);
+    assert!(runs.started.is_empty(), "not yet due");
+    triggers.tick(at("2026-12-01T09:00:00Z"), "09:15", &notebook, &fleet, &mut runs);
+    assert_eq!(runs.started, [Trigger::FollowUp(follow_up.clone())]);
+    // Once, across a restart, and after a tick that read no notebook.
+    let mut triggers = Triggers::load(&dir, tz);
+    triggers.tick(at("2026-12-01T09:01:00Z"), "09:15", &[], &fleet, &mut runs);
+    triggers.tick(at("2026-12-01T09:02:00Z"), "09:15", &notebook, &fleet, &mut runs);
+    assert_eq!(runs.started.len(), 1, "a follow-up starts once");
 }
 
+/// AS05 (D2): back after 30 hours offline, the designated machine can't
+/// have the first 6 of them from a change log that keeps 24: the next
+/// brief reports that span as a gap.
 #[test]
-#[ignore = "AS05: after 30 hours offline, the brief reports the gap past the change log's 24 hours"]
 fn as05_after_30_hours_offline_the_brief_reports_the_gap() {
-    unimplemented!("AS05")
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Gap, Trigger, Triggers, COLLECT_EVERY};
+    let dir = scratch("gap");
+    let (fleet, mut runs) = (Fleet::new(&["server"]), Runs::default());
+    let left = at("2026-11-28T10:00:00Z");
+    fleet.clock(left);
+    Triggers::load(&dir, TimeZone::UTC).tick(left, "08:30", &[], &fleet, &mut runs);
+    // The server logs a decision 3 hours in: gone from its log by the time
+    // the designated machine is back.
+    fleet.change("server", left + SignedDuration::from_hours(3), opened_change("lost"));
+    let back = left + SignedDuration::from_hours(30);
+    fleet.clock(back);
+    let mut triggers = Triggers::load(&dir, TimeZone::UTC);
+    triggers.tick(back, "08:30", &[], &fleet, &mut runs);
+    let gap = Gap { machine: fleet.id("server"), from: left.to_string(), to: (back - SignedDuration::from_hours(24)).to_string() };
+    // Back at 16:00, past the brief's 08:30: the brief it missed starts at
+    // once, and carries the gap.
+    assert_eq!(runs.started, [Trigger::Brief { gaps: vec![gap] }]);
+    assert!(triggers.gaps().is_empty(), "a gap is reported once");
+    // A machine idle for more than 24 hours, asked all along, is no gap.
+    let mut now = back;
+    while now < back + SignedDuration::from_hours(26) {
+        now += COLLECT_EVERY;
+        fleet.clock(now);
+        triggers.tick(now, "08:30", &[], &fleet, &mut runs);
+        assert!(triggers.gaps().is_empty(), "no gap at {now}");
+    }
+    assert!(runs.started.iter().all(|t| matches!(t, Trigger::Brief { gaps } if gaps.len() <= 1)));
+}
+
+/// What AS05's tests share: machines that answer `changes` from a log, a
+/// starter that records what it was asked to start, and times.
+mod as05 {
+    pub use gruntas_client::assistant::fake::ScriptedRun;
+    pub use gruntas_client::assistant::{tool, FollowUp};
+    pub use gruntas_client::host_command::{Change, ChangesSince, ListChange, ListEvent};
+    pub use gruntas_client::status::TaskState;
+    pub use jiff::tz::TimeZone;
+    pub use jiff::{SignedDuration, Timestamp};
+    pub use serde_json::json;
+    use gruntas_harness::sync::triggers::{Machines, Starter, Trigger};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// The changes one answer holds, as an answer record's size cuts it.
+    const PAGE: usize = 3;
+
+    pub fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    pub fn secs(n: i64) -> SignedDuration {
+        SignedDuration::from_secs(n)
+    }
+
+    pub fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-as05-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A decision opened, as the machine that owns it logs it.
+    pub fn opened_change(id: &str) -> Change {
+        let d = gruntas_client::assistant::fake::decision(id, "github.com/acme/app", "billing", Some("pick-db"), &["Postgres", "SQLite"]);
+        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id) }) }
+    }
+
+    /// The person's machines, by name, each with its change log, and one
+    /// clock they all answer by.
+    pub struct Fleet {
+        ids: BTreeMap<String, String>,
+        logs: RefCell<BTreeMap<String, Vec<Change>>>,
+        now: RefCell<Timestamp>,
+        /// Answers left before every machine fails to answer.
+        answers: RefCell<usize>,
+    }
+
+    impl Fleet {
+        pub fn new(names: &[&str]) -> Fleet {
+            let person = gruntas_client::assistant::fake::Person::new("u1", names);
+            let ids = names.iter().map(|n| (n.to_string(), person.device(n).id().to_string())).collect();
+            Fleet { ids, logs: RefCell::default(), now: RefCell::new(Timestamp::UNIX_EPOCH), answers: RefCell::new(usize::MAX) }
+        }
+
+        /// The next `n` answers, then none: a machine gone mid-read.
+        pub fn fail_after(&self, n: usize) {
+            *self.answers.borrow_mut() = n;
+        }
+
+        pub fn id(&self, name: &str) -> String {
+            self.ids[name].clone()
+        }
+
+        pub fn clock(&self, now: Timestamp) {
+            *self.now.borrow_mut() = now;
+        }
+
+        /// `name` logs `change` at `when`.
+        pub fn change(&self, name: &str, when: Timestamp, mut change: Change) {
+            change.at = when.to_string();
+            self.logs.borrow_mut().entry(self.id(name)).or_default().push(change);
+        }
+    }
+
+    impl Machines for Fleet {
+        fn machines(&self) -> Vec<String> {
+            self.ids.values().cloned().collect()
+        }
+
+        /// As `god::changes::since_in` answers: the log's last 24 hours
+        /// after `since`, cut at `PAGE`, `at` the last of them or `since`
+        /// when none.
+        fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
+            let since_t: Timestamp = since.parse().map_err(|e| format!("{e}"))?;
+            let mut left = self.answers.borrow_mut();
+            if *left == 0 {
+                return Err("offline".into());
+            }
+            *left -= 1;
+            let now = *self.now.borrow();
+            let kept = now - SignedDuration::from_hours(24);
+            let changes: Vec<Change> = self.logs.borrow().get(machine).into_iter().flatten().filter(|c| c.at.parse::<Timestamp>().is_ok_and(|t| t > since_t && t > kept && t <= now)).take(PAGE).cloned().collect();
+            let at = changes.last().map_or_else(|| since.to_string(), |c| c.at.clone());
+            Ok(ChangesSince { since: since.into(), at, changes })
+        }
+    }
+
+    /// What was started, in order, each run fed `script`; the follow-ups
+    /// its `assistant_follow_up` calls put in the notebook.
+    #[derive(Default)]
+    pub struct Runs {
+        pub started: Vec<Trigger>,
+        pub script: ScriptedRun,
+        pub notebook: Vec<FollowUp>,
+    }
+
+    impl Starter for Runs {
+        fn start(&mut self, trigger: Trigger) {
+            self.started.push(trigger);
+            let notebook = &mut self.notebook;
+            self.script.run(&mut |name, args| match name {
+                tool::FOLLOW_UP => {
+                    notebook.push(serde_json::from_value(args.clone()).map_err(|e| e.to_string())?);
+                    Ok(json!({ "scheduled": true }))
+                }
+                _ => Err(format!("{name} is not this test's")),
+            });
+        }
+    }
 }
 
 #[test]

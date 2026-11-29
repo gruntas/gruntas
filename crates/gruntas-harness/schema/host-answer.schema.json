@@ -387,7 +387,7 @@
           "type": "string"
         },
         "at": {
-          "description": "When the host answered, RFC 3339, its own clock: the next `since`.",
+          "description": "The last change's time (the `since` asked, when there are none),\nRFC 3339, the host's clock: the next `since`, which skips nothing.",
           "type": "string"
         },
         "changes": {
