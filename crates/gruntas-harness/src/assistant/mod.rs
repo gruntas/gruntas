@@ -30,12 +30,17 @@
 //! In shadow mode (`shadow`) a run stores a recommendation per open
 //! decision, and the daemon records whether the person's option answer
 //! matched it.
+//!
+//! A run proposes a rule from two same answers of the person's, and
+//! answers a decision under an accepted rule (`rules`).
 
 pub mod caps;
 pub mod claude;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
 pub mod ledger;
+#[cfg(unix)]
+pub mod rules;
 #[cfg(unix)]
 pub mod shadow;
 

@@ -1963,22 +1963,328 @@ mod as09 {
     }
 }
 
-#[test]
-#[ignore = "AS10: two same answers produce a rule proposal; a proposal whose fields don't match two recorded person answers is refused"]
-fn as10_two_same_answers_produce_a_proposal_and_a_mismatched_one_is_refused() {
-    unimplemented!("AS10")
-}
+// AS10: rules proposed from two same answers of the person's, accepted on
+// a terminal (crates/gruntas/tests/assistant.rs), and decisions answered
+// under them on the machine that owns them.
 
-#[test]
-#[ignore = "AS10: a matching reversible decision is answered under the rule through the ruleAnswer host command, its basis checked on the owning machine"]
-fn as10_a_matching_reversible_decision_is_answered_under_the_rule() {
-    unimplemented!("AS10")
-}
+#[cfg(unix)]
+mod as10 {
+    use super::{keeper, reader, store, LEASE};
+    use gruntas_client::assistant::fake::{MemoryRegistry, Person};
+    use gruntas_client::assistant::basis::Setting;
+    use gruntas_client::assistant::{tool, Answered, AssistantRecord, Notebook, Rule};
+    use gruntas_client::host_command::{HostAnswer, HostCommand};
+    use gruntas_client::lists::{Choice, DecisionState, NewDecision};
+    use gruntas_client::protocol::{OriginKind, OriginRole};
+    use gruntas_harness::assistant::rules::{self, Rules};
+    use gruntas_harness::assistant::shadow::Writer;
+    use gruntas_harness::assistant::{serve, OpenDecision};
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::records::Keeper;
+    use jiff::tz::TimeZone;
+    use jiff::Timestamp;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
-#[test]
-#[ignore = "AS10: a different label set, a missing kind, a non-reversible decision and a deleted rule are each refused naming why"]
-fn as10_a_rule_answer_is_refused_for_labels_kind_reversible_and_a_deleted_rule() {
-    unimplemented!("AS10")
+    const PROJECT: &str = "github.com/someone/billing";
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000bb";
+
+    fn now() -> Timestamp {
+        "2026-11-29T10:00:00Z".parse().unwrap()
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-as10-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn answered(decision: &str, kind: &str, labels: &[&str], chosen: &str, at: &str) -> Answered {
+        Answered { decision: decision.into(), project: PROJECT.into(), kind: kind.into(), list: Some("ship".into()), labels: labels.iter().map(|l| l.to_string()).collect(), chosen: chosen.into(), at: at.into() }
+    }
+
+    fn rule(id: &str) -> Rule {
+        Rule { id: id.into(), project: PROJECT.into(), kind: "merge-order".into(), list: None, labels: vec!["Merge".into(), "Wait".into()], answer: "Merge".into(), statement: "Merge billing's PRs as they go green.".into(), accepted_at: LEASE.into() }
+    }
+
+    /// The assistant on, `laptop` designated, reaching `desktop`, with
+    /// `rules`, written from the desktop's terminal.
+    fn on_with(p: &Person, r: &MemoryRegistry, rules: Vec<Rule>) {
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.rules = rules;
+        keeper(p, "desktop", None).update_assistant(&store(p, r, "desktop"), &reader(p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+    }
+
+    fn rules_record(p: &Person, r: &MemoryRegistry, change: impl FnMut(&mut AssistantRecord)) {
+        keeper(p, "desktop", None).update_assistant(&store(p, r, "desktop"), &reader(p), &p.device("desktop").signing, change).unwrap();
+    }
+
+    fn notebook(k: &Keeper) -> Notebook {
+        k.notebook().map(|o| o.record.clone()).unwrap_or_default()
+    }
+
+    /// The desktop's lists, with one decision opened as `new` on list
+    /// `ship`: its id.
+    fn open(d: &std::path::Path, n: u8, new: NewDecision) -> String {
+        Store::update(d, now(), |s| {
+            if s.list(PROJECT, "ship").is_none() {
+                s.put(PROJECT, "ship", Claim { title: "Ship billing".into(), holder: HOLDER.into(), ..Claim::default() }, now())?;
+            }
+            s.ask(PROJECT, "ship", new, HOLDER, now(), || format!("0190f3c2-0000-7000-8000-0000000000{n:02x}")).map(|d| d.id.clone())
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    fn asked(key: &str, kind: Option<&str>, labels: &[&str], reversible: bool) -> NewDecision {
+        NewDecision { key: key.into(), kind: kind.map(String::from), question: "Merge this one now?".into(), options: labels.iter().map(|l| l.to_string()).collect(), reversible, ..NewDecision::default() }
+    }
+
+    /// The desktop as it answers a `ruleAnswer`: the record re-read, then
+    /// judged and kept in its lists.
+    fn desktop_answers(p: &Person, r: &MemoryRegistry, lists: &std::path::Path, from: &gruntas_client::e2e::DeviceId, command: HostCommand) -> HostAnswer {
+        let HostCommand::RuleAnswer(req) = command else { panic!("a rule answer: {command:?}") };
+        let mut k = keeper(p, "desktop", None);
+        assert!(k.refresh(&store(p, r, "desktop"), &reader(p)).is_empty());
+        let record = k.assistant().unwrap().record.clone();
+        let t = gruntas_client::assistant::basis::Target { record: &record, machine: p.device("desktop").id(), setting: gruntas_client::assistant::basis::Setting::On, now: now() };
+        match gruntas_harness::sync::rules::answer(lists, &p.id, &t, from, &req).unwrap() {
+            Ok(d) => HostAnswer::Decided(Box::new(d)),
+            Err(refused) => refused,
+        }
+    }
+
+    #[tokio::test]
+    async fn as10_two_same_answers_produce_a_proposal_and_a_mismatched_one_is_refused() {
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        on_with(&p, &r, Vec::new());
+        let mut laptop = keeper(&p, "laptop", None);
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let labels = ["Merge", "Wait"];
+        // What shadow mode recorded of the person's answers: one so far.
+        laptop
+            .update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| {
+                n.answered = vec![answered("d-1", "merge-order", &labels, "Merge", "2026-11-28T09:00:00Z"), answered("d-x", "deploy", &labels, "Merge", "2026-11-28T09:30:00Z")];
+            })
+            .unwrap();
+        let laptop_store = store(&p, &r, "laptop");
+        let propose = |labels: &[&str], kind: &str, answer: &str, statement: &str| json!({"project": PROJECT, "kind": kind, "labels": labels, "answer": answer, "statement": statement});
+        let statement = "Merge billing's PRs as they go green.";
+        {
+            let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+            let tools = Rules::new(p.device("laptop").id(), &[], w, Box::new(|_, _| panic!("nothing is sent"))).clocked(now, TimeZone::UTC);
+            let once = serve(&tools, tool::PROPOSE_RULE, &propose(&labels, "merge-order", "Merge", statement)).await.unwrap_err();
+            assert!(once.contains("not answered two decisions"), "one answer is not two: {once}");
+        }
+
+        // The second same answer: now it proposes, every field but the
+        // statement the daemon's own.
+        laptop
+            .update_notebook(&store(&p, &r, "laptop"), &reader(&p), &p.device("laptop").signing, |n| {
+                n.answered.push(answered("d-2", "merge-order", &labels, "Merge", "2026-11-29T09:00:00Z"));
+                n.answered.push(answered("d-3", "merge-order", &labels, "Wait", "2026-11-29T09:10:00Z"));
+            })
+            .unwrap();
+        let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        let tools = Rules::new(p.device("laptop").id(), &[], w, Box::new(|_, _| panic!("nothing is sent"))).clocked(now, TimeZone::UTC);
+        // Fields no two recorded answers carry are refused, each.
+        for (args, why) in [
+            (propose(&labels, "merge-order", "Wait", statement), "not answered two decisions"),
+            (propose(&labels, "deploy", "Merge", statement), "not answered two decisions"),
+            (propose(&["Merge", "Wait", "Hold"], "merge-order", "Merge", statement), "answered no decision"),
+            (json!({"project": "github.com/someone/other", "kind": "merge-order", "labels": labels, "answer": "Merge", "statement": statement}), "answered no decision"),
+            (propose(&labels, "merge-order", "Merge", &"x".repeat(201)), "200"),
+            (propose(&labels, "merge-order", "Merge", "\u{202e}\u{7}"), "empty"),
+            (json!({"statement": statement}), "takes project"),
+        ] {
+            let refused = serve(&tools, tool::PROPOSE_RULE, &args).await.unwrap_err();
+            assert!(refused.contains(why), "{args}: {refused}");
+        }
+        // The labels in any order; the statement cleaned.
+        let proposed = serve(&tools, tool::PROPOSE_RULE, &propose(&["Wait", "Merge"], "merge-order", "Merge", "Merge billing's PRs\u{202e} as they go\u{7} green.")).await.unwrap();
+        assert_eq!(proposed["proposed"]["from"], json!(["d-2", "d-1"]), "{proposed}");
+        let again = serve(&tools, tool::PROPOSE_RULE, &propose(&labels, "merge-order", "Merge", statement)).await.unwrap_err();
+        assert!(again.contains("proposed already"), "{again}");
+        drop(tools);
+
+        let mut phone = keeper(&p, "desktop", None);
+        assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let n = notebook(&phone);
+        let [prop] = &n.rule_proposals[..] else { panic!("one proposal: {:?}", n.rule_proposals) };
+        assert_eq!((prop.project.as_str(), prop.kind.as_str(), prop.labels.clone(), prop.answer.as_str()), (PROJECT, "merge-order", vec!["Merge".to_string(), "Wait".to_string()], "Merge"));
+        assert_eq!(prop.statement, "Merge billing's PRs as they go green.", "control and bidirectional characters removed");
+        assert_eq!(prop.proposed_at, now().to_string());
+        assert!(phone.assistant().unwrap().record.rules.is_empty(), "a proposal is never a rule: only the person accepts one");
+
+        // Accepted (as `gruntas rules accept` writes it), it is no longer
+        // open, and the next proposal's write drops it.
+        let accepted = Rule { id: "r1".into(), list: Some("ship".into()), ..rule("r1") };
+        rules_record(&p, &r, |rec| rec.rules.push(accepted.clone()));
+        let rec = phone.assistant().cloned();
+        phone.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        assert_ne!(phone.assistant().cloned(), rec);
+        let record = phone.assistant().unwrap().record.clone();
+        assert!(rules::open_proposals(&notebook(&phone), &record).is_empty());
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        let tools = Rules::new(p.device("laptop").id(), &[], w, Box::new(|_, _| panic!("nothing is sent"))).clocked(now, TimeZone::UTC);
+        let covered = serve(&tools, tool::PROPOSE_RULE, &propose(&labels, "merge-order", "Merge", statement)).await.unwrap_err();
+        assert!(covered.contains("already covers"), "{covered}");
+    }
+
+    #[tokio::test]
+    async fn as10_a_matching_reversible_decision_is_answered_under_the_rule() {
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        on_with(&p, &r, vec![rule("r1")]);
+        let lists = dir("answered");
+        let id = open(&lists, 1, asked("pr-12", Some("merge-order"), &["Wait", "Merge"], true));
+        let decision = Store::read(&lists, now()).unwrap().decision(&id).unwrap().clone();
+        let opened = [OpenDecision { machine: p.device("desktop").id().to_string(), decision }];
+
+        let mut laptop = keeper(&p, "laptop", None);
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let laptop_store = store(&p, &r, "laptop");
+        let sent: Mutex<Vec<(String, HostCommand)>> = Mutex::new(Vec::new());
+        let from = p.device("laptop").id();
+        let (pp, rr, ll) = (&p, &r, lists.clone());
+        let send = Box::new(|to: &gruntas_client::e2e::DeviceId, c: HostCommand| {
+            sent.lock().unwrap().push((to.to_string(), c.clone()));
+            Ok(desktop_answers(pp, rr, &ll, &from, c))
+        });
+        let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        let tools = Rules::new(from, &opened, w, send).clocked(now, TimeZone::UTC);
+        let answered = serve(&tools, tool::ANSWER, &json!({"decision": id, "rule": "r1", "why": "the rule settles it"})).await.unwrap();
+        assert_eq!(answered["answered"]["answer"], json!({"option": "b"}), "the option labelled Merge, the daemon's pick: {answered}");
+        // Once a decision: a run repeating itself spends no more of the cap.
+        let again = serve(&tools, tool::ANSWER, &json!({"decision": id, "rule": "r1"})).await.unwrap_err();
+        assert!(again.contains("already answered"), "{again}");
+        drop(tools);
+
+        let sent = sent.into_inner().unwrap();
+        let [(to, HostCommand::RuleAnswer(req))] = &sent[..] else { panic!("one ruleAnswer: {sent:?}") };
+        assert_eq!(to, &p.device("desktop").id().to_string(), "sent to the machine that owns it");
+        assert_eq!((req.origin.kind, req.origin.role), (OriginKind::Agent, Some(OriginRole::Assistant)));
+        assert_eq!(serde_json::to_value(&req.basis).unwrap(), json!({"epoch": 1, "cites": {"type": "rule", "rule": "r1"}}));
+
+        // Kept on the desktop as the assistant's answer, by the laptop.
+        let d = Store::read(&lists, now()).unwrap().decision(&id).unwrap().clone();
+        assert_eq!(d.state, DecisionState::Answered);
+        let a = d.answer.unwrap();
+        assert_eq!((a.choice, a.by.kind, a.by.role, a.by.device), (Choice::Option("b".into()), OriginKind::Agent, Some(OriginRole::Assistant), from.to_string()));
+        // And counted against the day's cap, in the notebook.
+        assert_eq!(notebook(&laptop).caps.rule_answers, 1);
+        let _ = std::fs::remove_dir_all(lists);
+    }
+
+    #[tokio::test]
+    async fn as10_a_rule_answer_is_refused_for_labels_kind_reversible_and_a_deleted_rule() {
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        on_with(&p, &r, vec![rule("r1")]);
+        let lists = dir("refused");
+        let machine = p.device("desktop").id().to_string();
+        let cases = [
+            (open(&lists, 1, asked("labels", Some("merge-order"), &["Merge", "Wait", "Hold"], true)), "rule_labels", "option labels are not exactly the rule's"),
+            (open(&lists, 2, asked("no-kind", None, &["Merge", "Wait"], true)), "rule_kind", "has no kind"),
+            (open(&lists, 3, asked("one-way", Some("merge-order"), &["Merge", "Wait"], false)), "not_reversible", "not marked reversible"),
+        ];
+        let store_now = Store::read(&lists, now()).unwrap();
+        let opened: Vec<OpenDecision> = store_now.decisions().iter().map(|d| OpenDecision { machine: machine.clone(), decision: d.clone() }).collect();
+        let from = p.device("laptop").id();
+
+        let mut laptop = keeper(&p, "laptop", None);
+        laptop.refresh(&store(&p, &r, "laptop"), &reader(&p));
+        let laptop_store = store(&p, &r, "laptop");
+        {
+            let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+            let tools = Rules::new(from, &opened, w, Box::new(|_, _| panic!("a refused answer is never sent"))).clocked(now, TimeZone::UTC);
+            for (id, code, why) in &cases {
+                let refused = serve(&tools, tool::ANSWER, &json!({"decision": id, "rule": "r1"})).await.unwrap_err();
+                assert!(refused.starts_with(code) && refused.contains(why), "{code}: {refused}");
+            }
+            let refused = serve(&tools, tool::ANSWER, &json!({"decision": "0190f3c2-0000-7000-8000-0000000000ee", "rule": "r1"})).await.unwrap_err();
+            assert!(refused.contains("no open decision"), "{refused}");
+        }
+        assert_eq!(notebook(&laptop).caps.rule_answers, 0, "nothing refused counts against the cap");
+
+        // The owning machine judges each itself, whatever the designated
+        // daemon sent: an answer forced past it is refused there too.
+        for (id, code, why) in &cases {
+            let choice = Choice::Option("a".into());
+            let req = gruntas_client::host_command::RuleAnswerRequest { decision: id.clone(), choice, origin: rules::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: gruntas_client::assistant::basis::Cites::Rule { rule: "r1".into() } } };
+            let HostAnswer::Refused { code: got, message } = desktop_answers(&p, &r, &lists, &from, HostCommand::RuleAnswer(req)) else { panic!("refused") };
+            assert_eq!(got, *code, "{message}");
+            assert!(message.contains(why), "{message}");
+        }
+
+        // A rule deleted on a terminal after the run judged it: the owning
+        // machine re-reads the record and refuses, naming the rule.
+        let fine = open(&lists, 4, asked("fine", Some("merge-order"), &["Merge", "Wait"], true));
+        let decision = Store::read(&lists, now()).unwrap().decision(&fine).unwrap().clone();
+        let opened = [OpenDecision { machine: machine.clone(), decision }];
+        let (pp, rr, ll) = (&p, &r, lists.clone());
+        let send = Box::new(move |_: &gruntas_client::e2e::DeviceId, c: HostCommand| {
+            let mut counted = keeper(pp, "laptop", None);
+            counted.refresh(&store(pp, rr, "laptop"), &reader(pp));
+            assert_eq!(notebook(&counted).caps.rule_answers, 1, "counted before it is sent");
+            rules_record(pp, rr, |rec| rec.rules.clear());
+            Ok(desktop_answers(pp, rr, &ll, &from, c))
+        });
+        let w = Writer { keeper: &mut laptop, store: &laptop_store, reader: reader(&p), signing: &p.device("laptop").signing };
+        let tools = Rules::new(from, &opened, w, send).clocked(now, TimeZone::UTC);
+        let refused = serve(&tools, tool::ANSWER, &json!({"decision": fine, "rule": "r1"})).await.unwrap_err();
+        assert!(refused.starts_with("no_rule") && refused.contains("\"r1\" is not in the current assistant record"), "{refused}");
+        assert_eq!(Store::read(&lists, now()).unwrap().decision(&fine).unwrap().state, DecisionState::Open, "nothing was answered");
+        // ...and the daemon refuses it itself from then on.
+        let refused = serve(&tools, tool::ANSWER, &json!({"decision": fine, "rule": "r1"})).await.unwrap_err();
+        assert!(refused.starts_with("no_rule"), "{refused}");
+        drop(tools);
+        assert_eq!(notebook(&laptop).caps.rule_answers, 0, "the answer the owning machine refused is taken back off the day's count");
+
+        // The owning machine judges under no record when the one the
+        // registry holds is refused: it may be the one that deleted the
+        // rule. A stale writer's notebook, which judging doesn't read, is
+        // no reason to refuse.
+        use gruntas_client::assistant::{RecordKind, Stored};
+        use gruntas_harness::sync::records::Problem;
+        let mut k = keeper(&p, "desktop", None);
+        assert!(gruntas_harness::sync::assistant::unjudgeable(&k.refresh(&store(&p, &r, "desktop"), &reader(&p))).is_none());
+        let stale = Notebook { epoch: 1, ..Notebook::default() };
+        let held = r.row(RecordKind::Notebook).map_or(0, |row| row.revision);
+        r.set_row(RecordKind::Notebook, Stored { revision: held + 1, device: None, sealed: p.seal("desktop", &stale, held + 1).unwrap() });
+        let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, .. }]), "{problems:?}");
+        assert!(gruntas_harness::sync::assistant::unjudgeable(&problems).is_none());
+        let stranger = Person::new("person-1", &["elsewhere"]);
+        let revision = r.row(RecordKind::Assistant).unwrap().revision + 1;
+        r.set_row(RecordKind::Assistant, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &AssistantRecord::default(), revision).unwrap() });
+        let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
+        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
+
+        // This machine's `assistant` setting: none named is on; off, or a
+        // value that does not read, refuses everything the assistant sends.
+        let home = dir("setting");
+        let sessions = home.join("sessions");
+        assert_eq!(gruntas_harness::sync::assistant::setting(&sessions), Setting::On);
+        for config in [r#"{"assistant": "off"}"#, r#"{"assistant": "maybe"}"#, "{not json"] {
+            std::fs::write(home.join("config.json"), config).unwrap();
+            assert_eq!(gruntas_harness::sync::assistant::setting(&sessions), Setting::Off, "{config}");
+        }
+        let fine = open(&lists, 5, asked("fine-2", Some("merge-order"), &["Merge", "Wait"], true));
+        let record = AssistantRecord { rules: vec![rule("r1")], ..p.designated("laptop", &["laptop", "desktop"], LEASE) };
+        let t = gruntas_client::assistant::basis::Target { record: &record, machine: p.device("desktop").id(), setting: Setting::Off, now: now() };
+        let req = gruntas_client::host_command::RuleAnswerRequest { decision: fine.clone(), choice: Choice::Option("a".into()), origin: rules::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: gruntas_client::assistant::basis::Cites::Rule { rule: "r1".into() } } };
+        let Err(HostAnswer::Refused { code, message }) = gruntas_harness::sync::rules::answer(&lists, &p.id, &t, &from, &req).unwrap() else { panic!("refused") };
+        assert_eq!(code, "assistant_setting_off", "{message}");
+        let t = gruntas_client::assistant::basis::Target { setting: Setting::On, ..t };
+        assert!(gruntas_harness::sync::rules::answer(&lists, &p.id, &t, &from, &req).unwrap().is_ok(), "on, the same answer passes");
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(lists);
+    }
 }
 
 #[test]

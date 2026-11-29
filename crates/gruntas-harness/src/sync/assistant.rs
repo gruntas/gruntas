@@ -9,7 +9,8 @@
 //!
 //! Each slice fills its own: `repoRead` (AS13), `ledger` (AS07, a page
 //! of `crate::assistant::ledger`),
-//! `planStep` (AS12), `ruleAnswer` (AS10), `assistantRequest` (AS15).
+//! `planStep` (AS12), `ruleAnswer` (AS10, `super::rules`, judged with the
+//! record `followed` re-reads), `assistantRequest` (AS15).
 //! Until a slice lands, its answer is `not_yet`, naming the ticket.
 //!
 //! What every target judges with (D12, D13): the machine's own
@@ -23,7 +24,7 @@ use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
 use gruntas_client::assistant::AssistantRecord;
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{refusal, HostAnswer, HostCommand};
+use gruntas_client::host_command::{refusal, HostAnswer, HostCommand, RuleAnswerRequest};
 use std::path::Path;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
@@ -65,7 +66,7 @@ pub fn target<'a>(record: Option<&'a AssistantRecord>, machine: DeviceId, settin
 }
 
 /// The answer to one of the assistant's commands from the device `from`.
-pub(crate) fn answer(c: &Config, _from: &DeviceId, command: HostCommand) -> HostAnswer {
+pub(crate) fn answer(c: &Config, from: &DeviceId, command: HostCommand) -> HostAnswer {
     match command {
         HostCommand::RepoRead(_) => not_yet("repository reads", "AS13"),
         HostCommand::Ledger(q) => match c.socket.parent() {
@@ -73,10 +74,55 @@ pub(crate) fn answer(c: &Config, _from: &DeviceId, command: HostCommand) -> Host
             None => HostAnswer::refused("host_failed", "this machine's daemon has no directory to keep its ledger in"),
         },
         HostCommand::PlanStep(_) => not_yet("plan steps", "AS12"),
-        HostCommand::RuleAnswer(_) => not_yet("rule answers", "AS10"),
+        HostCommand::RuleAnswer(r) => rule_answer(c, from, &r),
         HostCommand::AssistantRequest(_) => not_yet("the assistant's requests", "AS15"),
         _ => HostAnswer::refused("bad_command", "not one of the assistant's commands"),
     }
+}
+
+/// A `ruleAnswer` from the device `from` (D9, D12): judged with the
+/// assistant record re-read now and this machine's `assistant` setting,
+/// then answered in this machine's lists.
+fn rule_answer(c: &Config, from: &DeviceId, r: &RuleAnswerRequest) -> HostAnswer {
+    let failed = |why: String| HostAnswer::refused("host_failed", why);
+    let Some(dir) = c.socket.parent() else { return failed("this machine's daemon has no directory to keep its lists in".into()) };
+    let (record, me, user) = match followed(c) {
+        Ok(f) => f,
+        Err(refused) => return refused,
+    };
+    let t = target(Some(&record), me, setting(&c.sessions), jiff::Timestamp::now());
+    match super::rules::answer(dir, &user, &t, from, r) {
+        Ok(Ok(d)) => HostAnswer::Decided(Box::new(d)),
+        Ok(Err(refused)) => refused,
+        Err(e) => failed(format!("this machine's lists could not be read or written: {e}")),
+    }
+}
+
+/// The assistant record as this machine follows it, read again from the
+/// registry now (D11: re-read before judging), with this machine's device
+/// and the person. A registry that can't be reached, or an assistant record
+/// it holds that this machine refuses, refuses: an `off` or a deleted rule
+/// must not be missed.
+pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String), HostAnswer> {
+    let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant record again before judging: {why}"));
+    let Some(o) = c.announce.as_ref() else { return Err(HostAnswer::refused("host_failed", "this host takes no commands")) };
+    let a = (o.keys)(false).map_err(|(_, why)| unreachable(why))?;
+    let person = a.api.user_id().map_err(|e| unreachable(e.fix()))?;
+    let mut keeper = super::records::Keeper::new(a.device, c.gruntas_home.clone());
+    let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person: &person, keys: &a.keys, chain: &a.chain });
+    if let Some(p) = unjudgeable(&problems) {
+        return Err(unreachable(p.to_string()));
+    }
+    Ok((keeper.assistant().map(|o| o.record.clone()).unwrap_or_default(), a.device, person))
+}
+
+/// The first of a refresh's `problems` that leaves the assistant record in
+/// doubt: any but a notebook refused, which judging doesn't read. A record
+/// the registry holds that this machine refuses (signed by a device its
+/// list doesn't show yet, say) may be the one that deleted the rule or
+/// turned the assistant off, so nothing is judged under the one held.
+pub fn unjudgeable(problems: &[super::records::Problem]) -> Option<&super::records::Problem> {
+    problems.iter().find(|p| !matches!(p, super::records::Problem::Refused { kind: gruntas_client::assistant::RecordKind::Notebook, .. }))
 }
 
 /// The answer of a slice not built yet.

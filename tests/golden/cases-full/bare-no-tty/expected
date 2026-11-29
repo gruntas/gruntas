@@ -1688,6 +1688,45 @@ stdout:
       "hidden": true
     },
     {
+      "name": "rules",
+      "usage": "gruntas rules",
+      "summary": "Your rules and Gruntas's proposals, with what each answers",
+      "subcommands": [
+        {
+          "name": "accept",
+          "usage": "gruntas rules accept <proposal> [list]",
+          "summary": "Accept a rule Gruntas proposed",
+          "args": [
+            {
+              "name": "proposal",
+              "summary": "The proposal's id, as gruntas rules lists it",
+              "required": true
+            },
+            {
+              "name": "list",
+              "summary": "A list's key, to answer only that list's decisions",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "delete",
+          "usage": "gruntas rules delete <rule>",
+          "summary": "Delete a rule",
+          "args": [
+            {
+              "name": "rule",
+              "summary": "The rule's id, as gruntas rules lists it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sync",
       "summary": "Sync sessions between your machines, end-to-end encrypted",
       "subcommands": [
@@ -4011,6 +4050,45 @@ tty:
           "name": "resume",
           "usage": "gruntas assistant resume",
           "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "rules",
+      "usage": "gruntas rules",
+      "summary": "Your rules and Gruntas's proposals, with what each answers",
+      "subcommands": [
+        {
+          "name": "accept",
+          "usage": "gruntas rules accept <proposal> [list]",
+          "summary": "Accept a rule Gruntas proposed",
+          "args": [
+            {
+              "name": "proposal",
+              "summary": "The proposal's id, as gruntas rules lists it",
+              "required": true
+            },
+            {
+              "name": "list",
+              "summary": "A list's key, to answer only that list's decisions",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "delete",
+          "usage": "gruntas rules delete <rule>",
+          "summary": "Delete a rule",
+          "args": [
+            {
+              "name": "rule",
+              "summary": "The rule's id, as gruntas rules lists it",
+              "required": true
+            }
+          ],
           "hidden": false
         }
       ],

@@ -319,10 +319,140 @@ fn as08_a_steer_children_machine_not_named_at_on_refuses() {
     w.judged("server", "desktop").expect("the moved assistant still reaches the server");
 }
 
+/// AS10 (D8, R-AST-7): `gruntas rules` against the stand-in registry, as
+/// the person's laptop, the designated machine, whose daemon proposed a
+/// rule in the notebook.
+#[cfg(all(feature = "harness", unix))]
 #[test]
-#[ignore = "AS10: `gruntas rules` shows each rule's and proposal's fields as well as its statement, and accepts and deletes on a terminal only"]
 fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() {
-    unimplemented!("AS10")
+    use gruntas_client::assistant::{AssistantRecord, Designation, Rule, RuleProposal};
+    use gruntas_client::e2e::AccountKey;
+    use gruntas_client::keystore::Keystore;
+    use gruntas_harness::sync::records::{Keeper, Reader, Registry};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    const TOKEN: &str = "krowk_sk_assistant_rules_0000000000000000";
+    let root = std::env::temp_dir().join(format!("gruntas-as10-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let api_url = format!("{}/v1", registry.url());
+    let account = AccountKey::generate();
+    let mut people = device_list::People::default();
+    let home = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ks = Keystore::new(&dir.join(".gruntas"));
+        ks.recover(AccountKey::from_bytes(*account.as_bytes())).unwrap();
+        (dir, ks)
+    };
+    let (laptop_home, laptop) = home("laptop");
+    people.enlist(&laptop, "laptop");
+    let (_, desktop) = home("desktop");
+    people.enlist(&desktop, "desktop");
+    people.publish(&api_url, TOKEN);
+
+    // The assistant on, the laptop designated, with one rule; its daemon
+    // proposed another in the notebook.
+    let api = people.client(&api_url, TOKEN, 0);
+    let person = api.user_id().unwrap();
+    let (keys, chain) = (laptop.user_keys().unwrap().unwrap(), laptop.device_list().unwrap().unwrap());
+    let keys = keys.verified_by(&chain).unwrap();
+    let reader = || Reader { person: &person, keys: &keys, chain: &chain };
+    let me = laptop.device().unwrap().unwrap().id();
+    let signing = laptop.signing_key().unwrap();
+    let project = "github.com/someone/billing";
+    let kept = Rule { id: "r-old".into(), project: project.into(), kind: "deploy".into(), list: Some("ship".into()), labels: vec!["Later".into(), "Now".into()], answer: "Later".into(), statement: "Deploys wait for the morning.".into(), accepted_at: "2026-11-20T08:00:00Z".into() };
+    let record = AssistantRecord {
+        epoch: 1,
+        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: jiff::Timestamp::now().to_string(), brief: "08:30".into() }),
+        rules: vec![kept.clone()],
+        ..AssistantRecord::default()
+    };
+    let mut k = Keeper::new(me, None);
+    k.update_assistant(&Registry(&api), &reader(), &signing, |r| *r = record.clone()).unwrap();
+    let proposal = RuleProposal { id: "p1".into(), project: project.into(), kind: "merge-order".into(), labels: vec!["Merge".into(), "Wait".into()], answer: "Merge".into(), statement: "Merge billing's PRs as they go green.".into(), from: vec!["d-2".into(), "d-1".into()], proposed_at: "2026-11-29T09:00:00Z".into() };
+    k.update_notebook(&Registry(&api), &reader(), &signing, |n| n.rule_proposals = vec![proposal.clone()]).unwrap();
+    let rules_now = || {
+        let mut k = Keeper::new(me, None);
+        assert!(k.refresh(&Registry(&api), &reader()).is_empty());
+        k.assistant().unwrap().record.rules.clone()
+    };
+
+    let command = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &laptop_home)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", &api_url)
+            .env("GRUNTAS_TOKEN", device_list::key(TOKEN, "laptop"))
+            .current_dir(&laptop_home);
+        c
+    };
+    let run = |args: &[&str]| command(args).stdin(Stdio::null()).output().unwrap();
+    let said = |o: &std::process::Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+
+    // Listed off a terminal too: each with its fields and its statement.
+    let out = run(&["rules", "--format", "human"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let shown = String::from_utf8_lossy(&out.stdout).to_string();
+    for want in [
+        "rule r-old: Deploys wait for the morning.",
+        "  kind deploy\n  list ship\n  options \"Later\", \"Now\"\n  answers \"Later\"",
+        "proposed p1: Merge billing's PRs as they go green.",
+        "  project github.com/someone/billing\n  kind merge-order\n  list any\n  options \"Merge\", \"Wait\"\n  answers \"Merge\"",
+        "learned from decisions d-2, d-1",
+        "gruntas rules accept p1",
+    ] {
+        assert!(shown.contains(want), "{want:?} in {shown}");
+    }
+    let out = run(&["rules"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", said(&out)));
+    let data = v.get("data").unwrap_or(&v);
+    assert_eq!((data["rules"][0]["id"].as_str(), data["proposals"][0]["kind"].as_str()), (Some("r-old"), Some("merge-order")), "{v}");
+
+    // Off a terminal, accepting and deleting are refused and write nothing,
+    // a stand-in answer in the environment included.
+    for args in [&["rules", "accept", "p1"][..], &["rules", "delete", "r-old"]] {
+        let out = run(args);
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
+        let out = command(args).env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped()).output().unwrap();
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
+    }
+    assert_eq!(rules_now(), vec![kept.clone()], "nothing was written");
+
+    // On a terminal: a no changes nothing; a yes accepts it, narrowed to
+    // the list the person names.
+    let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1", "ship"]), 120, 40);
+    assert!(t.wait_for("Accept this rule? [y/N]", Duration::from_secs(30)).is_some(), "{:?}", t.text());
+    t.write(b"n\r");
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert_eq!(rules_now(), vec![kept.clone()]);
+    let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1", "ship"]), 120, 40);
+    assert!(t.wait_for("Accept this rule? [y/N]", Duration::from_secs(30)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("list ship") && t.text().contains("answers \"Merge\""), "the fields shown before the yes: {:?}", t.text());
+    t.write(b"y\r");
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
+    let rules = rules_now();
+    let [old, new] = &rules[..] else { panic!("two rules: {rules:?}") };
+    assert_eq!(old, &kept);
+    assert_eq!((new.project.as_str(), new.kind.as_str(), new.list.as_deref(), new.labels.clone(), new.answer.as_str(), new.statement.as_str()), (project, "merge-order", Some("ship"), vec!["Merge".to_string(), "Wait".to_string()], "Merge", "Merge billing's PRs as they go green."));
+    let out = run(&["rules", "--format", "human"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("proposed p1"), "an accepted proposal is no longer offered: {}", said(&out));
+    let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1"]), 120, 40);
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("proposal_unknown") && !t.text().contains("[y/N]"), "{:?}", t.text());
+
+    // And deletes, after a yes.
+    let mut t = pty::Pty::spawn(command(&["rules", "delete", "r-old"]), 120, 40);
+    assert!(t.wait_for("Delete this rule? [y/N]", Duration::from_secs(30)).is_some(), "{:?}", t.text());
+    t.write(b"y\r");
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
+    assert_eq!(rules_now(), vec![new.clone()]);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
