@@ -1,0 +1,17 @@
+{
+  "about": "Which host commands a browser device may send (browser-device spec, D9, BRD-3). Each case is a command as it opens, from a browser or from any other device. `browser` is the refusal code from a browser, or null when it opens (each of those five still goes on to the host's steer and decide settings); no other device is ever refused with not_for_browser. A new command type must be added here, or the host_command test fails.",
+  "may": ["ping", "lists", "decide", "message", "interrupt"],
+  "cases": [
+    {"type": "ping", "command": {"type": "ping"}, "browser": null},
+    {"type": "lists", "command": {"type": "lists"}, "browser": null},
+    {"type": "decide", "command": {"type": "decide", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "b"}, "origin": {"kind": "person"}}, "browser": null},
+    {"type": "message", "command": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "rebase first", "origin": {"kind": "person"}}, "browser": null},
+    {"type": "interrupt", "command": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa", "origin": {"kind": "person"}}, "browser": null},
+    {"type": "start", "command": {"type": "start", "cwd": "/w", "model": {"instance": "anthropic", "model": "m"}, "prompt": "hi"}, "browser": "not_for_browser"},
+    {"type": "take", "command": {"type": "take", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "cwd": "/w"}, "browser": "not_for_browser"},
+    {"type": "run", "command": {"type": "run"}, "browser": "not_for_browser"},
+    {"type": "read", "command": {"type": "read", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "browser": "not_for_browser"},
+    {"type": "changes", "command": {"type": "changes", "since": "2026-11-24T10:00:00Z"}, "browser": "not_for_browser"},
+    {"type": "someFutureCommand", "command": {"type": "someFutureCommand"}, "browser": "not_for_browser"}
+  ]
+}

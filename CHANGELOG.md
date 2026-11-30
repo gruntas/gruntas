@@ -32,6 +32,12 @@ breaking changes may affect it without notice.
   syncing the list, since no version is recorded. Machines pair exactly as
   before; a browser pairs by a new transcript that binds its kind, so a kind
   changed on the way fails the pairing.
+- **A browser can only do what a dashboard needs.** A machine now accepts
+  just `ping`, `lists`, `decide`, `message` and `interrupt` from a browser
+  device, each still held to its `steer` or `decide` setting, and refuses every
+  other command `not_for_browser`. A command added later stays closed to a
+  browser until it is allowed on purpose.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

@@ -11,6 +11,9 @@
 //! and lists and decisions' two (lists-and-decisions spec, D6, D12):
 //! `lists`, a machine's lists and decisions, and `decide`, an answer to one
 //! of its decisions, held to its `decide` setting.
+//! A browser device sends only `ping`, `lists`, `decide`, `message` and
+//! `interrupt` (`BROWSER_MAY`); a host refuses every other `not_for_browser`,
+//! and a browser's steers carry the person as their origin.
 //! An answer too big for the registry's 4 KB (a transcript page, a long
 //! list of changes) goes in the command's answer record, up to 64 KB, and
 //! the answer itself is `recorded` (`seal_answer_or_record`). A host older
@@ -179,6 +182,8 @@ pub mod refusal {
     /// A host that knows the command but does not answer it yet: the
     /// god agent's build in progress, its message naming the ticket.
     pub const NOT_YET: &str = "not_yet";
+    /// A command a browser device may not send (`BROWSER_MAY`).
+    pub const NOT_FOR_BROWSER: &str = "not_for_browser";
     // A `decide` or `lists` refused carries a `lists::Refusal`'s code
     // (`over_cap`, `unknown_task`, `already_answered`, `not_permitted`, …).
 }
@@ -409,6 +414,12 @@ impl RunRefusal {
 /// The command types a host runs.
 const KNOWN: [&str; 10] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide"];
 
+/// The command types a host accepts from a browser device (browser-device
+/// spec, D9): what the dashboard needs. A command not named here is refused
+/// from a browser, so one added later stays closed to it until it is added
+/// here on purpose.
+pub const BROWSER_MAY: [&str; 5] = ["ping", "lists", "decide", "message", "interrupt"];
+
 /// The host's answer to a command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -503,47 +514,58 @@ pub fn open_command(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, key
     // a registry that carries more meets the host's own limit.
     let json = open(sealed, MAX_PROMPT + MAX_SEALED, Label::HostCommand, &binding(id, from, me), from, keys, chain, "command")?;
     let typed: serde_json::Value = serde_json::from_slice(&json).map_err(|_| format!("the command from {from} is not JSON"))?;
+    let browser = chain.devices().iter().any(|d| d.id() == *from && d.kind == Kind::Browser);
+    Ok(admit(typed, from, browser))
+}
+
+/// A command opened from `from` as JSON, judged: `Err` is the refusal to
+/// answer with. `browser` is whether `from` is a browser device, which
+/// takes only `BROWSER_MAY` and whose steers carry the person's origin.
+pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: bool) -> Result<HostCommand, HostAnswer> {
     let kind = typed.get("type").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+    if browser && !BROWSER_MAY.contains(&kind.as_str()) {
+        return Err(HostAnswer::refused(refusal::NOT_FOR_BROWSER, format!("a browser may send only {}, not {:?}", BROWSER_MAY.join(", "), kind.escape_debug().to_string())));
+    }
     if !KNOWN.contains(&kind.as_str()) {
-        return Ok(Err(HostAnswer::refused("unknown_command", format!("this host does not know the command {kind:?} — upgrade gruntas on it"))));
+        return Err(HostAnswer::refused("unknown_command", format!("this host does not know the command {kind:?} — upgrade gruntas on it")));
     }
     let c: HostCommand = match serde_json::from_value(typed) {
         Ok(c) => c,
-        Err(e) => return Ok(Err(HostAnswer::refused("bad_command", format!("the {kind} command does not read: {}", e.to_string().escape_debug())))),
+        Err(e) => return Err(HostAnswer::refused("bad_command", format!("the {kind} command does not read: {}", e.to_string().escape_debug()))),
     };
     if let HostCommand::Start { prompt, .. } = &c
         && prompt.len() > MAX_PROMPT
     {
-        return Ok(Err(HostAnswer::refused("prompt_too_long", format!("the prompt is {} bytes, more than this host takes ({MAX_PROMPT}) — send a shorter one", prompt.len()))));
+        return Err(HostAnswer::refused("prompt_too_long", format!("the prompt is {} bytes, more than this host takes ({MAX_PROMPT}) — send a shorter one", prompt.len())));
     }
     // Who the result is for is the device the command is bound to.
     if let HostCommand::Run(RunTask { requested_by, .. }) = &c
         && *requested_by != from.to_string()
     {
-        return Ok(Err(HostAnswer::refused("bad_command", format!("the task says it is from {}, not from {from}, which sent it", requested_by.escape_debug()))));
+        return Err(HostAnswer::refused("bad_command", format!("the task says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
     }
     // Passed on to the registry and to the transport's open.
     if let HostCommand::Run(RunTask { job, .. }) = &c
         && !(session_id_shaped(&job.session) && slug_shaped(&job.transport) && key_shaped(&job.key))
     {
-        return Ok(Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is — send it again from an up-to-date gruntas")));
+        return Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is — send it again from an up-to-date gruntas"));
     }
     // Only ever looked up, but bounded and printable.
     if let HostCommand::Ping { session: Some(s) } = &c
         && (s.is_empty() || s.len() > MAX_SESSION_ID || s.chars().any(char::is_control))
     {
-        return Ok(Err(HostAnswer::refused("bad_command", "the ping names no session id this host takes")));
+        return Err(HostAnswer::refused("bad_command", "the ping names no session id this host takes"));
     }
     // Passed on as an argument: only ever a session id.
     if let HostCommand::Take { session_id, .. } = &c
         && !session_id_shaped(session_id)
     {
-        return Ok(Err(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string()))));
+        return Err(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string())));
     }
-    if let Some(why) = god_unfit(&c) {
-        return Ok(Err(HostAnswer::refused("bad_command", why)));
+    if let Some(why) = god_unfit(&c, browser) {
+        return Err(HostAnswer::refused("bad_command", why));
     }
-    Ok(Ok(c))
+    Ok(c)
 }
 
 /// Why a god agent's command does not run, as it opens: a session that is
@@ -551,15 +573,15 @@ pub fn open_command(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, key
 /// a time that does not read, a steer whose origin is not an agent's (the
 /// tools only ever send an agent's, and a person's would pass the
 /// `steer` setting unchecked).
-fn god_unfit(c: &HostCommand) -> Option<String> {
+fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
     let session = |s: &str| (!session_id_shaped(s)).then(|| format!("{:?} is not a session id", s.escape_debug().to_string()));
     match c {
         HostCommand::Read { session: s, page } => session(s).or_else(|| page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the read names no page cursor this host takes".into())),
         HostCommand::Changes { since } => since.parse::<jiff::Timestamp>().is_err().then(|| format!("{:?} is not a time", since.escape_debug().to_string())),
-        HostCommand::Message { session: s, text, origin } => session(s).or_else(|| (text.trim().is_empty() || text.len() > MAX_STEER_TEXT).then(|| format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"))).or_else(|| agent_origin(origin)),
-        HostCommand::Interrupt { session: s, origin } => session(s).or_else(|| agent_origin(origin)),
+        HostCommand::Message { session: s, text, origin } => session(s).or_else(|| (text.trim().is_empty() || text.len() > MAX_STEER_TEXT).then(|| format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"))).or_else(|| agent_origin(origin, browser)),
+        HostCommand::Interrupt { session: s, origin } => session(s).or_else(|| agent_origin(origin, browser)),
         HostCommand::Lists(q) => lists_unfit(q),
-        HostCommand::Decide(d) => decide_unfit(d),
+        HostCommand::Decide(d) => decide_unfit(d, browser),
         _ => None,
     }
 }
@@ -581,7 +603,7 @@ fn lists_unfit(q: &ListsQuery) -> Option<String> {
 /// The `decide` an agent on another device sends. A person's origin is
 /// refused, as a steer's is: it would pass the `decide` setting on the
 /// command's word alone (D9, D10).
-fn decide_unfit(d: &DecideRequest) -> Option<String> {
+fn decide_unfit(d: &DecideRequest, browser: bool) -> Option<String> {
     use crate::lists::{clean, Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS};
     let choice = match &d.choice {
         Choice::Option(o) => (!OPTION_IDS.contains(&o.as_str())).then(|| format!("an option is named a to f, not {:?}", o.escape_debug().to_string())),
@@ -593,12 +615,20 @@ fn decide_unfit(d: &DecideRequest) -> Option<String> {
     (!session_id_shaped(&d.decision)).then(|| format!("{:?} is not a decision id", d.decision.escape_debug().to_string()))
         .or(choice)
         .or_else(|| d.origin.via.as_deref().and_then(|v| name_unfit("answer's channel", v, MAX_VIA)))
-        .or_else(|| (d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
-        .or_else(|| (!d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
+        .or_else(|| (!browser && d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
+        .or_else(|| (!browser && !d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
+        .or_else(|| (browser && (d.origin.kind != crate::protocol::OriginKind::Person || d.origin.session_id.is_some())).then(|| "a browser's answer is the person's own, naming no session".into()))
 }
 
-fn agent_origin(o: &Origin) -> Option<String> {
-    (o.kind != crate::protocol::OriginKind::Agent).then(|| "a steer from another device comes from an agent, and says which".into())
+/// A browser is the person at it, confirmed there (D5, D9): its steer's
+/// origin is the person's. Any other device sends an agent's.
+fn agent_origin(o: &Origin, browser: bool) -> Option<String> {
+    use crate::protocol::OriginKind::{Agent, Person};
+    match (browser, &o.kind) {
+        (false, Agent) | (true, Person) => None,
+        (false, _) => Some("a steer from another device comes from an agent, and says which".into()),
+        (true, _) => Some("a steer from a browser is the person's own".into()),
+    }
 }
 
 /// `a`, `me`'s answer to the command `id` from `to`, sealed for `to`. A
