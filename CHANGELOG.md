@@ -84,6 +84,13 @@ breaking changes may affect it without notice.
   settings are gone, and so is the client's handling of the
   `signature_version_retired` code, which no registry sends any more.
 
+### Security
+
+- **The curve25519 library is patched (RUSTSEC-2026-0620).** Its AVX-512
+  backend could compute a scalar multiplication on an attacker-chosen point
+  wrongly; at worst a valid signature under an attacker's key would read as
+  invalid. `curve25519-dalek` 5.1.0 fixes it; nothing else changes.
+
 ## [2026.11.8] - 2026-11-26
 
 **T3 Code runs on your gruntas accounts.** `gruntas t3` writes a launcher per
