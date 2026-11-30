@@ -59,12 +59,10 @@ impl Api for Wasm {
         self.0.pair_receive_spake(m).map_err(words)
     }
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String> {
-        let paired = self.0.pair_receive_reply(m).map_err(words)?;
-        let ack = field(&paired, "ack");
-        assert!(ack.is_instance_of::<Uint8Array>(), "the ack is bytes, got {ack:?}");
-        let mut v = json(JsValue::from(js_sys::Object::new()));
-        v["ack"] = Value::String(e2e::hex(&ack.unchecked_into::<Uint8Array>().to_vec()));
-        Ok(v)
+        self.0.pair_receive_reply(m).map(json).map_err(words)
+    }
+    fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String> {
+        self.0.pair_acknowledge().map_err(words)
     }
     fn pair_cancel(&mut self) {
         self.0.pair_cancel()
@@ -117,4 +115,5 @@ scenarios!(
     host_commands_are_built_sealed_and_signed_here,
     a_rotation_is_taken_up_only_as_the_list_commits_to_it,
     a_removed_browser_is_told_so,
+    a_reply_that_does_not_check_is_refused_and_kept_nowhere,
 );

@@ -25,7 +25,7 @@ impl Api for Native {
         self.0.load_slot(slot, bytes)
     }
     fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
-        self.0.take_writes().into_iter().map(|w| (w.slot.to_string(), w.bytes)).collect()
+        self.0.take_writes().into_iter().map(|w| (w.slot.to_string(), w.bytes.map(|b| b.to_vec()))).collect()
     }
     fn state(&mut self) -> Result<Value, String> {
         v(self.0.state())
@@ -38,6 +38,9 @@ impl Api for Native {
     }
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String> {
         v(self.0.pair_receive_reply(m))
+    }
+    fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String> {
+        self.0.pair_acknowledge()
     }
     fn pair_cancel(&mut self) {
         self.0.pair_cancel()
@@ -88,18 +91,29 @@ scenarios!(
     host_commands_are_built_sealed_and_signed_here,
     a_rotation_is_taken_up_only_as_the_list_commits_to_it,
     a_removed_browser_is_told_so,
+    a_reply_that_does_not_check_is_refused_and_kept_nowhere,
 );
 
-/// The signing input is the registry client's, byte for byte: the line the
-/// gruntas-api test holds its own to.
+/// The signing input is the registry client's, byte for byte: gruntas-api's
+/// own `signing_input` over methods, targets, bodies and origins, and the line
+/// its own test holds it to.
 #[test]
 fn the_signing_input_is_the_registrys_lines() {
-    let target = "/v1/sessions/x/relay_ticket?device=ab&env=production";
-    let lines = String::from_utf8(gruntas_wasm::device::signing_input("GET", target, "1790000000000", b"", "0123456789abcdef0123456789abcdef", "https://api.gruntas.com")).unwrap();
+    use gruntas_wasm::device::signing_input;
+    let device = "0123456789abcdef0123456789abcdef";
+    for (method, target, at, body, origin) in [
+        ("GET", "/v1/sessions/x/relay_ticket?device=ab&env=production", "1790000000000", &b""[..], "https://api.gruntas.com"),
+        ("POST", "/v1/users/u/devices/ab/commands", "1790000000001", br#"{"command":{"id":"x","sealed":"00"}}"#, "http://api.gruntas.localhost:3000"),
+        ("GET", "/v1/users/u/devices?after=3", "1", &[0u8, 255, 10][..], "https://[::1]:4000"),
+    ] {
+        assert_eq!(signing_input(method, target, at, body, device, origin), gruntas_api::client::signing_input(method, target, at, body, device, origin));
+    }
+    let lines = String::from_utf8(signing_input("GET", "/v1/sessions/x/relay_ticket?device=ab&env=production", "1790000000000", b"", device, "https://api.gruntas.com")).unwrap();
     assert_eq!(
         lines,
         "krowk/registry/v2\nGET\n/v1/sessions/x/relay_ticket?device=ab&env=production\n1790000000000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n0123456789abcdef0123456789abcdef\nhttps://api.gruntas.com"
     );
+    assert!(gruntas_wasm::device::REGISTRY_LABEL == gruntas_api::client::REGISTRY_V2_LABEL);
 }
 
 /// The allowlist is the four routes D4 names and nothing more.

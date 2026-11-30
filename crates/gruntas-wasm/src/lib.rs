@@ -5,7 +5,7 @@
 //! `BrowserDevice` is the whole surface. Its methods, and `free`, are all the
 //! module exports (`tests/exports.rs` fails when another appears): pair as
 //! device B (`pairStart`, `pairReceiveSpake`, `pairReceiveReply`,
-//! `pairCancel`), keep keys through a provided storage (`loadSlot`,
+//! `pairAcknowledge`, `pairCancel`), keep keys through a provided storage (`loadSlot`,
 //! `takeWrites`, `state`), adopt the device list and a rotated key
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
@@ -13,6 +13,10 @@
 //! (`sealHostCommand`), and `lock`. No call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
+//!
+//! What the module cannot do is make a person confirm. `sealHostCommand`
+//! signs a steer or a decision answer on any call; the confirmation popup
+//! (ts/protocol.ts) is the key origin's worker's gate, in front of it.
 //!
 //! The TypeScript for it is `ts/types.d.ts`, spliced into the generated
 //! declarations, and `ts/gruntas_wasm.d.ts` is the generated file, kept in
@@ -86,11 +90,17 @@ impl BrowserDevice {
         self.0.pair_receive_spake(message).map_err(js)
     }
 
-    /// A's sealed reply in, checked and kept; the ack is sent after the
-    /// writes are.
+    /// A's sealed reply in, checked and kept in memory. Take the writes and
+    /// keep them, then ask for the acknowledgement.
     #[wasm_bindgen(js_name = pairReceiveReply, unchecked_return_type = "Paired")]
     pub fn pair_receive_reply(&mut self, reply: &[u8]) -> Result<JsValue, JsError> {
         out(&self.0.pair_receive_reply(reply).map_err(js)?)
+    }
+
+    /// B's acknowledgement for A, once, and only after the writes were taken.
+    #[wasm_bindgen(js_name = pairAcknowledge)]
+    pub fn pair_acknowledge(&mut self) -> Result<Vec<u8>, JsError> {
+        self.0.pair_acknowledge().map_err(js)
     }
 
     /// Ends a pairing: its code is used up.

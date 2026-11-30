@@ -21,7 +21,7 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 
 // BRD-2, as methods of the one exported class (and the constructor).
 const OPERATIONS = [
-  "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairCancel",
+  "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
   "sealHostCommand", "lock",
 ];
@@ -29,8 +29,20 @@ const OPERATIONS = [
 const GENERATED = ["free", "[Symbol.dispose]"];
 const FREE = "__wbg_browserdevice_free";
 const INTERNAL = /^(memory|__wbindgen_\w+|__abort_handler|__instance_terminated|__externref_\w+)$/;
-// Nothing the module imports may reach out of the page.
-const IMPORT_BANNED = /fetch|XMLHttp|WebSocket|EventSource|sendBeacon|require|process|navigator|location|document|window|localStorage|indexedDB|crypto_subtle|subtle/i;
+// What the module may import from JavaScript, by name with wasm-bindgen's hash
+// taken off: the language's own built-ins it reads and writes values with, an
+// error to throw, and the browser's random numbers. A new one is a new
+// capability, and fails here until it is read and added.
+const IMPORT_STEMS = new Set([
+  "__wbindgen_object_drop_ref", "__wbindgen_object_clone_ref", "__wbindgen_generic",
+  "__wbg_getRandomValues", "__wbg_Error", "__wbg_Number", "__wbg_String", "__wbg_done", "__wbg_value", "__wbg_length", "__wbg_set", "__wbg_get",
+  "__wbg_get_unchecked", "__wbg_get_with_ref_key", "__wbg_next", "__wbg_new", "__wbg_iterator", "__wbg_isArray", "__wbg_from", "__wbg_call",
+  "__wbg_isSafeInteger", "__wbg_entries", "__wbg_prototypesetcall", "__wbg_instanceof_Map", "__wbg_instanceof_ArrayBuffer", "__wbg_instanceof_Uint8Array",
+  "__wbg___wbindgen_number_get", "__wbg___wbindgen_in", "__wbg___wbindgen_throw", "__wbg___wbindgen_jsval_eq", "__wbg___wbindgen_is_bigint",
+  "__wbg___wbindgen_is_object", "__wbg___wbindgen_is_string", "__wbg___wbindgen_string_get", "__wbg___wbindgen_boolean_get", "__wbg___wbindgen_is_function",
+  "__wbg___wbindgen_is_undefined", "__wbg___wbindgen_jsval_loose_eq", "__wbg___wbindgen_bigint_get_as_i64", "__wbg___wbindgen_debug_string",
+]);
+const stem = (name) => (/^__wbindgen_generic_\d{16}$/.test(name) ? "__wbindgen_generic" : name.replace(/_[0-9a-f]{16}$/, ""));
 
 const failures = [];
 const fail = (m) => failures.push(m);
@@ -53,7 +65,7 @@ if (/^    (get|set|readonly|static) /m.test(body) || /^    \w+:/m.test(body)) fa
 // What no operation may hand back: a key. The only bytes out are a slot's, a
 // pairing message, an ack and ciphertext-derived plaintext.
 const bytesOut = [...body.matchAll(/^    (\w+)\([^)]*\): (?:Uint8Array|[^;]*Key[^;]*)/gm)].map((m) => m[1]).sort();
-const expectedBytes = ["pairReceiveSpake", "pairStart"];
+const expectedBytes = ["pairAcknowledge", "pairReceiveSpake", "pairStart"];
 if (bytesOut.join() !== expectedBytes.sort().join()) fail(`operations returning bytes: ${bytesOut} — expected ${expectedBytes}`);
 
 const wasmDts = fs.readFileSync(path.join(pkg, "gruntas_wasm_bg.wasm.d.ts"), "utf8");
@@ -67,13 +79,13 @@ for (const e of wasmExports) if (!e.startsWith(prefix) && e !== FREE && !INTERNA
 const wasm = new WebAssembly.Module(fs.readFileSync(path.join(pkg, "gruntas_wasm_bg.wasm")));
 for (const i of WebAssembly.Module.imports(wasm)) {
   if (i.module !== "./gruntas_wasm_bg.js" || i.kind !== "function") fail(`the module imports ${i.module} ${i.name} (${i.kind})`);
-  else if (IMPORT_BANNED.test(i.name)) fail(`the module imports ${i.name}`);
+  else if (!IMPORT_STEMS.has(stem(i.name))) fail(`the module imports ${i.name}, which is not on the list of what it may`);
 }
 const real = WebAssembly.Module.exports(wasm).map((e) => e.name).filter((e) => !INTERNAL.test(e) && e !== FREE && !e.startsWith(prefix));
 if (real.length) fail(`the WebAssembly exports ${real}`);
 
 const glue = fs.readFileSync(path.join(pkg, "gruntas_wasm.js"), "utf8");
-for (const banned of ["fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "localStorage", "indexedDB", "postMessage"]) {
+for (const banned of ["fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "localStorage", "indexedDB", "postMessage", "import(", "eval(", "new Function"]) {
   // The default `init` loads the .wasm file with fetch; the key origin passes the bytes (`initSync`) under its CSP.
   if (glue.includes(banned) && banned !== "fetch(") fail(`the glue uses ${banned}`);
 }

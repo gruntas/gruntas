@@ -42,9 +42,8 @@ export interface State {
   devices: DeviceSummary[];
 }
 
-/** A pairing that finished. Keep `takeWrites()` first, then send `ack` to A. */
+/** A pairing whose reply checked and was kept in memory. Seal and keep `takeWrites()`, then `pairAcknowledge()` and send that to A. */
 export interface Paired {
-  ack: Uint8Array;
   seq: number;
   generation: number;
   devices: DeviceSummary[];

@@ -60,13 +60,26 @@ fn name_of(slot: Slot) -> &'static str {
     SLOTS.iter().find(|(_, s)| *s == slot).map_or("account", |(n, _)| n)
 }
 
-/// One slot's bytes as the keystore wrote them, or its removal.
-#[derive(Serialize)]
+/// One slot's bytes as the keystore wrote them, or its removal. The bytes
+/// hold the device and signing secrets in the keystore's own format: the one
+/// seam through which key material leaves the module, for the caller to seal
+/// at once. They are wiped here when this is dropped; the copies JavaScript
+/// makes are the caller's to keep short (and a sealed blob needs a counter the
+/// caller binds, or an older one can be put back: the module cannot tell).
 pub struct SlotWrite {
     pub slot: &'static str,
     /// None: the slot was emptied.
-    #[serde(with = "serde_bytes")]
-    pub bytes: Option<Vec<u8>>,
+    pub bytes: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl Serialize for SlotWrite {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut o = s.serialize_struct("SlotWrite", 2)?;
+        o.serialize_field("slot", self.slot)?;
+        o.serialize_field("bytes", &self.bytes.as_ref().map(|b| serde_bytes::Bytes::new(b)))?;
+        o.end()
+    }
 }
 
 type Log = Vec<(Slot, Option<Zeroizing<Vec<u8>>>)>;
@@ -200,9 +213,6 @@ pub struct KeyWraps {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paired {
-    /// B's acknowledgement: sent to A only after the writes are kept.
-    #[serde(with = "serde_bytes")]
-    pub ack: Vec<u8>,
     pub seq: u64,
     pub generation: u32,
     pub devices: Vec<DeviceSummary>,
@@ -232,6 +242,9 @@ pub struct Browser {
     /// module: `scheme://host[:port]`, as the registry spells it.
     origin: String,
     pairing: Option<Pairing>,
+    /// B's acknowledgement of a reply it kept: handed out by `pair_acknowledge`
+    /// only once the writes that keep it have been taken.
+    ack: Option<Vec<u8>>,
     loaded: Option<Loaded>,
     last_ms: i64,
 }
@@ -244,7 +257,7 @@ impl Browser {
             return Err(format!("{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"));
         }
         let slots = Arc::new(Slots::default());
-        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, loaded: None, last_ms: 0 })
+        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0 })
     }
 
     /// Forgets everything held, wiping it: a lock. The keys are in the
@@ -274,7 +287,7 @@ impl Browser {
     /// goes out only after).
     pub fn take_writes(&mut self) -> Vec<SlotWrite> {
         let log = std::mem::take(&mut *self.slots.log());
-        log.into_iter().map(|(slot, bytes)| SlotWrite { slot: name_of(slot), bytes: bytes.map(|b| b.to_vec()) }).collect()
+        log.into_iter().map(|(slot, bytes)| SlotWrite { slot: name_of(slot), bytes }).collect()
     }
 
     /// What is held. Err when a slot does not read; a browser that holds
@@ -364,16 +377,24 @@ impl Browser {
 
     /// A's sealed reply in: opened, held to the checks (the chain verifies
     /// from entry 0 and adds exactly this browser, signed by A alone, and
-    /// the user key opens as the id it names), kept, and acknowledged. The
-    /// caller takes `take_writes` and keeps them before it sends the ack.
+    /// the user key opens as the id it names), and kept in memory. The
+    /// caller takes `take_writes` and seals and keeps them, and only then
+    /// asks for the acknowledgement (`pair_acknowledge`): A adds this browser
+    /// to the list on the strength of it.
     pub fn pair_receive_reply(&mut self, reply: &[u8]) -> Result<Paired, String> {
         let Some(Pairing::Confirmed { r, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
-        let received = r.receive_reply(reply).map_err(|e| e.0)?;
+        // Nothing was loaded or kept since the pairing started: what is
+        // forgotten below is only what this pairing is about to replace.
+        if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
+            return Err("this browser holds keys already, so the pairing is ended".into());
+        }
         let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
+        if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
+            return Err("this browser's keys changed since the pairing started, so it is ended".into());
+        }
+        let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
-        // Kept before the ack, so an ack that lands always leaves the keys
-        // here; a failure after this forgets them again.
         self.keystore.forget_user_keys()?;
         let kept = self.keystore.save_user_keys(&checked.keys).and_then(|()| self.keystore.save_device_list(&checked.entries).map(|_| ()));
         if let Err(e) = kept {
@@ -381,12 +402,24 @@ impl Browser {
             return Err(e);
         }
         let (_, ack) = received.acknowledge();
-        Ok(Paired { ack, seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+        self.ack = Some(ack);
+        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+    }
+
+    /// B's acknowledgement of the reply it kept, once: refused while the
+    /// writes that keep it are still to be taken, so an ack never goes to A
+    /// for keys that were never stored.
+    pub fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String> {
+        if !self.slots.log().is_empty() {
+            return Err("take the writes and keep them first: the acknowledgement lets the other device add this browser".into());
+        }
+        self.ack.take().ok_or_else(|| "no reply is waiting to be acknowledged".into())
     }
 
     /// Ends a pairing: its code is used up.
     pub fn pair_cancel(&mut self) {
         self.pairing = None;
+        self.ack = None;
     }
 
     // ----------------------------------------------- the list and the key
@@ -579,16 +612,22 @@ fn user_shaped(s: &str) -> bool {
 /// when it is not the scheme's default, lowercase, no path.
 fn origin_shaped(o: &str) -> bool {
     let Some((scheme, rest)) = o.split_once("://") else { return false };
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h, Some(p)),
-        _ => (rest, None),
+    let (host, port, bracketed) = if let Some(r) = rest.strip_prefix('[') {
+        let Some((h, after)) = r.split_once(']') else { return false };
+        match after.strip_prefix(':') {
+            Some(p) => (h, Some(p), true),
+            None if after.is_empty() => (h, None, true),
+            None => return false,
+        }
+    } else {
+        match rest.split_once(':') {
+            Some((h, p)) => (h, Some(p), false),
+            None => (rest, None, false),
+        }
     };
+    let host_ok = if bracketed { host.contains(':') && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b':' | b'.')) } else { host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')) };
     let default = matches!((scheme, port), ("https", Some("443")) | ("http", Some("80")));
-    matches!(scheme, "http" | "https")
-        && !host.is_empty()
-        && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
-        && port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
-        && !default
+    matches!(scheme, "http" | "https") && !host.is_empty() && host_ok && port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())) && !default
 }
 
 // ------------------------------------------------------------- the commands
@@ -605,7 +644,14 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
         CommandRequest::Ping { session: None } => HostCommand::Ping { session: None },
         CommandRequest::Ping { session: Some(s) } if !s.is_empty() && s.len() <= MAX_SESSION_ID && !s.chars().any(char::is_control) => HostCommand::Ping { session: Some(s.clone()) },
         CommandRequest::Ping { .. } => return Err("that is not a session a ping names".into()),
-        CommandRequest::Lists { project, key, page } => HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() }),
+        CommandRequest::Lists { project, key, page } => {
+            let name = |s: &Option<String>, most: usize| s.as_deref().is_none_or(|s| !s.is_empty() && s.chars().count() <= most && lists::clean(s) == s);
+            let cursor = |s: &Option<String>| s.as_deref().is_none_or(|s| !s.is_empty() && s.len() <= host_command::MAX_CURSOR && !s.chars().any(char::is_control));
+            if !(name(project, lists::MAX_NOTE) && name(key, lists::MAX_NAME) && cursor(page)) {
+                return Err("a project, a list's key or a page cursor is empty, too long or not printable as given".into());
+            }
+            HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
+        }
         CommandRequest::Decide { decision, choice } => {
             if !session_id_shaped(decision) {
                 return Err("that is not a decision id".into());

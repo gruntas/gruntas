@@ -941,6 +941,7 @@ dependencies = [
 name = "gruntas-wasm"
 version = "0.0.0"
 dependencies = [
+ "gruntas-api",
  "gruntas-core",
  "js-sys",
  "serde",

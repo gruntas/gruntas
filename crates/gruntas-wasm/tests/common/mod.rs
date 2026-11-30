@@ -9,7 +9,7 @@
 use gruntas_core::device_chain::{Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, Label, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer};
-use gruntas_core::pairing::{PairA, PeerKind};
+use gruntas_core::pairing::{NewDevice, PairA, PeerKind};
 use gruntas_core::pairing_payload;
 use gruntas_core::presence::{self, Announcement};
 use gruntas_core::status::{self, Board};
@@ -31,6 +31,7 @@ pub trait Api: Sized {
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String>;
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String>;
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String>;
+    fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
     fn pair_cancel(&mut self);
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
     fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String>;
@@ -85,7 +86,7 @@ impl World {
     /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
     /// the whole exchange, with the module's writes kept as the key origin
     /// would, and A acknowledged. Returns the browser's new device id.
-    pub fn pair<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>) -> Result<String, String> {
+    pub fn pair<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>, kept: &mut Kept) -> Result<String, String> {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, self.host.id()).unwrap();
         let code = a.code().to_string();
         let hello = b.pair_start("Firefox", "linux", USER, &self.host.id().to_string(), code_typed.unwrap_or(&code))?;
@@ -99,8 +100,13 @@ impl World {
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
         let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public());
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
-        let paired = b.pair_receive_reply(&reply)?;
-        let ack: Vec<u8> = paired["ack"].as_array().map(|a| a.iter().map(|n| n.as_u64().unwrap() as u8).collect()).or_else(|| paired["ack"].as_str().map(|s| e2e::unhex(s).unwrap())).unwrap();
+        b.pair_receive_reply(&reply)?;
+        // The ack waits for the writes that keep the keys: asked before they
+        // are taken it is refused, and after, it is the ack A checks.
+        assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));
+        kept.keep(b.take_writes());
+        let ack = b.pair_acknowledge()?;
+        assert!(b.pair_acknowledge().is_err(), "an ack is handed out once");
         await_ack.receive_ack(&ack).map_err(|e| e.0)?;
         self.chain = next;
         self.entries = all;
@@ -153,9 +159,8 @@ impl Kept {
 
 fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
     let mut b = A::new(ORIGIN).unwrap();
-    let id = w.pair(&mut b, None).unwrap();
     let mut kept = Kept::default();
-    kept.keep(b.take_writes());
+    let id = w.pair(&mut b, None, &mut kept).unwrap();
     (A::load_from(&kept), kept, id)
 }
 
@@ -165,10 +170,6 @@ trait LoadFrom: Api {
     }
 }
 impl<A: Api> LoadFrom for A {}
-
-fn bytes_of(v: &Value) -> Vec<u8> {
-    v.as_array().map(|a| a.iter().map(|n| n.as_u64().unwrap() as u8).collect()).unwrap_or_else(|| e2e::unhex(v.as_str().unwrap()).unwrap())
-}
 
 // ---------------------------------------------------------------- scenarios
 
@@ -257,7 +258,7 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let mut w = World::new();
     let mut b = A::new(ORIGIN).unwrap();
     // (A's own code is one in 30^8; "2222-2222" is not it.)
-    assert!(w.pair(&mut b, Some("2222-2222")).is_err());
+    assert!(w.pair(&mut b, Some("2222-2222"), &mut Kept::default()).is_err());
     let s = b.state().unwrap();
     assert_eq!(s["paired"], false);
     assert!(s["heldGeneration"].is_null());
@@ -276,7 +277,10 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let (_, reply) = confirmed.approve(&payload).unwrap();
     assert!(b.pair_receive_reply(&reply).is_err());
     assert_eq!(b.state().unwrap()["paired"], false);
-    assert!(b.take_writes().iter().all(|(slot, _)| slot == "device" || slot == "signing" || slot == "user-keys" || slot == "device-list"));
+    let mut k = Kept::default();
+    k.keep(b.take_writes());
+    assert!(!k.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "nothing of the refused reply is kept");
+    assert!(b.pair_acknowledge().is_err(), "no ack for a reply that was refused");
     let _ = &mut w;
 }
 
@@ -358,6 +362,16 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/devices\n")),
         ("GET", format!("https://evil.example/v1/users/{USER}/devices")),
         ("GET", format!("/v2/users/{USER}/devices")),
+        ("GET", format!("/v1/users/{USER}/devices?after=")),
+        ("GET", format!("/v1/users/{USER}/devices?after=1234567890123456789")),
+        ("GET", format!("/v1/users/{USER}/devices?after=1?after=2")),
+        ("GET", format!("/v1/users/{USER}/devices#x")),
+        ("GET", "/v1/users/%75ser/devices".to_string()),
+        ("GET", format!("/v1/users/{USER}/devices/{}/commands/{cid}", host.to_uppercase())),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{}", cid.to_uppercase())),
+        ("GET", "/v1/users/u\u{e9}/devices".to_string()),
+        ("GET", format!("/v1/users/{USER}@evil/devices")),
+        ("GET", format!("/v1/users/{USER}/devices/{id}/key?x=1")),
     ] {
         assert!(b.sign_request(refused.0, &refused.1, NOW).is_err(), "{refused:?}");
     }
@@ -455,7 +469,7 @@ fn b_err<A: Api>(b: &mut A, to: &str, c: Value) -> Option<String> {
 /// the list commits to it, and opens what is sealed under it.
 pub fn a_rotation_is_taken_up_only_as_the_list_commits_to_it<A: Api>() {
     let mut w = World::new();
-    let (mut b, _, id) = paired::<A>(&mut w);
+    let (mut b, mut kept, id) = paired::<A>(&mut w);
     let me = DeviceId::parse(&id).unwrap();
     let before = w.entries.clone();
     let second = w.second.subject();
@@ -484,7 +498,10 @@ pub fn a_rotation_is_taken_up_only_as_the_list_commits_to_it<A: Api>() {
     assert_eq!(b.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
     assert!(b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW).is_ok());
     // The writes are the keystore's, and a restart holds the new generation.
-    let _ = bytes_of;
+    kept.keep(b.take_writes());
+    let mut restarted: A = kept.load();
+    assert_eq!(restarted.state().unwrap()["heldGeneration"], 2);
+    assert_eq!(restarted.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
     // Taking it up again is refused: this browser holds it.
     assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})).is_err());
 }
@@ -497,4 +514,56 @@ pub fn a_removed_browser_is_told_so<A: Api>() {
     let (_, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == me).unwrap()))], w.host.id(), &w.host.signing, T + 5).unwrap();
     let all = [w.entries.clone(), batch.entries].concat();
     assert!(b.adopt_device_list(&all).unwrap_err().contains("device_removed"));
+}
+
+/// A reply that checks in no way it must: another device's wrap, a signer
+/// that is not A, a generation that is not the list's, a browser added as a
+/// machine. Each is refused, keeps nothing, earns no ack, and cannot be
+/// tried again (the pairing is over).
+pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
+    fn attempt<A: Api>(tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>) {
+        let w = World::new();
+        let mut b = A::new(ORIGIN).unwrap();
+        let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+        let code = a.code().to_string();
+        let hello = b.pair_start("Firefox", "linux", USER, &host_of(&w), &code).unwrap();
+        let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
+        let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+        let payload = tamper(&w, confirmed.device());
+        let (_, reply) = confirmed.approve(&payload).unwrap();
+        assert!(b.pair_receive_reply(&reply).is_err());
+        assert!(b.pair_receive_reply(&reply).is_err(), "the pairing is over, so a retry has none to reach");
+        assert!(b.pair_acknowledge().is_err());
+        let mut kept = Kept::default();
+        kept.keep(b.take_writes());
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
+        assert_eq!(b.state().unwrap()["paired"], false);
+    }
+    fn add(w: &World, new: &NewDevice, kind: Kind, signer: &Dev) -> (Vec<SignedEntry>, u32, Vec<u8>) {
+        let subject = Subject { kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], signer.id(), &signer.signing, T + 1).unwrap();
+        let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
+        ([w.entries.clone(), batch.entries].concat(), next.generation(), wrap)
+    }
+    attempt::<A>(|w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>(|w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.second);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>(|w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>(|w, new| {
+        let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
+        let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
+        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public())
+    });
+    attempt::<A>(|w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public())
+    });
 }

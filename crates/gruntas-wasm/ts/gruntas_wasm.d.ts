@@ -44,9 +44,8 @@ export interface State {
     devices: DeviceSummary[];
 }
 
-/** A pairing that finished. Keep `takeWrites()` first, then send `ack` to A. */
+/** A pairing whose reply checked and was kept in memory. Seal and keep `takeWrites()`, then `pairAcknowledge()` and send that to A. */
 export interface Paired {
-    ack: Uint8Array;
     seq: number;
     generation: number;
     devices: DeviceSummary[];
@@ -227,12 +226,16 @@ export class BrowserDevice {
      */
     openPresence(host: string, sealed: Uint8Array): Announcement;
     /**
+     * B's acknowledgement for A, once, and only after the writes were taken.
+     */
+    pairAcknowledge(): Uint8Array;
+    /**
      * Ends a pairing: its code is used up.
      */
     pairCancel(): void;
     /**
-     * A's sealed reply in, checked and kept; the ack is sent after the
-     * writes are.
+     * A's sealed reply in, checked and kept in memory. Take the writes and
+     * keep them, then ask for the acknowledgement.
      */
     pairReceiveReply(reply: Uint8Array): Paired;
     /**
@@ -277,6 +280,7 @@ export interface InitOutput {
     readonly browserdevice_openAnswerRecord: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_openBoard: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_openPresence: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly browserdevice_pairAcknowledge: (a: number, b: number) => void;
     readonly browserdevice_pairCancel: (a: number) => void;
     readonly browserdevice_pairReceiveReply: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;

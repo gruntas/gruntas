@@ -199,6 +199,24 @@ export type FrameEvent =
  *
  * The dashboard may ask `confirmation` for the state at any time, and
  * `cancelConfirmation` to withdraw before the click.
+ *
+ * What makes the popup the person's and not the dashboard's (BRD-4), all of it
+ * the key origin's to ship and to test:
+ *
+ *  - `/confirm` is served with `Content-Security-Policy: frame-ancestors 'none'`
+ *    and `Cross-Origin-Opener-Policy: same-origin`, so the dashboard cannot
+ *    frame it, overlay it or keep a handle on it; the dashboard opens it with
+ *    `noopener`, and the page refuses to arm itself unless `window.top === window`.
+ *  - Its Send does not arm until the window is at least a usable size and has
+ *    been visible and focused for a moment, and takes a deliberate input (a
+ *    key, or a typed word), not one stray click.
+ *  - Every label is inert text: the session summary and the decision title are
+ *    an agent's words (from the board and the `lists` answer), so they are
+ *    cleaned as `lists::clean` cleans them, capped, and never HTML.
+ *  - The module cannot enforce any of this: `BrowserDevice.sealHostCommand`
+ *    signs a steer or a decision answer on any call. The gate is the worker,
+ *    which seals a staged command only after `confirm` from the popup and
+ *    never on the frame's word.
  */
 export type ConfirmationState =
   | { kind: "pending" }

@@ -35,3 +35,8 @@ sha2 = "0.11"
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
 js-sys = "0.3"
+
+# Only to hold the signing input to the registry client's: the module itself
+# never links it (tests/exports.rs), and it does not build for the browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+gruntas-api = { path = "../gruntas-api" }
