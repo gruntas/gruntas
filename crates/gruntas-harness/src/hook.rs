@@ -289,6 +289,9 @@ pub struct Answer {
     pub list: Option<gruntas_client::lists::List>,
     /// For a `list`: its answered decisions not yet applied.
     pub answered: Vec<gruntas_client::lists::Decision>,
+    /// For a turn's end: a replacement of a rule answer among `answered`
+    /// not handed before, which blocks even right after another block.
+    pub renewed: bool,
 }
 
 /// Whether a tool call's input is a shell command on the heavy list: any
@@ -516,7 +519,7 @@ fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &s
     for line in BufReader::new(stream).lines() {
         let line = line.map_err(|e| (None, format!("the daemon's answer could not be read: {e}")))?;
         match serde_json::from_str::<ServerFrame>(&line) {
-            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered }),
+            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered, renewed }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered, renewed }),
             Ok(ServerFrame::Activity { id: 1, error: Some(e), .. }) => return Err((Some(e.code), e.message)),
             Ok(ServerFrame::Refused { message, .. }) => return Err((None, format!("the daemon refused the hello: {message}"))),
             _ => {}
@@ -634,8 +637,10 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
     match stream.and_then(|s| talk(s, &cwd, version, activity)) {
         // Never two blocks in a row: one the harness carries on from is
-        // the last (`stop_hook_active`).
-        Ok(a) if !active => (block(a.report_due, &a.answered), None),
+        // the last (`stop_hook_active`), unless a person's answer replaced
+        // a rule answer since, which the daemon hands once (the
+        // assistant's D10).
+        Ok(a) if !active || a.renewed => (block(a.report_due, &a.answered), None),
         Ok(_) => (None, None),
         Err(e) => (None, Some(format!("{event}: {e}"))),
     }

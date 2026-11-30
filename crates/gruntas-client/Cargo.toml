@@ -28,3 +28,10 @@ gruntas-api = { path = "../gruntas-api" }
 serde = { version = "1", features = ["derive"] }
 # The sync wire's open fields. Linked already, through gruntas-api.
 serde_json = "1"
+
+[features]
+# The assistant's fakes (`assistant::fake`, gruntas-core's): a person, the
+# registry's records in memory and a scripted run. For tests only: turned on
+# by the dev-dependencies of the crates whose tests use them, never in a
+# build gruntas ships.
+fakes = ["gruntas-core/fakes"]

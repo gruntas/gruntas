@@ -8,9 +8,11 @@
 //! ever hold ciphertext (R-E2E-1).
 
 pub mod announce;
+pub mod assistant;
 pub mod auto;
 pub mod boards;
 pub mod commands;
+pub mod designated;
 pub mod direct;
 pub mod fleet;
 pub mod god;
@@ -21,8 +23,12 @@ pub mod introduce;
 pub mod lists;
 pub mod mdns;
 pub mod placement;
+pub mod plans;
+pub mod records;
+pub mod rules;
 pub mod store;
 pub mod tailscale;
+pub mod triggers;
 pub mod viewer;
 
 use futures_util::{SinkExt, StreamExt};

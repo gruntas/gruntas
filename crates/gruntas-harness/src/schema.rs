@@ -33,6 +33,11 @@ pub fn files() -> Vec<(&'static str, String)> {
         ("decision.schema.json", render(schemars::schema_for!(gruntas_client::lists::Decision))),
         ("host-command.schema.json", render(schemars::schema_for!(gruntas_client::host_command::HostCommand))),
         ("host-answer.schema.json", render(schemars::schema_for!(gruntas_client::host_command::HostAnswer))),
+        // The assistant: its two records' bodies and the plaintext either
+        // is sealed as, signed by the writing device.
+        ("assistant-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::AssistantRecord))),
+        ("notebook.schema.json", render(schemars::schema_for!(gruntas_client::assistant::Notebook))),
+        ("signed-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::SignedRecord))),
     ]
 }
 

@@ -10,7 +10,15 @@
 //! `interrupt`, a steer of a session, held to the host's `steer` setting;
 //! and lists and decisions' two (lists-and-decisions spec, D6, D12):
 //! `lists`, a machine's lists and decisions, and `decide`, an answer to one
-//! of its decisions, held to its `decide` setting.
+//! of its decisions, held to its `decide` setting; and the assistant's
+//! five (the assistant's spec, D4, D6, D9, D11, D15): `repoRead`, a file,
+//! the log or a diff of a list's repository; `ledger`, a page of the
+//! assistant's ledger; `planStep`, one step of a plan the person approved;
+//! `ruleAnswer`, an answer to a decision under a rule; and
+//! `assistantRequest`, the person's words to the assistant, answered with
+//! its reply. A plan step and a rule answer carry their basis
+//! (`assistant::basis`), which the target checks in place of `steer` and
+//! `decide`.
 //! A browser device sends only `ping`, `lists`, `decide`, `message` and
 //! `interrupt` (`BROWSER_MAY`); a host refuses every other `not_for_browser`.
 //! A browser's steers and answers carry the person as their origin, which
@@ -123,6 +131,133 @@ pub enum HostCommand {
     /// `lists::Refusal`'s code. Who answered is the device that sent it, as
     /// this host opened it, never what the command says.
     Decide(DecideRequest),
+    /// A file, the log or a diff of a list's repository (the assistant's
+    /// D6), served by the list's owning daemon within D6's limits. Answered
+    /// `repository`, or refused naming the limit.
+    RepoRead(RepoReadRequest),
+    /// A page of the assistant's ledger (D4), on the designated machine.
+    /// Answered `ledger`, through the answer record when over 4 KB.
+    Ledger(LedgerQuery),
+    /// One step of a plan the person approved (D11), on the machine it
+    /// names, held to the basis check (`assistant::basis::plan_step`).
+    /// Answered `delivered` for a message or an interrupt, `started` for a
+    /// delegation, or refused with a `BasisRefusal`'s code.
+    PlanStep(PlanStepRequest),
+    /// An answer to one of this machine's decisions under a rule (D9),
+    /// held to the basis check (`assistant::basis::rule_answer`). Answered
+    /// `decided`, or refused with a `BasisRefusal`'s code.
+    RuleAnswer(RuleAnswerRequest),
+    /// The person's words to the assistant (D15), on the designated
+    /// machine: answered `reply` when the run they start ends.
+    AssistantRequest(AssistantAsk),
+}
+
+/// What a `repoRead` asks (the assistant's D6): one read of the repository
+/// of the list `list` in `project`, on the machine that owns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoReadRequest {
+    pub project: String,
+    pub list: String,
+    pub read: RepoRead,
+}
+
+/// One read of a repository: a file, `git log` or `git diff`. Paths are
+/// relative to the worktree; `revisions` is an object name or a range
+/// (`a..b`), which the owning daemon validates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RepoRead {
+    File { path: String },
+    Log {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revisions: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
+    Diff {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revisions: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
+}
+
+/// The most paths one `repoRead` names.
+pub const MAX_REPO_PATHS: usize = 32;
+/// The longest path or revision a `repoRead` names, in bytes.
+pub const MAX_REPO_ARG: usize = 1024;
+/// The most bytes one read of a repository answers (D6).
+pub const MAX_REPO_READ: usize = 32 * 1024;
+
+/// A `repoRead`'s answer: the text read, redacted and framed as untrusted
+/// by the owning daemon, at most `MAX_REPO_READ` bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoText {
+    pub text: String,
+}
+
+/// What a `ledger` asks: the page after `page`, none for the newest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+/// One page of the ledger, newest first; `next` reads on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerPage {
+    #[serde(default)]
+    pub entries: Vec<crate::assistant::LedgerEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// What a `planStep` carries: the step as approved, the origin (an
+/// agent's, role `assistant`) and the basis citing its plan and place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStepRequest {
+    pub step: crate::assistant::Step,
+    pub origin: Origin,
+    pub basis: crate::assistant::basis::Basis,
+}
+
+/// What a `ruleAnswer` carries: the decision, the option, the origin (an
+/// agent's, role `assistant`) and the basis citing the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleAnswerRequest {
+    pub decision: String,
+    pub choice: crate::lists::Choice,
+    pub origin: Origin,
+    pub basis: crate::assistant::basis::Basis,
+}
+
+/// What an `assistantRequest` carries: the person's words and the session
+/// they came from (an attended agent session's, D15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantAsk {
+    pub text: String,
+    pub origin: Origin,
+}
+
+/// The assistant's reply to a request: the run's final output, and the
+/// plan or brief it made, when it made one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantReply {
+    pub text: String,
+    /// A proposed plan's id: `gruntas ok <plan>` approves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// A brief's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
 }
 
 /// What a `lists` asks: every list, a project's, or one list with its
@@ -212,7 +347,8 @@ pub struct TranscriptPage {
 pub struct ChangesSince {
     /// The `since` asked.
     pub since: String,
-    /// When the host answered, RFC 3339, its own clock: the next `since`.
+    /// The last change's time (the `since` asked, when there are none),
+    /// RFC 3339, the host's clock: the next `since`, which skips nothing.
     pub at: String,
     /// Oldest first.
     pub changes: Vec<Change>,
@@ -414,7 +550,11 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 10] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide"];
+const KNOWN: [&str; 15] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
+
+/// The assistant's command types: a host before them refuses each
+/// `unknown_command`, said as `NEEDS_UPDATING`.
+pub const ASSISTANT_COMMANDS: [&str; 5] = ["repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
 
 /// The command types a host accepts from a browser device (browser-device
 /// spec, D9): what the dashboard needs. A command not named here is refused
@@ -454,6 +594,13 @@ pub enum HostAnswer {
     /// The answer to a `decide`: the decision with the answer that won,
     /// which is the one sent (D8), read as a `lists` answer is.
     Decided(Box<crate::lists::Decision>),
+    /// The answer to a `repoRead`.
+    Repository(RepoText),
+    /// The answer to a `ledger`. Its notes are the runs' own text: the
+    /// asker frames them as untrusted (D4).
+    Ledger(Box<LedgerPage>),
+    /// The answer to an `assistantRequest`.
+    Reply(Box<AssistantReply>),
 }
 
 impl HostAnswer {
@@ -584,6 +731,24 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Interrupt { session: s, origin } => session(s).or_else(|| agent_origin(origin, browser)),
         HostCommand::Lists(q) => lists_unfit(q),
         HostCommand::Decide(d) => decide_unfit(d, browser),
+        HostCommand::RepoRead(r) => repo_unfit(r),
+        HostCommand::Ledger(q) => q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the ledger command names no page cursor this host takes".into()),
+        HostCommand::PlanStep(p) => assistant_origin(&p.origin).or_else(|| match &p.basis.cites {
+            crate::assistant::basis::Cites::Step { plan, .. } => name_unfit("plan's id", plan, crate::lists::MAX_NAME),
+            crate::assistant::basis::Cites::Rule { .. } => Some("a plan step cites its plan and place".into()),
+        }).or_else(|| p.step.check().err().map(|r| r.to_string())),
+        HostCommand::RuleAnswer(r) => assistant_origin(&r.origin)
+            .or_else(|| (!session_id_shaped(&r.decision)).then(|| format!("{:?} is not a decision id", r.decision.escape_debug().to_string())))
+            .or_else(|| match &r.choice {
+                crate::lists::Choice::Option(o) if crate::lists::OPTION_IDS.contains(&o.as_str()) => None,
+                _ => Some("a rule answers with an option, a to f".into()),
+            })
+            .or_else(|| match &r.basis.cites {
+                crate::assistant::basis::Cites::Rule { rule } => name_unfit("rule's id", rule, crate::lists::MAX_NAME),
+                crate::assistant::basis::Cites::Step { .. } => Some("a rule answer cites its rule".into()),
+            }),
+        HostCommand::Take { origin: Some(o), .. } => no_role(o),
+        HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
         _ => None,
     }
 }
@@ -620,10 +785,14 @@ fn decide_unfit(d: &DecideRequest, browser: bool) -> Option<String> {
         .or_else(|| (!browser && d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
         .or_else(|| (!browser && !d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
         .or_else(|| (browser && (d.origin.kind != crate::protocol::OriginKind::Person || d.origin.session_id.is_some())).then(|| "a browser's answer is the person's own, naming no session".into()))
+        .or_else(|| no_role(&d.origin))
 }
 
 /// A browser is the person at it, confirmed there (D5, D9): its steer's
-/// origin is the person's. Any other device sends an agent's.
+/// origin is the person's. Any other device sends an agent's. Neither
+/// carries a role: `assistant` goes only on `planStep` and `ruleAnswer`,
+/// which carry a basis, so an agent's own steer or answer never passes for
+/// the assistant's.
 fn agent_origin(o: &Origin, browser: bool) -> Option<String> {
     use crate::protocol::OriginKind::{Agent, Person};
     match (browser, &o.kind) {
@@ -631,6 +800,39 @@ fn agent_origin(o: &Origin, browser: bool) -> Option<String> {
         (false, _) => Some("a steer from another device comes from an agent, and says which".into()),
         (true, _) => Some("a steer from a browser is the person's own".into()),
     }
+    .or_else(|| no_role(o))
+}
+
+/// The `repoRead` an assistant's run sends: the list named as `lists`
+/// names one, at most `MAX_REPO_PATHS` paths and each path or revision
+/// within `MAX_REPO_ARG` bytes and printable. What D6 holds the read to
+/// beyond its shape is the owning daemon's.
+fn repo_unfit(r: &RepoReadRequest) -> Option<String> {
+    use crate::lists::{MAX_NAME, MAX_NOTE};
+    let arg = |what: &str, s: &str| (s.is_empty() || s.len() > MAX_REPO_ARG || s.chars().any(|c| c.is_control())).then(|| format!("the {what} is empty, longer than {MAX_REPO_ARG} bytes or not printable"));
+    let (revisions, paths): (Option<&String>, &[String]) = match &r.read {
+        RepoRead::File { path } => (None, std::slice::from_ref(path)),
+        RepoRead::Log { revisions, paths } | RepoRead::Diff { revisions, paths } => (revisions.as_ref(), paths),
+    };
+    name_unfit("project", &r.project, MAX_NOTE)
+        .or_else(|| name_unfit("list's key", &r.list, MAX_NAME))
+        .or_else(|| (paths.len() > MAX_REPO_PATHS).then(|| format!("the read names more than {MAX_REPO_PATHS} paths")))
+        .or_else(|| paths.iter().find_map(|p| arg("path", p)))
+        .or_else(|| revisions.and_then(|v| arg("revision", v)))
+}
+
+/// The assistant's actions come from an agent with the role assistant and
+/// carry nothing the approved step's hash or the rule doesn't cover: no
+/// session, attendance or relay of their own.
+fn assistant_origin(o: &Origin) -> Option<String> {
+    if o.kind != crate::protocol::OriginKind::Agent || o.role != Some(crate::protocol::OriginRole::Assistant) {
+        return Some("the assistant's actions come from an agent with the role assistant".into());
+    }
+    (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some()).then(|| "the assistant's actions name no session, attendance or relay of their own".into())
+}
+
+fn no_role(o: &Origin) -> Option<String> {
+    o.role.is_some().then(|| "only the assistant's plan steps and rule answers carry a role".into())
 }
 
 /// `a`, `me`'s answer to the command `id` from `to`, sealed for `to`. A

@@ -49,7 +49,7 @@ fn here() -> Option<Registration> {
 /// Where a steer from the session `from`, on the machine `me`, comes from:
 /// an agent, always, so the target holds it to its `steer` setting.
 fn origin(from: Option<&Registration>, me: Option<String>) -> Origin {
-    Origin { kind: OriginKind::Agent, session_id: from.map(|r| r.session_id.clone()), device: me, attendance: from.and_then(|r| r.attendance), via: None }
+    Origin { role: None, kind: OriginKind::Agent, session_id: from.map(|r| r.session_id.clone()), device: me, attendance: from.and_then(|r| r.attendance), via: None }
 }
 
 /// The target's answer as the tool says it: delivered, nothing running, or
@@ -79,7 +79,7 @@ mod tests {
     fn ga05_a_steer_carries_this_sessions_origin() {
         let r = Registration { session_id: "01a0ec7b-0000-7000-8000-0000000000c1".into(), harness: PluginHarness::Claude, harness_pid: Some(7), config_home: None, cwd: None, repository: None, transcript_path: None, attendance: Some(Attendance::Unattended) };
         let o = origin(Some(&r), Some("laptop".into()));
-        assert_eq!(o, Origin { kind: OriginKind::Agent, session_id: Some(r.session_id.clone()), device: Some("laptop".into()), attendance: Some(Attendance::Unattended), via: None });
+        assert_eq!(o, Origin { role: None, kind: OriginKind::Agent, session_id: Some(r.session_id.clone()), device: Some("laptop".into()), attendance: Some(Attendance::Unattended), via: None });
         assert_eq!(origin(None, None).kind, OriginKind::Agent);
 
         let at = |a: HostAnswer| said(SESSION, ("desk".into(), a));

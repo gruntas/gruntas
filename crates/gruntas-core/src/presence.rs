@@ -77,6 +77,23 @@ pub struct Announcement {
     /// so does not know the `run` command either.
     #[serde(default)]
     pub accepting: bool,
+    /// Its `steer` setting (the assistant's D13): `gruntas assistant on`
+    /// leaves a machine set to `children` out of the assistant's reach
+    /// unless the person names it. None from a host older than the
+    /// assistant; one this device cannot read reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub steer: Option<Steer>,
+}
+
+/// A machine's `steer` setting as it announces it (`Announcement::steer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Steer {
+    Children,
+    Attended,
+    Any,
+    #[serde(other)]
+    Other,
 }
 
 /// How loaded a machine is (R-ALLOC-1, D5). Build and agent slots are the

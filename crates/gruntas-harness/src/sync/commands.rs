@@ -48,6 +48,8 @@
 //! before the answer that points at it (`host_command::seal_answer_or_record`).
 //! Lists and decisions' `lists` and `decide` are answered by
 //! `super::lists` the same way; a `decide` is told the device that sent it.
+//! The assistant's five (`repoRead`, `ledger`, `planStep`, `ruleAnswer`,
+//! `assistantRequest`) by `super::assistant`, told it too.
 //!
 //! **Run** (R-ALLOC-3, R-ALLOC-5): a task a supervisor hands this machine.
 //! A job named in no shape a stored job has is refused `bad_job` as the
@@ -274,6 +276,7 @@ impl Commands {
                 }
                 Ok((from, Ok(command))) => {
                     me.lock().working.insert(id.clone());
+                    let sent = sent_at(&d.created_at);
                     let (me2, c2, id2, host) = (me.clone(), c.clone(), id.clone(), host.to_string());
                     let spawned = std::thread::Builder::new().name("gruntas-host-command".into()).spawn(move || {
                         let told = std::cell::Cell::new(false);
@@ -281,7 +284,7 @@ impl Commands {
                             told.set(true);
                             finish(&me2, &c2, &id2, from, answer);
                         };
-                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, command, &tell)));
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, sent, command, &tell)));
                         if ran.is_err() && !told.get() {
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tell(HostAnswer::refused("host_failed", "the host's command panicked — see host.log on it, and send it again"))));
                         }
@@ -321,7 +324,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Refused { code, message } => eprintln!("gruntas: device {from} asked something of this machine, refused: {} ({})", message.escape_debug(), code.escape_debug()),
         HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) => {}
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -402,11 +405,28 @@ fn not_gruntas_own(dir: &Path, worktrees: Option<&Path>) -> bool {
     worktrees.is_none_or(|w| !dir.starts_with(w))
 }
 
+/// How long the registry holds a command: the most a command is aged by
+/// its `createdAt` (`sent_at`).
+const HELD: Duration = Duration::from_secs(10 * 60);
+
+/// When a command the registry stamped `created_at` was sent, as an instant
+/// on this machine's clock: now, less its age, held to 0 to `HELD`. A clock
+/// that runs ahead of the registry's ages it too much, so a request is
+/// refused `busy` rather than answered after the registry dropped it. The
+/// registry drops a command 10 minutes after it was sent; what answers late
+/// (`super::assistant`'s requests) times itself by this.
+fn sent_at(created_at: &str) -> Instant {
+    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| jiff::Timestamp::now().duration_since(at).as_secs().clamp(0, HELD.as_secs() as i64));
+    let now = Instant::now();
+    now.checked_sub(Duration::from_secs(age as u64)).unwrap_or(now)
+}
+
 /// A command, run: a start's answer told to `tell` once known, then held
 /// for the bridge (`hold`); a take's once it moved or was refused.
 /// `from` is the device that sent it, as the command opened: never what
-/// the command says.
-fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
+/// the command says; `sent`, when it was sent (`sent_at`).
+#[allow(clippy::too_many_arguments)]
+fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, sent: Instant, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
@@ -414,6 +434,8 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
+        HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
+        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
     };
     let policy = match (c.policy)() {
@@ -450,6 +472,78 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, co
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
     };
     rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
+}
+
+/// A step of a plan the person approved (the assistant's D11, D12), from
+/// the device `from`: judged on its basis against the assistant record
+/// re-read now (`super::plans::judge`), in place of the `steer` setting,
+/// then run. A message or an interrupt takes the path a steer of its
+/// session takes; a delegation starts as a `start` does, held to the same
+/// conditions: sync on, the directory offered here and a clone of the
+/// step's repository, the account here, ready, of the step's harness.
+fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, request: gruntas_client::host_command::PlanStepRequest, tell: &dyn Fn(HostAnswer)) {
+    use gruntas_client::assistant::Step;
+    let (record, me, _) = match super::assistant::followed(c) {
+        Ok(held) => held,
+        Err(refused) => return tell(refused),
+    };
+    let target = super::assistant::target(Some(&record), me, super::assistant::setting(&c.sessions), jiff::Timestamp::now());
+    let mut ready = None;
+    // Each step's own conditions here, before it is used up: a session
+    // this machine holds and can steer, or what a start needs.
+    let mut fit = |s: &Step| -> Result<(), HostAnswer> {
+        match s {
+            Step::Message { session, .. } | Step::Interrupt { session, .. } => super::god::run::target(c, session).map(|_| ()),
+            Step::Delegate { .. } => delegation(c, o, host, s).map(|d| ready = Some(d)),
+        }
+    };
+    if let Err(refused) = super::plans::judge(&target, from, &request, &super::plans::dir(&c.sessions), &mut fit) {
+        return tell(refused);
+    }
+    let at = jiff::Timestamp::now().to_string();
+    let origin = request.origin;
+    match (request.step, ready) {
+        (Step::Message { session, text, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Message { id: id.to_string(), text, origin, at })),
+        (Step::Interrupt { session, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Interrupt { id: id.to_string(), origin, at })),
+        (Step::Delegate { text, .. }, Some((cwd, model, mode))) => {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+            };
+            rt.block_on(start(c, &cwd, model, text, None, mode, tell));
+        }
+        (Step::Delegate { .. }, None) => tell(HostAnswer::refused("host_failed", "the delegation was judged without its conditions")),
+    }
+}
+
+/// A delegation's conditions on this machine, as a `start`'s: what it
+/// starts in, on and how.
+fn delegation(c: &Config, o: &Options, host: &str, s: &gruntas_client::assistant::Step) -> Result<(String, crate::protocol::ModelRef, PermissionMode), HostAnswer> {
+    let gruntas_client::assistant::Step::Delegate { repository, directory, harness, account, model, .. } = s else { return Err(HostAnswer::refused("bad_command", "not a delegation")) };
+    let policy = match (c.policy)() {
+        Ok(p) if p.on => p,
+        Ok(_) => return Err(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start sessions from your other devices"))),
+        Err(e) => return Err(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
+    };
+    let offered = offered(c, o, &policy);
+    if !offered.contains(directory) {
+        return Err(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {directory}: run `gruntas trust {}` on {host}", crate::worktree::manage::quote(Path::new(directory)))));
+    }
+    if !repositories(std::slice::from_ref(directory)).iter().any(|r| r.origin == *repository) {
+        return Err(HostAnswer::refused("no_clone", format!("{directory} on {host} is not a clone of {repository}")));
+    }
+    let (registry, reports) = (o.instances)();
+    match super::announce::instances(&registry, &reports, None).iter().find(|i| i.name == *account) {
+        Some(i) if i.kind != *harness => return Err(HostAnswer::refused("no_model", format!("the {account} account on {host} is a {} account, not {harness}", i.kind))),
+        Some(i) if !i.ready => return Err(HostAnswer::refused("no_model", i.fix.clone().unwrap_or_else(|| format!("the {account} account is not ready on {host} ({})", i.state)))),
+        Some(_) => {}
+        None => return Err(HostAnswer::refused("no_model", format!("{host} has no {account} account"))),
+    }
+    let mode = match (o.mode_for)(Path::new(directory)) {
+        Ok(m) if m.asks_nothing() => PermissionMode::Default,
+        Ok(m) => m,
+        Err((code, message)) => return Err(HostAnswer::refused(&code, message)),
+    };
+    Ok((directory.clone(), crate::protocol::ModelRef { instance: account.clone(), model: model.clone() }, mode))
 }
 
 /// What a host holds a `run` to before it answers (R-ALLOC-5): what it
@@ -879,7 +973,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
 /// that is no session id is dropped, as a command from another device is
 /// not trusted to name what the log then records.
 fn sent_by(session: Option<&str>) -> Option<Box<crate::protocol::Origin>> {
-    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
+    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
 }
 
 async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: String, sending_session: Option<String>, mode: PermissionMode, tell: &dyn Fn(HostAnswer)) {

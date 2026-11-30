@@ -37,7 +37,8 @@ or an API-key or gateway account gruntas runs in Claude Code), started by
 `gruntas run claude --account <name> --no-plugin`. The login or key stays in
 gruntas: nothing to log in to inside pi, and none of it reaches pi. Claude
 Code runs with its own system prompt and its built-in tools off; pi's tools
-are bridged in, and pi runs them.
+are bridged in, and pi runs them. A turn whose Claude Code reports any tool
+pi did not give it is stopped.
 
 A session starts on the account it used last (kept in pi's config home,
 `gruntas/account.json`), else on the ready account rollover ranks first.

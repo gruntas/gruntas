@@ -153,6 +153,16 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
         Mode::Passthrough => Some(gruntas_harness::daemon::dir(ctx.io.env).map_err(std::io::Error::other).and_then(|d| gruntas_bin(&d, &gruntas))),
         _ => None,
     };
+    // The Claude Code behind one of the assistant's pi runs: none of the
+    // account's own arguments, which could name tools, plugins or hooks.
+    let bare;
+    let instance = match asked.no_plugin && (ctx.io.env)(gruntas_harness::assistant::pi::PROVIDER_ONLY) == "1" {
+        true => {
+            bare = launch::assistant_instance(instance);
+            &bare
+        }
+        false => instance,
+    };
     let req = launch::Request { harness, mode, instance, hidden: launch::hidden(&home, ctx.io.env), plugin_dir, gruntas, sandbox: !asked.no_sandbox, plugin: !asked.no_plugin, egress, args: asked.rest };
     let plan = launch::plan(&req, &|p| std::fs::read_to_string(p)).map_err(bad)?;
     let ok = |()| super::exit::OK;

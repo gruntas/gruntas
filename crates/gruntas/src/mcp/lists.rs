@@ -92,7 +92,8 @@ pub(super) fn schemas() -> Vec<Value> {
                     "option": { "type": "string", "enum": gruntas_client::lists::OPTION_IDS, "description": "The id the option you recommend gets: a for the first." },
                     "why": { "type": "string", "maxLength": MAX_NOTE }
                 }, "additionalProperties": false },
-                "reversible": { "type": "boolean", "description": "Whether the choice is easy to undo later. Shown to the person; it decides nothing." },
+                "kind": { "type": "string", "maxLength": gruntas_client::lists::MAX_KIND, "pattern": "^[a-z][a-z0-9-]*$", "description": "A short slug for what sort of question this is, the same for questions alike (for example merge-order or deploy-target): the person's standing answers are kept by project and kind." },
+                "reversible": { "type": "boolean", "description": "Whether the choice is easy to undo later. Shown to the person; only a reversible decision may be answered by a standing answer of the person's." },
                 "task": { "type": "string", "description": "The task it is about." },
                 "blocks": { "type": "array", "maxItems": MAX_DEPENDS, "items": { "type": "string" }, "description": "The ids of the tasks it blocks." },
                 "evidence": evidence
@@ -165,7 +166,7 @@ fn decide(args: &Value) -> Outcome {
     let Some(here) = super::this_session(&|k| std::env::var(k).unwrap_or_default()) else {
         return Err(fail("no_session", "gruntas_decide answers as this session, and gruntas has no session registered here to answer as"));
     };
-    let origin = Origin { kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
+    let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
     let request = DecideRequest { decision: decision.clone(), choice, origin };
     let asked = crate::cli::ask_every(|_| HostCommand::Decide(request.clone()))?;
     decided(&decision, asked)
@@ -457,7 +458,8 @@ fn decision_line(d: &Decision) -> String {
         Some(Choice::Text(t)) => format!("  answered: {t}"),
         None => String::new(),
     };
-    format!("decision {} on {} [{}]: {}  {}{answer}", d.id, d.list, word(d.state), d.question, options.join("  "))
+    let kind = d.kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+    format!("decision {} on {} [{}]{kind}: {}  {}{answer}", d.id, d.list, word(d.state), d.question, options.join("  "))
 }
 
 /// A record's state as its wire word.
@@ -520,8 +522,8 @@ pub(super) fn local(name: &str, args: &Value, env: &dyn Fn(&str) -> String, vers
         "gruntas_ask" => {
             let mut a = args.as_object().cloned().unwrap_or_default();
             let list = a.remove("list").and_then(|l| l.as_str().map(String::from)).ok_or_else(|| fail("bad_arguments", "gruntas_ask needs the list's key (list)"))?;
-            let decision: NewDecision = serde_json::from_value(Value::Object(a)).map_err(|e| fail("bad_arguments", format!("gruntas_ask takes list, key, question, options, and optionally context, recommendation, reversible, task, blocks and evidence: {e}")))?;
-            LocalCall::Ask { session: me.session_id.clone(), list, decision }
+            let decision: NewDecision = serde_json::from_value(Value::Object(a)).map_err(|e| fail("bad_arguments", format!("gruntas_ask takes list, key, question, options, and optionally context, recommendation, kind, reversible, task, blocks and evidence: {e}")))?;
+            LocalCall::Ask { session: me.session_id.clone(), list, decision: Box::new(decision) }
         }
         "gruntas_decisions" => {
             let a: DecisionsArgs = arguments(args, "gruntas_decisions takes an optional list and wait")?;
@@ -733,7 +735,7 @@ mod tests {
         let dir = m.dir();
         let now = jiff::Timestamp::now();
         let ask = gruntas_client::lists::NewDecision { key: "q".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..Default::default() };
-        let by = gruntas_client::lists::Answerer { user: "u1".into(), device: "d1".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None };
+        let by = gruntas_client::lists::Answerer { role: None, user: "u1".into(), device: "d1".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None };
         Store::update(&dir, now, |s| {
             s.ask("github.com/acme/app", "train/x", ask, A, now, || "0190f3c2-0000-4000-8000-0000000000d1".into())?;
             s.answer("0190f3c2-0000-4000-8000-0000000000d1", &Choice::Option("b".into()), by, now).map(|_| ())
@@ -896,7 +898,7 @@ mod tests {
         use gruntas_client::lists::{Answer, Answerer, DecisionOption, DecisionState};
         const ID: &str = "0190f3c2-0000-4000-8000-0000000000d1";
         let unknown = || Ok(HostAnswer::refused("unknown_decision", "no decision here"));
-        let answered = |choice: Choice| Decision {
+        let answered = |choice: Choice| Decision { kind: None,
             id: ID.into(),
             key: "store".into(),
             project: "github.com/acme/app".into(),
@@ -912,7 +914,7 @@ mod tests {
             opened_by: "01a0ec7b-0000-7000-8000-0000000000a1".into(),
             opened_at: "2026-11-28T10:00:00Z".into(),
             state: DecisionState::Answered,
-            answer: Some(Answer { choice, by: Answerer { user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into() }),
+            answer: Some(Answer { choice, by: Answerer { role: None, user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into(), replaced: None }),
             resolved_at: None,
             asked_again: None,
         };

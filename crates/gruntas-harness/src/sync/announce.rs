@@ -360,15 +360,19 @@ impl Publisher {
         }
         let (stop, stop_rx) = std::sync::mpsc::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
-        let (me2, c, commands) = (me.clone(), c.clone(), run.commands.clone());
+        let (me2, c, c2, commands) = (me.clone(), c.clone(), c.clone(), run.commands.clone());
         run.stopping = Arc::default();
         let stopping = run.stopping.clone();
+        let ended = run.stopping.clone();
         let spawned = std::thread::Builder::new().name("gruntas-presence".into()).spawn(move || {
             let _done = done_tx;
             let revoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands))).unwrap_or_else(|_| {
                 eprintln!("gruntas: this machine stopped announcing itself to your other devices: its publisher panicked");
                 false
             });
+            // Ended by itself (revoked, sync off, a panic): what runs beside
+            // it ends too.
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut run = me2.lock();
             run.stop = None;
             run.revoked |= revoked;
@@ -376,6 +380,9 @@ impl Publisher {
         if spawned.is_ok() {
             run.stop = Some(stop);
             run.done = Some(done);
+            // The assistant, on the machine it designates (the assistant's
+            // D2): its own thread, ending with this publisher.
+            super::designated::spawn(c2, run.stopping.clone());
         }
     }
 
@@ -459,6 +466,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
     let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id) };
+    // The assistant's records (D3) are asked for with each refresh, and
+    // downloaded only when they changed.
+    let mut records = Records::default();
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -469,6 +479,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
+                if let Some(a) = &last {
+                    records.refresh(c, a);
+                }
             }
         }
         if t.published && t.paused.is_none() && !t.stopping()
@@ -541,7 +554,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)) };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     fill(&mut record, &policy, capacity(builds, agents));
     fit(&mut record);
@@ -587,6 +600,16 @@ fn pools_of(registry: &Registry) -> (crate::slots::Pool, crate::slots::Pool) {
 
 /// The sessions the daemon holds, asked over a background connection kept
 /// across ticks; none when it does not answer.
+/// This machine's `steer` setting as it announces it, for `gruntas
+/// assistant on` to weigh (the assistant's D13).
+fn steer_of(sessions: &Path) -> presence::Steer {
+    match crate::steer::read(sessions) {
+        crate::steer::Setting::Children => presence::Steer::Children,
+        crate::steer::Setting::Attended => presence::Steer::Attended,
+        crate::steer::Setting::Any => presence::Steer::Any,
+    }
+}
+
 fn daemon_sessions(c: &Config, rt: &tokio::runtime::Runtime, daemon: &mut Option<Daemon>) -> Option<Vec<String>> {
     rt.block_on(async {
         if daemon.as_ref().is_none_or(Daemon::closed) {
@@ -623,6 +646,63 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// The assistant's records as this machine keeps them (`records`).
+#[derive(Default)]
+struct Records {
+    keeper: Option<super::records::Keeper>,
+    /// The person, as the registry names them: asked once (a client is
+    /// built afresh each refresh, and would ask each time).
+    person: Option<String>,
+    /// The registry's error codes said since the last read that went.
+    said: HashSet<String>,
+    /// When they were last asked for: at most once every `EVERY`, the
+    /// quick refreshes after a command (`Responsive`) included.
+    at: Option<Instant>,
+}
+
+impl Records {
+    /// Both records read past the revisions held; a refused record said in
+    /// host.log (once per revision, as it is fetched once), a failed call
+    /// once per code.
+    fn refresh(&mut self, c: &Config, a: &Announcer) {
+        if self.at.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        let keeper = match &mut self.keeper {
+            Some(k) if k.device() == a.device => k,
+            k => {
+                self.person = None;
+                k.insert(super::records::Keeper::new(a.device, c.gruntas_home.clone()))
+            }
+        };
+        if self.person.is_none() {
+            self.person = a.api.user_id().ok();
+        }
+        let Some(person) = &self.person else {
+            // Whose records are unknown: the status line shows none.
+            if let Some(dir) = c.socket.parent() {
+                crate::assistant::status::keep(dir, None, jiff::Timestamp::now());
+            }
+            return;
+        };
+        let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person, keys: &a.keys, chain: &a.chain });
+        // The status line's segment, kept for the plugin to read (D15).
+        if let Some(dir) = c.socket.parent() {
+            let segment = crate::assistant::status::segment(keeper.assistant().map(|o| &o.record), keeper.notebook().map(|o| &o.record));
+            crate::assistant::status::keep(dir, segment.as_ref(), jiff::Timestamp::now());
+        }
+        if problems.iter().all(|p| matches!(p, super::records::Problem::Refused { .. })) {
+            self.said.clear();
+        }
+        for p in problems {
+            if matches!(p, super::records::Problem::Refused { .. }) || self.said.insert(p.code()) {
+                eprintln!("gruntas: this machine did not take the assistant's records: {p}");
+            }
+        }
     }
 }
 
@@ -689,7 +769,7 @@ mod tests {
     use super::*;
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

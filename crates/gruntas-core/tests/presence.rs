@@ -112,6 +112,7 @@ fn record(me: &DeviceId) -> Announcement {
         capacity: Some(Capacity { cores: 16, load_1m: 3.25, free_memory: 9 << 30, build_slots: Slots { in_use: 3, total: 3 }, agent_slots: Slots { in_use: 1, total: 32 } }),
         repositories: vec![AnnouncedRepository { directory: "/home/someone/Repositories/secret-project".into(), origin: "github.com/someone/secret-project".into() }],
         accepting: true,
+        steer: Some(gruntas_core::presence::Steer::Attended),
     }
 }
 

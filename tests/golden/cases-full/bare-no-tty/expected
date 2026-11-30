@@ -684,7 +684,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer or decide",
+              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
               "required": true
             }
           ],
@@ -697,7 +697,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
               "required": true
             },
             {
@@ -1567,8 +1567,8 @@ stdout:
     },
     {
       "name": "decide",
-      "usage": "gruntas decide <decision> <option|text>",
-      "summary": "Answer one of this machine's decisions, as yourself",
+      "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
+      "summary": "Answer one of this machine's decisions, or a brief's",
       "args": [
         {
           "name": "decision",
@@ -1579,6 +1579,14 @@ stdout:
           "name": "answer",
           "summary": "An option's id (a to f), or your answer in words",
           "required": true
+        }
+      ],
+      "flags": [
+        {
+          "name": "brief",
+          "type": "string",
+          "default": "",
+          "usage": "A brief's id: answer its decisions in order, an option or - (skip) each"
         }
       ],
       "hidden": true
@@ -1602,6 +1610,191 @@ stdout:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "assistant",
+      "usage": "gruntas assistant",
+      "summary": "The assistant: its machine, account, mode, lease and pause",
+      "subcommands": [
+        {
+          "name": "on",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "summary": "Turn the assistant on, or renew its lease",
+          "flags": [
+            {
+              "name": "host",
+              "type": "string",
+              "default": "",
+              "usage": "The machine the assistant runs on (default: this one)"
+            },
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use, such as claude:work (default: the last one designated)"
+            },
+            {
+              "name": "brief",
+              "type": "string",
+              "default": "",
+              "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "off",
+          "usage": "gruntas assistant off",
+          "summary": "Turn the assistant off, from any of your machines",
+          "hidden": false
+        },
+        {
+          "name": "move",
+          "usage": "gruntas assistant move <machine>",
+          "summary": "Move the assistant to another machine",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine to move it to, by name or 8+ characters of its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "resume",
+          "usage": "gruntas assistant resume",
+          "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
+        },
+        {
+          "name": "ask",
+          "usage": "gruntas assistant ask <words…>",
+          "summary": "Ask Gruntas, as /gruntas <words> in Claude Code does",
+          "args": [
+            {
+              "name": "words",
+              "summary": "What to ask: brief me, an intent, or a question about what Gruntas did",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "rules",
+      "usage": "gruntas rules",
+      "summary": "Your rules and Gruntas's proposals, with what each answers",
+      "subcommands": [
+        {
+          "name": "accept",
+          "usage": "gruntas rules accept <proposal> [list]",
+          "summary": "Accept a rule Gruntas proposed",
+          "args": [
+            {
+              "name": "proposal",
+              "summary": "The proposal's id, as gruntas rules lists it",
+              "required": true
+            },
+            {
+              "name": "list",
+              "summary": "A list's key, to answer only that list's decisions",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "delete",
+          "usage": "gruntas rules delete <rule>",
+          "summary": "Delete a rule",
+          "args": [
+            {
+              "name": "rule",
+              "summary": "The rule's id, as gruntas rules lists it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "brief",
+      "usage": "gruntas brief [--refresh]",
+      "summary": "Gruntas's latest brief: what changed and what waits on you",
+      "flags": [
+        {
+          "name": "refresh",
+          "type": "bool",
+          "default": "false",
+          "usage": "Ask the assistant for a new brief"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "focus",
+      "usage": "gruntas focus [\"<text>\"]",
+      "summary": "What Gruntas should keep in mind: your focus",
+      "args": [
+        {
+          "name": "text",
+          "summary": "What matters now, in your words; \"\" clears it",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "ok",
+      "usage": "gruntas ok <plan>",
+      "summary": "Approve a plan Gruntas proposed, on a terminal",
+      "args": [
+        {
+          "name": "plan",
+          "summary": "The plan's id, as Gruntas gave it",
+          "required": true
         }
       ],
       "hidden": true
@@ -2932,7 +3125,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer or decide",
+              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
               "required": true
             }
           ],
@@ -2945,7 +3138,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
               "required": true
             },
             {
@@ -3815,8 +4008,8 @@ tty:
     },
     {
       "name": "decide",
-      "usage": "gruntas decide <decision> <option|text>",
-      "summary": "Answer one of this machine's decisions, as yourself",
+      "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
+      "summary": "Answer one of this machine's decisions, or a brief's",
       "args": [
         {
           "name": "decision",
@@ -3827,6 +4020,14 @@ tty:
           "name": "answer",
           "summary": "An option's id (a to f), or your answer in words",
           "required": true
+        }
+      ],
+      "flags": [
+        {
+          "name": "brief",
+          "type": "string",
+          "default": "",
+          "usage": "A brief's id: answer its decisions in order, an option or - (skip) each"
         }
       ],
       "hidden": true
@@ -3850,6 +4051,191 @@ tty:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "assistant",
+      "usage": "gruntas assistant",
+      "summary": "The assistant: its machine, account, mode, lease and pause",
+      "subcommands": [
+        {
+          "name": "on",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "summary": "Turn the assistant on, or renew its lease",
+          "flags": [
+            {
+              "name": "host",
+              "type": "string",
+              "default": "",
+              "usage": "The machine the assistant runs on (default: this one)"
+            },
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use, such as claude:work (default: the last one designated)"
+            },
+            {
+              "name": "brief",
+              "type": "string",
+              "default": "",
+              "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "off",
+          "usage": "gruntas assistant off",
+          "summary": "Turn the assistant off, from any of your machines",
+          "hidden": false
+        },
+        {
+          "name": "move",
+          "usage": "gruntas assistant move <machine>",
+          "summary": "Move the assistant to another machine",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine to move it to, by name or 8+ characters of its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "The launcher's account its runs use there (default: the one it uses now)"
+            },
+            {
+              "name": "harness",
+              "type": "string",
+              "default": "",
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
+            },
+            {
+              "name": "include",
+              "type": "string",
+              "default": "",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "repeatable": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "resume",
+          "usage": "gruntas assistant resume",
+          "summary": "Lift a daily cap's pause on the assistant's runs",
+          "hidden": false
+        },
+        {
+          "name": "ask",
+          "usage": "gruntas assistant ask <words…>",
+          "summary": "Ask Gruntas, as /gruntas <words> in Claude Code does",
+          "args": [
+            {
+              "name": "words",
+              "summary": "What to ask: brief me, an intent, or a question about what Gruntas did",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "rules",
+      "usage": "gruntas rules",
+      "summary": "Your rules and Gruntas's proposals, with what each answers",
+      "subcommands": [
+        {
+          "name": "accept",
+          "usage": "gruntas rules accept <proposal> [list]",
+          "summary": "Accept a rule Gruntas proposed",
+          "args": [
+            {
+              "name": "proposal",
+              "summary": "The proposal's id, as gruntas rules lists it",
+              "required": true
+            },
+            {
+              "name": "list",
+              "summary": "A list's key, to answer only that list's decisions",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "delete",
+          "usage": "gruntas rules delete <rule>",
+          "summary": "Delete a rule",
+          "args": [
+            {
+              "name": "rule",
+              "summary": "The rule's id, as gruntas rules lists it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "brief",
+      "usage": "gruntas brief [--refresh]",
+      "summary": "Gruntas's latest brief: what changed and what waits on you",
+      "flags": [
+        {
+          "name": "refresh",
+          "type": "bool",
+          "default": "false",
+          "usage": "Ask the assistant for a new brief"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "focus",
+      "usage": "gruntas focus [\"<text>\"]",
+      "summary": "What Gruntas should keep in mind: your focus",
+      "args": [
+        {
+          "name": "text",
+          "summary": "What matters now, in your words; \"\" clears it",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "ok",
+      "usage": "gruntas ok <plan>",
+      "summary": "Approve a plan Gruntas proposed, on a terminal",
+      "args": [
+        {
+          "name": "plan",
+          "summary": "The plan's id, as Gruntas gave it",
+          "required": true
         }
       ],
       "hidden": true
