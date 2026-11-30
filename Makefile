@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test name-sweep bench pi-test pi-bundle
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -135,6 +135,13 @@ wasm-check: wasm-pkg ## Hold the built module to BRD-2's exports, and the TypeSc
 
 wasm-typings: wasm-pkg ## Regenerate crates/gruntas-wasm/ts/gruntas_wasm.d.ts
 	UPDATE=1 node scripts/check_wasm.mjs
+
+# BRD-5: the key origin's site (web/keys): its TypeScript against the
+# module's declarations, then its browser tests, in Chromium with the virtual
+# authenticator, over the module `wasm-pkg` builds. CHROME names the browser
+# (CI's is the runner's Chrome); without it, Playwright's own.
+keys-test: wasm-pkg ## Type-check and test the key origin's site in a browser
+	cd web/keys && npm ci --no-audit --no-fund && npm run typecheck && npm test
 
 # R-REN-13: every use of the old name is on scripts/name_sweep.allow, with why.
 name-sweep: ## Fail on the old product name outside its allowlist
