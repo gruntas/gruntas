@@ -190,10 +190,16 @@ impl Proc {
 
     /// The run over, `ended` as it ended: a failure names the end of
     /// stderr; the process gets its grace to exit outside the run's time,
-    /// then is stopped with everything it started. A run dropped before
-    /// this (past its limit) stops it at once.
+    /// then is stopped with everything it started. A run refused, or
+    /// dropped before this (past its limit), stops it at once.
     pub(super) async fn end(mut self, ended: Result<RunEnd, RunError>) -> Result<RunEnd, RunError> {
         let ended = match ended {
+            // Refused: stopped at once, with everything it started, never
+            // given its grace.
+            Err(RunError::Refused(why)) => {
+                drop(self);
+                return Err(RunError::Refused(why));
+            }
             Err(RunError::Failed(why)) => {
                 // What it said last, once read: its reason for exiting.
                 if let Some(drained) = self.drained.take() {

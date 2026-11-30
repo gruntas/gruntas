@@ -1188,7 +1188,7 @@ mod as06b {
             // SAFETY: nextest runs each test in its own process; the runs
             // here are one at a time, on this thread.
             unsafe {
-                for k in ["FAKE_PI_TOOLS", "FAKE_PI_SCRIPT"] {
+                for k in ["FAKE_PI_TOOLS", "FAKE_PI_SCRIPT", "FAKE_PI_CARRIED"] {
                     std::env::remove_var(k);
                 }
                 for (k, v) in env {
@@ -1223,7 +1223,7 @@ mod as06b {
             "arg --mode\narg rpc\narg --no-session\narg --no-extensions\narg --no-mcp\narg --no-skills\narg --no-prompt-templates\narg --no-themes\narg --no-context-files\narg --no-approve\narg --offline\narg --agent-dir\n".to_string(),
             format!("arg --tools\narg {}\narg -e\narg {}\narg -e\n", TOOLS.join(","), carried.display()),
             format!("arg --model\narg gruntas/{TRIAGE_MODEL}\n"),
-            "env-gruntas 2\nprovider-only 1 account claude:work\n".to_string(),
+            format!("env-gruntas 2\nhome {}\nprovider-only 1 account claude:work\n", std::env::var("GRUNTAS_HOME").unwrap_or_default()),
         ] {
             assert!(log.contains(&want), "{want} in {log}");
         }
@@ -1250,6 +1250,28 @@ mod as06b {
             assert!(tools.names().is_empty(), "no call answered");
             assert!(!w.log().contains("answered"), "{}", w.log());
         }
+
+        // A tool of pi's own starting, not asking gruntas: stopped and
+        // refused before anything more is answered.
+        let w = World::new("pi-own");
+        let tools = Recording::default();
+        let own = format!("run bash\ncall {} {{}}\nsay done", assistant::tool::STATUS);
+        match w.pi(&[("FAKE_PI_SCRIPT", &own)]).run(&run, &tools).await {
+            Err(RunError::Refused(why)) => assert!(why.contains("not the assistant's") && why.contains("bash"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(tools.names().is_empty());
+
+        // A carried extension without the provider-only entry (an older
+        // gruntas on the PATH): refused, pi never started.
+        let w = World::new("older");
+        let older = w.dir.join("old-gruntas.js");
+        std::fs::write(&older, "export default function gruntas(pi) {}\n").unwrap();
+        match w.pi(&[("FAKE_PI_SCRIPT", &script), ("FAKE_PI_CARRIED", older.to_str().unwrap())]).run(&run, &Recording::default()).await {
+            Err(RunError::Refused(why)) => assert!(why.contains("no provider-only entry") && why.contains("upgrade"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(w.log().is_empty(), "pi never started: {}", w.log());
 
         // A tool more reported by the provider's Claude Code: the turn the
         // provider stopped is the harness refused.
@@ -1904,6 +1926,26 @@ mod as08 {
 
     /// The lease's window, the brief's time, `resume` against a pause, and
     /// a lease that starts later than the target's clock allows.
+    /// AS06b: the harness the person named is the designation's, through a
+    /// renewal (which may change it) and a move; none names the account's own.
+    #[test]
+    fn as06b_the_designation_records_the_harness_named_through_renewal_and_move() {
+        use gruntas_client::assistant::AssistantRecord;
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a6b0", &["laptop", "desktop"]);
+        let pi = Designate { harness: Some("pi".into()), ..designate(&p, "laptop", &["laptop", "desktop"]) };
+        let (on, _) = designation::turn_on(&AssistantRecord::default(), &pi, 0, at(T0)).unwrap();
+        assert_eq!(on.current().unwrap().harness.as_deref(), Some("pi"));
+        on.check().unwrap();
+        let (renewed, turned) = designation::renew(&on, on.epoch, at(T0)).unwrap();
+        assert_eq!((turned, renewed.current().unwrap().harness.as_deref()), (Turned::Renewed, Some("pi")), "a renewal keeps it");
+        let (moved, _) = designation::move_to(&renewed, &Designate { device: p.device("desktop").id().to_string(), ..pi.clone() }, renewed.epoch, at(T0)).unwrap();
+        assert_eq!(moved.current().unwrap().harness.as_deref(), Some("pi"), "a move carries what the person named");
+        let (claude, _) = designation::turn_on(&moved, &Designate { device: p.device("desktop").id().to_string(), ..designate(&p, "laptop", &["laptop", "desktop"]) }, moved.epoch, at(T0)).unwrap();
+        assert_eq!(claude.current().unwrap().harness, None, "renewed on the account's own harness");
+        let json = serde_json::to_value(claude.current().unwrap()).unwrap();
+        assert!(json.get("harness").is_none(), "none is left out of the record: {json}");
+    }
+
     #[test]
     fn as08_the_lease_window_the_brief_time_and_resume() {
         use gruntas_client::assistant::{Pause, PauseReason, CLOCK_SKEW_SECONDS};

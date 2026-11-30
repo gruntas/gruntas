@@ -9,6 +9,9 @@ const TOOLS = /* gruntas: tools */ []
 const ASK = 'gruntas-assistant:'
 
 export default function assistant(pi) {
+  // Only these run: any other tool pi would call is blocked before it does.
+  const names = new Set(TOOLS.map(t => t.name))
+  pi.on('tool_call', e => (names.has(e.toolName) ? undefined : { block: true, reason: `the assistant has no tool ${JSON.stringify(e.toolName)}` }))
   for (const tool of TOOLS) {
     pi.registerTool({
       name: tool.name,

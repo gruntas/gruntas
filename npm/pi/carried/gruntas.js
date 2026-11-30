@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:baf61b2dd87226d4660b39fb76b5a71b072a6748db77247392752c8ad2a12bfe body sha256:ed0161392b4921a41ca85016b7321ee436325eb656fcaa7bb4778cee59bf4207. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:4387b53a7b7169ba56914bb48dba59a0a21de4ae3ddff76f55fc22db464afc50 body sha256:d356d0971ca6fb63baeade73c38e277c3d9cc114dbc4a9ca795fcc37aa9fb8e3. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25523,6 +25523,7 @@ var ClaudeSdkProvider = class {
       if (m.role === "assistant") last = i;
     });
     if (last >= 0) {
+      if (spec.restricted) throw new Error("gruntas: the assistant's Claude Code session ended mid-run, so the run stops here");
       if (!spec.account.home) throw new Error(`gruntas: ${spec.account.name} has no Claude Code config home to continue this conversation in`);
       resume = synthesizeSession(spec.account.home, spec.cwd, spec.model, [contextMessage(t.systemPrompt), ...t.messages.slice(0, last + 1)]);
       prefix = last + 1;

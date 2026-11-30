@@ -219,9 +219,9 @@ fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str, named: Option<&
 /// The harness `on` or `move` designates: `--harness`, else the one the
 /// designation before named while the account stays its own.
 fn harness_named(ctx: &Ctx, before: Option<&gruntas_client::assistant::Designation>) -> Option<String> {
+    let account = ctx.f.account.trim();
     match ctx.f.harness.trim() {
-        "" if ctx.f.account.trim().is_empty() => before.and_then(|d| d.harness.clone()),
-        "" => None,
+        "" => before.filter(|d| account.is_empty() || d.account == account).and_then(|d| d.harness.clone()),
         h => Some(h.to_string()),
     }
 }

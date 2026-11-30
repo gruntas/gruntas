@@ -483,4 +483,11 @@ test('a turn stopped for its tools fails in pi, and the provider-only entry\'s C
   await s.ended
   assert.equal(specs[0]!.restricted, true)
   assert.equal(specs[0]!.account.name, 'claude:work')
+  // With no live session to continue (its Claude Code ended), a restricted run stops, never resumes.
+  const answered = { role: 'assistant', content: [{ type: 'text', text: 'not what it said' }], api: MODEL.api, provider: PROVIDER, model: MODEL.id, stopReason: 'stop', timestamp: 2 }
+  const again = registered[0].config.streamSimple(MODEL, { messages: [system, user('hi'), answered, user('more')] }) as ReturnType<typeof fakeStream>
+  await again.ended
+  const end = again.events[again.events.length - 1]
+  assert.equal(end.type, 'error')
+  assert.ok(end.error.errorMessage.includes('ended mid-run'), end.error.errorMessage)
 })

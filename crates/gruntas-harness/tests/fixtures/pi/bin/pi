@@ -12,6 +12,7 @@
 #   FAKE_PI_SCRIPT  one step a line:
 #                     call <tool> <JSON arguments>
 #                     dialog          a select dialog of another extension's
+#                     run <tool>      a tool of pi's own starts, not asking gruntas
 #                     say <the final output, JSON-escaped>
 #                     claude-stop     the provider stopped the turn: Claude
 #                                     Code reported Bash beyond pi's tools
@@ -21,7 +22,8 @@
 log() { [ -n "$FAKE_PI_LOG" ] && printf '%s\n' "$1" >> "$FAKE_PI_LOG"; }
 emit() { log "out $1"; printf '%s\n' "$1"; }
 for a in "$@"; do log "arg $a"; done
-log "env-gruntas $(env | grep -c '^GRUNTAS_')"
+log "env-gruntas $(env | grep '^GRUNTAS_' | grep -vc '^GRUNTAS_HOME=')"
+log "home ${GRUNTAS_HOME:-}"
 log "provider-only ${GRUNTAS_PI_PROVIDER_ONLY:-} account ${GRUNTAS_PI_ACCOUNT:-}"
 log "pid $$"
 
@@ -73,6 +75,8 @@ while IFS= read -r step <&3; do
       emit '{"type":"extension_ui_request","id":"ui-'$n'","method":"select","title":"Allow?","options":["Allow","Block"]}'
       await '"id":"ui-'$n'"'
       log "dialog ui-$n $REPLY_LINE" ;;
+    'run '*)
+      emit '{"type":"tool_execution_start","toolCallId":"t-'$n'","toolName":"'"${step#run }"'","args":{}}' ;;
     'say '*) OUTPUT="${step#say }" ;;
     claude-stop) STOP='"stopReason":"error","errorMessage":"gruntas: Claude Code reported tools beyond pi'"'"'s (Bash), so the turn was stopped"' ;;
     'sleep '*) sleep "${step#sleep }" & log "sleeper $!"; wait ;;

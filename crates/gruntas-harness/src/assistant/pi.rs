@@ -172,9 +172,10 @@ impl Adapter for PiAdapter {
             let model = run.model.clone().unwrap_or_else(|| crate::instances::DEFAULT_MODEL.to_string());
             let mut cmd = tokio::process::Command::new(&self.pi);
             cmd.args(args(&extension, &scratch.tools, &scratch.agent, &model)).current_dir(&self.cwd);
-            // Nothing of gruntas's own reaches pi but the entry and the account.
+            // Nothing of gruntas's own reaches pi but the entry, the account
+            // and the gruntas home the account is found in.
             for (k, _) in std::env::vars_os() {
-                if k.to_string_lossy().starts_with("GRUNTAS_") {
+                if k.to_string_lossy().starts_with("GRUNTAS_") && k != "GRUNTAS_HOME" {
                     cmd.env_remove(k);
                 }
             }
@@ -200,7 +201,18 @@ impl PiAdapter {
             .map_err(|e| RunError::Failed(format!("{} could not be started to write pi's gruntas extension: {e}", self.gruntas.display())))?;
         let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         match said.pointer("/data/extension").and_then(Value::as_str) {
-            Some(p) if out.status.success() => Ok(PathBuf::from(p)),
+            Some(p) if out.status.success() => {
+                // One without the provider-only entry would load gruntas's
+                // hooks and leave Claude Code's tools unchecked.
+                let carried = std::fs::read_to_string(p).unwrap_or_default();
+                if !(carried.contains(PROVIDER_ONLY) && carried.contains(BEYOND_PI)) {
+                    return Err(RunError::Refused(format!(
+                        "pi's gruntas extension at {p} has no provider-only entry: the gruntas on the PATH ({}) is older than the assistant on pi needs — upgrade it",
+                        self.gruntas.display()
+                    )));
+                }
+                Ok(PathBuf::from(p))
+            }
             _ => {
                 let err = String::from_utf8_lossy(&out.stderr);
                 Err(RunError::Failed(gruntas_client::lists::clean(&format!("pi's gruntas extension could not be written (`gruntas pi extension`): {}", err.trim().chars().take(STDERR_TAIL).collect::<String>()))))
@@ -221,7 +233,15 @@ impl Scratch {
     fn new(cwd: &Path) -> Result<Scratch, RunError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = cwd.join(format!(".pi-run-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let own = format!(".pi-run-{}-", std::process::id());
+        // A run's files a daemon before this one left (it stopped mid-run).
+        for e in std::fs::read_dir(cwd).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".pi-run-") && !name.starts_with(&own) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        let dir = cwd.join(format!("{own}{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         let made = |e: std::io::Error| RunError::Failed(format!("{} could not be made: {e}", dir.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let agent = dir.join("agent");
@@ -306,6 +326,14 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
                 _ => {}
             },
             Some("message_end") if msg["message"]["role"] == "assistant" => last = Some(msg["message"].clone()),
+            // A tool not the assistant's, about to run: stopped before it does
+            // (gruntas's tools extension also blocks it in pi).
+            Some("tool_execution_start") => {
+                let name = msg["toolName"].as_str().unwrap_or("(not a name)");
+                if !assistant::TOOLS.contains(&name) {
+                    return Err(RunError::Refused(format!("pi ran a tool that is not the assistant's: {:?}", gruntas_client::lists::clean(name))));
+                }
+            }
             Some("agent_settled") => {
                 // The tools once more as the run ends, whether it called any.
                 stdin.write_all(send(json!({"id": "final", "type": "get_messages"})).as_bytes()).await.map_err(gone)?;
@@ -320,19 +348,20 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
 fn ended(last: Option<&Value>, tools: Vec<String>) -> Result<RunEnd, RunError> {
     let Some(m) = last else { return Err(RunError::Failed("pi settled without an answer".into())) };
     match m["stopReason"].as_str() {
-        Some("error" | "aborted") => {
+        Some("stop" | "length") => {
+            let output = m["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("");
+            Ok(RunEnd { tools, output })
+        }
+        Some("error") => {
             let why: String = m["errorMessage"].as_str().unwrap_or("no reason given").chars().take(STDERR_TAIL).collect();
             let why = gruntas_client::lists::clean(&why);
-            if why.contains(BEYOND_PI) || why.contains(UNREPORTED) {
+            if [BEYOND_PI, UNREPORTED].iter().any(|said| why.starts_with(&format!("gruntas: {said}"))) {
                 Err(RunError::Refused(why))
             } else {
                 Err(RunError::Failed(format!("pi reported an error: {why}")))
             }
         }
-        _ => {
-            let output = m["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("");
-            Ok(RunEnd { tools, output })
-        }
+        other => Err(RunError::Failed(format!("pi ended the run with {}", other.unwrap_or("no stop reason")))),
     }
 }
 
@@ -397,8 +426,9 @@ mod tests {
     fn a_turn_the_provider_stopped_for_claude_codes_tools_is_refused() {
         let stopped = json!({"stopReason": "error", "errorMessage": format!("gruntas: {BEYOND_PI} (Bash), so the turn was stopped")});
         assert!(matches!(ended(Some(&stopped), vec![]), Err(RunError::Refused(why)) if why.contains("Bash")));
-        let failed = json!({"stopReason": "error", "errorMessage": "overloaded"});
-        assert!(matches!(ended(Some(&failed), vec![]), Err(RunError::Failed(_))));
+        for failed in [json!({"stopReason": "error", "errorMessage": "overloaded"}), json!({"stopReason": "error", "errorMessage": format!("529: {BEYOND_PI}")}), json!({"stopReason": "aborted"}), json!({"stopReason": "toolUse"})] {
+            assert!(matches!(ended(Some(&failed), vec![]), Err(RunError::Failed(_))), "{failed}");
+        }
         let ok = json!({"stopReason": "stop", "content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": "done"}]});
         assert_eq!(ended(Some(&ok), vec!["t".into()]).unwrap(), RunEnd { tools: vec!["t".into()], output: "done".into() });
     }
