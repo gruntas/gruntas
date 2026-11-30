@@ -27,6 +27,7 @@
 
 use gruntas_client::host_command::ListsQuery;
 use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
+use gruntas_client::protocol::{OriginKind, OriginRole};
 use gruntas_client::status::Health;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -131,17 +132,33 @@ impl Store {
     /// `already_answered`, naming the answer that won; a decision withdrawn
     /// unanswered is refused as closed. Who may answer is the caller's to
     /// check first (D9).
+    ///
+    /// One exception (the assistant's D10): a person's answer (person
+    /// origin, no role) replaces an answer under a rule (role `assistant`)
+    /// until the holder applies it, the rule answer's choice kept as
+    /// `replaced`, the decision answered still, for the holder to apply the
+    /// new one. Once applied, it is refused `already_applied`. An agent's
+    /// answer never replaces one, nor does a person's replace a person's.
+    /// The person giving the rule's own answer changes nothing: it stays
+    /// the rule's, still the person's to replace until applied.
     pub fn answer(&mut self, id: &str, choice: &Choice, by: Answerer, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
         self.prune(now);
         let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
+        let person = by.kind == OriginKind::Person && by.role.is_none();
+        let mut replaced = None;
         match &d.answer {
             Some(won) if won.choice == choice => return Ok(d),
+            Some(won) if person && won.by.role == Some(OriginRole::Assistant) => match d.state {
+                DecisionState::Answered => replaced = Some(won.choice.clone()),
+                DecisionState::Applied => return Err(Refusal::AlreadyApplied { answer: won.choice.clone() }),
+                _ => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            },
             Some(won) => return Err(Refusal::AlreadyAnswered { answer: won.choice.clone() }),
             None if d.state != DecisionState::Open => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
             None => {}
         }
-        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string() }), DecisionState::Answered);
+        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string(), replaced }), DecisionState::Answered);
         Ok(d)
     }
 
@@ -345,6 +362,19 @@ impl Store {
         self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).cloned().collect()
     }
 
+    /// Whether `answered` (what a turn's end hands its session) holds a
+    /// person's answer that replaced a rule answer and that `handed`, the
+    /// replacements this session's turn ends were handed already, doesn't
+    /// (the assistant's D10): a Stop-hook block for it counts as new even
+    /// right after another. Each is handed once: `handed` becomes the
+    /// replacements still waiting, so one applied is forgotten.
+    pub fn renewed(handed: &mut std::collections::HashSet<(String, String)>, answered: &[Decision]) -> bool {
+        let waiting: std::collections::HashSet<(String, String)> = answered.iter().filter_map(|d| d.answer.as_ref().filter(|a| a.replaced.is_some()).map(|a| (d.id.clone(), a.at.clone()))).collect();
+        let new = !waiting.is_subset(handed);
+        *handed = waiting;
+        new
+    }
+
     /// Whether `session` has a decision open on a list it holds (R-DEC-7).
     pub fn asking(&self, session: &str) -> bool {
         self.held_by(session).any(|l| self.on(l, &[DecisionState::Open]).next().is_some())
@@ -410,7 +440,7 @@ pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, projec
         LocalCall::Ask { list, decision, .. } => {
             let l = store.writable(list, caller, project)?;
             let (project, key) = (l.project.clone(), l.key.clone());
-            Ok(one(store.ask(&project, &key, decision.clone(), &caller.session, now, mint)?))
+            Ok(one(store.ask(&project, &key, (**decision).clone(), &caller.session, now, mint)?))
         }
         LocalCall::Decisions { list, .. } => {
             let decisions = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
@@ -937,7 +967,7 @@ mod tests {
     }
 
     fn person() -> lists::Answerer {
-        lists::Answerer { user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
+        lists::Answerer { role: None, user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
     }
 
     /// D2, D7, R-DEC-3: an answer to a decision the asking session left
@@ -1018,7 +1048,7 @@ mod tests {
         assert_eq!(s.writable("k", &who(HOLDER, None), None).unwrap_err().code(), "bad_arguments", "which project's cannot be told");
         assert_eq!(s.writable("k", &who(HOLDER, None), Some("github.com/acme/third")).unwrap_err().code(), "unknown_list", "another project's key is not this one's");
         assert_eq!(s.writable("nope", &who(HOLDER, None), Some(PROJECT)).unwrap_err().code(), "unknown_list");
-        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: ask("q", &["x", "y"]) };
+        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: Box::new(ask("q", &["x", "y"])) };
         let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
         assert_eq!((d.project.as_str(), d.opened_by.as_str()), (PROJECT, "child"));
     }

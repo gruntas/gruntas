@@ -155,8 +155,18 @@ More
   relay serve         Carry sealed sessions between their host and viewers
   pi extension        Write out the pi extension this gruntas carries
   ping                Ask a machine, or a session's machine, whether it is alive
-  decide              Answer one of this machine's decisions, as yourself
+  decide              Answer one of this machine's decisions, or a brief's
   lists               Every machine's agent lists: progress and open decisions
+  assistant on        Turn the assistant on, or renew its lease
+  assistant off       Turn the assistant off, from any of your machines
+  assistant move      Move the assistant to another machine
+  assistant resume    Lift a daily cap's pause on the assistant's runs
+  assistant ask       Ask Gruntas, as /gruntas <words> in Claude Code does
+  rules accept        Accept a rule Gruntas proposed
+  rules delete        Delete a rule
+  brief               Gruntas's latest brief: what changed and what waits on you
+  focus               What Gruntas should keep in mind: your focus
+  ok                  Approve a plan Gruntas proposed, on a terminal
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 

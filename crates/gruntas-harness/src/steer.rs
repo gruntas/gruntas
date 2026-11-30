@@ -102,7 +102,7 @@ pub struct Start {
 
 /// Whether `session` is unattended: its own record says so, or it is a
 /// subagent (a few levels deep at most) of one that is.
-fn unattended_here(sessions: &Path, session: &str) -> bool {
+pub fn unattended_here(sessions: &Path, session: &str) -> bool {
     let mut at = session.to_string();
     for _ in 0..8 {
         let Some(s) = start_of(sessions, &at) else { return false };
@@ -185,7 +185,7 @@ pub fn check(c: &Command, sessions: &Path) -> Result<(), String> {
 /// own — a script or an agent's shell piping lines in — which the host holds
 /// to the `steer` setting like any other agent.
 pub fn attach_origin(terminal: bool, device: Option<String>) -> Origin {
-    Origin { kind: if terminal { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device, attendance: None, via: None }
+    Origin { role: None, kind: if terminal { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device, attendance: None, via: None }
 }
 
 /// `c` with `origin` as the one it carries, when it is a steering command.
@@ -233,7 +233,7 @@ mod tests {
     }
 
     fn agent(session: Option<&str>) -> Origin {
-        Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance: None, via: None }
+        Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance: None, via: None }
     }
 
     /// R-SEC-4, D4: each setting against a person, the parent, an attended
@@ -243,7 +243,7 @@ mod tests {
     fn r_sec_4_each_setting_decides_by_origin() {
         let home = home("matrix");
         let sessions = home.join("sessions");
-        let person = Origin { kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None, via: None };
+        let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None, via: None };
         let says_unattended = Origin { attendance: Some(Attendance::Unattended), ..agent(Some(STRANGER)) };
         // (who, children, attended, any)
         let cases: Vec<(&str, Option<Origin>, [bool; 3])> = vec![

@@ -220,16 +220,18 @@ const CONFIG_ABOUT: &str = concat!(
     "started, `any` every session. A person's own commands always pass. `config set\n",
     "decide children|attended|any` sets, with the same values, which agents may\n",
     "answer the decisions on this machine's lists, judged as a steer of the list's\n",
-    "holder. Each asks for a yes on a terminal, and refuses without one."
+    "holder. `config set assistant on|off` sets whether this machine takes the\n",
+    "assistant's answers and plan steps. Each asks for a yes on a terminal, and\n",
+    "refuses without one."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer or decide";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide or assistant";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer` and `decide`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -616,12 +618,32 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
-        ..cmd("decide", "gruntas decide <decision> <option|text>", "Answer one of this machine's decisions, as yourself")
+        flags: vec![flag("brief", STRING, "A brief's id: answer its decisions in order, an option or - (skip) each")],
+        ..cmd("decide", "gruntas decide <decision> <option|text> | --brief <id> <option|-…>", "Answer one of this machine's decisions, or a brief's")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("project", "Only this project, e.g. github.com/acme/app, or - for every one", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
         ..cmd("lists", "gruntas lists [project] [list] [page]", "Every machine's agent lists: progress and open decisions")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(assistant_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(rules_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        flags: vec![flag("refresh", BOOL, "Ask the assistant for a new brief")],
+        ..cmd("brief", "gruntas brief [--refresh]", "Gruntas's latest brief: what changed and what waits on you")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("text", "What matters now, in your words; \"\" clears it", false)],
+        ..cmd("focus", "gruntas focus [\"<text>\"]", "What Gruntas should keep in mind: your focus")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        args: vec![arg("plan", "The plan's id, as Gruntas gave it", true)],
+        ..cmd("ok", "gruntas ok <plan>", "Approve a plan Gruntas proposed, on a terminal")
     });
     #[cfg(feature = "harness")]
     c.commands.push(sync_command());
@@ -802,6 +824,56 @@ fn devices_command() -> Command {
             cmd("remove", "gruntas devices remove NAME", "Take a device off your list and rotate your key"),
         ],
         ..cmd("devices", "", "The machines that sync this workspace's sessions")
+    }
+}
+
+/// `gruntas assistant`: turning the assistant on, off and moving it, on a
+/// terminal (the assistant's D13).
+#[cfg(all(feature = "harness", unix))]
+fn assistant_command() -> Command {
+    let include = repeatable("include", "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one");
+    let harness = flag("harness", STRING, "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused");
+    Command {
+        subcommands: vec![
+            Command {
+                flags: vec![
+                    flag("host", STRING, "The machine the assistant runs on (default: this one)"),
+                    flag("account", STRING, "The launcher's account its runs use, such as claude:work (default: the last one designated)"),
+                    flag("brief", STRING, "When the brief is due, HH:MM in that machine's local time (default: 08:30)"),
+                    harness.clone(),
+                    include.clone(),
+                ],
+                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease")
+            },
+            cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines"),
+            Command {
+                args: vec![arg("machine", "The machine to move it to, by name or 8+ characters of its id", true)],
+                flags: vec![flag("account", STRING, "The launcher's account its runs use there (default: the one it uses now)"), harness, include],
+                ..cmd("move", "gruntas assistant move <machine>", "Move the assistant to another machine")
+            },
+            cmd("resume", "gruntas assistant resume", "Lift a daily cap's pause on the assistant's runs"),
+            Command {
+                args: vec![arg("words", "What to ask: brief me, an intent, or a question about what Gruntas did", true)],
+                ..cmd("ask", "gruntas assistant ask <words…>", "Ask Gruntas, as /gruntas <words> in Claude Code does")
+            },
+        ],
+        ..cmd("assistant", "gruntas assistant", "The assistant: its machine, account, mode, lease and pause")
+    }
+}
+
+/// `gruntas rules`: the assistant's standing answers, accepted and deleted
+/// on a terminal (the assistant's D8).
+#[cfg(all(feature = "harness", unix))]
+fn rules_command() -> Command {
+    Command {
+        subcommands: vec![
+            Command {
+                args: vec![arg("proposal", "The proposal's id, as gruntas rules lists it", true), arg("list", "A list's key, to answer only that list's decisions", false)],
+                ..cmd("accept", "gruntas rules accept <proposal> [list]", "Accept a rule Gruntas proposed")
+            },
+            Command { args: vec![arg("rule", "The rule's id, as gruntas rules lists it", true)], ..cmd("delete", "gruntas rules delete <rule>", "Delete a rule") },
+        ],
+        ..cmd("rules", "gruntas rules", "Your rules and Gruntas's proposals, with what each answers")
     }
 }
 
@@ -1212,8 +1284,60 @@ Answers a decision an agent asked on one of this machine's lists: an option's
 id, or words of your own. On a terminal it is your answer, which the decide
 setting lets through as steer lets a person; off one it is an agent's, held
 to it. The first answer wins: the same one again succeeds, a different one is
-refused, naming the one that won. A decision on another machine is answered
-there, or by an agent with gruntas_decide.",
+refused, naming the one that won; but your answer replaces one Gruntas gave
+under a rule until the agent has applied it. A decision on another machine is
+answered there, or by an agent with gruntas_decide. With --brief, the
+decisions `gruntas brief` numbered are answered in order, an option or - to
+skip each; one no longer open, or changed since the brief, is skipped and
+named.",
+        #[cfg(all(feature = "harness", unix))]
+        "assistant" => "\
+The assistant makes Gruntas triage your agents' decisions, answer what your
+rules settle and brief you. `on` lists every machine it will be able to act
+on (a machine set to steer children is left out unless you --include it),
+says whose usage its runs use, and asks for a yes; on the machine it is on,
+`on` renews its 30-day lease instead. `off`, from any of your machines, stops
+it everywhere; `move` puts it on another machine and cancels plans in flight;
+`resume` lifts a daily cap's pause. Each needs you at a terminal. A machine's
+own `config set assistant off` refuses everything it sends there.
+
+`/gruntas <words>` in Claude Code (`ask`, from a session you are at, never
+an unattended one; 30 a day) hands your words to Gruntas on its machine:
+`brief me` for a brief, an intent for a plan you approve with `gruntas ok
+<plan>`, or a question about what it did. It answers when its run ends, and
+says at once when that machine is offline. Codex has no `/gruntas`: its
+plugins carry no slash commands, so ask from Claude Code, or read `gruntas
+brief` on a terminal.",
+        #[cfg(all(feature = "harness", unix))]
+        "rules" => "\
+A rule is a standing answer of yours: decisions of one project and kind (and
+one list, if you name it), with exactly these options, marked reversible, are
+answered with the option it names, by Gruntas in your name. After you answer
+two such decisions the same way, Gruntas proposes one. `gruntas rules` shows
+each rule's and proposal's fields as well as its statement; what a rule
+answers is its fields. `accept` and `delete` need you at a terminal.",
+        #[cfg(all(feature = "harness", unix))]
+        "brief" => "\
+Gruntas's latest brief, kept in the assistant's notebook: what changed, the
+decisions waiting on you numbered with Gruntas's recommendations, how often
+it recommended what you chose, and any gap or pause. Its id is what
+`gruntas decide --brief` answers. `--refresh` asks the assistant's machine
+for a new one, and needs you at a terminal. On a terminal, in the lease's
+last 3 days, it asks whether to keep the assistant on for 30 more days.",
+        #[cfg(all(feature = "harness", unix))]
+        "focus" => "\
+What Gruntas should keep in mind, in your words, kept in the assistant record
+and handed to every run. Bare, it says the focus; with words, it sets it, and
+needs you at a terminal; \"\" clears it.",
+        #[cfg(all(feature = "harness", unix))]
+        "ok" => "\
+Approves a plan Gruntas proposed for something you asked: it prints the plan's
+stored steps (each message with its session and machine, each interrupt, each
+new piece of work with its repository, directory, harness, account and model)
+and asks for a yes. Approved, each step runs once, on the machine it names,
+within 30 minutes; that machine checks the step against your approval first.
+A session takes at most 10 plan messages a day. `gruntas assistant off` or
+`move` voids every approval. Needs you at a terminal.",
         #[cfg(all(feature = "harness", unix))]
         "lists" => "\
 The lists agents declare for their work, read from this machine and from each
@@ -1447,6 +1571,16 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "decide",
             #[cfg(all(feature = "harness", unix))]
             "lists",
+            #[cfg(all(feature = "harness", unix))]
+            "assistant",
+            #[cfg(all(feature = "harness", unix))]
+            "rules",
+            #[cfg(all(feature = "harness", unix))]
+            "brief",
+            #[cfg(all(feature = "harness", unix))]
+            "focus",
+            #[cfg(all(feature = "harness", unix))]
+            "ok",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1492,6 +1626,16 @@ pub const ALL_ONLY: &[&str] = &[
     "decide",
     #[cfg(all(feature = "harness", unix))]
     "lists",
+    #[cfg(all(feature = "harness", unix))]
+    "assistant",
+    #[cfg(all(feature = "harness", unix))]
+    "rules",
+    #[cfg(all(feature = "harness", unix))]
+    "brief",
+    #[cfg(all(feature = "harness", unix))]
+    "focus",
+    #[cfg(all(feature = "harness", unix))]
+    "ok",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

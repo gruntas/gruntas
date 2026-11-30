@@ -50,6 +50,34 @@ export function rolloverUi(ctx: { hasUI: boolean; ui: any }): Ui {
   }
 }
 
+/** The `gruntas` provider as pi registers it, offering `models`. */
+function providerConfig(provider: ClaudeSdkProvider, models = claudeModels()) {
+  return {
+    name: 'gruntas (Claude Code on your accounts)',
+    // Not a credential: Claude Code is started by gruntas, which keeps the account's login or
+    // key. pi only needs a non-empty value to treat the provider as configured.
+    apiKey: 'gruntas-account',
+    api: API as never,
+    baseUrl: 'gruntas://claude-code',
+    models,
+    streamSimple: provider.streamSimple,
+  }
+}
+
+/**
+ * The `gruntas` provider alone, on `account` and only it: gruntas's assistant runs pi with it
+ * (the provider-only entry, gruntas.ts). No picker, no rollover to another account, no usage
+ * hook and no refresh from pi's catalog: nothing but the provider is registered. Its Claude Code
+ * is restricted (`ProviderOptions.restricted`).
+ */
+export function installProvider(pi: ExtensionAPI, runtime: Runtime, account: Account): ClaudeSdkProvider {
+  const provider = new ClaudeSdkProvider({ ...runtime, account: async () => account, restricted: true })
+  pi.registerProvider(PROVIDER, providerConfig(provider))
+  pi.on('session_shutdown', () => provider.shutdown())
+  process.once('exit', () => provider.shutdown())
+  return provider
+}
+
 /** Registers the `gruntas` provider on `pi`. */
 export function installClaude(pi: ExtensionAPI, runtime: Runtime, accounts: Accounts, opts: ClaudeOptions = {}): Claude {
   const debugPath = opts.debugPath ?? process.env.GRUNTAS_PI_DEBUG
@@ -70,17 +98,7 @@ export function installClaude(pi: ExtensionAPI, runtime: Runtime, accounts: Acco
   for (const event of ['session_start', 'agent_start', 'turn_start'] as const) pi.on(event, (_event: unknown, ctx: any) => void (ui = rolloverUi(ctx)))
   installPicker(pi, accounts, PROVIDER)
 
-  const register = (models = claudeModels()) =>
-    pi.registerProvider(PROVIDER, {
-      name: 'gruntas (Claude Code on your accounts)',
-      // Not a credential: Claude Code is started by gruntas, which keeps the account's login or
-      // key. pi only needs a non-empty value to treat the provider as configured.
-      apiKey: 'gruntas-account',
-      api: API as never,
-      baseUrl: 'gruntas://claude-code',
-      models,
-      streamSimple: provider.streamSimple,
-    })
+  const register = (models = claudeModels()) => pi.registerProvider(PROVIDER, providerConfig(provider, models))
   register()
 
   // Pick up Claude models newer than the bundled snapshot from pi's own catalog.

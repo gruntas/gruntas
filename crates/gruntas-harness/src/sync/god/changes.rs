@@ -330,7 +330,7 @@ mod tests {
         lists(d, t1, |s| s.ask(PROJECT, "train", ask, "asker", t1, || "dec-1".into()).map(|_| ()));
         w.observe(d, &[], t1);
         let t2 = plus(t1, 1);
-        let by = Answerer { user: "usr_1".into(), device: "dev".into(), kind: OriginKind::Person, session: None, via: None };
+        let by = Answerer { role: None, user: "usr_1".into(), device: "dev".into(), kind: OriginKind::Person, session: None, via: None };
         lists(d, t2, |s| s.answer("dec-1", &Choice::Option("a".into()), by, t2).map(|_| ()));
         w.observe(d, &[], t2);
         let t3 = plus(t2, 1);

@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for `gruntas pi extension --json` (AS06b): the carried
+# extension is the file beside this directory, or FAKE_PI_CARRIED.
+[ "$1 $2 $3" = "pi extension --json" ] || { echo '{"error":{"error":"unknown_command"}}' >&2; exit 2; }
+dir=$(cd "$(dirname "$0")/.." && pwd)
+printf '{"ok":true,"data":{"extension":"%s","skill":"%s/skills/gruntas","version":"0.0.0","written":[]}}\n' "${FAKE_PI_CARRIED:-$dir/gruntas.js}" "$dir"

@@ -1,0 +1,90 @@
+#!/bin/bash
+# A stand-in for pi 1.7.0 in RPC mode running the assistant (AS06b), so no
+# test needs a real pi or login. It speaks what the assistant's pi adapter
+# drives: the prompt accepted, each scripted tool call sent as the editor
+# request gruntas's tools extension makes (waiting for the call's answer,
+# and answering `get_messages` with the tools it declares meanwhile), the
+# last assistant message, `agent_settled`, and the final `get_messages`.
+#
+# Environment:
+#   FAKE_PI_TOOLS   the tools its system message declares, as JSON strings
+#                   joined by commas; the assistant's allow-list without it
+#   FAKE_PI_SCRIPT  one step a line:
+#                     call <tool> <JSON arguments>
+#                     dialog          a select dialog of another extension's
+#                     run <tool>      a tool of pi's own starts, not asking gruntas
+#                     say <the final output, JSON-escaped>
+#                     claude-stop     the provider stopped the turn: Claude
+#                                     Code reported Bash beyond pi's tools
+#                     sleep <seconds>
+#   FAKE_PI_LOG     where every argument and every line in and out is appended
+
+log() { [ -n "$FAKE_PI_LOG" ] && printf '%s\n' "$1" >> "$FAKE_PI_LOG"; }
+emit() { log "out $1"; printf '%s\n' "$1"; }
+for a in "$@"; do log "arg $a"; done
+log "env-gruntas $(env | grep '^GRUNTAS_' | grep -vc '^GRUNTAS_HOME=')"
+log "home ${GRUNTAS_HOME:-}"
+log "provider-only ${GRUNTAS_PI_PROVIDER_ONLY:-} account ${GRUNTAS_PI_ACCOUNT:-}"
+log "pid $$"
+
+ALLOWED=""
+for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up; do
+  ALLOWED="$ALLOWED${ALLOWED:+,}\"assistant_$t\""
+done
+TOOLS="${FAKE_PI_TOOLS-$ALLOWED}"
+ADDED=""
+IFS=',' read -ra NAMES <<< "$TOOLS"
+for n in "${NAMES[@]}"; do ADDED="$ADDED${ADDED:+,}{\"name\":$n}"; done
+MESSAGES='[{"role":"system","content":"","toolsAdded":['"$ADDED"'],"timestamp":0}]'
+
+id_of() { printf '%s' "$1" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p'; }
+
+# Reads lines, answering get_messages, until one holding $1; it is left in REPLY_LINE.
+await() {
+  while IFS= read -r REPLY_LINE; do
+    log "in $REPLY_LINE"
+    case "$REPLY_LINE" in
+      *'"type":"get_messages"'*)
+        emit '{"id":"'"$(id_of "$REPLY_LINE")"'","type":"response","command":"get_messages","success":true,"data":{"messages":'"$MESSAGES"'}}'
+        [ "$1" = get_messages ] && return 0 ;;
+      *"$1"*) return 0 ;;
+    esac
+  done
+  exit 1
+}
+
+IFS= read -r PROMPT || exit 1
+log "in $PROMPT"
+emit '{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+emit '{"type":"agent_start"}'
+
+OUTPUT=""
+STOP='"stopReason":"stop"'
+n=0
+while IFS= read -r step <&3; do
+  case "$step" in
+    'call '*)
+      rest="${step#call }"; tool="${rest%% *}"; args="${rest#* }"
+      n=$((n + 1))
+      prefill=$(printf '%s' "$args" | sed 's/\\/\\\\/g; s/"/\\"/g')
+      emit '{"type":"extension_ui_request","id":"ui-'$n'","method":"editor","title":"gruntas-assistant:'"$tool"'","prefill":"'"$prefill"'"}'
+      await '"id":"ui-'$n'"'
+      log "answered ui-$n $REPLY_LINE" ;;
+    dialog)
+      n=$((n + 1))
+      emit '{"type":"extension_ui_request","id":"ui-'$n'","method":"select","title":"Allow?","options":["Allow","Block"]}'
+      await '"id":"ui-'$n'"'
+      log "dialog ui-$n $REPLY_LINE" ;;
+    'run '*)
+      emit '{"type":"tool_execution_start","toolCallId":"t-'$n'","toolName":"'"${step#run }"'","args":{}}' ;;
+    'say '*) OUTPUT="${step#say }" ;;
+    claude-stop) STOP='"stopReason":"error","errorMessage":"gruntas: Claude Code reported tools beyond pi'"'"'s (Bash), so the turn was stopped"' ;;
+    'sleep '*) sleep "${step#sleep }" & log "sleeper $!"; wait ;;
+  esac
+done 3<<< "$FAKE_PI_SCRIPT"
+
+emit '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"'"$OUTPUT"'"}],'"$STOP"'}}'
+emit '{"type":"agent_settled","aborted":false}'
+await get_messages
+# Until gruntas lets go (stdin closed).
+while IFS= read -r line; do log "in $line"; done

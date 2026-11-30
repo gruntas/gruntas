@@ -180,7 +180,7 @@ fn ld04_an_answer_from_another_machine_lands_once_within_the_decide_setting() {
         })
     };
     let decide = |decision: &str, option: &str| {
-        let origin = Origin { kind: OriginKind::Agent, session_id: Some(ANSWERER.into()), device: Some("the host itself".into()), attendance: None, via: Some("chat".into()) };
+        let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(ANSWERER.into()), device: Some("the host itself".into()), attendance: None, via: Some("chat".into()) };
         let c = HostCommand::Decide(DecideRequest { decision: decision.into(), choice: Choice::Option(option.into()), origin });
         god::ask(&phone, &to, "host", &c, Duration::from_secs(20)).unwrap()
     };

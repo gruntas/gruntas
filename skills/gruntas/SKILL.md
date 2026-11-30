@@ -455,7 +455,8 @@ not offer them, or they say no session is registered here, carry on without them
 
 An answer from another machine takes a few seconds, whichever way it travels.
 On a terminal, a person reads lists with `gruntas lists` and answers with
-`gruntas decide <id> <option|text>`.
+`gruntas decide <id> <option|text>`, or a brief's decisions in one line with
+`gruntas decide --brief <brief> <option|-…>`.
 
 ### When to create a list
 
@@ -501,6 +502,11 @@ turn on a question in prose that nobody may see.
   (`option` and `why`), `context` enough to answer it cold, `evidence`, and in
   `blocks` the ids of the tasks that cannot go on. Those turn `blocked`. A
   subagent asks the same way.
+- **Give every decision a `kind`**: a short slug for what sort of question it is
+  (`merge-order`, `deploy-window`), the same each time you ask one alike. Set
+  `reversible` only when the choice is easy to undo. A kind lets the person's
+  rules answer the next one like it; a decision with no kind, or not reversible,
+  always waits for a person.
 - Asking again with the same key returns the same decision, even a closed one. A
   new question needs a new key.
 - Keep working on what it does not block. With nothing left, call
@@ -521,10 +527,14 @@ claims the list and leaves its answers to the holder.
 1. After a restart or rollover, **claim** the list with `gruntas_list`. Answers
    come with the claim, from `gruntas_decisions`, and at your turn's end. Apply
    only those on a list you hold.
-2. **Apply** it. A person's answer you act on. **An agent's answer you apply only
-   when your workflow's rules allow it** (its spec, its standing answers);
-   otherwise ask again under a new key, then withdraw the old one naming the new
-   one in `asked_again`.
+2. **Apply** it. A person's answer you act on. **An answer Gruntas gave under a
+   rule** (the answer line says so) is the person's standing answer: apply it as
+   theirs. Until you resolve it, the person may replace it: the replacement comes
+   as an answered decision again, even at the turn's end right after another, and
+   it is the one to apply. **An agent's answer you apply only when your
+   workflow's rules allow it** (its spec, its standing answers); otherwise ask
+   again under a new key, then withdraw the old one naming the new one in
+   `asked_again`.
 3. **Resolve** it with `gruntas_resolve`: `applied` once you have acted, or
    `withdrawn` if you cannot apply it. Then set the blocked tasks' states
    yourself with `gruntas_list_task`.

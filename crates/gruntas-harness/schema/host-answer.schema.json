@@ -166,6 +166,48 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "The answer to a `repoRead`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "repository"
+        }
+      },
+      "$ref": "#/$defs/RepoText",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to a `ledger`. Its notes are the runs' own text: the\nasker frames them as untrusted (D4).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ledger"
+        }
+      },
+      "$ref": "#/$defs/LedgerPage",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to an `assistantRequest`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply"
+        }
+      },
+      "$ref": "#/$defs/AssistantReply",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -345,7 +387,7 @@
           "type": "string"
         },
         "at": {
-          "description": "When the host answered, RFC 3339, its own clock: the next `since`.",
+          "description": "The last change's time (the `since` asked, when there are none),\nRFC 3339, the host's clock: the next `since`, which skips nothing.",
           "type": "string"
         },
         "changes": {
@@ -663,6 +705,13 @@
             "null"
           ]
         },
+        "kind": {
+          "description": "The asking agent's slug for what sort of question it is\n(`kind_shaped`), the same for questions alike: what a rule names\n(the assistant's D8).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "question": {
           "type": "string"
         },
@@ -689,7 +738,7 @@
           ]
         },
         "reversible": {
-          "description": "Display only: never decides a permission (D11).",
+          "description": "Whether the asking agent says the choice is easy to undo. It\ndecides one thing: the assistant answers under a rule only a\ndecision marked reversible, absent counting as not (the assistant's\nD9); no other permission.",
           "type": "boolean"
         },
         "evidence": {
@@ -807,6 +856,17 @@
         },
         "at": {
           "type": "string"
+        },
+        "replaced": {
+          "description": "For a person's answer that replaced an answer under a rule before\nthe holder applied it (the assistant's D10): the rule answer's\nchoice. The holder applies this answer instead.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Choice"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -874,6 +934,17 @@
             "string",
             "null"
           ]
+        },
+        "role": {
+          "description": "`assistant` for an answer the assistant gave under a rule (the\nassistant's D10): the origin's role, as the basis check passed it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -888,6 +959,22 @@
       "enum": [
         "person",
         "agent"
+      ]
+    },
+    "OriginRole": {
+      "description": "Who, within the agents, sent a command (`Origin::role`). A role this\nbuild does not know reads as `other`, which no basis check accepts.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "The assistant (the assistant's D12): the designated machine's\ndaemon, acting on a basis the person signed.",
+          "type": "string",
+          "const": "assistant"
+        }
       ]
     },
     "ListsPage": {
@@ -932,6 +1019,115 @@
       },
       "required": [
         "at"
+      ]
+    },
+    "RepoText": {
+      "description": "A `repoRead`'s answer: the text read, redacted and framed as untrusted\nby the owning daemon, at most `MAX_REPO_READ` bytes.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "LedgerEntry": {
+      "description": "One entry of the ledger (D4): a call a run made, as the daemon saw it,\nchained to the entry before by hash. `why` is the run's note, untrusted\ntext, framed whenever read.",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "description": "From 0 on this machine.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "at": {
+          "type": "string"
+        },
+        "run": {
+          "description": "The run that made the call.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool, one of `TOOLS`.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "What the call asked, as the daemon summarised it.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How it ended: `ok`, or the refusal's code.",
+          "type": "string"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prev": {
+          "description": "The entry before's `hash`; for the first, the last hash of the\nledger before a move, or none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "run",
+        "tool",
+        "summary",
+        "outcome"
+      ]
+    },
+    "LedgerPage": {
+      "description": "One page of the ledger, newest first; `next` reads on.",
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerEntry"
+          },
+          "default": []
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "AssistantReply": {
+      "description": "The assistant's reply to a request: the run's final output, and the\nplan or brief it made, when it made one.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "plan": {
+          "description": "A proposed plan's id: `gruntas ok <plan>` approves it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brief": {
+          "description": "A brief's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "text"
       ]
     }
   }

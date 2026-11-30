@@ -584,6 +584,25 @@ pub struct Origin {
     /// authenticated sender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// The part of gruntas an agent's command comes from, when it is not an
+    /// ordinary agent's: `assistant` for the assistant's answers and plan
+    /// steps (the assistant's D12), which carry their basis beside it and
+    /// are judged by it, never by `decide` or `steer`. Absent: an ordinary
+    /// agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<OriginRole>,
+}
+
+/// Who, within the agents, sent a command (`Origin::role`). A role this
+/// build does not know reads as `other`, which no basis check accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum OriginRole {
+    /// The assistant (the assistant's D12): the designated machine's
+    /// daemon, acting on a basis the person signed.
+    Assistant,
+    #[serde(other)]
+    Other,
 }
 
 /// What a client asks of the engine. `prompt`, `interrupt`, `steer`,
@@ -1593,6 +1612,12 @@ pub enum ServerFrame {
         /// claiming session is to apply (D7).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answered: Vec<crate::lists::Decision>,
+        /// For a `turnEnd`: among `answered`, a person's answer replacing
+        /// an answer under a rule that the session's turn ends were not
+        /// handed yet, so its Stop hook blocks even right after another
+        /// block (the assistant's D10).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        renewed: bool,
     },
     /// The answer to `lists`: its reply, or why not, a refusal's code and
     /// words (`lists::Refusal`).

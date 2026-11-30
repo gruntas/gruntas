@@ -51,9 +51,16 @@ fn steer(c: &Config, session: &str, s: inbox::Steer) -> HostAnswer {
     if let Err(why) = crate::steer::allow(crate::steer::read(&c.sessions), s.origin(), session, &c.sessions) {
         return HostAnswer::refused(refusal::STEER_REFUSED, why);
     }
+    deliver(c, session, &s)
+}
+
+/// `s` given to `session` by the path its kind takes, its origin let
+/// already: by the `steer` setting, or for the assistant's plan steps by
+/// their basis (`super::plans`).
+pub(crate) fn deliver(c: &Config, session: &str, s: &inbox::Steer) -> HostAnswer {
     match run::target(c, session) {
-        Ok(Target::ClaudeCode) => inbox::deliver(c, session, &s),
-        Ok(Target::GruntasRun) => run::deliver(c, session, &s),
+        Ok(Target::ClaudeCode) => inbox::deliver(c, session, s),
+        Ok(Target::GruntasRun) => run::deliver(c, session, s),
         Err(refused) => refused,
     }
 }

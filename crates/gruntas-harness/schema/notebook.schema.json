@@ -1,0 +1,661 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Notebook",
+  "description": "The assistant's working state (D3), written only by the designated\ndaemon under the current epoch.",
+  "type": "object",
+  "properties": {
+    "epoch": {
+      "description": "The epoch it was written under: the designation's.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "default": 0
+    },
+    "followUps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FollowUp"
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoredRecommendation"
+      }
+    },
+    "matches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Match"
+      }
+    },
+    "closed": {
+      "description": "The decisions seen answered with an option, for 30 days.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Closed"
+      }
+    },
+    "answered": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Answered"
+      }
+    },
+    "ruleProposals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RuleProposal"
+      }
+    },
+    "plans": {
+      "description": "Proposed plans, dropped 30 minutes after they were proposed unless\napproved.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Plan"
+      }
+    },
+    "briefs": {
+      "description": "The last `MAX_BRIEFS`, oldest first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Brief"
+      }
+    },
+    "caps": {
+      "$ref": "#/$defs/CapCounters",
+      "default": {
+        "day": "",
+        "runs": 0,
+        "ruleAnswers": 0,
+        "requests": 0
+      }
+    },
+    "pause": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Pause"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "counts": {
+      "$ref": "#/$defs/StatusCounts",
+      "default": {
+        "openDecisions": 0,
+        "ruleAnswers": 0,
+        "failedLists": 0
+      }
+    },
+    "ledgerHead": {
+      "description": "The ledger's latest entry's hash (`LedgerEntry::hash`): where the\nnext machine's ledger starts after a move (D4).",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "FollowUp": {
+      "description": "A run the assistant asked for later (D2, D3): when, about what, and of\nwhich kind (a slug, `lists::kind_shaped`).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "RFC 3339.",
+          "type": "string"
+        },
+        "on": {
+          "$ref": "#/$defs/FollowUpOn"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "on",
+        "kind"
+      ]
+    },
+    "FollowUpOn": {
+      "description": "What a follow-up is about (D3): a list or a decision, by id, never\nfree text.",
+      "oneOf": [
+        {
+          "description": "A list, by its project and key.",
+          "type": "object",
+          "properties": {
+            "list": {
+              "type": "object",
+              "properties": {
+                "project": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key"
+              ]
+            }
+          },
+          "required": [
+            "list"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A decision, by its id, on the machine that owns it.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "machine",
+                "id"
+              ]
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "StoredRecommendation": {
+      "description": "The assistant's recommendation for one open decision (D7), dropped when\nthe decision closes.",
+      "type": "object",
+      "properties": {
+        "machine": {
+          "description": "The machine that owns the decision, in hex.",
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "option": {
+          "description": "One of the decision's option ids.",
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        },
+        "evidence": {
+          "description": "gruntas artifact ids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "machine",
+        "decision",
+        "option",
+        "why"
+      ]
+    },
+    "Match": {
+      "description": "Whether the person's option answer matched the recommendation (D7).",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "at": {
+          "description": "When the person answered, RFC 3339.",
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "decision",
+        "at",
+        "matched"
+      ]
+    },
+    "Closed": {
+      "description": "A decision the daemon saw the person answer with an option (D7), with\nor without a recommendation to compare: no recommendation is taken for\nit after.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "at": {
+          "description": "When the person answered, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "at"
+      ]
+    },
+    "Answered": {
+      "description": "A decision the person answered with an option, as rules are learned\nfrom it (D8): the daemon's own record, never the run's.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "list": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "description": "`label_set` of its options.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "chosen": {
+          "description": "The label the person chose.",
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "project",
+        "kind",
+        "labels",
+        "chosen",
+        "at"
+      ]
+    },
+    "RuleProposal": {
+      "description": "A rule the assistant proposes (D8): the daemon derived every field but\nthe statement from the two answers `from` names.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "type": "string"
+        },
+        "statement": {
+          "type": "string"
+        },
+        "from": {
+          "description": "The decisions of the two `Answered` it was derived from.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proposedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "labels",
+        "answer",
+        "statement",
+        "from",
+        "proposedAt"
+      ]
+    },
+    "Plan": {
+      "description": "A plan the assistant proposes (D11), in the notebook until the person\napproves it or 30 minutes pass.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Minted by the daemon: what `gruntas ok` names.",
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "proposedAt": {
+          "description": "RFC 3339, the designated machine's clock.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "steps",
+        "proposedAt"
+      ]
+    },
+    "Step": {
+      "description": "One step of a plan (D11): exactly what the daemon sends, to exactly\nwhom. `machine` is the target's device id in hex.",
+      "oneOf": [
+        {
+          "description": "`text` given to `session` on `machine`, as a message is.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "session",
+            "text"
+          ]
+        },
+        {
+          "description": "`session`'s running turn on `machine` stopped.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "interrupt"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "session"
+          ]
+        },
+        {
+          "description": "New work started on `machine`: `text` as the first prompt, in\n`directory`, a clone of `repository` there, on `harness`'s\n`account` and `model`.",
+          "type": "object",
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "directory": {
+              "type": "string"
+            },
+            "harness": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "delegate"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "repository",
+            "directory",
+            "harness",
+            "account",
+            "model",
+            "text"
+          ]
+        }
+      ]
+    },
+    "Brief": {
+      "description": "A brief as the daemon kept it (D2): the run's final output, the\ndecisions it numbered itself, and the gaps it was handed.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BriefItem"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "text"
+      ]
+    },
+    "BriefItem": {
+      "description": "One open decision as a brief numbers it (D2, D15): what `gruntas decide\n--brief` answers, only while the decision is open and its\n`fingerprint` unchanged.",
+      "type": "object",
+      "properties": {
+        "number": {
+          "description": "From 1, in the brief's order.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "machine": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "`fingerprint` of the decision as the brief showed it.",
+          "type": "string"
+        },
+        "question": {
+          "description": "The question and the options as the brief showed them: what\n`gruntas brief` prints under the number, an agent's words, so\ncleaned when printed.",
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionOption"
+          }
+        }
+      },
+      "required": [
+        "number",
+        "machine",
+        "decision",
+        "fingerprint"
+      ]
+    },
+    "DecisionOption": {
+      "description": "One of a decision's options: an id gruntas assigned, `a`…`f` in the\norder given, and the agent's label.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Gap": {
+      "description": "A span of a machine's changes the assistant may never have seen (D2):\nfrom its last answer to where its change log starts now, RFC 3339, by\nthe designated machine's clock. A brief reports each.",
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "from",
+        "to"
+      ]
+    },
+    "CapCounters": {
+      "description": "The day's counts against D14's caps, from midnight in the designated\nmachine's local time.",
+      "type": "object",
+      "properties": {
+        "day": {
+          "description": "`YYYY-MM-DD`, the designated machine's local date.",
+          "type": "string",
+          "default": ""
+        },
+        "runs": {
+          "description": "Runs started by changes, the schedule and follow-ups.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "ruleAnswers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "requests": {
+          "description": "The person's `/gruntas` requests (D15's 30 a day).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Pause": {
+      "description": "A pause (D14): until the next local day or `gruntas assistant resume`.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PauseReason"
+        },
+        "since": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "since"
+      ]
+    },
+    "PauseReason": {
+      "description": "Why the assistant's runs are paused (D14).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "The day's runs reached their cap.",
+          "type": "string",
+          "const": "runs"
+        },
+        {
+          "description": "The day's rule answers reached theirs.",
+          "type": "string",
+          "const": "ruleAnswers"
+        }
+      ]
+    },
+    "StatusCounts": {
+      "description": "What the status line shows (D15), kept so it draws with no network\ncall: open decisions across the person's machines, and rule answers and\nfailed lists since the last brief.",
+      "type": "object",
+      "properties": {
+        "openDecisions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "ruleAnswers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "failedLists": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "at": {
+          "description": "When they were counted, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

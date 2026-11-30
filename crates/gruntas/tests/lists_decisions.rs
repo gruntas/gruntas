@@ -128,7 +128,7 @@ impl Machine {
     /// A person's answer to `decision`, as the owning machine records a
     /// `decide` from another device (LD04).
     fn answer(&self, decision: &str, option: &str) -> Result<Decision, Refusal> {
-        let origin = Origin { kind: OriginKind::Person, session_id: None, device: Some("phone".into()), attendance: None, via: None };
+        let origin = Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("phone".into()), attendance: None, via: None };
         let request = DecideRequest { decision: decision.into(), choice: Choice::Option(option.into()), origin };
         let sessions = gruntas_harness::log::sessions_dir(&self.env()).unwrap();
         gruntas_harness::sync::lists::answer(&self.dir(), &sessions, "usr_1", "0a0b", &request, now()).unwrap()
@@ -310,4 +310,50 @@ fn ld03_an_input_required_report_hints_at_gruntas_ask() {
     assert_eq!(ok(&r[1]).get("hint"), None);
     ok(&r[2]);
     assert_eq!(ok(&r[3]).get("hint"), None, "a decision is open");
+}
+
+/// The assistant's D10 (AS11), amending R-DEC-3: a person's answer that
+/// replaces an answer under a rule reaches the holder at its turn's end
+/// even right after another block, once; then the old rule again holds.
+#[test]
+fn as11_a_replaced_rule_answer_blocks_even_right_after_a_block_once() {
+    use gruntas_client::lists::Answerer;
+    use gruntas_client::protocol::OriginRole;
+    let mut id = String::new();
+    let m = Machine::up("replaced", |d| {
+        seeded(d, |s| {
+            seed_list(s, HOLDER)?;
+            let ask = NewDecision { key: "store".into(), kind: Some("store".into()), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], reversible: true, ..NewDecision::default() };
+            id = s.ask(PROJECT, LIST, ask, HOLDER, now(), gruntas_store::new_id)?.id.clone();
+            // Answered under a rule, as AS10's `ruleAnswer` keeps one.
+            let by = Answerer { user: "usr_1".into(), device: "0a0b".into(), kind: OriginKind::Agent, session: None, via: None, role: Some(OriginRole::Assistant) };
+            s.answer(&id, &Choice::Option("a".into()), by, now()).map(drop)
+        })
+    });
+    m.register(HOLDER, true);
+    let reason = |out: String| serde_json::from_str::<Value>(out.trim()).unwrap()["reason"].as_str().unwrap().to_string();
+    let first = reason(m.hook("Stop", HOLDER, json!({})));
+    assert!(first.contains(&id) && first.contains("by Gruntas under a rule") && !first.contains("replacing"), "{first}");
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "", "never two in a row for the same answers");
+
+    // The person replaces it: the holder is handed the replacement right
+    // after the block it carried on from, and once only.
+    let d = m.answer(&id, "b").unwrap();
+    assert_eq!(d.answer.as_ref().unwrap().replaced, Some(Choice::Option("a".into())));
+    let renewed = reason(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })));
+    assert!(renewed.contains(&id) && renewed.contains("option b (\"sqlite\") by a person, replacing the answer under a rule (option a)"), "{renewed}");
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "", "handed once");
+    // A store that can't be read for a turn's end forgets nothing handed.
+    let file = m.dir().join("lists.json");
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{").unwrap();
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "");
+    std::fs::write(&file, &kept).unwrap();
+    assert_eq!(m.hook("Stop", HOLDER, json!({ "stop_hook_active": true })), "", "not handed twice");
+    // A turn's end not following a block hands it as every answer is.
+    assert!(reason(m.hook("Stop", HOLDER, json!({}))).contains("replacing"));
+    // Applied, nothing more; and the person can no longer replace it.
+    ok(&m.one("gruntas_resolve", json!({ "decision": id, "outcome": "applied" })));
+    assert_eq!(m.hook("Stop", HOLDER, json!({})), "");
+    assert_eq!(m.answer(&id, "a").unwrap_err().code(), "already_answered");
 }

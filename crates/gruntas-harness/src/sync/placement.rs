@@ -823,13 +823,13 @@ impl Placer {
         let t = &self.timing;
         let own = spec.store.is_none();
         let failed = |reason: String| Failure::Failed { machine: "this machine".into(), reason };
-        let store = f.open_store(spec.store.as_ref()).map_err(&failed)?;
+        let store = f.open_store(spec.store.as_ref()).map_err(failed)?;
         let mut release = Some(Release(f, own.then(|| store.clone())));
         if task.is_cancelled() {
             return Err(failed("the task was interrupted".into()));
         }
         let bundle = f.pack_job(&spec.cwd, &store.session, &spec.prompt).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?;
-        let job = f.put_job(&store, &bundle).map_err(&failed)?;
+        let job = f.put_job(&store, &bundle).map_err(failed)?;
         if task.is_cancelled() {
             f.spend_job(&job);
             return Err(failed("the task was interrupted".into()));
@@ -881,7 +881,7 @@ impl Placer {
                 Ok(Some(HostAnswer::Started { session_id })) => refused.push((name, "bad_answer".into(), format!("it answered with {session_id:?}, which is no session id"))),
                 Ok(Some(HostAnswer::Refused { code, message })) => refused.push((name, code, message)),
                 Ok(Some(HostAnswer::Taken { .. })) => refused.push((name, "bad_answer".into(), "it answered the task as a move".into())),
-                Ok(Some(HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_))) => refused.push((name, "bad_answer".into(), "it answered the task as another command".into())),
+                Ok(Some(HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_))) => refused.push((name, "bad_answer".into(), "it answered the task as another command".into())),
                 Ok(None) => {
                     // It may still start it, so it counts as a slot taken.
                     self.placed_on(&to.device);
@@ -908,7 +908,7 @@ impl Placer {
         }
         task.set(State::Running { machine: name.to_string(), child: String::new(), why: why.clone() });
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
-        let ran = f.run_local(spec, model).map_err(&failed)?;
+        let ran = f.run_local(spec, model).map_err(failed)?;
         let (applied, kept) = match &ran.worktree {
             Some(wt) => {
                 let landed = f.land_local(wt, &spec.cwd).map_err(|e| failed(format!("its changes could not be applied: {e}")))?;
@@ -1098,6 +1098,7 @@ mod tests {
             capacity: Some(capacity),
             repositories: vec![AnnouncedRepository { directory: format!("/home/ann/{name}/app"), origin: ORIGIN.into() }],
             accepting: true,
+            steer: None,
         };
         Candidate { announcement, online: true, here, placed_recently: 0 }
     }

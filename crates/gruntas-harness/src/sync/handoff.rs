@@ -592,7 +592,7 @@ pub fn apply_result(job: &Bundle, result: &Bundle, to: &Path, worktrees: &Path) 
         e
     };
     // The job's state, committed: what the result is the changes against.
-    let dirty = git_text(&at.path, &["status", "--porcelain", "--untracked-files=normal"]).map_err(&undo)?;
+    let dirty = git_text(&at.path, &["status", "--porcelain", "--untracked-files=normal"]).map_err(undo)?;
     if !dirty.is_empty() {
         let mut add = gruntas_api::git::command(&at.path).map_err(|e| undo(e.to_string()))?;
         let out = add.args(["add", "--all", "--", ":/"]).output().map_err(|e| undo(format!("git add: {e}")))?;
@@ -605,13 +605,13 @@ pub fn apply_result(job: &Bundle, result: &Bundle, to: &Path, worktrees: &Path) 
             return Err(undo(format!("git commit: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
     }
-    let head = git_text(&at.path, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(&undo)?;
+    let head = git_text(&at.path, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(undo)?;
     let wt = crate::worktree::Worktree { base: head, ..at };
     if !result.diff.is_empty() {
         apply_patch(&wt.path, &result.diff).map_err(|e| undo(format!("the child's changes did not apply on the job's state: {e}")))?;
     }
     for f in &result.untracked {
-        write_untracked(&wt.path, f).map_err(&undo)?;
+        write_untracked(&wt.path, f).map_err(undo)?;
     }
     let landed = crate::worktree::finish_into(&wt, to).map_err(|e| format!("the child's changes could not be applied: {e}"));
     drop(held);
