@@ -173,10 +173,6 @@ pub fn parse_key(kid: &str, key: &str) -> Result<([u8; 8], [u8; 32]), String> {
     Ok((k, p))
 }
 
-pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

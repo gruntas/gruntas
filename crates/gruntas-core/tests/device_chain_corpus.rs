@@ -1,11 +1,11 @@
 //! The device-chain corpus (ticket D1): every accept and refuse rule of
-//! `gruntas_client::device_chain`'s verifier as a case another implementation
+//! `gruntas_core::device_chain`'s verifier as a case another implementation
 //! — the registry's structural check — can replay, written to
 //! `tests/fixtures/device_chain_corpus.json`.
 //!
 //! Every key, user key and signature is deterministic, so the file is too.
 //! This test fails when the committed file differs from what it would
-//! write; `GRUNTAS_UPDATE_CORPUS=1 cargo test -p gruntas-client --test
+//! write; `GRUNTAS_UPDATE_CORPUS=1 cargo test -p gruntas-core --test
 //! device_chain_corpus` rewrites it after an intended change.
 //!
 //! A case holds its entries (`bytes` and the wire `signatures`, in hex),
@@ -15,14 +15,14 @@
 //! contract: `code` below maps the verifier's refusals to them, and a
 //! refusal it does not know fails the test.
 
-use gruntas_client::device_chain::{Action, Chain, Entry, Head, Kind, SignedEntry, Subject, REFUSED_IN_NAMES};
-use gruntas_client::e2e::{hex, DeviceKey, Error, SigningKey};
-use gruntas_client::recovery::RecoveryKit;
-use gruntas_client::user_key::{UserKey, UserKeyId};
+use gruntas_core::device_chain::{Action, Chain, Entry, Head, Kind, SignedEntry, Subject, REFUSED_IN_NAMES};
+use gruntas_core::e2e::{hex, DeviceKey, Error, SigningKey};
+use gruntas_core::recovery::RecoveryKit;
+use gruntas_core::user_key::{UserKey, UserKeyId};
 use serde_json::{json, Value};
 
 const T: u64 = 1_790_000_000;
-const GENERATOR: &str = "crates/gruntas-client/tests/device_chain_corpus.rs (gruntas)";
+const GENERATOR: &str = "crates/gruntas-core/tests/device_chain_corpus.rs (gruntas)";
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/device_chain_corpus.json");
 
 struct K {

@@ -3,8 +3,8 @@
 //! and the SPAKE2 crate held to the vectors magic-wormhole interoperates
 //! with.
 
-use gruntas_client::e2e::{DeviceKey, SigningKey};
-use gruntas_client::pairing::{
+use gruntas_core::e2e::{DeviceKey, SigningKey};
+use gruntas_core::pairing::{
     ALPHABET, AwaitAck, AwaitConfirm, AwaitReply, Binding, NewDevice, PairA, PairB, Paired, PairingCode, PeerKind,
 };
 
@@ -12,7 +12,7 @@ const USER: &str = "0192f5a0-7e1c-7cc3-9d1a-5b6f00000001";
 const PAYLOAD: &[u8] = b"chain + wrap + signer key, opaque to pairing";
 
 struct Sides {
-    a_device: gruntas_client::e2e::DeviceId,
+    a_device: gruntas_core::e2e::DeviceId,
     b: NewDevice,
 }
 
@@ -409,7 +409,7 @@ impl spake2::rand_core::TryCryptoRng for Fixed {}
 
 fn fixed(le: &str) -> Fixed {
     let mut b = [0u8; 64];
-    b[..32].copy_from_slice(&gruntas_client::e2e::unhex(le).unwrap());
+    b[..32].copy_from_slice(&gruntas_core::e2e::unhex(le).unwrap());
     Fixed(b, 0)
 }
 
@@ -435,7 +435,7 @@ fn d2_spake2_matches_the_magic_wormhole_vectors() {
         &id_b,
         fixed("9fb5e845084e0cbe27ac8b4d3af139b33f3f8a047d4234e2d45d33c5cd367b0f"),
     );
-    let hex = gruntas_client::e2e::hex;
+    let hex = gruntas_core::e2e::hex;
     assert_eq!(hex(&msg_a), "416fc960df73c9cf8ed7198b0c9534e2e96a5984bfc5edc023fd24dacf371f2af9");
     assert_eq!(hex(&msg_b), "42354e97b88406922b1df4bea1d7870f17aed3dba7c720b313edae315b00959309");
     let ka = sa.finish(&msg_b).unwrap();
@@ -467,7 +467,7 @@ fn d2_an_overlong_user_id_is_an_error_not_a_panic() {
 /// `PairB::start`'s doc says.
 #[test]
 fn d2_bs_code_is_consumed_by_start() {
-    type Start = fn(Binding, PairingCode, NewDevice) -> Result<(PairB, Vec<u8>), gruntas_client::e2e::Error>;
+    type Start = fn(Binding, PairingCode, NewDevice) -> Result<(PairB, Vec<u8>), gruntas_core::e2e::Error>;
     let _by_value: Start = PairB::start;
     let s = sides();
     let code = PairingCode::generate();

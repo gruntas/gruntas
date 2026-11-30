@@ -3,12 +3,12 @@
 //! (R-HOST-4, R-E2E-1): what opens, what refuses, and what is dropped
 //! unread. The device lists are built as `presence.rs` builds them.
 
-use gruntas_client::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_client::host_command::{self, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
-use gruntas_client::protocol::{BudgetLimits, ModelRef, PermissionMode};
-use gruntas_client::recovery::RecoveryKit;
-use gruntas_client::user_key::{UserKey, UserKeys};
+use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
+use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
+use gruntas_core::host_command::{self, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
+use gruntas_core::protocol::{BudgetLimits, ModelRef, PermissionMode};
+use gruntas_core::recovery::RecoveryKit;
+use gruntas_core::user_key::{UserKey, UserKeys};
 
 const T: u64 = 1_790_000_000;
 const ID: &str = "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f";
@@ -116,8 +116,8 @@ fn r_host_4_a_command_and_its_answer_open_on_the_other_side() {
 /// other side; a session id no host would hold is refused as it opens.
 #[test]
 fn sl06_a_ping_and_its_pong_open_on_the_other_side() {
-    use gruntas_client::host_command::SessionPing;
-    use gruntas_client::status::Health;
+    use gruntas_core::host_command::SessionPing;
+    use gruntas_core::status::Health;
     let w = world();
     let c = chain(&w);
     for ping in [HostCommand::Ping { session: None }, HostCommand::Ping { session: Some("0190f3c2-0000-7000-8000-000000000001".into()) }] {
@@ -359,7 +359,7 @@ fn r_alloc_3_a_transport_is_held_to_its_shape() {
 /// wrote it.
 #[test]
 fn r_sec_3_a_host_command_may_name_its_sending_session_and_origin() {
-    use gruntas_client::protocol::{Origin, OriginKind};
+    use gruntas_core::protocol::{Origin, OriginKind};
     let w = world();
     let c = chain(&w);
     let opened = |json: &str| {
@@ -385,8 +385,8 @@ fn r_sec_3_a_host_command_may_name_its_sending_session_and_origin() {
     assert!(serde_json::to_value(HostCommand::Run(task)).unwrap().get("sendingSession").is_none());
 }
 
-fn agent() -> gruntas_client::protocol::Origin {
-    use gruntas_client::protocol::{Origin, OriginKind};
+fn agent() -> gruntas_core::protocol::Origin {
+    use gruntas_core::protocol::{Origin, OriginKind};
     Origin { kind: OriginKind::Agent, session_id: Some("0190f3c2-0000-7000-8000-0000000000aa".into()), device: Some("laptop".into()), attendance: None, via: None }
 }
 
@@ -418,11 +418,11 @@ fn ga01_the_god_agents_commands_open_on_the_other_side() {
 /// time, text within bounds, and only an agent's steer.
 #[test]
 fn ga01_the_god_agents_commands_are_held_to_their_shapes() {
-    use gruntas_client::protocol::OriginKind;
+    use gruntas_core::protocol::OriginKind;
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
-    let person = gruntas_client::protocol::Origin { kind: OriginKind::Person, ..agent() };
+    let person = gruntas_core::protocol::Origin { kind: OriginKind::Person, ..agent() };
     let bad = [
         HostCommand::Read { session: "../../etc/passwd".into(), page: None },
         HostCommand::Read { session: GOD_SESSION.into(), page: Some("x".repeat(host_command::MAX_CURSOR + 1)) },
@@ -442,12 +442,12 @@ fn ga01_the_god_agents_commands_are_held_to_their_shapes() {
 /// it, and the record opens to the whole answer, bound as the answer is.
 #[test]
 fn ga01_an_answer_too_big_goes_in_the_answer_record() {
-    use gruntas_client::host_command::{Change, ChangesSince, TranscriptPage};
+    use gruntas_core::host_command::{Change, ChangesSince, TranscriptPage};
     let w = world();
     let c = chain(&w);
     let small = [
         HostAnswer::Delivered { session: GOD_SESSION.into() },
-        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_client::status::TaskState::Completed), summary: Some("PR opened".into()), list: None }] }),
+        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None }] }),
         HostAnswer::refused(host_command::refusal::NOTHING_RUNNING, "nothing is running"),
     ];
     for answer in small {
@@ -486,9 +486,9 @@ fn ga01_an_older_hosts_refusal_reads_as_needs_updating() {
 
 const DECISION: &str = "0190f3c2-0000-4000-8000-0000000000d1";
 
-fn a_decision() -> gruntas_client::lists::Decision {
-    use gruntas_client::lists::{Answer, Answerer, Choice, Decision, DecisionOption, DecisionState};
-    use gruntas_client::protocol::OriginKind;
+fn a_decision() -> gruntas_core::lists::Decision {
+    use gruntas_core::lists::{Answer, Answerer, Choice, Decision, DecisionOption, DecisionState};
+    use gruntas_core::protocol::OriginKind;
     Decision {
         id: DECISION.into(),
         key: "store".into(),
@@ -515,11 +515,11 @@ fn a_decision() -> gruntas_client::lists::Decision {
 /// wire names the tools and older hosts see.
 #[test]
 fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
-    use gruntas_client::host_command::{DecideRequest, ListsQuery};
-    use gruntas_client::lists::Choice;
+    use gruntas_core::host_command::{DecideRequest, ListsQuery};
+    use gruntas_core::lists::Choice;
     let w = world();
     let c = chain(&w);
-    let via = gruntas_client::protocol::Origin { via: Some("chat".into()), ..agent() };
+    let via = gruntas_core::protocol::Origin { via: Some("chat".into()), ..agent() };
     let commands = [
         HostCommand::Lists(ListsQuery::default()),
         HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()) }),
@@ -542,9 +542,9 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
 /// claim.
 #[test]
 fn ld01_lists_and_decide_are_held_to_their_shapes() {
-    use gruntas_client::host_command::{DecideRequest, ListsQuery};
-    use gruntas_client::lists::Choice;
-    use gruntas_client::protocol::OriginKind;
+    use gruntas_core::host_command::{DecideRequest, ListsQuery};
+    use gruntas_core::lists::Choice;
+    use gruntas_core::protocol::OriginKind;
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
@@ -559,10 +559,10 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
         decide(DECISION, Choice::Option("g".into()), agent()),
         decide(DECISION, Choice::Text(" ".into()), agent()),
         decide(DECISION, Choice::Text("é".repeat(1001)), agent()),
-        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { session_id: None, ..agent() }),
-        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { via: Some("v".repeat(65)), ..agent() }),
-        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { via: Some("ch\u{202e}at".into()), ..agent() }),
-        decide(DECISION, Choice::Option("a".into()), gruntas_client::protocol::Origin { kind: OriginKind::Person, session_id: None, ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_core::protocol::Origin { session_id: None, ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_core::protocol::Origin { via: Some("v".repeat(65)), ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_core::protocol::Origin { via: Some("ch\u{202e}at".into()), ..agent() }),
+        decide(DECISION, Choice::Option("a".into()), gruntas_core::protocol::Origin { kind: OriginKind::Person, session_id: None, ..agent() }),
     ];
     for c in bad {
         assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");
@@ -579,7 +579,7 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
 /// a decided answer fits the answer itself.
 #[test]
 fn ld01_lists_answers_go_in_the_answer_record_when_over_4_kb() {
-    use gruntas_client::lists::ListsPage;
+    use gruntas_core::lists::ListsPage;
     let w = world();
     let c = chain(&w);
     let decided = HostAnswer::Decided(Box::new(a_decision()));
@@ -597,13 +597,13 @@ fn ld01_lists_answers_go_in_the_answer_record_when_over_4_kb() {
 /// and a newer one reads an older one's without them.
 #[test]
 fn ld01_older_peers_decode_the_new_optional_fields() {
-    use gruntas_client::host_command::{Change, ListChange, ListEvent};
-    use gruntas_client::protocol::Origin;
+    use gruntas_core::host_command::{Change, ListChange, ListEvent};
+    use gruntas_core::protocol::Origin;
     // The shapes as the release before this one had them.
     #[derive(serde::Deserialize, Debug, PartialEq)]
     #[serde(rename_all = "camelCase")]
     struct OlderOrigin {
-        kind: gruntas_client::protocol::OriginKind,
+        kind: gruntas_core::protocol::OriginKind,
         session_id: Option<String>,
         device: Option<String>,
     }
@@ -635,7 +635,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
     // A record with a field this build does not know still reads.
     let mut d = serde_json::to_value(a_decision()).unwrap();
     d["answeredInThread"] = serde_json::json!("t-1");
-    assert_eq!(serde_json::from_value::<gruntas_client::lists::Decision>(d).unwrap(), a_decision());
+    assert_eq!(serde_json::from_value::<gruntas_core::lists::Decision>(d).unwrap(), a_decision());
 }
 
 /// LD01 (D11, D12): one list, one task and one decision at their caps, in
@@ -643,7 +643,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
 /// its budget fits the answer record once sealed.
 #[test]
 fn ld01_a_page_at_its_budget_fits_the_answer_record() {
-    use gruntas_client::lists::*;
+    use gruntas_core::lists::*;
     let w = world();
     let wide = |n: usize| "𝄞".repeat(n);
     let t = ListTask {
@@ -665,7 +665,7 @@ fn ld01_a_page_at_its_budget_fits_the_answer_record() {
     d.options = OPTION_IDS.iter().map(|id| DecisionOption { id: id.to_string(), label: wide(MAX_OPTION) }).collect();
     d.recommendation = Some(Recommendation { option: "a".into(), why: wide(MAX_NOTE) });
     (d.evidence, d.blocks, d.task) = (t.evidence.clone(), vec![wide(MAX_NAME); MAX_DEPENDS], Some(wide(MAX_NAME)));
-    let holder = Holder { session: GOD_SESSION.into(), started_by: Some(GOD_SESSION.into()), since: "2026-11-28T10:00:00Z".into(), health: Some(gruntas_client::status::Health::Serving), last_activity: Some("2026-11-28T10:00:00Z".into()) };
+    let holder = Holder { session: GOD_SESSION.into(), started_by: Some(GOD_SESSION.into()), since: "2026-11-28T10:00:00Z".into(), health: Some(gruntas_core::status::Health::Serving), last_activity: Some("2026-11-28T10:00:00Z".into()) };
     let summary = ListSummary { project: wide(MAX_NOTE), key: wide(MAX_NAME), title: wide(MAX_TITLE), reference: Some(wide(MAX_NOTE)), state: ListState::Waiting, holder, pr: Some(wide(MAX_NAME)), counts: ListCounts::default(), open_decisions: 9, updated_at: "2026-11-28T10:00:00Z".into(), finished_at: None };
     let one = ListsPage { at: "2026-11-28T10:00:00Z".into(), lists: vec![summary.clone()], tasks: Some(TaskPage { project: wide(MAX_NOTE), key: wide(MAX_NAME), from: 0, total: 200, tasks: vec![t.clone()] }), decisions: vec![d.clone()], next: Some("x".repeat(host_command::MAX_CURSOR)) };
     let size = |p: &ListsPage| serde_json::to_vec(&HostAnswer::Lists(Box::new(p.clone()))).unwrap().len();
@@ -683,7 +683,7 @@ fn ld01_a_page_at_its_budget_fits_the_answer_record() {
 /// characters that reorder or hide text on a terminal.
 #[test]
 fn ld01_untrusted_text_is_cleaned() {
-    use gruntas_client::lists::{capped, clean, Choice, DecisionOption};
+    use gruntas_core::lists::{capped, clean, Choice, DecisionOption};
     assert_eq!(clean("  a\tb\nc\u{1b}[2J\u{7}  "), "a b c[2J");
     assert_eq!(clean("pay \u{202e}gnp.exe\u{202c} now\u{200b}\u{2066}!\u{2069}\u{feff}"), "pay gnp.exe now!");
     // Tag characters (hidden text an LLM reads), soft hyphens and the other

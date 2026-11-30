@@ -5,7 +5,7 @@
 # below, and nothing fetched from anywhere but crates.io.
 
 [graph]
-# The five triples in scripts/dist.sh, so a crate only one platform links
+# The five triples in scripts/dist.sh, and the browser's, so a crate only one platform links
 # (security-framework on macOS, windows-sys on Windows) is judged too.
 targets = [
   "x86_64-unknown-linux-musl",
@@ -13,6 +13,8 @@ targets = [
   "x86_64-apple-darwin",
   "aarch64-apple-darwin",
   "x86_64-pc-windows-gnu",
+  # The browser device's: gruntas-core alone, built by `make core-wasm`.
+  "wasm32-unknown-unknown",
 ]
 # The full build is `--features harness`, a superset of the lean one.
 all-features = true

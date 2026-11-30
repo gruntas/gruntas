@@ -4,11 +4,11 @@
 //! devices within its budget, trimmed in D8's order; the counts carry the
 //! machine's health and tallies and nothing else.
 
-use gruntas_client::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{DeviceId, DeviceKey, SigningKey};
-use gruntas_client::recovery::RecoveryKit;
-use gruntas_client::status::{self, Board, Counts, Extension, Field, Health, Message, MessageMetadata, PlanEntry, PlanPriority, PlanStatus, Provenance, Report, Task, TaskMetadata, TaskState, TaskStatus};
-use gruntas_client::user_key::{UserKey, UserKeys};
+use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
+use gruntas_core::e2e::{DeviceId, DeviceKey, SigningKey};
+use gruntas_core::recovery::RecoveryKit;
+use gruntas_core::status::{self, Board, Counts, Extension, Field, Health, Message, MessageMetadata, PlanEntry, PlanPriority, PlanStatus, Provenance, Report, Task, TaskMetadata, TaskState, TaskStatus};
+use gruntas_core::user_key::{UserKey, UserKeys};
 use serde_json::{json, Value};
 
 const T: u64 = 1_790_000_000;
@@ -189,7 +189,7 @@ fn r_sta_5_a_board_sealed_on_one_device_opens_on_another() {
     let (laptop, _phone, _kit, chain) = world();
     let b = board(&laptop.id(), vec![full_task()]);
     let sealed = status::seal_board(&b, &keys(), chain.generation(), &laptop.id()).unwrap();
-    assert_eq!(sealed.len() % 1024, gruntas_client::e2e::PERSON_OVERHEAD % 1024, "padded to whole kilobytes");
+    assert_eq!(sealed.len() % 1024, gruntas_core::e2e::PERSON_OVERHEAD % 1024, "padded to whole kilobytes");
     for secret in ["github.com/acme/app", "building the board", "feature/x", "/home/someone/app"] {
         assert!(!sealed.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} is in the sealed bytes");
     }
@@ -214,7 +214,7 @@ fn r_sta_5_a_board_that_is_not_the_devices_own_does_not_open() {
     t.status.message = Some(Message::text("m", "done\u{1b}[2J"));
     let mut json = serde_json::to_vec(&board(&laptop.id(), vec![t])).unwrap();
     json.resize(json.len().div_ceil(status::PAD) * status::PAD, b' ');
-    let crafted = gruntas_client::e2e::seal_to_person(&keys(), 1, gruntas_client::e2e::Label::StatusBoard, &laptop.id().0, &json).unwrap();
+    let crafted = gruntas_core::e2e::seal_to_person(&keys(), 1, gruntas_core::e2e::Label::StatusBoard, &laptop.id().0, &json).unwrap();
     assert!(status::open_board(&crafted, &laptop.id(), &keys(), &chain).unwrap_err().contains("control character"));
     let mut many = full_task();
     many.history = vec![Message::text("r", "x"); status::MAX_HISTORY + 1];
@@ -241,8 +241,8 @@ fn r_sta_5_a_newline_or_a_nan_cost_does_not_stop_the_board() {
 /// under it.
 #[test]
 fn r_sta_5_the_board_label_is_pinned() {
-    assert_eq!(gruntas_client::e2e::LABEL_STATUS_BOARD_V1, b"gruntas/status-board/v1");
-    assert_eq!(gruntas_client::e2e::LABEL_STATUS_BOARD_V1_KEY, b"gruntas/status-board/v1-key");
+    assert_eq!(gruntas_core::e2e::LABEL_STATUS_BOARD_V1, b"gruntas/status-board/v1");
+    assert_eq!(gruntas_core::e2e::LABEL_STATUS_BOARD_V1_KEY, b"gruntas/status-board/v1-key");
 }
 
 /// R-STA-1: a plan or provenance value from a newer writer reads as

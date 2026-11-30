@@ -1,4 +1,4 @@
-//! R-E2E-2, R-CLIENT-1: crypto is implemented once, in `gruntas-client`. No
+//! R-E2E-2, R-CLIENT-1: crypto is implemented once, in `gruntas-core`. No
 //! other crate in the workspace may name a crypto crate as a dependency —
 //! normal, dev or build, on any target — so a primitive cannot be reached
 //! for from the harness, an interactive client or the CLI and quietly become a second
@@ -7,7 +7,7 @@
 //!
 //! Direct dependencies only, by design: a crate's own dependencies are
 //! its business (ring reaches gruntas-harness through rustls, x25519-dalek
-//! reaches gruntas-client through hpke), and what this holds is who may
+//! reaches gruntas-core through hpke), and what this holds is who may
 //! *call* a primitive. A `libcrux-*` crate not listed is caught by prefix.
 //!
 //! `ring` and `sha2` are not on the list: ring is rustls's provider (TLS,
@@ -37,7 +37,7 @@ const CRYPTO: &[&str] = &[
 ];
 
 /// The one crate allowed them.
-const OWNER: &str = "gruntas-client";
+const OWNER: &str = "gruntas-core";
 
 /// Every (crate, crypto dependency) pair outside the owner, from
 /// `cargo metadata --format-version 1 --no-deps` output.
@@ -69,18 +69,18 @@ fn metadata() -> Value {
 }
 
 #[test]
-fn r_e2e_2_r_client_1_no_crate_but_gruntas_client_imports_a_crypto_primitive() {
+fn r_e2e_2_r_client_1_no_crate_but_gruntas_core_imports_a_crypto_primitive() {
     let m = metadata();
     let names: Vec<&str> = m["packages"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     // The workspace is what it should be, so an empty answer means something.
-    for crate_name in ["gruntas", "gruntas-harness", "gruntas-devregistry", "gruntas-api", OWNER] {
+    for crate_name in ["gruntas", "gruntas-harness", "gruntas-devregistry", "gruntas-api", "gruntas-client", OWNER] {
         assert!(names.contains(&crate_name), "{crate_name} is not in the workspace: {names:?}");
     }
     let owner = m["packages"].as_array().unwrap().iter().find(|p| p["name"] == OWNER).unwrap();
     let deps: Vec<&str> = owner["dependencies"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
     assert!(deps.contains(&"hpke") && deps.contains(&"chacha20poly1305") && deps.contains(&"ed25519-dalek"), "the owner is where the crypto is: {deps:?}");
     let found = violations(&m);
-    assert!(found.is_empty(), "crypto is implemented only in gruntas-client (R-E2E-2): {found:?} — use gruntas_client::e2e instead");
+    assert!(found.is_empty(), "crypto is implemented only in gruntas-core (R-E2E-2): {found:?} — use gruntas_core::e2e instead");
 }
 
 /// The check itself fails when it should: the real metadata with a crypto
@@ -97,12 +97,14 @@ fn r_e2e_2_the_crypto_import_test_fails_when_another_crate_adds_one() {
             Some("gruntas-api") => serde_json::json!({"name": "aes-gcm", "kind": "build", "rename": null}),
             Some("gruntas-store") => serde_json::json!({"name": "hmac", "kind": null, "rename": null, "target": "cfg(windows)"}),
             Some("gruntas-import") => serde_json::json!({"name": "libcrux-sha2", "kind": null, "rename": null}),
+            Some("gruntas-client") => serde_json::json!({"name": "ed25519-dalek", "kind": null, "rename": null}),
             _ => continue,
         };
         p["dependencies"].as_array_mut().unwrap().push(add);
     }
     let found = violations(&m);
-    assert_eq!(found.len(), 6, "{found:?}");
+    assert_eq!(found.len(), 7, "{found:?}");
+    assert!(found.contains(&"gruntas-client depends on ed25519-dalek (normal)".to_string()), "the CLI's client library re-exports the core, never a primitive: {found:?}");
     assert!(found.contains(&"gruntas-api depends on aes-gcm (build)".to_string()), "{found:?}");
     assert!(found.contains(&"gruntas-store depends on hmac (normal)".to_string()), "a target-specific dependency: {found:?}");
     assert!(found.contains(&"gruntas-import depends on libcrux-sha2 (normal)".to_string()), "{found:?}");

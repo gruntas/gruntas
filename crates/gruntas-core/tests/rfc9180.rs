@@ -16,7 +16,7 @@
 
 use hpke::rand_core::{TryCryptoRng, TryRng};
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
-use gruntas_client::e2e::{HpkeAead, Kdf, Kem};
+use gruntas_core::e2e::{HpkeAead, Kdf, Kem};
 use serde_json::Value;
 use std::convert::Infallible;
 
@@ -25,7 +25,7 @@ fn vector() -> Value {
 }
 
 fn bytes(v: &Value, k: &str) -> Vec<u8> {
-    gruntas_client::e2e::unhex(v[k].as_str().unwrap()).unwrap()
+    gruntas_core::e2e::unhex(v[k].as_str().unwrap()).unwrap()
 }
 
 /// Returns the bytes it was given, then nothing: one ephemeral key's worth.

@@ -11,11 +11,11 @@ runs:
   steps:
     # rustup is on every hosted runner; the toolchain is pinned to the
     # exact point release mise.toml names rather than whatever the image
-    # carries.
+    # carries, with the browser's target for `make core-wasm`.
     - name: Set up Rust
       shell: bash
       run: |
-        rustup toolchain install 1.97.1 --profile minimal --component clippy
+        rustup toolchain install 1.97.1 --profile minimal --component clippy --target wasm32-unknown-unknown
         rustup default 1.97.1
 
     # The same shared build cache mise.toml turns on locally, wrapping plain

@@ -3,12 +3,12 @@
 //! not say. The device lists are built as `device_chain_corpus.rs` builds
 //! its cases, with deterministic keys.
 
-use gruntas_client::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_client::presence::{self, AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, Slots};
-use gruntas_client::protocol::{LimitState, LimitStatus};
-use gruntas_client::recovery::RecoveryKit;
-use gruntas_client::user_key::{UserKey, UserKeys};
+use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
+use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
+use gruntas_core::presence::{self, AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, Slots};
+use gruntas_core::protocol::{LimitState, LimitStatus};
+use gruntas_core::recovery::RecoveryKit;
+use gruntas_core::user_key::{UserKey, UserKeys};
 
 const T: u64 = 1_790_000_000;
 
