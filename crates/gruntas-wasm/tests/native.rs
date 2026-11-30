@@ -1,0 +1,122 @@
+//! The scenarios over `device::Browser`, natively: every rule the module has,
+//! without JavaScript. `tests/wasm.rs` runs the same ones in WebAssembly.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+mod common;
+
+use common::Api;
+use gruntas_core::device_chain::SignedEntry;
+use gruntas_core::e2e;
+use gruntas_wasm::device::{Browser, CommandRequest, KeyWraps, ListEntry};
+use serde_json::Value;
+
+struct Native(Browser);
+
+fn v<T: serde::Serialize>(r: Result<T, String>) -> Result<Value, String> {
+    r.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
+}
+
+impl Api for Native {
+    fn new(origin: &str) -> Result<Self, String> {
+        Browser::new(origin).map(Native)
+    }
+    fn load_slot(&mut self, slot: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.load_slot(slot, bytes)
+    }
+    fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+        self.0.take_writes().into_iter().map(|w| (w.slot.to_string(), w.bytes)).collect()
+    }
+    fn state(&mut self) -> Result<Value, String> {
+        v(self.0.state())
+    }
+    fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code)
+    }
+    fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_receive_spake(m)
+    }
+    fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String> {
+        v(self.0.pair_receive_reply(m))
+    }
+    fn pair_cancel(&mut self) {
+        self.0.pair_cancel()
+    }
+    fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
+        let list: Vec<ListEntry> = entries.iter().map(|e| ListEntry { entry: e2e::hex(&e.bytes), signatures: e2e::hex(&e.signatures_bytes()) }).collect();
+        v(self.0.adopt_device_list(&list))
+    }
+    fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String> {
+        let wraps: KeyWraps = serde_json::from_value(wraps).map_err(|e| e.to_string())?;
+        v(self.0.adopt_key_generation(&wraps))
+    }
+    fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        v(self.0.open_presence(host, sealed))
+    }
+    fn open_board(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        v(self.0.open_board(host, sealed))
+    }
+    fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        v(self.0.open_answer(command, host, sealed))
+    }
+    fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        v(self.0.open_answer_record(command, host, sealed))
+    }
+    fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String> {
+        v(self.0.sign_request(method, target, now))
+    }
+    fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
+        let command: CommandRequest = serde_json::from_value(command).map_err(|e| e.to_string())?;
+        v(self.0.seal_host_command(user, to, &command, now))
+    }
+    fn lock(&mut self) {
+        self.0.lock()
+    }
+}
+
+macro_rules! scenarios {
+    ($($name:ident),* $(,)?) => { $( #[test] fn $name() { common::$name::<Native>() } )* };
+}
+
+scenarios!(
+    pairs_keeps_and_opens,
+    unpaired_does_nothing,
+    pairing_steps_are_in_order_and_codes_are_used_up,
+    a_paired_browser_does_not_pair_again,
+    lock_wipes_and_the_slots_restore,
+    signs_only_the_allowed_requests_over_the_registrys_lines,
+    host_commands_are_built_sealed_and_signed_here,
+    a_rotation_is_taken_up_only_as_the_list_commits_to_it,
+    a_removed_browser_is_told_so,
+);
+
+/// The signing input is the registry client's, byte for byte: the line the
+/// gruntas-api test holds its own to.
+#[test]
+fn the_signing_input_is_the_registrys_lines() {
+    let target = "/v1/sessions/x/relay_ticket?device=ab&env=production";
+    let lines = String::from_utf8(gruntas_wasm::device::signing_input("GET", target, "1790000000000", b"", "0123456789abcdef0123456789abcdef", "https://api.gruntas.com")).unwrap();
+    assert_eq!(
+        lines,
+        "krowk/registry/v2\nGET\n/v1/sessions/x/relay_ticket?device=ab&env=production\n1790000000000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n0123456789abcdef0123456789abcdef\nhttps://api.gruntas.com"
+    );
+}
+
+/// The allowlist is the four routes D4 names and nothing more.
+#[test]
+fn the_allowlist_is_the_four_routes() {
+    let me = "0123456789abcdef0123456789abcdef";
+    let host = "fedcba9876543210fedcba9876543210";
+    let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+    use gruntas_wasm::device::allowed;
+    assert!(allowed("GET", "/v1/users/u1/devices", me));
+    assert!(allowed("GET", "/v1/users/u1/devices?after=3", me));
+    assert!(allowed("GET", &format!("/v1/users/u1/devices/{me}/key"), me));
+    assert!(allowed("GET", &format!("/v1/users/u1/devices/{host}/commands/{cid}"), me));
+    assert!(allowed("GET", &format!("/v1/users/u1/devices/{host}/commands/{cid}/answer_record"), me));
+    assert!(!allowed("POST", "/v1/users/u1/devices", me), "a POST is made by seal_host_command alone");
+    assert!(!allowed("GET", &format!("/v1/users/u1/devices/{host}/key"), me), "only this browser's own key");
+    assert!(!allowed("GET", "/v1/users/u1/devices/x/commands/y", me));
+    assert!(!allowed("GET", "/v1/users/u 1/devices", me));
+    assert!(!allowed("GET", "/v1/users/u1/devices/", me));
+}

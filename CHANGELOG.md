@@ -40,6 +40,19 @@ breaking changes may affect it without notice.
   command added later stays closed to a browser until it is allowed on
   purpose.
 
+
+- **The crypto core, compiled for a browser.** A new WebAssembly module
+  (`gruntas-wasm`) is `gruntas-core`'s own code with exactly the operations a
+  browser device does: pair as the new device, keep keys through a storage
+  the page supplies, open a host's presence, status board and answers, take
+  up the device list and a rotated key, sign the four registry requests a
+  browser may make, and seal and sign a host command from typed fields with
+  you as its origin. It returns no key, signs nothing it did not build, and
+  makes no request. Its TypeScript declarations, and the message protocol the
+  key origin's frame, worker and popup speak (including the click-to-confirm
+  step before a steer or a decision answer is signed), are in
+  `crates/gruntas-wasm/ts`. Nothing changes for the CLI.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

@@ -96,3 +96,9 @@ unicode-normalization = "0.1.25"
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
+
+# `make wasm-test` runs the vectors in tests/rfc9180.rs, pairing.rs and
+# pairing_payload.rs in WebAssembly, against the core as the browser links
+# it: their `#[test]` is `wasm_bindgen_test` there.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

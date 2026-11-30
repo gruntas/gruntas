@@ -1,0 +1,167 @@
+//! The browser device's WebAssembly module (BRD-2, D1, D4): gruntas-core's
+//! crypto with exactly the operations a browser does, and nothing else. The
+//! key origin's worker is its one caller; the dashboard never loads it.
+//!
+//! `BrowserDevice` is the whole surface. Its methods, and `free`, are all the
+//! module exports (`tests/exports.rs` fails when another appears): pair as
+//! device B (`pairStart`, `pairReceiveSpake`, `pairReceiveReply`,
+//! `pairCancel`), keep keys through a provided storage (`loadSlot`,
+//! `takeWrites`, `state`), adopt the device list and a rotated key
+//! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
+//! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
+//! sign a registry request (`signRequest`), seal and sign a host command
+//! (`sealHostCommand`), and `lock`. No call returns a key, and none takes
+//! bytes it will sign: every rule is in `device`, which `cargo test` runs
+//! natively too.
+//!
+//! The TypeScript for it is `ts/types.d.ts`, spliced into the generated
+//! declarations, and `ts/gruntas_wasm.d.ts` is the generated file, kept in
+//! the repository so the worker and frame are written against it before the
+//! module is built (`make wasm-typings` regenerates it; CI checks it).
+
+use wasm_bindgen::prelude::*;
+
+pub mod device;
+
+use device::{Browser, CommandRequest, KeyWraps, ListEntry};
+
+#[wasm_bindgen(typescript_custom_section)]
+const TYPES: &'static str = include_str!("../ts/types.d.ts");
+
+fn js(e: String) -> JsError {
+    JsError::new(&e)
+}
+
+/// A typed value as a plain JavaScript object: maps as objects, so a JSON
+/// value reads as it was written; a missing value as `null`; bytes as a
+/// `Uint8Array` (not `json_compatible`'s array of numbers).
+fn out<T: serde::Serialize>(v: &T) -> Result<JsValue, JsError> {
+    v.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true).serialize_missing_as_null(true)).map_err(|e| JsError::new(&e.to_string()))
+}
+
+fn from<T: serde::de::DeserializeOwned>(v: JsValue) -> Result<T, JsError> {
+    serde_wasm_bindgen::from_value(v).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// One browser's device: its keys in memory, and what it may do with them.
+#[wasm_bindgen]
+pub struct BrowserDevice(Browser);
+
+#[wasm_bindgen]
+impl BrowserDevice {
+    /// A device signing for the registry at `apiOrigin`, which the key
+    /// origin fixes itself.
+    #[wasm_bindgen(constructor)]
+    pub fn new(#[wasm_bindgen(js_name = apiOrigin)] api_origin: &str) -> Result<BrowserDevice, JsError> {
+        Browser::new(api_origin).map(BrowserDevice).map_err(js)
+    }
+
+    /// Puts a slot's bytes, as `takeWrites` gave them, back in memory.
+    #[wasm_bindgen(js_name = loadSlot)]
+    pub fn load_slot(&mut self, #[wasm_bindgen(unchecked_param_type = "SlotName")] slot: &str, bytes: &[u8]) -> Result<(), JsError> {
+        self.0.load_slot(slot, bytes).map_err(js)
+    }
+
+    /// The slot writes the keys made since the last call, to keep sealed.
+    #[wasm_bindgen(js_name = takeWrites, unchecked_return_type = "SlotWrite[]")]
+    pub fn take_writes(&mut self) -> Result<JsValue, JsError> {
+        out(&self.0.take_writes())
+    }
+
+    /// What is held: public values only.
+    #[wasm_bindgen(unchecked_return_type = "State")]
+    pub fn state(&mut self) -> Result<JsValue, JsError> {
+        out(&self.0.state().map_err(js)?)
+    }
+
+    /// Pairing as device B, a browser: the hello for A.
+    #[wasm_bindgen(js_name = pairStart)]
+    pub fn pair_start(&mut self, name: &str, os: &str, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = aDevice)] a_device: &str, code: &str) -> Result<Vec<u8>, JsError> {
+        self.0.pair_start(name, os, user_id, a_device, code).map_err(js)
+    }
+
+    /// A's SPAKE2 message in, B's confirmation out.
+    #[wasm_bindgen(js_name = pairReceiveSpake)]
+    pub fn pair_receive_spake(&mut self, message: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.0.pair_receive_spake(message).map_err(js)
+    }
+
+    /// A's sealed reply in, checked and kept; the ack is sent after the
+    /// writes are.
+    #[wasm_bindgen(js_name = pairReceiveReply, unchecked_return_type = "Paired")]
+    pub fn pair_receive_reply(&mut self, reply: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.pair_receive_reply(reply).map_err(js)?)
+    }
+
+    /// Ends a pairing: its code is used up.
+    #[wasm_bindgen(js_name = pairCancel)]
+    pub fn pair_cancel(&mut self) {
+        self.0.pair_cancel();
+    }
+
+    /// The registry's device list, verified and kept.
+    #[wasm_bindgen(js_name = adoptDeviceList, unchecked_return_type = "State")]
+    pub fn adopt_device_list(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue) -> Result<JsValue, JsError> {
+        let entries: Vec<ListEntry> = from(entries)?;
+        out(&self.0.adopt_device_list(&entries).map_err(js)?)
+    }
+
+    /// A rotated user key generation, verified and kept.
+    #[wasm_bindgen(js_name = adoptKeyGeneration, unchecked_return_type = "State")]
+    pub fn adopt_key_generation(&mut self, #[wasm_bindgen(unchecked_param_type = "KeyWraps")] wraps: JsValue) -> Result<JsValue, JsError> {
+        let wraps: KeyWraps = from(wraps)?;
+        out(&self.0.adopt_key_generation(&wraps).map_err(js)?)
+    }
+
+    /// A host's presence, opened.
+    #[wasm_bindgen(js_name = openPresence, unchecked_return_type = "Announcement")]
+    pub fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.open_presence(host, sealed).map_err(js)?)
+    }
+
+    /// A host's status board, opened.
+    #[wasm_bindgen(js_name = openBoard, unchecked_return_type = "Board")]
+    pub fn open_board(&mut self, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.open_board(host, sealed).map_err(js)?)
+    }
+
+    /// A host's answer to one of this browser's commands, opened.
+    #[wasm_bindgen(js_name = openAnswer, unchecked_return_type = "HostAnswer")]
+    pub fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.open_answer(command, host, sealed).map_err(js)?)
+    }
+
+    /// A command's answer record, opened.
+    #[wasm_bindgen(js_name = openAnswerRecord, unchecked_return_type = "HostAnswer")]
+    pub fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.open_answer_record(command, host, sealed).map_err(js)?)
+    }
+
+    /// Signs a GET of the device list, this browser's own wrapped key, or a
+    /// command's answer or answer record; refuses any other request.
+    #[wasm_bindgen(js_name = signRequest, unchecked_return_type = "SignedRequest")]
+    pub fn sign_request(&mut self, method: &str, target: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_request(method, target, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// Builds, seals and signs a host command from typed fields, with the
+    /// person as its origin.
+    #[wasm_bindgen(js_name = sealHostCommand, unchecked_return_type = "CommandPost")]
+    pub fn seal_host_command(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "CommandRequest")] command: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let command: CommandRequest = from(command)?;
+        out(&self.0.seal_host_command(user_id, to, &command, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// Wipes every key held. The keys are back only as the caller loads them.
+    pub fn lock(&mut self) {
+        self.0.lock();
+    }
+}
+
+/// A Unix time in milliseconds from a JavaScript number: a whole, safe one.
+fn millis(n: f64) -> Result<i64, JsError> {
+    if n.fract() != 0.0 || !(1.0..=9_007_199_254_740_991.0).contains(&n) {
+        return Err(JsError::new("the time is not a Unix time in milliseconds"));
+    }
+    Ok(n as i64)
+}

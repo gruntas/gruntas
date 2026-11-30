@@ -64,6 +64,38 @@ jobs:
       - name: The crypto core for wasm32-unknown-unknown
         run: make core-wasm
 
+  # BRD-2: the browser device's WebAssembly module and the core's vectors,
+  # run in node under wasm-bindgen-test (`make wasm-test`), and the module held
+  # to the exports BRD-2 lists, with the key origin's TypeScript type-checked
+  # against its declarations (`make wasm-check`). wasm-bindgen's CLI is the
+  # version Cargo.lock names; scripts/wasm_pkg.sh fails when they differ.
+  browser-device-module:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.97.1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: wasm-bindgen's CLI, at the version the crate links
+        run: cargo install wasm-bindgen-cli --version "$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)" --locked
+
+      - name: The module and the core's vectors in WebAssembly
+        run: make wasm-test
+
+      - name: The module's exports and the key origin's TypeScript
+        run: make wasm-check
+
   # The pi extension's tests (`make pi-test`): seconds, and they hold its
   # payloads to the hook fixtures the Rust tests read, and its carried bundle
   # (npm/pi/carried/gruntas.js, which the full build embeds) to its source.
