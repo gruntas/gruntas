@@ -37,6 +37,10 @@ impl K {
         K { key: DeviceKey::from_secret(&[n; 32]).unwrap(), signing: SigningKey::from_secret(&[n + 100; 32]).unwrap(), name, kind: Kind::Device }
     }
 
+    fn browser(n: u8, name: &'static str) -> K {
+        K { kind: Kind::Browser, ..K::device(n, name) }
+    }
+
     fn kit(n: u8, name: &'static str) -> K {
         let d = RecoveryKit::from_bytes([n; 16]).device();
         K { key: d.key, signing: d.signing, name, kind: Kind::Recovery }
@@ -69,6 +73,7 @@ struct World {
     laptop: K,
     phone: K,
     tablet: K,
+    web: K,
     kit: K,
     kit2: K,
     thief_kit: K,
@@ -80,6 +85,7 @@ fn world() -> World {
         laptop: K::device(1, "laptop"),
         phone: K::device(2, "phone"),
         tablet: K::device(3, "tablet"),
+        web: K::browser(4, "firefox"),
         kit: K::kit(1, "recovery kit"),
         kit2: K::kit(2, "new kit"),
         thief_kit: K::kit(3, "thief kit"),
@@ -132,6 +138,7 @@ fn code(e: &Error) -> &'static str {
         ("needs exactly one signer already on the list", "authorizer_count"),
         ("its signer is not a device on the list", "signer_not_listed"),
         ("may not sign", "signer_not_eligible"),
+        ("a browser never signs", "browser_signer"),
         ("a signature does not verify", "bad_signature"),
         ("its signatures are not the signers it names", "signature_list_mismatch"),
         ("it does not follow entry", "seq_gap"),
@@ -169,7 +176,7 @@ fn state(c: &Chain) -> Value {
     let devices: Vec<Value> = c
         .devices()
         .iter()
-        .map(|d| json!({ "id": d.id().to_string(), "kind": if d.kind == Kind::Device { "device" } else { "recovery" }, "name": d.name, "os": d.os, "x25519": hex(&d.device.0), "ed25519": hex(&d.signing.0), "added": d.added }))
+        .map(|d| json!({ "id": d.id().to_string(), "kind": match d.kind { Kind::Device => "device", Kind::Recovery => "recovery", Kind::Browser => "browser" }, "name": d.name, "os": d.os, "x25519": hex(&d.device.0), "ed25519": hex(&d.signing.0), "added": d.added }))
         .collect();
     json!({
         "head": { "seq": c.head().seq, "hash": hex(&c.head().hash) },
@@ -268,6 +275,20 @@ fn cases() -> Vec<Value> {
     }
     add("remove_unknown", "a removal names a listed device", push(b.clone(), sign(&after(&b[1], Action::Remove, w.tablet.subject(), 2, T + 2), &[&w.laptop])), None);
     add("add_recovery_kind", "a recovery device is added only by rotate-recovery", push(b.clone(), sign(&after(&b[1], Action::Add, w.kit2.subject(), 1, T + 2), &[&w.laptop])), None);
+    // The browser kind: added by a machine, never a signer.
+    let with_web = push(b.clone(), sign(&after(&b[1], Action::Add, w.web.subject(), 1, T + 2), &[&w.laptop]));
+    add("add_browser", "a machine signs the entry that adds a browser", with_web.clone(), None);
+    add("browser_added_at_genesis", "seq 0 adds a machine first, never a browser", vec![sign(&genesis(vec![w.web.subject()], 1, T), &[&w.web])], None);
+    add("remove_browser", "a machine removes a browser, rotating the key", push(with_web.clone(), sign(&after(&with_web[2], Action::Remove, w.web.subject(), 2, T + 3), &[&w.phone])), None);
+    add("browser_signs_add", "an entry signed by a browser is refused: an addition", push(with_web.clone(), sign(&after(&with_web[2], Action::Add, w.tablet.subject(), 1, T + 3), &[&w.web])), None);
+    add("browser_signs_remove", "an entry signed by a browser is refused: a removal", push(with_web.clone(), sign(&after(&with_web[2], Action::Remove, w.phone.subject(), 2, T + 3), &[&w.web])), None);
+    {
+        // No recovery device on this list, so any device could make one:
+        // the refusal is the browser rule, not the recovery one.
+        let g = sign(&genesis(vec![w.laptop.subject()], 1, T), &[&w.laptop]);
+        let a = sign(&after(&g, Action::Add, w.web.subject(), 1, T + 1), &[&w.laptop]);
+        add("browser_signs_rotation", "an entry signed by a browser is refused: a recovery rotation", vec![g, a.clone(), sign(&after(&a, Action::RotateRecovery, w.kit2.subject(), 2, T + 2), &[&w.web, &w.kit2])], None);
+    }
     {
         let mut twin = w.tablet.subject();
         twin.name = "Laptop".into();
@@ -404,12 +425,17 @@ fn d1_the_corpus_covers_both_outcomes_of_each_rule() {
     let v: Value = serde_json::from_str(&corpus()).unwrap();
     let cases = v["cases"].as_array().unwrap();
     let get = |n: &str| cases.iter().find(|c| c["name"] == n).unwrap_or_else(|| panic!("no case {n}"));
-    for n in ["genesis_device_only", "genesis_with_kit", "add_device", "remove_device", "batch_of_removals", "rotate_by_kit", "rotate_no_kit", "pinned_same_head", "pinned_longer", "time_is_informational"] {
+    for n in ["genesis_device_only", "genesis_with_kit", "add_device", "add_browser", "remove_browser", "remove_device", "batch_of_removals", "rotate_by_kit", "rotate_no_kit", "pinned_same_head", "pinned_longer", "time_is_informational"] {
         assert!(get(n)["expect"]["accept"].is_object(), "{n} should be accepted");
     }
     let refused = cases.iter().filter(|c| c["expect"]["refuse"].is_object()).count();
     assert!(refused >= 40, "{refused} refusals");
     assert_eq!(get("remove_recovery")["expect"]["refuse"]["code"], "remove_recovery");
+    for n in ["browser_signs_add", "browser_signs_remove", "browser_signs_rotation"] {
+        assert_eq!(get(n)["expect"]["refuse"]["code"], "browser_signer", "{n}");
+    }
+    assert_eq!(get("browser_added_at_genesis")["expect"]["refuse"]["code"], "genesis_action");
+    assert_eq!(get("add_browser")["expect"]["accept"]["devices"][3]["kind"], "browser");
     assert_eq!(get("rotate_by_device_while_kit")["expect"]["refuse"]["code"], "signer_not_eligible");
     for n in ["unicode_final_sigma", "unicode_sigma", "unicode_dotted_i", "unicode_sharp_s", "unicode_ogonek", "unicode_kelvin"] {
         assert!(get(n)["expect"]["accept"].is_object(), "{n} should be distinct names");

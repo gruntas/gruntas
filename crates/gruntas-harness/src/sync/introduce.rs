@@ -305,6 +305,11 @@ impl Introductions {
         // nothing.
         let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| "the new machine's confirmation did not check — the code was wrong, or someone else tried it; nothing was added".to_string())?;
         let new = confirmed.device().clone();
+        // The daemon's offer is to a machine that signed in, which pairs by
+        // v1; a browser is added by a person at a terminal (`machines add`).
+        if new.kind != Kind::Device {
+            return Err("the new device is not a machine — nothing was added; a browser is added with gruntas machines add".into());
+        }
         // A name or OS with a character the list refuses (a bidirectional
         // override, an invisible one) is never put in front of the person.
         if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
@@ -317,7 +322,7 @@ impl Introductions {
             return Err(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; on the new machine run gruntas sync join --name <another name>", printable(&d.name)));
         }
         self.ask(&i.api, id, &name, &os)?;
-        let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
         let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| e.0)?;
         let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or("the new machine's entry carried no wrap for it")?;
         // The entries the verified chain was built from, with the new one.

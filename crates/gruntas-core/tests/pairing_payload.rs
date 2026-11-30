@@ -34,7 +34,7 @@ impl Device {
 
     /// The device as it introduces itself to the pairing.
     fn me(&self) -> NewDevice {
-        NewDevice { device: self.key.public(), signing: self.signing.public(), name: self.name.into(), os: "linux".into() }
+        NewDevice { kind: Kind::Device, device: self.key.public(), signing: self.signing.public(), name: self.name.into(), os: "linux".into() }
     }
 }
 
@@ -176,4 +176,22 @@ fn r_e2e_3_bytes_that_are_not_json_are_refused() {
     for bytes in [&b"\x00\x01not json"[..], b"", b"{\"v\":1"] {
         assert_eq!(refused(bytes, &a, &b), "the reply is not a payload gruntas reads");
     }
+}
+
+/// BC02: a browser checks the reply that adds it as a browser — and no
+/// other kind: an entry adding it as a machine, or a browser added as one
+/// it is not, is refused.
+#[test]
+fn bc02_a_payload_adding_a_browser_checks_only_as_a_browser() {
+    let a = a();
+    let b = Device::new("b-firefox");
+    let as_browser = |d: &Device| Subject { kind: Kind::Browser, os: "Linux".into(), ..d.subject() };
+    let me = NewDevice { kind: Kind::Browser, os: "Linux".into(), ..b.me() };
+    let (next, batch) = a.chain.batch(a.keys.newest(), vec![Change::Add(as_browser(&b))], a.device.key.id(), &a.device.signing, TIME).unwrap();
+    let all = [a.entries.clone(), batch.entries.clone()].concat();
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let checked = check(&payload, a.device.key.id(), &me, &b.key).unwrap();
+    assert_eq!(checked.chain.devices().iter().find(|d| d.id() == b.key.id()).unwrap().kind, Kind::Browser);
+    // The same reply, for a device that bound itself as a machine.
+    assert!(check(&payload, a.device.key.id(), &NewDevice { kind: Kind::Device, os: "Linux".into(), ..b.me() }, &b.key).is_err());
 }

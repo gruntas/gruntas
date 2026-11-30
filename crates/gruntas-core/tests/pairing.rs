@@ -3,6 +3,7 @@
 //! and the SPAKE2 crate held to the vectors magic-wormhole interoperates
 //! with.
 
+use gruntas_core::device_chain::Kind;
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::{
     ALPHABET, AwaitAck, AwaitConfirm, AwaitReply, Binding, NewDevice, PairA, PairB, Paired, PairingCode, PeerKind,
@@ -18,6 +19,7 @@ struct Sides {
 
 fn sides() -> Sides {
     let b = NewDevice {
+        kind: Kind::Device,
         device: DeviceKey::generate().public(),
         signing: SigningKey::generate().public(),
         name: "elvinas-macbook".into(),
@@ -33,7 +35,7 @@ fn typed(a: &PairA) -> PairingCode {
 }
 
 fn binding(s: &Sides) -> Binding {
-    Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: s.a_device, b_device: s.b.id() }
+    Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: s.a_device, b_device: s.b.id(), b_kind: Kind::Device }
 }
 
 /// Every message of one pairing, in order, and the states each side is
@@ -473,4 +475,105 @@ fn d2_bs_code_is_consumed_by_start() {
     let code = PairingCode::generate();
     let (_b, _hello) = PairB::start(binding(&s), code, s.b.clone()).unwrap();
     // `code` is moved: using it here would not compile.
+}
+
+// ---------------------------------------------------- v2: a browser (BC02)
+
+fn browser_sides() -> Sides {
+    let mut s = sides();
+    s.b.kind = Kind::Browser;
+    s.b.name = "Firefox on Linux".into();
+    s
+}
+
+fn browser_binding(s: &Sides) -> Binding {
+    Binding { b_kind: Kind::Browser, ..binding(s) }
+}
+
+/// B's hello, A's SPAKE2 message and B's confirmation for `s`, B waiting.
+fn browser_to_confirm(s: &Sides) -> (PairA, Vec<u8>) {
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (_, hello) = PairB::start(browser_binding(s), typed(&a), s.b.clone()).unwrap();
+    (a, hello)
+}
+
+#[test]
+fn bc02_a_browser_pairs_by_v2_and_a_machine_by_v1() {
+    let s = browser_sides();
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = PairB::start(browser_binding(&s), typed(&a), s.b.clone()).unwrap();
+    assert_eq!(&hello[..3], &[2, 1, 3], "version 2, hello, the browser kind");
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    assert_eq!(&spake[..2], &[2, 2]);
+    let (b, confirm) = b.receive_spake(&spake).unwrap();
+    assert_eq!(&confirm[..2], &[2, 3]);
+    let confirmed = a.receive_confirm(&confirm).unwrap();
+    assert_eq!(confirmed.device(), &s.b, "A shows exactly what B's MAC covered, its kind included");
+    assert_eq!(confirmed.device().kind, Kind::Browser);
+    assert_eq!(confirmed.binding().b_kind, Kind::Browser);
+    let (a, reply) = confirmed.approve(PAYLOAD).unwrap();
+    assert_eq!(&reply[..2], &[2, 4]);
+    let received = b.receive_reply(&reply).unwrap();
+    assert_eq!(received.payload(), PAYLOAD);
+    let (_, ack) = received.acknowledge();
+    assert_eq!(&ack[..2], &[2, 5]);
+    assert_eq!(a.receive_ack(&ack).unwrap().device().kind, Kind::Browser);
+    // A machine's messages are v1, byte for byte as before.
+    let (run, paired, _) = full_run(&sides());
+    assert_eq!(&run.hello[..2], &[1, 1]);
+    assert_eq!(paired.device().kind, Kind::Device);
+}
+
+/// A registry that turns a machine's hello into a browser's, or the reverse,
+/// is not followed through: the pairing fails before A is asked anything.
+#[test]
+fn bc02_a_kind_changed_in_transit_fails_pairing() {
+    // A browser's hello made a machine's: A answers as for a machine (v1),
+    // which B, a browser, refuses.
+    let s = browser_sides();
+    let (a, hello) = browser_to_confirm(&s);
+    let as_machine = [&[1u8, 1][..], &hello[3..]].concat();
+    let (_, spake) = a.receive_hello(&as_machine).unwrap();
+    let b = PairB::start(browser_binding(&s), PairingCode::generate(), s.b.clone()).unwrap().0;
+    assert!(b.receive_spake(&spake).is_err());
+
+    // A machine's hello made a browser's: A answers as for a browser (v2),
+    // which B, a machine, refuses.
+    let m = sides();
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
+    let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
+    let as_browser = [&[2u8, 1, 3][..], &hello[2..]].concat();
+    let (_, spake) = a.receive_hello(&as_browser).unwrap();
+    assert!(b.receive_spake(&spake).is_err());
+
+    // Every version byte rewritten to match the lie: the keys still differ,
+    // so B's confirmation does not check at A.
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
+    let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
+    let (a, mut spake) = a.receive_hello(&[&[2u8, 1, 3][..], &hello[2..]].concat()).unwrap();
+    spake[0] = 1;
+    let (_, mut confirm) = b.receive_spake(&spake).unwrap();
+    confirm[0] = 2;
+    assert!(a.receive_confirm(&confirm).is_err());
+}
+
+#[test]
+fn bc02_a_v2_hello_for_anything_but_a_browser_is_refused() {
+    let s = browser_sides();
+    for kind in [0u8, 1, 2, 4, 255] {
+        let (a, hello) = browser_to_confirm(&s);
+        let mut bad = hello.clone();
+        bad[2] = kind;
+        assert!(a.receive_hello(&bad).is_err(), "kind {kind}");
+    }
+}
+
+#[test]
+fn bc02_b_starts_only_as_the_kind_it_binds() {
+    let s = browser_sides();
+    // The binding says machine, the device says browser.
+    assert!(PairB::start(binding(&s), PairingCode::generate(), s.b.clone()).is_err());
+    // A recovery device never pairs.
+    let kit = NewDevice { kind: Kind::Recovery, ..s.b.clone() };
+    assert!(PairB::start(Binding { b_kind: Kind::Recovery, ..binding(&s) }, PairingCode::generate(), kit).is_err());
 }
