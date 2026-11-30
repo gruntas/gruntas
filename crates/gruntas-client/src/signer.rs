@@ -25,19 +25,7 @@ impl gruntas_api::client::RequestSigner for DeviceSigner {
         self.0.device().to_string()
     }
 
-    /// gruntas-api builds every signing input with the registry's label
-    /// line first, so the core's refusal is never met here.
     fn sign(&self, message: &[u8]) -> [u8; 64] {
-        self.0.sign(message).expect("gruntas-api's signing input begins with the registry label")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// The label gruntas-api writes first is the one the core's signer
-    /// takes, so `sign` above never meets the refusal.
-    #[test]
-    fn the_registry_clients_label_is_the_one_the_core_signs() {
-        assert_eq!(format!("{}\n", gruntas_api::client::REGISTRY_V2_LABEL).as_bytes(), gruntas_core::e2e::REGISTRY_REQUEST_LABEL);
+        self.0.sign(message)
     }
 }

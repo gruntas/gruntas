@@ -1273,10 +1273,6 @@ impl SigningKey {
     }
 }
 
-/// The first line of every registry request's signing input (canon,
-/// engineering/crypto.md → Signed registry requests), newline included.
-pub const REGISTRY_REQUEST_LABEL: &[u8] = b"krowk/registry/v2\n";
-
 /// A device's signing key, signing the registry calls that act as the
 /// device (canon, engineering/crypto.md → Signed registry requests). The
 /// registry client builds the lines (gruntas-api's `RequestSigner`, which
@@ -1300,16 +1296,13 @@ impl DeviceSigner {
     }
 
     /// The signature over a request's signing input, as the registry
-    /// client built it. Anything that does not begin with the registry's
-    /// label line (`REGISTRY_REQUEST_LABEL`) is refused, so this key signs
-    /// registry requests and nothing else through here — never a relay
-    /// join's message, whoever composed the bytes.
-    pub fn sign(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+    /// client built it. It signs the bytes it is given: the label line that
+    /// keeps them apart from a relay join's is the caller's to write, so a
+    /// caller that composes them itself (the browser's key origin) has to
+    /// build them, never take them from elsewhere.
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
-        if !message.starts_with(REGISTRY_REQUEST_LABEL) {
-            return Err(err("a registry request's signing input begins with its label line"));
-        }
-        Ok(self.key.0.sign(message).to_bytes())
+        self.key.0.sign(message).to_bytes()
     }
 }
 
