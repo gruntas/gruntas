@@ -8,8 +8,10 @@
 //! linked all the same. Dev-dependencies are left out, since no client
 //! links a test's.
 //!
-//! It is not the whole of "no HTTP stack": the keystore's gruntas-api still
-//! brings ureq, until its home and credentials split out from under it.
+//! It is not the whole of "no HTTP stack": gruntas-client is the CLI's
+//! platform, so its gruntas-api brings ureq. A client without one links
+//! gruntas-core, which gruntas-core's own dependency test holds to no
+//! networking, home directory or libc on the browser's target.
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};

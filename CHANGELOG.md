@@ -19,7 +19,87 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.11.9] - 2026-11-30
+
+**Lists, decisions and the assistant; your browser as a device.** Agents
+declare their work as lists and ask decisions instead of stopping, and any
+of your devices can answer them, once. Gruntas, the assistant, triages those
+decisions on a machine you designate, recommends in shadow mode, answers what
+your rules settle and briefs you, running on your own Claude Code or pi
+account. And a web browser can join your devices: its keys sealed under a
+passkey, held by a separate key origin, and limited to what a dashboard needs
+(ping, lists, decide, message, interrupt), never signing your device list.
+
 ### Added
+
+- **Pair a browser from its own page.** The key origin's site now has a
+  pairing page (`/pair`): a browser without the SharedWorker or passkey PRF
+  support it needs is told it can't pair, and one that has them creates its
+  passkey, types the code `gruntas machines add` shows, and is named
+  `<browser> on <os>` in your device list. The page makes no network request
+  and has no opener: its messages reach the registry through the key frame and
+  the dashboard. Every release now attaches the site as one archive,
+  `gruntas-keys_<version>.tar.gz`, with its SHA-256 in a signed
+  `.sha256` file beside it; that hash is what the site's deploy is held to.
+- **Add a browser to your devices.** `gruntas machines add` now pairs a
+  browser as well as a machine, once the browser's own pairing page exists:
+  it asks "Add the browser '…'?" and the device list records it as a
+  `browser`, which `gruntas devices` and `gruntas machines --json` show. A
+  browser opens what your machines seal and signs commands, but never signs
+  your device list: every client refuses an entry a browser signed, whatever
+  it does. Before adding one, `machines add` names every other device on your
+  list and warns that each must run this release or later, or it stops
+  syncing the list, since no version is recorded. Machines pair exactly as
+  before; a browser pairs by a new transcript that binds its kind, so a kind
+  changed on the way fails the pairing.
+- **A browser can only do what a dashboard needs.** A machine now accepts
+  just `ping`, `lists`, `decide`, `message` and `interrupt` from a browser
+  device, and refuses every other command `not_for_browser`. What a person
+  confirms at a browser is a person's own steer, which the `steer` and
+  `decide` settings (they govern agents) let through, as at a terminal. A
+  command added later stays closed to a browser until it is allowed on
+  purpose.
+
+
+- **The key frame and the confirmation popup.** The key origin's site
+  (`web/keys`) gains the hidden frame the dashboard talks to and the
+  top-level popup where steering is confirmed. The frame answers only the app
+  origin of its own parent domain (`app.gruntas.com`, or
+  `app.gruntas.localhost` in development), passes on only the browser
+  device's operations, rebuilt from their own fields, and signs only a GET of
+  the device list, this browser's own wrapped key, and a command's answer and
+  answer record. A message, an interrupt or a decision answer is signed only
+  after Send in a `keys.gruntas.com` popup, and only for a session or
+  decision the browser opened from that machine itself: the popup's machine,
+  session and decision names come from the device list, board and lists
+  answer the key origin verified, never from the dashboard, and the text
+  shows any hidden or direction-changing characters. Cancel, closing it or
+  letting it lapse sends nothing. Ping and lists sign without a prompt. The
+  passkey prompt runs in the frame, or in a key-origin `/unlock` tab where
+  the browser refuses it there. The site ships
+  its headers for production and development: a CSP with no inline script,
+  Trusted Types (one policy, for the worker's URL), no network (`connect-src 'none'`), framing by the app origin
+  only, `Origin-Agent-Cluster`, and COOP `same-origin` on top-level pages.
+- **The crypto core, compiled for a browser.** A new WebAssembly module
+  (`gruntas-wasm`) is `gruntas-core`'s own code with exactly the operations a
+  browser device does: pair as the new device, keep keys through a storage
+  the page supplies, open a host's presence, status board and answers, take
+  up the device list and a rotated key, sign the four registry requests a
+  browser may make, and seal and sign a host command from typed fields with
+  you as its origin. It returns no key, signs nothing it did not build, and
+  makes no request. Its TypeScript declarations, and the message protocol the
+  key origin's frame, worker and popup speak (including the click-to-confirm
+  step before a steer or a decision answer is signed), are in
+  `crates/gruntas-wasm/ts`. Nothing changes for the CLI.
+
+- **A browser device's keys, sealed under a passkey.** The key origin's site
+  (`web/keys`) keeps a browser device's keys in IndexedDB only sealed: to a
+  key that only the passkey's PRF output unwraps (relying party the key
+  origin, one fixed salt for every browser). One passkey tap unlocks them for
+  24 hours, shared by every tab through one SharedWorker, and reopening the
+  browser inside that window needs no tap; Lock and the 24 hours delete the
+  unlock and clear memory. A passkey without PRF is refused at pairing, with
+  the reason. Its browser tests run in Chrome with a virtual authenticator.
 
 - **Talk to Gruntas with `/gruntas` in Claude Code.** `/gruntas brief me`
   returns a brief written by a run on the assistant's machine, from any of
@@ -236,6 +316,17 @@ breaking changes may affect it without notice.
   applying an agent's answer only where the workflow's rules allow it. The
   tools' descriptions say when to use each.
 
+### Changed
+
+- **The end-to-end encryption lives in a crate of its own, built for the
+  browser too.** `gruntas-core` holds the crypto, the device list, pairing
+  and the sealed records, with no networking, filesystem or home directory,
+  and builds for `wasm32-unknown-unknown`: the groundwork for making a
+  browser one of your devices. It draws randomness through `getrandom`
+  (the browser's `crypto.getRandomValues` there) and takes the time from
+  its caller. `gruntas-client` re-exports it and keeps the home directory,
+  the registry and the clock, so the CLI behaves exactly as before.
+
 ### Removed
 
 - **v1 signing of registry calls, which the registry has retired.** gruntas
@@ -246,6 +337,17 @@ breaking changes may affect it without notice.
   `GRUNTAS_DEVREGISTRY_V1_UNTIL` and `GRUNTAS_DEVREGISTRY_V2_RELEASE`
   settings are gone, and so is the client's handling of the
   `signature_version_retired` code, which no registry sends any more.
+
+### Security
+
+- **The bundled root certificates drop the distrusted emSign roots
+  (RUSTSEC-2026-0383).** `webpki-root-certs` before 1.0.10 still trusted
+  certificate paths through emSign intermediates the browsers distrust; 1.0.12
+  removes them. Nothing else changes.
+- **The curve25519 library is patched (RUSTSEC-2026-0620).** Its AVX-512
+  backend could compute a scalar multiplication on an attacker-chosen point
+  wrongly; at worst a valid signature under an attacker's key would read as
+  invalid. `curve25519-dalek` 5.1.0 fixes it; nothing else changes.
 
 ## [2026.11.8] - 2026-11-26
 

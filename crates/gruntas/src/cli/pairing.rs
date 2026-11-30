@@ -397,11 +397,17 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
         return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. On the new device run `gruntas sync join --name <another name>`, and here `gruntas machines add` again", printable(&d.name))));
     }
-    ask(ctx, &format!("Add '{name}' ({os}) to your devices?"))?;
+    let question = if new.kind == Kind::Browser {
+        let _ = writeln!(ctx.io.stderr, "{}", browser_warning(chain, device.id()));
+        format!("Add the browser '{name}' ({os}) to your devices?")
+    } else {
+        format!("Add '{name}' ({os}) to your devices?")
+    };
+    ask(ctx, &question)?;
     if interrupted() {
         return Err(a_failed(None));
     }
-    let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+    let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
     let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], device.id(), signing, now()).map_err(|e| fail("device_list_refused", e.0))?;
     let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| fail("device_list_refused", "the new device's entry carried no wrap for it"))?;
     all.extend(batch.entries.iter().cloned());
@@ -409,6 +415,17 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
     Ok(Sealed { batch, entries: all, next, await_ack, name, os })
+}
+
+/// What the person is told before a browser is added: no client records
+/// its version, and one older than the `browser` kind refuses the list it
+/// finds one on and stops syncing it, so every other device is named.
+fn browser_warning(chain: &Chain, me: DeviceId) -> String {
+    let others: Vec<String> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery && d.id() != me).map(|d| format!("'{}'", printable(&d.name))).collect();
+    if others.is_empty() {
+        return "Adding a browser: it reads what your machines share and signs commands, never your device list.".into();
+    }
+    format!("Adding a browser changes your device list in a way older gruntas releases refuse. Every other device on it — {} — must run this release or later, or it stops syncing the list. Upgrade them first if you are unsure.", others.join(", "))
 }
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
@@ -612,8 +629,8 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     let from = printable(&open.initiator_device.name);
     let _ = writeln!(ctx.io.stderr, "Waiting for {from}…");
     let _ = ctx.io.stderr.flush();
-    let me = NewDevice { device: device.public(), signing: signing.public(), name: clip(&device_name(ctx), pairing::MAX_NAME), os: os_name().into() };
-    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: key.user_id.clone(), a_device, b_device: device.id() };
+    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: clip(&device_name(ctx), pairing::MAX_NAME), os: os_name().into() };
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: key.user_id.clone(), a_device, b_device: device.id(), b_kind: Kind::Device };
     // One client for the whole join, signed by this device for the claim;
     // B's steps still go with the key alone (`pairing_step` signs only A's).
     let mailbox = ClientMailbox { client: client.signed_by(shared), id: open.id.clone() };
@@ -828,5 +845,32 @@ impl Mailbox for ClientMailbox {
 
     fn pause(&self, d: Duration) {
         std::thread::sleep(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruntas_client::e2e::DeviceKey;
+
+    /// BC02: before a browser is added, the person is told which devices
+    /// must run this release — every other one, by name, not this machine
+    /// and not the recovery kit.
+    #[test]
+    fn bc02_the_browser_warning_names_every_other_device() {
+        let subject = |kind: Kind, name: &str| (Subject { kind, name: name.into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() }, SigningKey::generate());
+        let (mut laptop, lk) = subject(Kind::Device, "laptop");
+        laptop.signing = lk.public();
+        let (kit, kk) = subject(Kind::Recovery, "recovery kit");
+        let kit = Subject { signing: kk.public(), ..kit };
+        let (chain, start) = Chain::start(laptop.clone(), &lk, Some((kit, &kk)), 1_000).unwrap();
+        let (desk, tablet) = (subject(Kind::Device, "desk").0, subject(Kind::Device, "tablet").0);
+        let (chain, _) = chain.batch(&start.newest, vec![Change::Add(desk), Change::Add(tablet)], laptop.id(), &lk, 1_001).unwrap();
+        let said = browser_warning(&chain, laptop.id());
+        assert!(said.contains("'desk', 'tablet'") && said.contains("this release or later") && said.contains("stops syncing"), "{said}");
+        assert!(!said.contains("laptop") && !said.contains("recovery"), "{said}");
+        // Alone on the list, nothing needs upgrading.
+        let (alone, _) = Chain::start(laptop.clone(), &lk, None, 1_000).unwrap();
+        assert!(!browser_warning(&alone, laptop.id()).contains("must run"));
     }
 }

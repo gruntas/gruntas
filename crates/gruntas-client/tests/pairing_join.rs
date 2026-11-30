@@ -234,7 +234,7 @@ fn b() -> B {
     let store = Keystore::with(Arc::new(MemoryStorage::new()));
     let device = store.device_key().unwrap();
     let signing = store.signing_key().unwrap();
-    let me = NewDevice { device: device.public(), signing: signing.public(), name: "b-macbook".into(), os: "macOS".into() };
+    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: "b-macbook".into(), os: "macOS".into() };
     B { store, device, me }
 }
 
@@ -254,7 +254,7 @@ fn run_as(b: B, faults: Faults, wrong: bool) -> (Result<Joined, JoinFailed>, Fak
     let side = side();
     let a = PairA::new(PeerKind::SamePersonDevice, USER, side.key.id()).unwrap();
     let code = if wrong { typed(&PairA::new(PeerKind::SamePersonDevice, USER, side.key.id()).unwrap()) } else { typed(&a) };
-    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: side.key.id(), b_device: b.device.id() };
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: side.key.id(), b_device: b.device.id(), b_kind: Kind::Device };
     let before = side.chain.clone();
     let mailbox = FakeMailbox::new(side, a, b.me.clone(), faults);
     let result = join(&mailbox, &b.store, &b.device, binding, code, b.me.clone(), &TIMING);

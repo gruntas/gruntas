@@ -1,0 +1,330 @@
+// What the SharedWorker holds for every tab (D4, D6, D7, BRD-5): the module
+// with this browser's keys in memory while unlocked, and nothing while
+// locked. Every key reaches storage only through `store.ts`, sealed.
+//
+// - **Pairing** (`enroll`): the pairing page creates the passkey and hands
+//   over the key its PRF output derives; a rest key is made and wrapped under
+//   it, and the browser is unlocked for 24 hours with no slots yet, so the
+//   pairing's writes are sealed as they are taken.
+// - **Unlock** (`unlockWith`): one passkey tap's key opens the rest key and
+//   every sealed slot; the slots go into the module and are sealed again
+//   under a fresh wrap key kept with a 24-hour expiry.
+// - **Reopening** (`resume`, run before anything else a fresh worker does):
+//   an unlock record still inside its 24 hours opens the unlocked copies,
+//   with no tap.
+// - **Lock and expiry** (`lock`): the module forgets every key, and the wrap
+//   key and the unlocked copies are deleted. Every operation checks the
+//   expiry before it runs, and a timer locks at the expiry itself.
+//
+// Everything runs one at a time (`serial`), so two tabs never interleave an
+// operation with the writes another one is keeping.
+
+import type { BrowserDevice, SlotName, State } from "gruntas-wasm";
+import type { ErrorCode, Status } from "gruntas-protocol";
+import { newRestKey, newWrapKey, openFromRest, openRestKey, openUnder, sealToRest, sealUnder, STORES, keyOf, type Change, type Enrollment, type Store, type UnlockRecord } from "./store";
+
+/** How long one unlock lasts (D7). */
+export const UNLOCK_MS = 24 * 60 * 60 * 1000;
+
+export class KeyError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface Held {
+  device: BrowserDevice;
+  wrap: CryptoKey;
+  until: number;
+  /** The rest key's public half, which every write is sealed to. */
+  restPublic: CryptoKey;
+}
+
+/** A key the frame or the pairing page derived from the passkey: AES-GCM, unable to leave WebCrypto, with `use` among what it may do. */
+function passkeyShaped(k: unknown, use: KeyUsage): k is CryptoKey {
+  return k instanceof CryptoKey && k.algorithm.name === "AES-GCM" && !k.extractable && k.usages.includes(use);
+}
+
+/** Paired, or part of the way there: the module refuses to pair again over either slot, and so does `enroll`. */
+function pairedIn(sealed: Map<SlotName, unknown>): boolean {
+  return sealed.has("user-keys") || sealed.has("device-list");
+}
+
+/** A module that holds nothing any more. */
+function drop(device: BrowserDevice): void {
+  try {
+    device.lock();
+  } finally {
+    device.free();
+  }
+}
+
+export class Keys {
+  private held: Held | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private queue: Promise<unknown>;
+
+  /**
+   * @param makeDevice a fresh module, holding nothing.
+   * @param now the clock the expiry is held to.
+   * @param onLock told when the keys leave memory without being asked (the expiry, a storage failure).
+   */
+  constructor(
+    private readonly store: Store,
+    private readonly makeDevice: () => BrowserDevice,
+    private readonly now: () => number = Date.now,
+    private readonly onLock: () => void = () => {},
+  ) {
+    this.queue = this.resume().catch(() => {});
+  }
+
+  /** Runs `f` after everything asked before it has finished. */
+  private serial<T>(f: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(f, f);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  // --------------------------------------------------------------- status
+
+  status(): Promise<Status> {
+    return this.serial(async () => {
+      await this.expire();
+      return this.describe();
+    });
+  }
+
+  private async describe(): Promise<Status> {
+    const paired = (await this.store.enrollment()) !== undefined && pairedIn(await this.store.sealed());
+    if (!this.held) return { locked: true, paired, unlockedUntil: null, state: null };
+    return { locked: false, paired, unlockedUntil: this.held.until, state: this.held.device.state() as State };
+  }
+
+  // -------------------------------------------------------------- pairing
+
+  /**
+   * A new passkey for this browser, from the pairing page. Refused while the
+   * browser is paired: removing it from Settings and pairing again is how a
+   * passkey is replaced (D6). Anything an unfinished pairing left is wiped.
+   */
+  enroll(credentialId: Uint8Array, passkey: unknown): Promise<Status> {
+    return this.serial(async () => {
+      if (!passkeyShaped(passkey, "wrapKey") || !(credentialId instanceof Uint8Array) || credentialId.length === 0) throw new KeyError("bad_request", "pairing takes the passkey's credential id and the key its PRF output derives");
+      if (pairedIn(await this.store.sealed())) throw new KeyError("refused", "this browser is paired already — remove it from Settings, then pair it again");
+      // Nothing is sealed yet: the pairing's writes are sealed to the rest key's public half.
+      const enrollment = await newRestKey(passkey, credentialId);
+      const wrap = await newWrapKey();
+      const until = this.now() + UNLOCK_MS;
+      await this.store.commit([
+        { store: STORES.sealed, clear: true },
+        { store: STORES.unlocked, clear: true },
+        { store: STORES.passkey, key: keyOf.enrollment, value: enrollment },
+        { store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord },
+      ]);
+      this.forget();
+      this.hold(this.makeDevice(), wrap, until, enrollment.restPublic);
+      return this.describe();
+    });
+  }
+
+  // --------------------------------------------------------------- unlock
+
+  /** One passkey tap: every sealed slot opened, kept in memory, and sealed again under a fresh wrap key for 24 hours. */
+  unlockWith(passkey: unknown): Promise<Status> {
+    return this.serial(async () => {
+      if (!passkeyShaped(passkey, "unwrapKey")) throw new KeyError("bad_request", "unlock takes the key the passkey's PRF output derives");
+      const enrollment = await this.store.enrollment();
+      if (!enrollment) throw new KeyError("not_paired", "this browser holds no device: pair it first");
+      let restPrivate: CryptoKey;
+      try {
+        restPrivate = await openRestKey(passkey, enrollment);
+      } catch {
+        throw new KeyError("refused", "that passkey is not the one this browser's keys are sealed under");
+      }
+      const slots: [SlotName, Uint8Array][] = [];
+      let device: BrowserDevice | undefined;
+      try {
+        for (const [slot, sealed] of await this.store.sealed()) slots.push([slot, await openFromRest(restPrivate, slot, sealed)]);
+        device = this.makeDevice();
+        for (const [slot, bytes] of slots) device.loadSlot(slot, bytes);
+        const wrap = await newWrapKey();
+        const until = this.now() + UNLOCK_MS;
+        const changes: Change[] = [{ store: STORES.unlocked, clear: true }];
+        for (const [slot, bytes] of slots) changes.push({ store: STORES.unlocked, key: slot, value: await sealUnder(wrap, slot, bytes) });
+        changes.push({ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord });
+        // One transaction replaces the unlock and its copies: until it lands,
+        // an earlier unlock stays whole, in memory and on disk.
+        await this.store.commit(changes);
+        this.forget();
+        this.hold(device, wrap, until, enrollment.restPublic);
+        device = undefined;
+      } finally {
+        for (const [, bytes] of slots) bytes.fill(0);
+        if (device) drop(device);
+      }
+      return this.describe();
+    });
+  }
+
+  /** A fresh worker picks up an unlock still inside its 24 hours; anything else is wiped. */
+  private async resume(): Promise<void> {
+    const record = await this.store.unlockRecord();
+    if (!record) return;
+    const now = this.now();
+    // An expiry further out than one unlock lasts was not written by `unlockWith`.
+    if (!(record.key instanceof CryptoKey) || !(now < record.expiresAt && record.expiresAt <= now + UNLOCK_MS)) return this.wipe();
+    const enrollment = await this.store.enrollment();
+    if (!enrollment) return this.wipe();
+    const slots: [SlotName, Uint8Array][] = [];
+    let device: BrowserDevice | undefined;
+    try {
+      for (const [slot, sealed] of await this.store.unlocked()) slots.push([slot, await openUnder(record.key, slot, sealed)]);
+      device = this.makeDevice();
+      for (const [slot, bytes] of slots) device.loadSlot(slot, bytes);
+      this.hold(device, record.key, record.expiresAt, enrollment.restPublic);
+      device = undefined;
+    } catch {
+      await this.wipe();
+    } finally {
+      for (const [, bytes] of slots) bytes.fill(0);
+      if (device) drop(device);
+    }
+  }
+
+  // ----------------------------------------------------------------- lock
+
+  /** Lock (D7): the keys leave memory, and the wrap key and the unlocked copies are deleted. */
+  lock(): Promise<Status> {
+    return this.serial(async () => {
+      await this.lockNow();
+      return this.describe();
+    });
+  }
+
+  private async lockNow(): Promise<void> {
+    this.forget();
+    await this.wipe();
+  }
+
+  private forget(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const held = this.held;
+    this.held = null;
+    try {
+      if (held) drop(held.device);
+    } catch {
+      // Freed all the same: nothing here holds it any longer.
+    }
+  }
+
+  private wipe(): Promise<void> {
+    return this.store.commit([
+      { store: STORES.unlock, key: keyOf.unlock, value: undefined },
+      { store: STORES.unlocked, clear: true },
+    ]);
+  }
+
+  private hold(device: BrowserDevice, wrap: CryptoKey, until: number, restPublic: CryptoKey): void {
+    this.held = { device, wrap, until, restPublic };
+    this.arm(until);
+  }
+
+  /** Locks when the 24 hours are up, and says so; a timer that fired early is set again. */
+  private async expire(): Promise<void> {
+    if (!this.held) return;
+    if (this.now() >= this.held.until) {
+      await this.lockNow();
+      this.onLock();
+    } else {
+      this.arm(this.held.until);
+    }
+  }
+
+  private arm(until: number): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.serial(() => this.expire()), Math.max(0, until - this.now()));
+  }
+
+  // ----------------------------------------------------------------- use
+
+  /**
+   * Runs an operation that needs the keys, then seals and keeps whatever the
+   * keystore wrote, whether the operation went through or not. `locked` when
+   * nothing is held. Resolves only once the writes are committed: a pairing
+   * acknowledgement goes out after this, never before.
+   */
+  use<T>(op: (device: BrowserDevice) => T): Promise<T> {
+    return this.serial(async () => {
+      await this.expire();
+      const held = this.held;
+      if (!held) throw new KeyError((await this.store.enrollment()) ? "locked" : "not_paired", "this browser's keys are locked: unlock, then ask again");
+      try {
+        return op(held.device);
+      } finally {
+        await this.keep(held);
+      }
+    });
+  }
+
+  /**
+   * A's reply, kept and acknowledged as one step: nothing else runs between
+   * the module taking the reply, the writes being sealed and committed, and
+   * the acknowledgement being handed on (`deliver`). If anything after the
+   * reply fails, the keys it brought are removed from storage and memory, so
+   * the browser is not left holding keys A never added it for.
+   */
+  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<void> {
+    return this.serial(async () => {
+      await this.expire();
+      const held = this.held;
+      if (!held) throw new KeyError("not_paired", "this browser's keys are locked: pair it again");
+      try {
+        held.device.pairReceiveReply(reply);
+        await this.keep(held);
+        deliver(held.device.pairAcknowledge());
+      } catch (e) {
+        this.forget();
+        await this.store
+          .commit([
+            { store: STORES.sealed, key: "user-keys", value: undefined },
+            { store: STORES.sealed, key: "device-list", value: undefined },
+            { store: STORES.unlocked, clear: true },
+            { store: STORES.unlock, key: keyOf.unlock, value: undefined },
+          ])
+          .catch(() => {});
+        throw e;
+      }
+    });
+  }
+
+  private async keep(held: Held): Promise<void> {
+    const writes = held.device.takeWrites();
+    try {
+      const changes: Change[] = [];
+      for (const w of writes) {
+        if (w.bytes === null) {
+          changes.push({ store: STORES.sealed, key: w.slot, value: undefined }, { store: STORES.unlocked, key: w.slot, value: undefined });
+        } else {
+          changes.push({ store: STORES.sealed, key: w.slot, value: await sealToRest(held.restPublic, w.slot, w.bytes) });
+          changes.push({ store: STORES.unlocked, key: w.slot, value: await sealUnder(held.wrap, w.slot, w.bytes) });
+        }
+      }
+      await this.store.commit(changes);
+    } catch (e) {
+      // Memory and storage disagree now: drop what memory holds, so nothing
+      // is relied on that a reopened browser would not have.
+      this.forget();
+      await this.wipe().catch(() => {});
+      this.onLock();
+      throw new KeyError("internal", `the sealed storage failed, so the keys were locked: ${String(e)}`);
+    } finally {
+      for (const w of writes) w.bytes?.fill(0);
+    }
+  }
+}
+
+export type { Enrollment };

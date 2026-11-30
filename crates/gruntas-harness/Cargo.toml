@@ -19,8 +19,9 @@ gruntas-store = { path = "../gruntas-store" }
 gruntas-import = { path = "../gruntas-import" }
 # The end-to-end constructions: the relay checks a device's join signature
 # with them (engineering/relay.md), and ticket 19 seals frames with them.
-# The only crate that may call a primitive (tests/crypto_boundary.rs), and
-# linked into the full build already by `gruntas sync`, so it costs nothing.
+# gruntas-core's, re-exported: the only crate that may call a primitive
+# (crates/gruntas-core/tests/crypto_boundary.rs). Linked into the full build
+# already by `gruntas sync`, so it costs nothing.
 gruntas-client = { path = "../gruntas-client" }
 serde = { version = "1", features = ["derive"] }
 # A session's status (SL03) stamps its reports with this machine's clock:

@@ -244,6 +244,45 @@ jobs:
             echo "- \`$bin\` \`$want\`, rebuilt identically" >> "$GITHUB_STEP_SUMMARY"
           done
 
+  # D3, D12, BRD-6: the key origin's site (web/keys), built at this tag and
+  # attached to the release as one archive with its SHA-256, which is what
+  # keys.gruntas.com is deployed from and held to. After the same gates as the
+  # binaries. The hash file is signed like checksums.txt (`sign`).
+  site:
+    needs: [check, passed, full, bench]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.97.1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+
+      - name: wasm-bindgen's CLI, at the version the crate links
+        run: cargo install wasm-bindgen-cli --version "$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)" --locked
+
+      - name: The module, and the site over it
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          make wasm-pkg
+          (cd web/keys && npm ci --no-audit --no-fund)
+          scripts/keys_site.sh "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: site
+          path: dist-site/
+
   # The code `gruntas upgrade` checks a signature with, compiled at this tag in
   # a job that can sign nothing and write nothing: the dependencies' build
   # scripts and proc macros run here, never beside the OIDC token or the
@@ -278,7 +317,7 @@ jobs:
   # built, runs cosign and nothing else, and hands the bundles on. No Rust
   # build and no third-party code but cosign runs here.
   sign:
-    needs: [check, dist, reproduce]
+    needs: [check, dist, reproduce, site]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions:
@@ -300,6 +339,11 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: sbom
+          path: dist
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: site
           path: dist
 
       # Pinned like every other tool here: the bundle `sign-blob` writes and
@@ -326,7 +370,7 @@ jobs:
       - name: Sign
         run: |
           set -euo pipefail
-          for file in dist/checksums.txt dist/*.cdx.json; do
+          for file in dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256; do
             cosign sign-blob --yes --signing-config .github/sigstore/signing-config.json \
               --bundle "$file.sigstore.json" "$file"
           done
@@ -371,7 +415,7 @@ jobs:
             --ignored --exact
 
   publish:
-    needs: [check, dist, reproduce, sign, verify]
+    needs: [check, dist, reproduce, site, sign, verify]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions:
@@ -397,6 +441,11 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: sbom
+          path: dist
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: site
           path: dist
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -451,12 +500,17 @@ jobs:
           sha256sum --check --ignore-missing checksums.txt
           \`\`\`
 
+          \`gruntas-keys_${VERSION}.tar.gz\` is the key origin's site
+          (keys.gruntas.com), served as it is; its SHA-256 is in
+          \`gruntas-keys_${VERSION}.tar.gz.sha256\`, signed the same way, and
+          is what its deploy is held to.
+
           The \`.cdx.json\` files are CycloneDX SBOMs of the full and lean
           builds, each signed the same way. SECURITY.md in the repository says
           how to rebuild a release and compare the bytes; this release's
           \`reproduce\` job already did it once for Linux x86-64.
           EOF
-          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/*.cdx.json dist/*.sigstore.json)
+          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/*.sigstore.json)
           prerelease=()
           case "$tag" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$tag" >/dev/null 2>&1; then

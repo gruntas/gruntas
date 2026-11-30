@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit name-sweep bench pi-test pi-bundle
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -63,7 +63,7 @@ check: ## Everything CI runs
 	$(MAKE) -j$(CHECK_JOBS) $(OUTPUT_SYNC) check-build
 	$(MAKE) check-run
 
-check-build: lint lean-deps name-sweep test-build test-doc golden-build pi-test
+check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit
 
 check-run: golden-run test-run
 
@@ -104,6 +104,60 @@ pi-bundle: ## Rebuild npm/pi/carried/gruntas.js
 # R-PKG-2: the agent build links exactly the crates crates/gruntas/lean-deps.txt lists, on every target.
 lean-deps: ## Hold the agent build to its dependency list
 	scripts/lean_deps_check.sh
+
+# BRD-1: the crypto core builds for the browser (wasm32-unknown-unknown),
+# with no networking, libc or home directory of its own; getrandom's wasm_js
+# backend is its randomness there (crates/gruntas-core/Cargo.toml). A build
+# directory of its own, as the lints have, so `make -j` runs it beside them.
+# `rustup target add wasm32-unknown-unknown` once, if mise has not.
+core-wasm: ## Build the crypto core, and the browser device's module over it, for wasm32-unknown-unknown
+	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm cargo build --locked -p gruntas-core -p gruntas-wasm --target wasm32-unknown-unknown
+
+# BRD-2: the browser device's module (crates/gruntas-wasm) and the core's own
+# vectors (RFC 9180, the SPAKE2 ones, the pairing payload), run in WebAssembly
+# under wasm-bindgen-test, in node. Needs wasm-bindgen's CLI at the version
+# Cargo.lock names (`cargo install wasm-bindgen-cli --version … --locked`);
+# CI's `browser-device-module` job runs this and `wasm-check`, not `make check`.
+wasm-test: ## Run the browser device's module and the core's vectors in WebAssembly
+	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+		cargo test --locked --target wasm32-unknown-unknown -p gruntas-wasm --test wasm -p gruntas-core --test rfc9180 --test pairing --test pairing_payload
+
+wasm-pkg: ## The module and its JavaScript glue, in target/wasm-pkg
+	scripts/wasm_pkg.sh
+
+# The module exports exactly BRD-2's operations, and the key origin's
+# TypeScript (crates/gruntas-wasm/ts) type-checks against the generated
+# declarations it keeps a copy of. TSC names another compiler.
+TSC ?= npx --yes -p typescript@6.0.3 tsc
+wasm-check: wasm-pkg ## Hold the built module to BRD-2's exports, and the TypeScript to its declarations
+	node scripts/check_wasm.mjs
+	$(TSC) -p crates/gruntas-wasm/ts
+
+wasm-typings: wasm-pkg ## Regenerate crates/gruntas-wasm/ts/gruntas_wasm.d.ts
+	UPDATE=1 node scripts/check_wasm.mjs
+
+# BRD-5: the key origin's site (web/keys): its TypeScript against the
+# module's declarations, then its browser tests, in Chromium with the virtual
+# authenticator, over the module `wasm-pkg` builds. CHROME names the browser
+# (CI's is the runner's Chrome); without it, Playwright's own, which
+# `cd web/keys && npx playwright-core install chromium` downloads.
+keys-test: wasm-pkg ## Type-check and test the key origin's site in a browser
+	cd web/keys && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+# BRD-5, BRD-7, BRD-10: a browser pairs against a real `gruntas devices add`
+# and the stand-in registry, unlocks, opens a board, seals a ping and opens
+# its answer; a wrong code ends the pairing. The machine on the other side is
+# crates/gruntas/examples/browser_world.rs. Heavier than `keys-test` (it builds
+# the full gruntas), so it is its own job in CI, and not part of `make check`.
+keys-e2e: wasm-pkg ## A browser pairs against `gruntas devices add`, end to end
+	cargo build --locked -p gruntas --features harness --bin gruntas --example browser_world
+	cd web/keys && npm ci --no-audit --no-fund && npm run e2e
+
+# BRD-4, D11: the key frame, the confirmation popup and the headers files,
+# on node's own runner against a worker double: no module and no browser,
+# so `make check` runs them too. `keys-test` type-checks them with the rest.
+keys-unit: ## The key frame's, the confirmation popup's and the headers' tests
+	node --test $(wildcard web/keys/src/*.test.ts web/keys/src/*/*.test.ts)
 
 # R-REN-13: every use of the old name is on scripts/name_sweep.allow, with why.
 name-sweep: ## Fail on the old product name outside its allowlist

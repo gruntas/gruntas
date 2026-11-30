@@ -1,0 +1,21 @@
+{
+  "name": "@gruntas/keys",
+  "private": true,
+  "license": "MIT",
+  "description": "The key origin (keys.gruntas.com): a browser device's keys, behind a passkey",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "node build.mjs --test && node --test test/keys.test.mjs test/frame.test.mjs",
+    "e2e": "node build.mjs --test && node --test --test-timeout=120000 test/e2e.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.1",
+    "typescript": "6.0.3"
+  }
+}

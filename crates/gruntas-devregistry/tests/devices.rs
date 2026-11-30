@@ -171,8 +171,8 @@ fn a_pairing_runs_gruntas_clients_five_messages_in_order() {
     let found = b.find_open_pairing().unwrap();
     assert_eq!((found.id.as_str(), found.initiator_device.id.as_str()), (opened.id.as_str(), laptop.key.id().to_string().as_str()));
     assert_eq!(b.verify_key().unwrap().user_id, user, "one person, two keys");
-    let me = NewDevice { device: desktop.key.public(), signing: desktop.signing.public(), name: "desktop".into(), os: "linux".into() };
-    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user.clone(), a_device: laptop.key.id(), b_device: desktop.key.id() };
+    let me = NewDevice { kind: Kind::Device, device: desktop.key.public(), signing: desktop.signing.public(), name: "desktop".into(), os: "linux".into() };
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user.clone(), a_device: laptop.key.id(), b_device: desktop.key.id(), b_kind: Kind::Device };
     let (pair_b, hello) = PairB::start(binding, typed, me).unwrap();
     b.pairing_step(PairingStep::Join, &hello).unwrap();
     let third_key = Client::new(&server.at("/v1"), "krowk_sk_owner#third");

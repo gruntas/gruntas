@@ -495,6 +495,7 @@ fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Device => "device",
         Kind::Recovery => "recovery",
+        Kind::Browser => "browser",
     }
 }
 

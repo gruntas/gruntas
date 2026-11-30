@@ -310,6 +310,17 @@ pub fn signed(app: &App, req: &mut Req, act: impl FnOnce(&App, &mut Req, &str) -
 pub fn active(app: &App, req: &Req) -> Result<String, Resp> {
     let s = app.lock();
     let who = crate::devices::caller_of(&s.sync, req)?;
+    // A browser device is held by the person's session, not by a key of its
+    // own: a request signed by one on the person's list, under a key that
+    // speaks for no device, is the session's (D14). The registry's own
+    // routes for it are the registry's to build; this lets the key origin's
+    // browser test reach the ones it needs.
+    if !s.sync.bindings.contains_key(&who.key)
+        && let Some(device) = req.header("X-Krowk-Device").map(str::to_ascii_lowercase)
+        && s.sync.people.get(&who.person).and_then(|p| p.device(&device)).is_some_and(|d| d.kind == "browser" && d.active())
+    {
+        return Ok(device);
+    }
     crate::devices::key_device(&s.sync, &who)
 }
 
@@ -344,8 +355,11 @@ pub fn check_signature(s: &mut SyncStore, req: &Req, device: &str, at: &str, sig
     let signature = unhex(signature).ok_or_else(|| refused("signature_invalid", "X-Krowk-Signature is not hex"))?;
     let target = if req.query.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, req.query) };
     // The origin the client addressed: the stand-in serves plain HTTP on
-    // the host it was called by. `--site` rebrands links only, so not it.
-    let origin = format!("http://{}", req.host).to_ascii_lowercase();
+    // the host it was called by; behind a TLS-terminating proxy (a browser
+    // device signs for `https://api.…`), `X-Forwarded-Proto: https` says so.
+    // `--site` rebrands links only, so not it.
+    let scheme = if req.header("X-Forwarded-Proto") == Some("https") { "https" } else { "http" };
+    let origin = format!("{scheme}://{}", req.host).to_ascii_lowercase();
     let message = format!("krowk/registry/v2\n{}\n{target}\n{at}\n{}\n{device}\n{origin}", req.method, hex(&Sha256::digest(body)));
     if !gruntas_client::e2e::verify_registry_request(key, &signature, message.as_bytes()) {
         return Err(refused("signature_invalid", &format!("the signature is not device {device}'s over this request for {origin}")));

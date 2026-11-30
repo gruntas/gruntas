@@ -1,0 +1,627 @@
+//! The browser device's scenarios, written once against `Api` and run twice:
+//! natively over `device::Browser`, and in WebAssembly (`wasm-bindgen-test`)
+//! over the exported `BrowserDevice`, which is the module itself. The
+//! machines on the other side are the core's own: a host sealing what the
+//! browser opens and opening what it seals, and device A of a pairing.
+
+#![allow(dead_code)]
+
+use gruntas_core::device_chain::{Change, Chain, Kind, SignedEntry, Subject};
+use gruntas_core::e2e::{self, DeviceId, DeviceKey, Label, SigningKey};
+use gruntas_core::host_command::{self, HostAnswer};
+use gruntas_core::pairing::{NewDevice, PairA, PeerKind};
+use gruntas_core::pairing_payload;
+use gruntas_core::presence::{self, Announcement};
+use gruntas_core::status::{self, Board};
+use gruntas_core::user_key::UserKeys;
+use serde_json::{Value, json};
+
+pub const USER: &str = "7d1f0a52-6a7b-4c0e-9d4b-1f0a526a7b4c";
+pub const ORIGIN: &str = "https://api.gruntas.com";
+const T: u64 = 1_790_000_000;
+pub const NOW: i64 = 1_790_000_000_000;
+
+/// What the module is, as the scenarios use it. Errors are the module's
+/// words; values are JSON, as the bridge writes them.
+pub trait Api: Sized {
+    fn new(origin: &str) -> Result<Self, String>;
+    fn load_slot(&mut self, slot: &str, bytes: &[u8]) -> Result<(), String>;
+    fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)>;
+    fn state(&mut self) -> Result<Value, String>;
+    fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String>;
+    fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String>;
+    fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String>;
+    fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
+    fn pair_cancel(&mut self);
+    fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
+    fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String>;
+    fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
+    fn open_board(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
+    fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
+    fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
+    fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String>;
+    fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
+    fn lock(&mut self);
+}
+
+pub struct Dev {
+    pub key: DeviceKey,
+    pub signing: SigningKey,
+    pub name: &'static str,
+    pub kind: Kind,
+}
+
+impl Dev {
+    fn new(name: &'static str, kind: Kind) -> Dev {
+        Dev { key: DeviceKey::generate(), signing: SigningKey::generate(), name, kind }
+    }
+    pub fn id(&self) -> DeviceId {
+        self.key.id()
+    }
+    pub fn subject(&self) -> Subject {
+        Subject { kind: self.kind, name: self.name.into(), os: "linux".into(), device: self.key.public(), signing: self.signing.public() }
+    }
+}
+
+/// The person's side: two machines and a recovery kit on the list, the
+/// first machine (`host`) holding the keys it signs and seals with.
+pub struct World {
+    pub host: Dev,
+    pub second: Dev,
+    pub kit: Dev,
+    pub chain: Chain,
+    pub entries: Vec<SignedEntry>,
+    pub keys: UserKeys,
+}
+
+impl World {
+    pub fn new() -> World {
+        let (host, second, kit) = (Dev::new("studio", Kind::Device), Dev::new("laptop", Kind::Device), Dev::new("kit", Kind::Recovery));
+        let (chain, first) = Chain::start(host.subject(), &host.signing, Some((kit.subject(), &kit.signing)), T).unwrap();
+        let (chain, added) = chain.batch(&first.newest, vec![Change::Add(second.subject())], host.id(), &host.signing, T).unwrap();
+        let entries = [first.entries, added.entries].concat();
+        World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap() }
+    }
+
+    /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
+    /// the whole exchange, with the module's writes kept as the key origin
+    /// would, and A acknowledged. Returns the browser's new device id.
+    pub fn pair<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>, kept: &mut Kept) -> Result<String, String> {
+        let a = PairA::new(PeerKind::SamePersonDevice, USER, self.host.id()).unwrap();
+        let code = a.code().to_string();
+        let hello = b.pair_start("Firefox", "linux", USER, &self.host.id().to_string(), code_typed.unwrap_or(&code))?;
+        let (await_confirm, spake) = a.receive_hello(&hello).map_err(|e| e.0)?;
+        let confirm = b.pair_receive_spake(&spake)?;
+        let confirmed = await_confirm.receive_confirm(&confirm).map_err(|e| e.0)?;
+        let new = confirmed.device().clone();
+        let browser = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (next, batch) = self.chain.batch(self.keys.newest(), vec![Change::Add(browser)], self.host.id(), &self.host.signing, T + 1).unwrap();
+        let all = [self.entries.clone(), batch.entries.clone()].concat();
+        let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
+        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public());
+        let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
+        b.pair_receive_reply(&reply)?;
+        // The ack waits for the writes that keep the keys: asked before they
+        // are taken it is refused, and after, it is the ack A checks.
+        assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));
+        kept.keep(b.take_writes());
+        let ack = b.pair_acknowledge()?;
+        assert!(b.pair_acknowledge().is_err(), "an ack is handed out once");
+        await_ack.receive_ack(&ack).map_err(|e| e.0)?;
+        self.chain = next;
+        self.entries = all;
+        Ok(new.id().to_string())
+    }
+
+    pub fn announcement(&self) -> Announcement {
+        Announcement {
+            device: self.host.id().to_string(),
+            name: "studio".into(),
+            os: "linux".into(),
+            version: "0.31.0".into(),
+            online_since_ms: NOW,
+            instances: Vec::new(),
+            directories: vec!["/home/me/app".into()],
+            sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()],
+            capacity: None,
+            repositories: Vec::new(),
+            accepting: true,
+            steer: None,
+        }
+    }
+
+    pub fn board(&self) -> Board {
+        Board { device: self.host.id().to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: Vec::new() }
+    }
+}
+
+/// The browser's slots as the key origin would keep them: the last write of
+/// each, replayed into a fresh module as `load_slot`s.
+#[derive(Default)]
+pub struct Kept(pub Vec<(String, Vec<u8>)>);
+
+impl Kept {
+    pub fn keep(&mut self, writes: Vec<(String, Option<Vec<u8>>)>) {
+        for (slot, bytes) in writes {
+            self.0.retain(|(s, _)| *s != slot);
+            if let Some(b) = bytes {
+                self.0.push((slot, b));
+            }
+        }
+    }
+    pub fn load<A: Api>(&self) -> A {
+        let mut a = A::new(ORIGIN).unwrap();
+        for (slot, bytes) in &self.0 {
+            a.load_slot(slot, bytes).unwrap();
+        }
+        a
+    }
+}
+
+fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
+    let mut b = A::new(ORIGIN).unwrap();
+    let mut kept = Kept::default();
+    let id = w.pair(&mut b, None, &mut kept).unwrap();
+    (A::load_from(&kept), kept, id)
+}
+
+trait LoadFrom: Api {
+    fn load_from(k: &Kept) -> Self {
+        k.load()
+    }
+}
+impl<A: Api> LoadFrom for A {}
+
+// ---------------------------------------------------------------- scenarios
+
+/// The pairing's keys survive a restart as the slots alone, and what machines
+/// sealed opens: a presence, a board, an answer and an answer record.
+pub fn pairs_keeps_and_opens<A: Api>() {
+    let mut w = World::new();
+    let (mut b, kept, id) = paired::<A>(&mut w);
+    let slots: Vec<&str> = kept.0.iter().map(|(s, _)| s.as_str()).collect();
+    assert!(["device", "signing", "user-keys", "device-list"].iter().all(|s| slots.contains(s)), "{slots:?}");
+    let s = b.state().unwrap();
+    assert_eq!(s["paired"], true);
+    assert_eq!(s["device"]["id"], id.as_str());
+    assert_eq!(s["heldGeneration"], 1);
+    let kinds: Vec<&str> = s["devices"].as_array().unwrap().iter().map(|d| d["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["device", "recovery", "device", "browser"]);
+    assert!(s["devices"][3]["own"].as_bool().unwrap());
+
+    let host = w.host.id();
+    let generation = w.chain.generation();
+    let presence = presence::seal(&w.announcement(), &w.keys, generation, &host).unwrap();
+    let opened = b.open_presence(&host.to_string(), &presence).unwrap();
+    assert_eq!(opened["name"], "studio");
+    assert_eq!(opened["accepting"], true);
+    let board = status::seal_board(&w.board(), &w.keys, generation, &host).unwrap();
+    assert_eq!(b.open_board(&host.to_string(), &board).unwrap()["device"], host.to_string());
+
+    let me = DeviceId::parse(&id).unwrap();
+    let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+    let answer = HostAnswer::Delivered { session: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into() };
+    let sealed = host_command::seal_answer(&answer, cid, &host, &me, &w.keys, generation).unwrap();
+    assert_eq!(b.open_answer(cid, &host.to_string(), &sealed).unwrap()["type"], "delivered");
+    let record = host_command::seal_record(&HostAnswer::Refused { code: "no_session".into(), message: "no".into() }, cid, &host, &me, &w.keys, generation).unwrap();
+    assert_eq!(b.open_answer_record(cid, &host.to_string(), &record).unwrap()["code"], "no_session");
+    // An answer bound to another command, or opened as the other kind, does not open.
+    assert!(b.open_answer("5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2c", &host.to_string(), &sealed).is_err());
+    assert!(b.open_answer_record(cid, &host.to_string(), &sealed).is_err());
+    // A presence sealed by a device not on the list, or about another, does not open.
+    let stranger = Dev::new("stranger", Kind::Device);
+    let theirs = presence::seal(&Announcement { device: stranger.id().to_string(), name: "x".into(), ..w.announcement() }, &w.keys, generation, &stranger.id()).unwrap();
+    assert!(b.open_presence(&stranger.id().to_string(), &theirs).is_err());
+    assert!(b.open_presence(&host.to_string(), &board).is_err());
+}
+
+/// Nothing is held until a pairing: every operation refuses, and the module
+/// keeps nothing it was not given.
+pub fn unpaired_does_nothing<A: Api>() {
+    let mut b = A::new(ORIGIN).unwrap();
+    assert_eq!(b.state().unwrap()["paired"], false);
+    assert!(b.state().unwrap()["device"].is_null());
+    let host = "00112233445566778899aabbccddeeff";
+    assert!(b.open_presence(host, b"x").is_err());
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err());
+    assert!(b.seal_host_command(USER, host, json!({"type": "ping"}), NOW).is_err());
+    // The first list is trusted from nowhere: only a pairing makes one.
+    let w = World::new();
+    assert!(b.adopt_device_list(&w.entries).unwrap_err().contains("not paired"));
+    assert!(b.take_writes().is_empty());
+    assert!(A::new("https://api.gruntas.com/v1").is_err(), "an origin has no path");
+    assert!(A::new("https://API.gruntas.com").is_err(), "an origin is lowercase");
+    assert!(A::new("https://api.gruntas.com:443").is_err(), "a default port is not spelled");
+    assert!(A::new("http://api.gruntas.localhost:3000").is_ok());
+    // The account key is not a slot a browser keeps, nor any other name.
+    assert!(b.load_slot("account", b"{}").is_err());
+    assert!(b.load_slot("../device", b"{}").is_err());
+}
+
+/// The pairing's order, and a code used up: one start, in order, ended by a
+/// cancel or a failure; a wrong code fails at A and never keeps a thing.
+pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
+    let w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    let host = w.host.id().to_string();
+    assert!(b.pair_receive_spake(b"x").is_err());
+    assert!(b.pair_receive_reply(b"x").is_err());
+    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap();
+    assert!(b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap_err().contains("used up"), "a second start on an open pairing is refused, and ends it");
+    assert!(b.pair_receive_reply(b"x").is_err(), "no pairing is open any more");
+    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap();
+    b.pair_cancel();
+    assert!(b.pair_receive_spake(b"x").is_err());
+    assert!(b.pair_start("Firefox", "linux", USER, "nope", "ABCD-EFGH").is_err());
+    assert!(b.pair_start("Firefox", "linux", USER, &host, "short").is_err());
+    assert!(b.pair_start("", "linux", USER, &host, "ABCD-EFGH").is_err(), "a name is printable text");
+    // The wrong code: A refuses B's confirmation, and B holds no keys.
+    let mut w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    // (A's own code is one in 30^8; "2222-2222" is not it.)
+    assert!(w.pair(&mut b, Some("2222-2222"), &mut Kept::default()).is_err());
+    let s = b.state().unwrap();
+    assert_eq!(s["paired"], false);
+    assert!(s["heldGeneration"].is_null());
+    // A reply that adds another device than this browser is refused, and kept nowhere.
+    let (mut w, mut b) = (World::new(), A::new(ORIGIN).unwrap());
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+    let code = a.code().to_string();
+    let hello = b.pair_start("Firefox", "linux", USER, &host_of(&w), &code).unwrap();
+    let (ac, spake) = a.receive_hello(&hello).unwrap();
+    let confirmed = ac.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+    let other = Dev::new("intruder", Kind::Browser);
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(other.subject())], w.host.id(), &w.host.signing, T + 1).unwrap();
+    let all = [w.entries.clone(), batch.entries.clone()].concat();
+    let wrap = &batch.wraps.iter().find(|(d, _)| *d == other.id()).unwrap().1;
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
+    let (_, reply) = confirmed.approve(&payload).unwrap();
+    assert!(b.pair_receive_reply(&reply).is_err());
+    assert_eq!(b.state().unwrap()["paired"], false);
+    let mut k = Kept::default();
+    k.keep(b.take_writes());
+    assert!(!k.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "nothing of the refused reply is kept");
+    assert!(b.pair_acknowledge().is_err(), "no ack for a reply that was refused");
+    let _ = &mut w;
+}
+
+fn host_of(w: &World) -> String {
+    w.host.id().to_string()
+}
+
+/// A paired browser is paired once: pairing again is refused until it is
+/// removed (the key origin clears its slots).
+pub fn a_paired_browser_does_not_pair_again<A: Api>() {
+    let mut w = World::new();
+    let (mut b, _, _) = paired::<A>(&mut w);
+    assert!(b.pair_start("Firefox", "linux", USER, &host_of(&w), "ABCD-EFGH").unwrap_err().contains("paired already"));
+}
+
+/// Lock wipes what is held; loading the slots again brings it back.
+pub fn lock_wipes_and_the_slots_restore<A: Api>() {
+    let mut w = World::new();
+    let (mut b, kept, _) = paired::<A>(&mut w);
+    b.lock();
+    assert_eq!(b.state().unwrap()["paired"], false);
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err());
+    for (slot, bytes) in &kept.0 {
+        b.load_slot(slot, bytes).unwrap();
+    }
+    assert_eq!(b.state().unwrap()["paired"], true);
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_ok());
+    // A slot that does not read is named, and nothing else is signed with it.
+    let mut c = A::new(ORIGIN).unwrap();
+    c.load_slot("device", b"not json").unwrap();
+    assert!(c.state().is_err());
+}
+
+/// The registry signs the lines the registry rebuilds, only for the routes
+/// the key origin may ask, with the origin it was made with.
+pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
+    let mut w = World::new();
+    let (mut b, _, id) = paired::<A>(&mut w);
+    let host = w.host.id().to_string();
+    let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+    let mine = w.chain.devices().iter().find(|d| d.id().to_string() == id).unwrap().signing;
+    let ok = [
+        format!("/v1/users/{USER}/devices"),
+        format!("/v1/users/{USER}/devices?after=12"),
+        format!("/v1/users/{USER}/devices/{id}/key"),
+        format!("/v1/users/{USER}/devices/{host}/commands/{cid}"),
+        format!("/v1/users/{USER}/devices/{host}/commands/{cid}/answer_record"),
+    ];
+    for (i, target) in ok.iter().enumerate() {
+        let r = b.sign_request("GET", target, NOW).unwrap();
+        assert_eq!(r["target"], target.as_str());
+        assert!(r["body"].is_null());
+        let h = &r["headers"];
+        assert_eq!(h["X-Krowk-Device"], id.as_str());
+        assert_eq!(h["X-Krowk-Signature-Version"], "2");
+        // The timestamp moves on at each signing, though the clock did not.
+        assert_eq!(h["X-Krowk-Timestamp"], (NOW + i as i64).to_string().as_str());
+        let lines = format!("krowk/registry/v2\nGET\n{target}\n{}\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n{id}\n{ORIGIN}", NOW + i as i64);
+        assert!(e2e::verify_registry_request(&mine.0, &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()), "{target}");
+    }
+    for refused in [
+        ("POST", format!("/v1/users/{USER}/devices")),
+        ("PUT", format!("/v1/users/{USER}/devices/{id}/key")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/key")),
+        ("GET", format!("/v1/users/{USER}/devices?after=x")),
+        ("GET", format!("/v1/users/{USER}/devices?after=1&x=2")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{cid}/other")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/../{cid}")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{cid}?x=1")),
+        ("GET", format!("/v1/users/{USER}/devices/../devices")),
+        ("GET", "/v1/users/../devices".to_string()),
+        ("GET", format!("/v1/users/{USER}/devices/{id}/key/")),
+        ("GET", format!("/v1/users/{USER}/pairings")),
+        ("GET", format!("/v1/users/{USER}/sessions/x")),
+        ("GET", "/v1/key".to_string()),
+        ("GET", format!("/v1/users/{USER}/leases")),
+        ("GET", format!("//v1/users/{USER}/devices")),
+        ("GET", format!("/v1/users/{USER}/devices\n")),
+        ("GET", format!("https://evil.example/v1/users/{USER}/devices")),
+        ("GET", format!("/v2/users/{USER}/devices")),
+        ("GET", format!("/v1/users/{USER}/devices?after=")),
+        ("GET", format!("/v1/users/{USER}/devices?after=1234567890123456789")),
+        ("GET", format!("/v1/users/{USER}/devices?after=1?after=2")),
+        ("GET", format!("/v1/users/{USER}/devices#x")),
+        ("GET", "/v1/users/%75ser/devices".to_string()),
+        ("GET", format!("/v1/users/{USER}/devices/{}/commands/{cid}", host.to_uppercase())),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{}", cid.to_uppercase())),
+        ("GET", "/v1/users/u\u{e9}/devices".to_string()),
+        ("GET", format!("/v1/users/{USER}@evil/devices")),
+        ("GET", format!("/v1/users/{USER}/devices/{id}/key?x=1")),
+    ] {
+        assert!(b.sign_request(refused.0, &refused.1, NOW).is_err(), "{refused:?}");
+    }
+    assert!(b.sign_request("GET", &ok[0], 0).is_err());
+    assert!(b.sign_request("GET", &ok[0], -5).is_err());
+    // A clock stepped back more than a second is taken again.
+    let r = b.sign_request("GET", &ok[0], NOW - 60_000).unwrap();
+    assert_eq!(r["headers"]["X-Krowk-Timestamp"], (NOW - 60_000).to_string().as_str());
+}
+
+/// A command is built from typed fields, with the person as its origin, and
+/// opens at the host exactly as sent: its id, both devices and the
+/// generation bound; its body the registry's; its POST signed.
+pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
+    let mut w = World::new();
+    let (mut b, _, id) = paired::<A>(&mut w);
+    let host = w.host.id();
+    let me = DeviceId::parse(&id).unwrap();
+    let option = json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "b"}});
+    let cases = [
+        json!({"type": "ping"}),
+        json!({"type": "ping", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
+        json!({"type": "lists", "project": "github.com/acme/app"}),
+        option.clone(),
+        json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "ship it"}}),
+        json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "ship it after the tests pass"}),
+        json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
+    ];
+    let mut seen = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        let post = b.seal_host_command(USER, &host.to_string(), c.clone(), NOW + 10 * i as i64).unwrap();
+        let cid = post["commandId"].as_str().unwrap().to_string();
+        assert!(host_command::session_id_shaped(&cid) && cid == cid.to_lowercase() && cid.as_bytes()[14] == b'4', "a random version 4 UUID: {cid}");
+        assert!(!seen.contains(&cid));
+        seen.push(cid.clone());
+        let r = &post["request"];
+        let target = format!("/v1/users/{USER}/devices/{host}/commands");
+        assert_eq!((r["method"].as_str().unwrap(), r["target"].as_str().unwrap()), ("POST", target.as_str()));
+        let body = r["body"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["command"]["id"], cid.as_str());
+        let sealed = e2e::unhex(parsed["command"]["sealed"].as_str().unwrap()).unwrap();
+        // The signature covers the body as sent.
+        let signing = w.chain.devices().iter().find(|d| d.id() == me).unwrap().signing;
+        let at = r["headers"]["X-Krowk-Timestamp"].as_str().unwrap();
+        let digest = {
+            use sha2::{Digest as _, Sha256};
+            e2e::hex(&Sha256::digest(body.as_bytes()))
+        };
+        let lines = format!("krowk/registry/v2\nPOST\n{target}\n{at}\n{digest}\n{id}\n{ORIGIN}");
+        assert!(e2e::verify_registry_request(&signing.0, &e2e::unhex(r["headers"]["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()));
+        // At the host: bound to this id and these two devices, sealed to the person.
+        let json = e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &me, &host), &w.keys).unwrap();
+        let c: Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(c["type"], cases[i]["type"]);
+        if let Some(origin) = c.get("origin") {
+            assert_eq!(origin["kind"], "person");
+            assert_eq!(origin["device"], "Firefox");
+            assert!(origin.get("sessionId").is_none() && origin.get("via").is_none(), "{origin}");
+        } else {
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists"));
+        }
+        assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
+    }
+    assert_eq!(seen.len(), 7);
+    // What a command may not be.
+    let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
+    bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
+    bad(json!({"type": "run"}));
+    bad(json!({"type": "message", "session": "../x", "text": "hi"}));
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "  "}));
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "x".repeat(9000)}));
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "origin": {"kind": "agent"}}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "z"}}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "  "}}));
+    bad(json!({"type": "decide", "decision": "nope", "choice": {"option": "a"}}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}));
+    bad(json!({"type": "interrupt"}));
+    bad(json!({"type": "ping", "session": ""}));
+    bad(json!({"nothing": 1}));
+    // Where it may go: a machine on the list, and no one else.
+    for to in [me.to_string(), w.kit.id().to_string(), "00112233445566778899aabbccddeeff".to_string(), "nope".to_string()] {
+        assert!(b.seal_host_command(USER, &to, json!({"type": "ping"}), NOW).is_err(), "{to}");
+    }
+    assert!(b.seal_host_command("../x", &host.to_string(), json!({"type": "ping"}), NOW).is_err());
+    assert!(b.seal_host_command(USER, &w.second.id().to_string(), json!({"type": "ping"}), NOW).is_ok());
+}
+
+fn b_err<A: Api>(b: &mut A, to: &str, c: Value) -> Option<String> {
+    b.seal_host_command(USER, to, c, NOW).err()
+}
+
+/// A rotation: the list a machine extends with a removal is taken up, the
+/// browser then waits for its wrap of the new generation, adopts it only as
+/// the list commits to it, and opens what is sealed under it.
+pub fn a_rotation_is_taken_up_only_as_the_list_commits_to_it<A: Api>() {
+    let mut w = World::new();
+    let (mut b, mut kept, id) = paired::<A>(&mut w);
+    let me = DeviceId::parse(&id).unwrap();
+    let before = w.entries.clone();
+    let second = w.second.subject();
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(second)], w.host.id(), &w.host.signing, T + 5).unwrap();
+    assert_eq!(next.generation(), 2);
+    let all = [w.entries.clone(), batch.entries.clone()].concat();
+
+    // A shorter list is an older one, a forked one another's: refused.
+    assert!(b.adopt_device_list(&before[..before.len() - 1]).is_err(), "shorter than the kept head");
+    let state = b.adopt_device_list(&all).unwrap();
+    assert_eq!((state["heldGeneration"].as_u64(), state["listGeneration"].as_u64()), (Some(1), Some(2)));
+    let host = w.host.id();
+    let sealed_new = presence::seal(&w.announcement(), &UserKeys::new(batch.newest.clone(), batch.links.clone()).unwrap(), 2, &host).unwrap();
+    // Behind: nothing opens or is sealed until the new generation is taken up.
+    assert!(b.open_presence(&host.to_string(), &sealed_new).unwrap_err().contains("user_key_behind"));
+    assert!(b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW).is_err());
+    let wrap = &batch.wraps.iter().find(|(d, _)| *d == me).unwrap().1;
+    let links: Vec<String> = batch.links.iter().map(|l| e2e::hex(l)).collect();
+    // Another device's wrap, a wrong generation and a forged link are refused.
+    let other = &batch.wraps.iter().find(|(d, _)| *d == host).unwrap().1;
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(other), "links": links})).is_err());
+    assert!(b.adopt_key_generation(json!({"generation": 3, "wrappedKey": e2e::hex(wrap), "links": links})).is_err());
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": []})).is_err(), "it must lead back down to the key held");
+    let state = b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})).unwrap();
+    assert_eq!((state["heldGeneration"].as_u64(), state["listGeneration"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(b.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
+    assert!(b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW).is_ok());
+    // The writes are the keystore's, and a restart holds the new generation.
+    kept.keep(b.take_writes());
+    let mut restarted: A = kept.load();
+    assert_eq!(restarted.state().unwrap()["heldGeneration"], 2);
+    assert_eq!(restarted.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
+    // Taking it up again is refused: this browser holds it.
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})).is_err());
+}
+
+/// A list this browser is no longer on is refused, with the reason.
+pub fn a_removed_browser_is_told_so<A: Api>() {
+    let mut w = World::new();
+    let (mut b, _, id) = paired::<A>(&mut w);
+    let me = DeviceId::parse(&id).unwrap();
+    let (_, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == me).unwrap()))], w.host.id(), &w.host.signing, T + 5).unwrap();
+    let all = [w.entries.clone(), batch.entries].concat();
+    assert!(b.adopt_device_list(&all).unwrap_err().contains("device_removed"));
+}
+
+/// A reply that checks in no way it must: another device's wrap, a signer
+/// that is not A, a generation that is not the list's, a browser added as a
+/// machine. Each is refused, keeps nothing, earns no ack, and cannot be
+/// tried again (the pairing is over).
+pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
+    fn attempt<A: Api>(because: &str, tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>) {
+        let w = World::new();
+        let mut b = A::new(ORIGIN).unwrap();
+        let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+        let code = a.code().to_string();
+        let hello = b.pair_start("Firefox", "linux", USER, &host_of(&w), &code).unwrap();
+        let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
+        let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+        let payload = tamper(&w, confirmed.device());
+        let (_, reply) = confirmed.approve(&payload).unwrap();
+        let why = b.pair_receive_reply(&reply).unwrap_err();
+        assert!(why.contains(because), "{why}");
+        assert!(b.pair_receive_reply(&reply).is_err(), "the pairing is over, so a retry has none to reach");
+        assert!(b.pair_acknowledge().is_err());
+        let mut kept = Kept::default();
+        kept.keep(b.take_writes());
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
+        assert_eq!(b.state().unwrap()["paired"], false);
+    }
+    fn add(w: &World, new: &NewDevice, kind: Kind, signer: &Dev) -> (Vec<SignedEntry>, u32, Vec<u8>) {
+        let subject = Subject { kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], signer.id(), &signer.signing, T + 1).unwrap();
+        let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
+        ([w.entries.clone(), batch.entries].concat(), next.generation(), wrap)
+    }
+    attempt::<A>("does not add exactly this device", |w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>("does not add exactly this device", |w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.second);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>("not the generation", |w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public())
+    });
+    attempt::<A>("wrapped for another device", |w, new| {
+        let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
+        let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
+        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public())
+    });
+    attempt::<A>("not on the chain with the signing key it sent", |w, new| {
+        let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public())
+    });
+}
+
+/// B's reply in hand, a valid one: the pairing driven to just before
+/// `pair_receive_reply` against `w`.
+fn reach_reply<A: Api>(w: &World, b: &mut A) -> Vec<u8> {
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+    let code = a.code().to_string();
+    let hello = b.pair_start("Firefox", "linux", USER, &host_of(w), &code).unwrap();
+    let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
+    let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+    let new = confirmed.device().clone();
+    let subject = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], w.host.id(), &w.host.signing, T + 1).unwrap();
+    let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
+    let all = [w.entries.clone(), batch.entries].concat();
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
+    confirmed.approve(&payload).unwrap().1
+}
+
+/// Nothing may change under a pairing: slots loaded between its start and
+/// the reply end it, a cancel or a lock after the reply forgets what it kept,
+/// and an ack waits for the writes, once.
+pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
+    // Another browser's slots, valid ones, to load where they do not belong.
+    let (_, other, _) = paired::<A>(&mut World::new());
+    let slot = |name: &str| other.0.iter().find(|(s, _)| s == name).unwrap().1.clone();
+    for (loaded, because) in [("user-keys", "holds keys already"), ("device-list", "holds keys already"), ("signing", "keys changed"), ("device", "keys changed")] {
+        let w = World::new();
+        let mut b = A::new(ORIGIN).unwrap();
+        let reply = reach_reply(&w, &mut b);
+        b.load_slot(loaded, &slot(loaded)).unwrap();
+        let why = b.pair_receive_reply(&reply).unwrap_err();
+        assert!(why.contains(because), "{loaded}: {why}");
+        assert!(b.pair_acknowledge().is_err());
+        let mut kept = Kept::default();
+        kept.keep(b.take_writes());
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "{loaded}: the reply kept nothing");
+    }
+    // Cancelled after the reply: forgotten again, and the removals are to be taken.
+    let w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    let reply = reach_reply(&w, &mut b);
+    b.pair_receive_reply(&reply).unwrap();
+    b.pair_cancel();
+    assert!(b.pair_acknowledge().is_err(), "a cancelled pairing has no ack");
+    let mut kept = Kept::default();
+    kept.keep(b.take_writes());
+    assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
+    assert_eq!(b.state().unwrap()["paired"], false);
+    // Locked after the reply: the pending ack goes with the keys.
+    let mut b = A::new(ORIGIN).unwrap();
+    let reply = reach_reply(&w, &mut b);
+    b.pair_receive_reply(&reply).unwrap();
+    b.take_writes();
+    b.lock();
+    assert!(b.pair_acknowledge().is_err());
+}

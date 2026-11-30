@@ -17,10 +17,13 @@
 # per checkout, and a build it cannot model runs uncached. Each build ends with
 # an `mbx[cache]:` line; `mbx stats` and `mbx tui` show the rest.
 #
+# The wasm32-unknown-unknown target is `make core-wasm`'s: the crypto core
+# built for the browser device.
+#
 # cargo-nextest runs `make test` (.config/nextest.toml says how). CI installs
 # the same version.
 [tools]
-rust = { version = "1.97.1", mr_boxington = true }
+rust = { version = "1.97.1", mr_boxington = true, targets = "wasm32-unknown-unknown" }
 mr-boxington = "1.19.0"
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.146"
 zig = "0.16.0"
