@@ -1,0 +1,104 @@
+// The key frame (D4, BRD-4): the key origin's hidden page inside the
+// dashboard. It takes one `MessagePort` from the app origin, and only from
+// it, and passes on to the SharedWorker only what `admit` lets through:
+// D4's operations, rebuilt from their own fields. Replies come back by the
+// frame's own ids, so the dashboard can neither answer for the worker nor
+// see another caller's reply; events (a confirmation's outcome, lock,
+// unlock, pairing) are passed on as the worker pushed them.
+//
+// The frame holds no key and signs nothing: the worker does, and a steer or
+// a decision answer only after the confirmation popup (popup/).
+
+import { PROTOCOL_VERSION, type Ready, type Reply, type Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
+import { admit } from "./allow.ts";
+
+/** A `MessagePort` as the frame uses one, the worker's or the dashboard's. */
+export interface Port {
+  postMessage(message: unknown): void;
+  onmessage: ((event: { data: unknown }) => void) | null;
+}
+
+/** The `message` event a window gets, as far as the frame reads it. */
+export interface WindowMessage {
+  origin: string;
+  source: unknown;
+  data: unknown;
+  ports: readonly Port[];
+}
+
+export interface FrameOptions {
+  /** The frame's window: where the dashboard's connect arrives. */
+  window: { parent: unknown; addEventListener(type: "message", listener: (event: WindowMessage) => void): void };
+  /** The app origin (`appOrigin(location)`); null answers no one. */
+  appOrigin: string | null;
+  /** A port to the SharedWorker, introduced as a frame. */
+  connectWorker(): Port;
+  /**
+   * How `unlock` reaches the worker. The passkey prompt (WebAuthn PRF, which
+   * a worker cannot run) goes here, in the frame, falling back to a
+   * top-level key-origin tab where the browser refuses it in a frame. By
+   * default the request is passed on as it is.
+   */
+  unlock?(request: Extract<Request, { op: "unlock" }>, worker: Port): void;
+}
+
+/** A frame's id for a worker request: never the dashboard's, which is only echoed back. */
+const ID_PREFIX = "frame:";
+
+export function startFrame(options: FrameOptions): void {
+  const { window: win, appOrigin } = options;
+  if (appOrigin === null) return;
+  let connected = false;
+
+  win.addEventListener("message", (event) => {
+    // Only the app origin, and only the window that embeds this frame: a
+    // tab or a popup the dashboard opened on the app origin is not it.
+    if (connected || event.origin !== appOrigin || event.source !== win.parent) return;
+    const data = event.data as { channel?: unknown; version?: unknown } | null;
+    if (typeof data !== "object" || data === null || data.channel !== "gruntas/key-frame" || data.version !== PROTOCOL_VERSION) return;
+    const dashboard = event.ports[0];
+    if (event.ports.length !== 1 || dashboard === undefined) return;
+    connected = true;
+    relay(dashboard, options);
+  });
+}
+
+function relay(dashboard: Port, options: FrameOptions): void {
+  const worker = options.connectWorker();
+  const pending = new Map<string, string | null>();
+  let next = 0;
+  const send = (request: Request, dashboardId: string | null): void => {
+    const id = `${ID_PREFIX}${next++}`;
+    pending.set(id, dashboardId);
+    const forwarded = { ...request, id };
+    if (forwarded.op === "unlock" && options.unlock) options.unlock(forwarded, worker);
+    else worker.postMessage(forwarded);
+  };
+
+  worker.onmessage = ({ data }) => {
+    if (typeof data !== "object" || data === null) return;
+    const m = data as { kind?: unknown; id?: unknown };
+    if (m.kind === "event") {
+      dashboard.postMessage(data);
+      return;
+    }
+    if (typeof m.id !== "string" || !pending.has(m.id)) return;
+    const dashboardId = pending.get(m.id)!;
+    pending.delete(m.id);
+    const reply = data as Reply;
+    if (dashboardId === null) {
+      // The frame's own status, asked before the first request is taken.
+      const ready: Ready = { kind: "ready", version: PROTOCOL_VERSION, status: reply.ok && reply.op === "status" ? reply.result : { locked: true, paired: false, unlockedUntil: null, state: null } };
+      dashboard.postMessage(ready);
+      dashboard.onmessage = ({ data }) => {
+        const admitted = admit(data);
+        if (admitted.ok) send(admitted.request, admitted.request.id);
+        else if (admitted.id !== null) dashboard.postMessage({ id: admitted.id, ok: false, error: { code: admitted.code, message: admitted.message } } satisfies Reply);
+      };
+      return;
+    }
+    dashboard.postMessage({ ...reply, id: dashboardId });
+  };
+  worker.postMessage({ hello: "frame" });
+  send({ id: "", op: "status" }, null);
+}
