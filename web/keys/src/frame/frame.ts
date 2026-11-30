@@ -44,6 +44,8 @@ export interface FrameOptions {
 
 /** A frame's id for a worker request: never the dashboard's, which is only echoed back. */
 const ID_PREFIX = "frame:";
+/** The most requests waiting on the worker at once: more are refused. */
+export const MAX_IN_FLIGHT = 256;
 
 export function startFrame(options: FrameOptions): void {
   const { window: win, appOrigin } = options;
@@ -68,6 +70,10 @@ function relay(dashboard: Port, options: FrameOptions): void {
   const pending = new Map<string, string | null>();
   let next = 0;
   const send = (request: Request, dashboardId: string | null): void => {
+    if (pending.size >= MAX_IN_FLIGHT) {
+      dashboard.postMessage({ id: request.id, ok: false, error: { code: "refused", message: "too many requests in flight" } } satisfies Reply);
+      return;
+    }
     const id = `${ID_PREFIX}${next++}`;
     pending.set(id, dashboardId);
     const forwarded = { ...request, id };

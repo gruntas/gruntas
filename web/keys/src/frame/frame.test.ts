@@ -6,7 +6,7 @@ import { PROTOCOL_VERSION, type Reply } from "../../../../crates/gruntas-wasm/ts
 import { admit, allowedTarget } from "./allow.ts";
 import { startFrame, type Port, type WindowMessage } from "./frame.ts";
 import { appOrigin } from "./origin.ts";
-import { HOST, ME, SESSION, WorkerDouble, channel, settle } from "../test/worker-double.ts";
+import { HOST, ME, SESSION, WorkerDouble, channel, settle, until } from "../test/worker-double.ts";
 
 const at = (url: string) => {
   const u = new URL(url);
@@ -29,11 +29,12 @@ function frameAt(keyOrigin: string) {
   const worker = new WorkerDouble();
   startFrame({ window: { parent, addEventListener: (_t, l) => void (listener = l) }, appOrigin: appOrigin(at(keyOrigin)), connectWorker: () => worker.connect() });
   /** The dashboard's connect, from `origin`; the port it keeps, and what arrived on it. */
-  const connect = (origin: string, source: unknown = parent, data: unknown = { channel: "gruntas/key-frame", version: PROTOCOL_VERSION }) => {
+  const connect = (origin: string, source: unknown = parent, data: unknown = { channel: "gruntas/key-frame", version: PROTOCOL_VERSION }, ports = 1) => {
     const { port1, port2 } = channel();
     const received: unknown[] = [];
     port1.onmessage = ({ data }) => received.push(data);
-    listener?.({ origin, source, data, ports: [port2 as unknown as Port] });
+    const extra = channel().port2;
+    listener?.({ origin, source, data, ports: ([port2, extra] as unknown as Port[]).slice(0, ports) });
     return { port: port1, received, close: () => port1.close() };
   };
   return { worker, connect, parent };
@@ -49,16 +50,19 @@ for (const domain of ["gruntas.com", "gruntas.localhost"]) {
     // The app origin and the parent, but not the protocol's connect.
     tries.push(connect(`https://app.${domain}`, parent, { channel: "gruntas/key-frame", version: PROTOCOL_VERSION + 1 }));
     tries.push(connect(`https://app.${domain}`, parent, "connect"));
+    // The app origin, the parent and the connect, but no port, or two.
+    tries.push(connect(`https://app.${domain}`, parent, undefined, 0));
+    tries.push(connect(`https://app.${domain}`, parent, undefined, 2));
     for (const t of tries) t.port.postMessage({ id: "1", op: "status" });
     await settle();
     for (const t of tries) assert.deepEqual(t.received, []);
     assert.deepEqual(worker.seen, []);
 
     const app = connect(`https://app.${domain}`);
-    await settle();
+    await until(() => app.received.length === 1);
     assert.equal((app.received[0] as { kind: string }).kind, "ready");
     app.port.postMessage({ id: "7", op: "status" });
-    await settle();
+    await until(() => app.received.length === 2);
     assert.deepEqual((app.received[1] as Reply).id, "7");
     assert.equal((app.received[1] as Reply).ok, true);
     // One connection: a second connect, even from the app, is ignored.

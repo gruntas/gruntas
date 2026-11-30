@@ -3,7 +3,7 @@
 // label is `textContent`; the page has no other way to write markup.
 
 import { startPopup } from "./popup.ts";
-import type { Port } from "../frame/frame.ts";
+import { connectWorker } from "../frame/worker.ts";
 
 const heading = document.getElementById("heading")!;
 const details = document.getElementById("details")!;
@@ -14,7 +14,7 @@ const controller = startPopup({
   top: window.top === window,
   hash: location.hash,
   now: () => performance.now(),
-  connectWorker: () => new SharedWorker(new URL("/worker.js", location.origin), { type: "module", name: "gruntas-keys" }).port as unknown as Port,
+  connectWorker,
   window: () => ({ visible: document.visibilityState === "visible", focused: document.hasFocus(), width: window.innerWidth, height: window.innerHeight }),
   show(lines) {
     if ("done" in lines) {
@@ -37,6 +37,9 @@ const controller = startPopup({
 });
 
 if (controller) {
+  // Before anything else sees it: a click or a key while Send is not yet armed restarts the wait.
+  window.addEventListener("pointerdown", controller.input, true);
+  window.addEventListener("keydown", controller.input, true);
   send.addEventListener("click", (e) => e.isTrusted && controller.send());
   cancel.addEventListener("click", () => controller.cancel());
   window.addEventListener("pagehide", () => controller.closing());

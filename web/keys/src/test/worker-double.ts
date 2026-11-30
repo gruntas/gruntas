@@ -41,6 +41,8 @@ export class WorkerDouble {
   /** Every request a frame port carried to the worker, as it arrived. */
   readonly seen: unknown[] = [];
   now = 1_000_000;
+  /** What the gate scheduled, for a test to run when it says the time has come. */
+  readonly scheduled: (() => void)[] = [];
   readonly confirmations: Confirmations;
   private readonly frames: Port[] = [];
 
@@ -48,6 +50,7 @@ export class WorkerDouble {
     this.confirmations = new Confirmations({
       keyOrigin: "https://keys.gruntas.com",
       now: () => this.now,
+      schedule: (fn) => void this.scheduled.push(fn),
       onOutcome: (requestId, outcome) => {
         for (const f of this.frames) f.postMessage({ kind: "event", event: "confirmation", requestId, outcome });
       },
@@ -117,4 +120,22 @@ after(() => {
 });
 
 /** Lets queued port messages land. */
-export const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+export const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
+
+/** Waits for `ready()` to hold, for up to five seconds. */
+export async function until(ready: () => boolean): Promise<void> {
+  for (let waited = 0; !ready(); waited += 10) {
+    if (waited > 5000) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+// A port's first message takes node a while to set up: once here, not in a test's budget.
+{
+  const { port1, port2 } = new MessageChannel();
+  await new Promise((r) => {
+    port2.onmessage = r;
+    port1.postMessage(0);
+  });
+  port1.close();
+}

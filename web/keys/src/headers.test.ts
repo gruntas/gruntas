@@ -60,7 +60,7 @@ for (const { file, ancestors } of files) {
       assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
       assert.equal(p.get("connect-src"), "'none'");
       assert.equal(p.get("require-trusted-types-for"), "'script'");
-      assert.equal(p.get("trusted-types"), "'none'");
+      assert.equal(p.get("trusted-types"), "keys-worker", "one policy: the worker's URL");
       assert.equal(p.get("base-uri"), "'none'");
       for (const v of p.values()) assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*|data:|blob:/.test(v.replace(/:\*/g, "")), v);
     };

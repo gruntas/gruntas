@@ -9,8 +9,10 @@
 // itself: the machine from the verified device list (`state().devices`),
 // the session's summary from a board it opened, the decision's question and
 // the option's label from a `lists` answer it opened. Nothing the dashboard
-// sent names anything; it only picks ids, and an id the key origin cannot
-// name is shown as the id.
+// sent names anything; it only picks ids, and a steer is staged only for a
+// session on a board the key origin opened from that machine, a decision
+// answer only for a decision (and option) in a `lists` answer it opened from
+// that machine, so the popup never shows an id the person cannot check.
 
 import { confirmUrl, type CommandPost, type CommandRequest, type ConfirmationState, type ConfirmationView, type HostCommandResult, type PopupReply, type PopupRequest, type ProtocolError, type Board, type HostAnswer, type State } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 
@@ -30,10 +32,14 @@ export interface ConfirmationsOptions {
   onOutcome(requestId: string, outcome: Exclude<ConfirmationState, { kind: "pending" }>): void;
   /** How long a staged command waits for the person. */
   ttlMs?: number;
+  /** Runs `fn` after `ms`: the expiry's outcome is pushed when it falls due. */
+  schedule?(fn: () => void, ms: number): void;
 }
 
 /** A label is an agent's words: cleaned as `lists::clean` cleans them, and capped. Shown as text, never HTML. */
 export const MAX_LABEL = 200;
+/** The most commands waiting for the person at once. */
+export const MAX_STAGED = 16;
 
 // Unicode 16's Cc, Cf, Zl and Zp, as the device list refuses them in names
 // (REFUSED_IN_NAMES in gruntas-core), and the line breaks `clean` turns to
@@ -50,6 +56,16 @@ export function clean(s: string, most = MAX_LABEL): string {
 /** 128 random bits, in lowercase hex: a request id the dashboard cannot guess. */
 export function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The person's own words, as they will be sent, with every control and
+ * format character (a bidi override, a zero-width space) shown as its code
+ * point, so what the popup shows reads as the bytes it signs. Line breaks
+ * stay line breaks.
+ */
+export function visible(s: string): string {
+  return s.replace(REFUSED, (c) => (c === "\n" ? c : `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`));
 }
 
 type Steer = Extract<CommandRequest, { type: "message" | "interrupt" | "decide" }>;
@@ -97,8 +113,9 @@ export class Confirmations {
     for (const t of board.tasks) {
       const parts = t.status.message?.parts;
       const text = Array.isArray(parts) ? parts.map((p) => (typeof p === "object" && p !== null && !Array.isArray(p) && typeof p.text === "string" ? p.text : "")).join("") : "";
-      if (text) m.set(t.id.toLowerCase(), clean(text));
+      m.set(t.id.toLowerCase(), clean(text));
     }
+    for (const id of board.sessions) if (!m.has(id.toLowerCase())) m.set(id.toLowerCase(), "");
     this.sessions.set(host, m);
   }
 
@@ -121,22 +138,28 @@ export class Confirmations {
     const target = device.state().devices.find((d) => d.id === to);
     if (target === undefined) throw new ConfirmationError(fail("refused", "that device is not on your verified device list"));
     if (target.kind !== "device") throw new ConfirmationError(fail("refused", "a command goes to a machine, not to a browser or the recovery kit"));
+    const pending = [...this.staged.values()].filter((s) => s.state.kind === "pending").length;
+    if (pending >= MAX_STAGED) throw new ConfirmationError(fail("refused", "too many commands are waiting for confirmation"));
     const requestId = this.options.randomId?.() ?? randomId();
     const expiresAt = this.options.now() + this.ttlMs;
     const view: ConfirmationView = { requestId, action: command.type, target: { id: target.id, name: clean(target.name), os: clean(target.os) }, expiresAt };
     if (command.type === "message" || command.type === "interrupt") {
       const summary = this.sessions.get(to)?.get(command.session.toLowerCase());
-      view.session = summary === undefined ? { id: command.session } : { id: command.session, summary };
+      if (summary === undefined) throw new ConfirmationError(fail("refused", "that session is on no board this browser opened from that machine"));
+      view.session = summary === "" ? { id: command.session } : { id: command.session, summary };
       if (command.type === "message") view.text = command.text;
     } else {
       const decision = this.decisions.get(to)?.get(command.decision);
-      view.decision = decision === undefined ? { id: command.decision } : { id: command.decision, title: decision.question };
+      if (decision === undefined) throw new ConfirmationError(fail("refused", "that decision is in no lists answer this browser opened from that machine"));
+      view.decision = { id: command.decision, title: decision.question };
       if ("option" in command.choice) {
-        const label = decision?.options.get(command.choice.option);
-        view.choice = label === undefined ? { option: command.choice.option } : { option: command.choice.option, label };
+        const label = decision.options.get(command.choice.option);
+        if (label === undefined) throw new ConfirmationError(fail("refused", "that decision has no such option"));
+        view.choice = { option: command.choice.option, label };
       } else view.choice = { text: command.choice.text };
     }
     this.staged.set(requestId, { userId, to, command, view, state: { kind: "pending" } });
+    (this.options.schedule ?? ((fn, ms) => void setTimeout(fn, ms)))(() => void this.current(requestId), this.ttlMs + 1);
     return { kind: "staged", requestId, confirmUrl: confirmUrl(this.options.keyOrigin, requestId), expiresAt };
   }
 

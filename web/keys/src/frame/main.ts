@@ -3,9 +3,10 @@
 
 import { appOrigin } from "./origin.ts";
 import { startFrame, type FrameOptions } from "./frame.ts";
+import { connectWorker } from "./worker.ts";
 
 startFrame({
   window: window as unknown as FrameOptions["window"],
   appOrigin: appOrigin(location),
-  connectWorker: () => new SharedWorker(new URL("/worker.js", location.origin), { type: "module", name: "gruntas-keys" }).port as unknown as ReturnType<FrameOptions["connectWorker"]>,
+  connectWorker,
 });

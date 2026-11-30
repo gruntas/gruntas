@@ -7,8 +7,8 @@ import { PROTOCOL_VERSION, type FrameEvent, type HostCommandResult, type Reply }
 import { startFrame, type Port, type WindowMessage } from "../frame/frame.ts";
 import { appOrigin } from "../frame/origin.ts";
 import { ARM_AFTER_MS, describe, requestIdFrom, startPopup, type PopupPage } from "./popup.ts";
-import { clean } from "./confirmations.ts";
-import { DECISION, HOST, OTHER_BROWSER, SESSION, WorkerDouble, channel, settle } from "../test/worker-double.ts";
+import { MAX_STAGED, clean } from "./confirmations.ts";
+import { DECISION, HOST, OTHER_BROWSER, SESSION, WorkerDouble, channel, settle, until } from "../test/worker-double.ts";
 
 /** The dashboard, connected to a frame on keys.gruntas.com in front of a worker double. */
 async function dashboard() {
@@ -20,18 +20,23 @@ async function dashboard() {
   const received: unknown[] = [];
   port1.onmessage = ({ data }) => received.push(data);
   listener!({ origin: "https://app.gruntas.com", source: parent, data: { channel: "gruntas/key-frame", version: PROTOCOL_VERSION }, ports: [port2 as unknown as Port] });
-  await settle();
+  await until(() => received.length === 1);
   let n = 0;
   const ask = async (request: Record<string, unknown>): Promise<Reply> => {
     const id = `d${n++}`;
     port1.postMessage({ id, ...request });
-    await settle();
+    await until(() => received.some((m) => (m as Reply).id === id));
     const reply = received.find((m) => (m as Reply).id === id) as Reply | undefined;
     assert.ok(reply, `a reply to ${JSON.stringify(request)}`);
     return reply;
   };
   const events = () => received.filter((m) => (m as FrameEvent).kind === "event") as FrameEvent[];
-  return { worker, ask, events, close: () => port1.close() };
+  /** What a dashboard does before a steer: open the machine's board and its lists answer, which the key origin verifies. */
+  const open = async () => {
+    await ask({ op: "openBoard", host: HOST, sealed: new Uint8Array([1]) });
+    await ask({ op: "openAnswer", command: DECISION, host: HOST, sealed: new Uint8Array([1]) });
+  };
+  return { worker, ask, events, open, close: () => port1.close() };
 }
 
 /** A popup window at `/confirm#<id>`, as the page double sees it. */
@@ -86,6 +91,7 @@ test("ping and lists are signed at once, with no popup", async () => {
 
 test("a message is signed only after Send in the popup", async () => {
   const d = await dashboard();
+  await d.open();
   const s = staged(await d.ask({ op: "hostCommand", userId: "u", to: HOST, command: { type: "message", session: SESSION, text: "Ship it after the tests pass" } }));
   assert.equal(s.confirmUrl, `https://keys.gruntas.com/confirm#${s.requestId}`);
   assert.equal(d.worker.device.signed.length, 0);
@@ -120,6 +126,7 @@ test("a message is signed only after Send in the popup", async () => {
 
 test("Cancel, closing the popup, withdrawing or the time running out refuses it, and nothing is signed", async () => {
   const d = await dashboard();
+  await d.open();
   const steer = { op: "hostCommand", userId: "u", to: HOST, command: { type: "interrupt", session: SESSION } };
 
   const a = staged(await d.ask(steer));
@@ -140,6 +147,9 @@ test("Cancel, closing the popup, withdrawing or the time running out refuses it,
 
   const e = staged(await d.ask(steer));
   d.worker.now = e.expiresAt + 1;
+  // The gate's timer falls due: the outcome is pushed without anyone asking.
+  for (const fn of d.worker.scheduled) fn();
+  await until(() => d.events().some((x) => x.event === "confirmation" && x.requestId === e.requestId && x.outcome.kind === "expired"));
   const pe = popup(d.worker, `#${e.requestId}`);
   await settle();
   pe.wait(ARM_AFTER_MS);
@@ -160,8 +170,7 @@ test("Cancel, closing the popup, withdrawing or the time running out refuses it,
 
 test("the popup names the machine, session and decision from verified data, never the dashboard's", async () => {
   const d = await dashboard();
-  await d.ask({ op: "openBoard", host: HOST, sealed: new Uint8Array([1]) });
-  await d.ask({ op: "openAnswer", command: DECISION, host: HOST, sealed: new Uint8Array([1]) });
+  await d.open();
   const lies = { name: "Evil laptop", os: "evilOS", label: "Delete everything", title: "Totally safe", summary: "harmless" };
   const s = staged(await d.ask({ op: "hostCommand", userId: "u", to: HOST, ...lies, target: { id: HOST, ...lies }, command: { type: "message", session: SESSION, text: "Ship it after the tests pass", ...lies } }));
   const p = popup(d.worker, `#${s.requestId}`);
@@ -176,17 +185,30 @@ test("the popup names the machine, session and decision from verified data, neve
   d.close();
 });
 
-test("a steer goes only to a machine on the verified list", async () => {
+test("a steer goes only to a machine on the verified list, a session and a decision the key origin opened from it", async () => {
   const d = await dashboard();
-  for (const to of [OTHER_BROWSER, "99999999999999999999999999999999"]) {
-    const r = await d.ask({ op: "hostCommand", userId: "u", to, command: { type: "interrupt", session: SESSION } });
-    assert.ok(!r.ok && r.error.code === "refused", to);
-  }
+  const refused = async (request: Record<string, unknown>) => {
+    const r = await d.ask({ op: "hostCommand", userId: "u", ...request });
+    assert.ok(!r.ok && r.error.code === "refused", JSON.stringify(request));
+  };
+  // Nothing opened yet: no session or decision the popup could name.
+  await refused({ to: HOST, command: { type: "message", session: SESSION, text: "hi" } });
+  await refused({ to: HOST, command: { type: "decide", decision: DECISION, choice: { text: "yes" } } });
+  await d.open();
+  for (const to of [OTHER_BROWSER, "99999999999999999999999999999999"]) await refused({ to, command: { type: "interrupt", session: SESSION } });
+  await refused({ to: HOST, command: { type: "interrupt", session: "11111111-2222-4333-8444-555555555555" } });
+  await refused({ to: HOST, command: { type: "decide", decision: "11111111-2222-4333-8444-555555555555", choice: { option: "a" } } });
+  await refused({ to: HOST, command: { type: "decide", decision: DECISION, choice: { option: "f" } } });
+  assert.equal(d.worker.device.signed.length, 0);
+  // At most MAX_STAGED wait at once.
+  for (let i = 0; i < MAX_STAGED; i++) staged(await d.ask({ op: "hostCommand", userId: "u", to: HOST, command: { type: "interrupt", session: SESSION } }));
+  await refused({ to: HOST, command: { type: "interrupt", session: SESSION } });
   d.close();
 });
 
 test("the popup arms only as the top window, at a usable size, visible and focused", async () => {
   const worker = new WorkerDouble();
+  worker.confirmations.sawBoard(HOST, { device: HOST, publishedAt: "", sessions: [SESSION], tasks: [] });
   const s = worker.confirmations.hostCommand("u", HOST, { type: "interrupt", session: SESSION }, worker.device) as Extract<HostCommandResult, { kind: "staged" }>;
   const framed = popup(worker, `#${s.requestId}`, false);
   assert.equal(framed.controller, null);
@@ -206,6 +228,23 @@ test("the popup arms only as the top window, at a usable size, visible and focus
   p.wait(1);
   assert.equal(p.armed, true);
   assert.equal(worker.device.signed.length, 0);
+
+  // A click or a key before Send armed starts the wait over: a pointer already clicking gets nothing.
+  const q = popup(worker, `#${s.requestId}`);
+  await settle();
+  for (let i = 0; i < 10; i++) {
+    q.wait(ARM_AFTER_MS / 2);
+    q.controller!.input();
+    q.controller!.send();
+  }
+  assert.equal(q.armed, false);
+  await settle();
+  assert.equal(worker.device.signed.length, 0);
+  q.wait(ARM_AFTER_MS);
+  assert.equal(q.armed, true);
+  // Once armed, the click on Send itself does not disarm it.
+  q.controller!.input();
+  assert.equal(q.armed, true);
 });
 
 test("the request id is the fragment's 32 hex digits, and labels are inert, capped text", () => {
@@ -215,4 +254,6 @@ test("the request id is the fragment's 32 hex digits, and labels are inert, capp
   assert.equal([...clean("x".repeat(500))].length, 200);
   const view = describe({ requestId: "r", action: "interrupt", target: { id: HOST, name: "Studio", os: "" }, session: { id: SESSION }, expiresAt: 0 });
   assert.equal(view.heading, `Interrupt Studio · session ${SESSION}`);
+  const text = describe({ requestId: "r", action: "message", target: { id: HOST, name: "Studio", os: "" }, session: { id: SESSION }, text: "rm\u202e-rf\u200b\nok", expiresAt: 0 });
+  assert.deepEqual(text.details, ["rm[U+202E]-rf[U+200B]\nok"]);
 });

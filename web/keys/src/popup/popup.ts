@@ -7,10 +7,13 @@
 // What keeps it the person's: it arms only as the top window (the page is
 // served with `frame-ancestors 'none'` and COOP `same-origin` as well), Send
 // arms only once the window is a usable size and has been visible and
-// focused for a moment, and every label is set as text, never HTML.
+// focused for a moment with no click or key in that time (so a dashboard
+// that opens it under a pointer already clicking gets nothing), and every
+// label is set as text, never HTML.
 
 import type { ConfirmationView, PopupReply, PopupRequest } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import type { Port } from "../frame/frame.ts";
+import { visible } from "./confirmations.ts";
 
 /** The request id in the popup's URL fragment, or null. */
 export function requestIdFrom(hash: string): string | null {
@@ -31,12 +34,12 @@ export function describe(view: ConfirmationView): { heading: string; details: st
   const where = session ? `${machine} · ${session}` : machine;
   switch (view.action) {
     case "message":
-      return { heading: `Send to ${where}`, details: [view.text ?? ""] };
+      return { heading: `Send to ${where}`, details: [visible(view.text ?? "")] };
     case "interrupt":
       return { heading: `Interrupt ${where}`, details: ["The agent stops what it is doing."] };
     case "decide": {
       const decision = view.decision?.title ?? `decision ${view.decision?.id ?? ""}`;
-      const choice = view.choice === undefined ? "" : "text" in view.choice ? view.choice.text : view.choice.label ? `${view.choice.option}: ${view.choice.label}` : `option ${view.choice.option}`;
+      const choice = view.choice === undefined ? "" : "text" in view.choice ? visible(view.choice.text) : view.choice.label ? `${view.choice.option}: ${view.choice.label}` : `option ${view.choice.option}`;
       return { heading: `Answer on ${machine}`, details: [decision, choice] };
     }
   }
@@ -62,6 +65,11 @@ export class Arming {
     else if (this.since === null) this.since = this.now();
   }
 
+  /** A click or a key before Send armed: start over. */
+  input(): void {
+    if (!this.armed) this.since = null;
+  }
+
   get armed(): boolean {
     return this.since !== null && this.now() - this.since >= ARM_AFTER_MS;
   }
@@ -81,7 +89,7 @@ export interface PopupPage {
 }
 
 /** The popup's controller: returns `send`, `cancel` and `closing`, for the page's button and window events. */
-export function startPopup(page: PopupPage): { send(): void; cancel(): void; closing(): void; tick(): void } | null {
+export function startPopup(page: PopupPage): { send(): void; cancel(): void; closing(): void; tick(): void; input(): void } | null {
   const requestId = requestIdFrom(page.hash);
   if (!page.top || requestId === null) {
     page.show({ done: "There is nothing to confirm here." });
@@ -120,6 +128,10 @@ export function startPopup(page: PopupPage): { send(): void; cancel(): void; clo
   };
   return {
     tick,
+    input() {
+      arming.input();
+      tick();
+    },
     send() {
       tick();
       if (view === null || answered || !arming.armed) return;
