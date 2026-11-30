@@ -697,3 +697,68 @@ fn ld01_untrusted_text_is_cleaned() {
     assert_eq!(Choice::Text("x".repeat(1001)).cleaned(&options).unwrap_err().code(), "over_cap");
     assert_eq!(Choice::Text("\u{7}".into()).cleaned(&options).unwrap_err().code(), "bad_arguments");
 }
+
+/// BC07 (browser-device spec, D9): a host takes only `ping`, `lists`,
+/// `decide`, `message` and `interrupt` from a browser, from the shared
+/// corpus; a command type the corpus does not classify fails here, so a
+/// command added later is decided on purpose.
+#[test]
+fn bc07_a_host_takes_only_five_commands_from_a_browser() {
+    let corpus: serde_json::Value = serde_json::from_str(include_str!("fixtures/browser_host_commands.json")).unwrap();
+    let from = K::device(2, "browser").id();
+    let may: Vec<&str> = corpus["may"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(may, host_command::BROWSER_MAY, "the corpus and the host agree on the five");
+    for case in corpus["cases"].as_array().unwrap() {
+        let name = case["type"].as_str().unwrap();
+        let wire = case["command"].clone();
+        match case["browser"].as_str() {
+            None => {
+                assert!(may.contains(&name), "{name}");
+                host_command::admit(wire.clone(), &from, true).unwrap_or_else(|a| panic!("{name} from a browser: {a:?}"));
+            }
+            Some(code) => {
+                assert!(!may.contains(&name), "{name}");
+                assert_eq!(host_command::admit(wire.clone(), &from, true), Err(HostAnswer::refused(code, format!("a browser may send only ping, lists, decide, message, interrupt, not {name:?}"))));
+            }
+        }
+        // Never refused for being a browser's when it is not one.
+        if let Err(HostAnswer::Refused { code, .. }) = host_command::admit(wire, &from, false) {
+            assert_ne!(code, host_command::refusal::NOT_FOR_BROWSER, "{name}");
+        }
+    }
+}
+
+/// BC07: every command type a host knows is classified in the corpus.
+#[test]
+fn bc07_every_command_the_host_knows_is_classified() {
+    let corpus: serde_json::Value = serde_json::from_str(include_str!("fixtures/browser_host_commands.json")).unwrap();
+    let classified: Vec<&str> = corpus["cases"].as_array().unwrap().iter().map(|c| c["type"].as_str().unwrap()).collect();
+    let schema = serde_json::to_string(&schemars::schema_for!(HostCommand)).unwrap();
+    for t in classified.iter().filter(|t| **t != "someFutureCommand") {
+        assert!(schema.contains(&format!(r#""const":"{t}""#)), "{t} is no command the host knows");
+    }
+    let known = schema.matches(r#""const":""#).count();
+    assert_eq!(known, classified.len() - 1, "a command type was added to HostCommand: classify it in browser_host_commands.json");
+}
+
+/// BC07: a browser's steer and answer are the person's own, which it sends
+/// as a person and never as an agent; every other device sends an agent's.
+#[test]
+fn bc07_a_browsers_steers_carry_the_person_and_other_devices_the_agent() {
+    let from = K::device(2, "browser").id();
+    let sess = "0190f3c2-0000-7000-8000-0000000000aa";
+    let person = serde_json::json!({"kind": "person"});
+    let agent = serde_json::json!({"kind": "agent", "sessionId": sess});
+    let msg = |o: &serde_json::Value| serde_json::json!({"type": "message", "session": sess, "text": "go", "origin": o});
+    let int = |o: &serde_json::Value| serde_json::json!({"type": "interrupt", "session": sess, "origin": o});
+    let dec = |o: &serde_json::Value| serde_json::json!({"type": "decide", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "yes"}, "origin": o});
+    let makes: [&dyn Fn(&serde_json::Value) -> serde_json::Value; 3] = [&msg, &int, &dec];
+    for make in makes {
+        assert!(host_command::admit(make(&person), &from, true).is_ok());
+        assert!(host_command::admit(make(&agent), &from, true).is_err(), "an agent's origin from a browser");
+        assert!(host_command::admit(make(&agent), &from, false).is_ok());
+        assert!(host_command::admit(make(&person), &from, false).is_err(), "a person's origin from another device");
+    }
+    let named = serde_json::json!({"kind": "person", "sessionId": sess});
+    assert!(host_command::admit(dec(&named), &from, true).is_err(), "a browser's answer names no session");
+}
