@@ -10,7 +10,7 @@ import type { CommandRequest, ErrorCode, KeyWraps, ListEntry, Request } from "..
 
 export type Admitted = { ok: true; request: Request } | { ok: false; id: string | null; code: ErrorCode; message: string };
 
-/** The ops the frame passes on. `pairingMessage` and anything else are refused. */
+/** The ops the frame passes on. Anything else is refused. */
 export const OPS = [
   "status",
   "unlock",
@@ -25,6 +25,7 @@ export const OPS = [
   "hostCommand",
   "confirmation",
   "cancelConfirmation",
+  "pairingMessage",
 ] as const satisfies readonly Request["op"][];
 
 /** The largest sealed value the frame carries: far above a board's or a long answer's budget. */
@@ -195,5 +196,10 @@ function build(id_: string, op: Request["op"], m: Fields): Request {
     case "confirmation":
     case "cancelConfirmation":
       return { id: id_, op, requestId: string(m.requestId, "requestId", MAX_ID) };
+    case "pairingMessage": {
+      if (m.step === "ended") return { id: id_, op, step: "ended" };
+      if (m.step !== "spake" && m.step !== "reply") bad("a pairing message is a spake, a reply or an end");
+      return { id: id_, op, step: m.step as "spake" | "reply", message: sealed(m.message) };
+    }
   }
 }

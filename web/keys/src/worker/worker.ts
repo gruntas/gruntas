@@ -8,8 +8,10 @@
 //  - **frame**: protocol.ts's `Request`s, answered with `Reply`s, and
 //    `FrameEvent`s pushed. `unlock` arrives with the key the frame derived
 //    from the passkey (`passkey/passkey.ts`), as `key`.
-//  - **pairing**: `enroll`, with the new passkey's credential id and key.
-//    The pairing operations themselves are the pairing page's to add.
+//  - **pairing**: `enroll`, with the new passkey's credential id and key,
+//    then `pairBegin` and `pairCancel` (`pairing.ts`). The frames carry
+//    the pairing's messages to the dashboard and A's back (`pairingMessage`);
+//    the page hears `PairingPageEvent`s.
 //  - **popup**: the confirmation's, which the confirmation gate answers
 //    (`popup/confirmations.ts`). The gate also takes every `hostCommand`:
 //    a steer or a decision answer is signed only on a popup port's
@@ -22,12 +24,14 @@ import type { ErrorCode, FrameEvent, Op, PopupReply, PopupRequest, Reply, Result
 import { BrowserDevice, loadModule, registryOrigin } from "./module";
 import { KeyError, Keys } from "./keys";
 import { Store } from "./store";
+import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 
 type Role = "frame" | "popup" | "pairing";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 
 const frames = new Set<MessagePort>();
+const pairingPages = new Set<MessagePort>();
 
 function broadcast(event: FrameEvent): void {
   for (const port of frames) port.postMessage(event);
@@ -57,11 +61,26 @@ function codeOf(message: string): ErrorCode {
 }
 
 function failure(e: unknown): { code: ErrorCode; message: string } {
-  if (e instanceof KeyError) return { code: e.code, message: e.message };
+  if (e instanceof KeyError || e instanceof PairingError) return { code: e.code, message: e.message };
   if (e instanceof ConfirmationError) return e.error;
   const message = e instanceof Error ? e.message : String(e);
   return { code: codeOf(message), message };
 }
+
+const pairingOf = (k: Keys) =>
+  (pairings ??= new Pairing({
+    keys: k,
+    outgoing(outgoing) {
+      broadcast({ kind: "event", event: "pairing", outgoing });
+      return frames.size > 0;
+    },
+    page(event) {
+      for (const p of pairingPages) p.postMessage(event);
+    },
+    paired: () => void k.status().then((status) => broadcast({ kind: "event", event: "unlocked", status })),
+    failure,
+  }));
+let pairings: Pairing | undefined;
 
 const text = (v: unknown): v is string => typeof v === "string";
 const bytes = (v: unknown): v is Uint8Array => v instanceof Uint8Array;
@@ -119,6 +138,8 @@ async function frame(k: Keys, m: Incoming): Promise<Results[Op]> {
       if (!text(userId) || !text(to) || typeof command !== "object" || command === null) bad("hostCommand takes a user, a device and a command");
       return k.use((d) => gate.hostCommand(userId, to, command as never, d));
     }
+    case "pairingMessage":
+      return pairingOf(k).incoming(m as never);
     case "confirmation":
     case "cancelConfirmation":
       if (!text(m.requestId)) bad(`${m.op} takes a request id`);
@@ -148,6 +169,8 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
     if (!bytes(m.credentialId)) bad("enroll takes the passkey's credential id");
     return k.enroll(m.credentialId, m.key);
   }
+  if (m.op === "pairBegin") return pairingOf(k).begin(m as never);
+  if (m.op === "pairCancel") return pairingOf(k).cancel();
   throw new KeyError("refused", `${String(m.op)} is not an operation the pairing page has`);
 }
 
@@ -156,6 +179,7 @@ function serve(port: MessagePort, role: Role): void {
     frames.add(port);
     port.addEventListener("close", () => frames.delete(port));
   }
+  if (role === "pairing") pairingPages.add(port);
   port.onmessage = async (event: MessageEvent) => {
     const m = (event.data ?? {}) as Incoming;
     const id = text(m.id) ? m.id : "";

@@ -1,0 +1,66 @@
+// The pairing page's own logic (D2, BRD-7, BRD-10), apart from the document
+// it runs in, so node can test it: what this browser is called, what it takes
+// from the link that opened the page, and whether it can pair at all.
+
+/** The machine and the person the dashboard names in the link's fragment: `#user=<id>&machine=<32 hex digits>`. */
+export function fromFragment(hash: string): { userId: string; aDevice: string } | null {
+  const p = new URLSearchParams(hash.replace(/^#/, ""));
+  const userId = p.get("user");
+  const aDevice = p.get("machine");
+  if (userId === null || aDevice === null || !/^[A-Za-z0-9_-]{1,64}$/.test(userId) || !/^[0-9a-f]{32}$/.test(aDevice)) return null;
+  return { userId, aDevice };
+}
+
+export interface Environment {
+  userAgent: string;
+  platform?: string;
+  /** `navigator.userAgentData.platform`, when there is one. */
+  uaPlatform?: string;
+}
+
+/** The browser's family, as a person would say it. */
+export function browserName(userAgent: string): string {
+  if (/\bEdg(e|A|iOS)?\//.test(userAgent)) return "Edge";
+  if (/\bOPR\/|\bOpera\b/.test(userAgent)) return "Opera";
+  if (/\b(Firefox|FxiOS)\//.test(userAgent)) return "Firefox";
+  if (/\b(Chrome|HeadlessChrome|CriOS)\//.test(userAgent)) return "Chrome";
+  if (/\bSafari\//.test(userAgent)) return "Safari";
+  return "Browser";
+}
+
+/** The operating system, as the CLI names its own (`Linux`, `macOS`, `Windows`): what the person reads, and what the device list keeps. */
+export function osName(env: Environment): { label: string; os: string } {
+  const p = `${env.uaPlatform ?? ""} ${env.platform ?? ""} ${env.userAgent}`;
+  if (/Android/i.test(p)) return { label: "Android", os: "Android" };
+  if (/iPhone|iPad|iPod|iOS/i.test(p)) return { label: "iOS", os: "iOS" };
+  if (/CrOS|Chrome OS/i.test(p)) return { label: "ChromeOS", os: "ChromeOS" };
+  if (/Mac/i.test(p)) return { label: "macOS", os: "macOS" };
+  if (/Win/i.test(p)) return { label: "Windows", os: "Windows" };
+  if (/Linux|X11/i.test(p)) return { label: "Linux", os: "Linux" };
+  return { label: "an unknown system", os: "Unknown" };
+}
+
+/** `<browser> on <os>`, the name the device list shows, and the os it keeps. */
+export function deviceName(env: Environment): { name: string; os: string } {
+  const { label, os } = osName(env);
+  return { name: `${browserName(env.userAgent)} on ${label}`, os };
+}
+
+/** Why this browser cannot pair, or null: a SharedWorker holds the keys, and a passkey with PRF seals them (D6). */
+export async function cannotPair(w: {
+  SharedWorker?: unknown;
+  PublicKeyCredential?: { getClientCapabilities?: () => Promise<Record<string, boolean>> };
+  credentials?: unknown;
+}): Promise<string | null> {
+  if (typeof w.SharedWorker !== "function") return "This browser has no SharedWorker, which holds its keys for every tab, so it can't be paired as a device.";
+  const pk = w.PublicKeyCredential;
+  if (typeof pk !== "function" || !w.credentials) return "This browser has no passkeys, so it can't be paired as a device.";
+  const caps = await (pk as { getClientCapabilities?: () => Promise<Record<string, boolean>> }).getClientCapabilities?.().catch(() => undefined);
+  if (caps && caps["extension:prf"] === false) return "This browser's passkeys don't support the PRF extension, which seals this browser's keys, so it can't be paired as a device.";
+  return null;
+}
+
+/** A code as typed: spaces gone, upper case. The module checks the rest. */
+export function normalizeCode(typed: string): string {
+  return typed.replace(/\s+/g, "").toUpperCase();
+}

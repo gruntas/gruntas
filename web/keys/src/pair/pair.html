@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Pair this browser · Gruntas</title>
+<link rel="stylesheet" href="/confirm.css">
+<main>
+  <h1>Pair this browser</h1>
+  <p id="message">Run <code>gruntas devices add</code> on a machine you're signed into, then type the code it shows.</p>
+  <form id="form" autocomplete="off">
+    <p><label>Code <input id="code" name="code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="16" size="12" required></label></p>
+    <p class="hint" id="name"></p>
+    <p class="actions">
+      <button id="cancel" type="button" hidden>Cancel</button>
+      <button id="pair" type="submit">Pair</button>
+    </p>
+  </form>
+</main>
+<script type="module" src="/pair.js"></script>

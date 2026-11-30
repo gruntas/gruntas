@@ -1,7 +1,7 @@
 // Builds the key origin's site into dist/: every page's script and the
 // SharedWorker (`/worker.js`, an ES module carrying the WebAssembly module
 // it runs, src/worker/module.ts), with the pages' HTML and CSS beside them:
-// /frame (the key frame), /confirm (the confirmation popup) and /unlock. The
+// /frame (the key frame), /confirm (the confirmation popup), /unlock and /pair (the pairing page). The
 // module and its glue come from `make wasm-pkg` (target/wasm-pkg, or
 // GRUNTAS_WASM_PKG). `--test` also builds the browser tests' harness into
 // dist-test/, which never ships.
@@ -24,7 +24,7 @@ for (const f of ["gruntas_wasm.js", "gruntas_wasm_bg.wasm"]) {
 }
 
 /** The site's scripts: one entry each, served at the site's root by name. */
-const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts" };
+const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts", pair: "src/pair/main.ts" };
 
 const common = {
   bundle: true,

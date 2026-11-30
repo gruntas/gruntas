@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-unit name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit name-sweep bench pi-test pi-bundle
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -143,6 +143,15 @@ wasm-typings: wasm-pkg ## Regenerate crates/gruntas-wasm/ts/gruntas_wasm.d.ts
 # `cd web/keys && npx playwright-core install chromium` downloads.
 keys-test: wasm-pkg ## Type-check and test the key origin's site in a browser
 	cd web/keys && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+# BRD-5, BRD-7, BRD-10: a browser pairs against a real `gruntas devices add`
+# and the stand-in registry, unlocks, opens a board, seals a ping and opens
+# its answer; a wrong code ends the pairing. The machine on the other side is
+# crates/gruntas/examples/browser_world.rs. Heavier than `keys-test` (it builds
+# the full gruntas), so it is its own job in CI, and not part of `make check`.
+keys-e2e: wasm-pkg ## A browser pairs against `gruntas devices add`, end to end
+	cargo build --locked -p gruntas --features harness --bin gruntas --example browser_world
+	cd web/keys && npm ci --no-audit --no-fund && npm run e2e
 
 # BRD-4, D11: the key frame, the confirmation popup and the headers files,
 # on node's own runner against a worker double: no module and no browser,
