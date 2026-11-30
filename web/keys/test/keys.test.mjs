@@ -228,7 +228,8 @@ test("the SharedWorker: one unlock serves every tab, reopening the browser needs
     assert.equal((await two.h("frameAsk", { op: "enroll", credentialId: new Uint8Array(4) })).error.code, "refused");
     assert.equal((await two.h("frameAsk", { op: "export" })).error.code, "refused");
     assert.equal((await two.h("frameAsk", { op: "signRequest", method: "POST", target: "/v1/devices" })).error.code, "refused");
-    assert.equal((await two.h("popupAsk", { op: "pending", requestId: "x" })).error.code, "bad_request");
+    // The confirmation gate answers a popup port: a request id nothing staged has no outcome left.
+    assert.equal((await two.h("popupAsk", { op: "pending", requestId: "x" })).error.code, "expired");
 
     assert.equal((await one.h("frameAsk", { op: "lock" })).result.locked, true);
     assert.equal((await two.h("frameAsk", { op: "openBoard", host: "00112233445566778899aabbccddeeff", sealed: new Uint8Array(3) })).error.code, "locked");

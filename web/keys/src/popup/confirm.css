@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+main { max-width: 32rem; margin: 1.5rem auto; padding: 0 1rem; }
+h1 { font-size: 1.1rem; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+#details p { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.actions { display: flex; gap: .5rem; justify-content: flex-end; }
+button { font: inherit; padding: .4rem 1rem; }
+.hint { font-size: .85rem; opacity: .7; }

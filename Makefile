@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-unit name-sweep bench pi-test pi-bundle
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -63,7 +63,7 @@ check: ## Everything CI runs
 	$(MAKE) -j$(CHECK_JOBS) $(OUTPUT_SYNC) check-build
 	$(MAKE) check-run
 
-check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test
+check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit
 
 check-run: golden-run test-run
 
@@ -143,6 +143,12 @@ wasm-typings: wasm-pkg ## Regenerate crates/gruntas-wasm/ts/gruntas_wasm.d.ts
 # `cd web/keys && npx playwright-core install chromium` downloads.
 keys-test: wasm-pkg ## Type-check and test the key origin's site in a browser
 	cd web/keys && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+# BRD-4, D11: the key frame, the confirmation popup and the headers files,
+# on node's own runner against a worker double: no module and no browser,
+# so `make check` runs them too. `keys-test` type-checks them with the rest.
+keys-unit: ## The key frame's, the confirmation popup's and the headers' tests
+	node --test $(wildcard web/keys/src/*.test.ts web/keys/src/*/*.test.ts)
 
 # R-REN-13: every use of the old name is on scripts/name_sweep.allow, with why.
 name-sweep: ## Fail on the old product name outside its allowlist

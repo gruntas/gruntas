@@ -7,11 +7,13 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": false,
     "paths": {
       "gruntas-wasm": ["../../crates/gruntas-wasm/ts/gruntas_wasm.d.ts"],
       "gruntas-protocol": ["../../crates/gruntas-wasm/ts/protocol.ts"]
     }
   },
-  "include": ["src", "test/*.ts"]
+  "include": ["src", "test/*.ts"],
+  "exclude": ["src/**/*.test.ts", "src/test"]
 }
