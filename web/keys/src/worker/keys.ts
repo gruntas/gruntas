@@ -55,8 +55,11 @@ function pairedIn(sealed: Map<SlotName, unknown>): boolean {
 
 /** A module that holds nothing any more. */
 function drop(device: BrowserDevice): void {
-  device.lock();
-  device.free();
+  try {
+    device.lock();
+  } finally {
+    device.free();
+  }
 }
 
 export class Keys {
@@ -145,7 +148,6 @@ export class Keys {
       let device: BrowserDevice | undefined;
       try {
         for (const [slot, sealed] of await this.store.sealed()) slots.push([slot, await openFromRest(restPrivate, slot, sealed)]);
-        await this.lockNow();
         device = this.makeDevice();
         for (const [slot, bytes] of slots) device.loadSlot(slot, bytes);
         const wrap = await newWrapKey();
@@ -153,7 +155,10 @@ export class Keys {
         const changes: Change[] = [{ store: STORES.unlocked, clear: true }];
         for (const [slot, bytes] of slots) changes.push({ store: STORES.unlocked, key: slot, value: await sealUnder(wrap, slot, bytes) });
         changes.push({ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord });
+        // One transaction replaces the unlock and its copies: until it lands,
+        // an earlier unlock stays whole, in memory and on disk.
         await this.store.commit(changes);
+        this.forget();
         this.hold(device, wrap, until, enrollment.restPublic);
         device = undefined;
       } finally {
