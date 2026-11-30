@@ -1,0 +1,17 @@
+{
+  "about": "Wire documents of a machine's sealed presence and status board, as they are before sealing: the fields a dashboard reads for a machine's form and its six-hour agent-slot load. Each case is read by the current types, which say what it opens as (`form`, or null when absent; `load`, the percents in the history, empty when absent), and by the previous types, which ignore both fields and still read the rest.",
+  "presence": [
+    {"case": "a laptop", "doc": {"device": "d", "name": "n", "os": "linux", "version": "0.31.0", "onlineSinceMs": 1, "form": "laptop"}, "form": "laptop"},
+    {"case": "a desktop", "doc": {"device": "d", "name": "n", "os": "linux", "version": "0.31.0", "onlineSinceMs": 1, "form": "desktop"}, "form": "desktop"},
+    {"case": "a mini", "doc": {"device": "d", "name": "n", "os": "macos", "version": "0.31.0", "onlineSinceMs": 1, "form": "mini"}, "form": "mini"},
+    {"case": "no form: the OS did not say", "doc": {"device": "d", "name": "n", "os": "linux", "version": "0.31.0", "onlineSinceMs": 1}, "form": null},
+    {"case": "a form from a newer host", "doc": {"device": "d", "name": "n", "os": "linux", "version": "9.0.0", "onlineSinceMs": 1, "form": "tablet"}, "form": null},
+    {"case": "a form that is not a word", "doc": {"device": "d", "name": "n", "os": "linux", "version": "9.0.0", "onlineSinceMs": 1, "form": {"kind": "laptop"}}, "form": null}
+  ],
+  "board": [
+    {"case": "two samples", "doc": {"device": "d", "publishedAt": "2026-11-30T06:00:00Z", "sessions": [], "tasks": [], "loadHistory": [{"at": "2026-11-30T05:50:00Z", "inUse": 1, "total": 4, "percent": 25}, {"at": "2026-11-30T06:00:00Z", "inUse": 4, "total": 4, "percent": 100}]}, "load": [25, 100]},
+    {"case": "no history: an older host, or one with no slots", "doc": {"device": "d", "publishedAt": "2026-11-30T06:00:00Z", "sessions": [], "tasks": []}, "load": []},
+    {"case": "an empty history", "doc": {"device": "d", "publishedAt": "2026-11-30T06:00:00Z", "sessions": [], "tasks": [], "loadHistory": []}, "load": []},
+    {"case": "a history this build cannot read", "doc": {"device": "d", "publishedAt": "2026-11-30T06:00:00Z", "sessions": [], "tasks": [], "loadHistory": [{"at": "now", "load": "high"}]}, "load": []}
+  ]
+}

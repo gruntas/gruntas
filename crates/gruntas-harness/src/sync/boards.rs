@@ -141,13 +141,14 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
             t
         })
         .collect();
-    Board { device: device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks }
+    Board { device: device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
 }
 
 /// One check of the board, `c` deciding: published when due, with its
 /// counts under `statistics_id`. An error is `(code, message)`.
-pub fn tick(c: &mut Coalescer, dir: &Path, a: &Announcer, statistics_id: &str) -> Result<(), (String, String)> {
-    let b = board(dir, &a.device);
+pub fn tick(c: &mut Coalescer, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample]) -> Result<(), (String, String)> {
+    let mut b = board(dir, &a.device);
+    b.load_history = load.to_vec();
     c.changes.observe(dir, &b.tasks, jiff::Timestamp::now());
     let now = Instant::now();
     if !c.due(&b.tasks, now) {

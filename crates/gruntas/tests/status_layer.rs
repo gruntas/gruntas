@@ -31,12 +31,14 @@ fn two_machines() -> Vec<Board> {
             task("c1", TaskState::InputRequired, "github.com/acme/app", Some("p1"), "waiting on a permission", "2026-11-23T11:50:00Z"),
             task("o1", TaskState::Completed, "github.com/acme/site", None, "shipped", "2026-11-23T11:00:00Z"),
         ],
+        load_history: Vec::new(),
     };
     let server = Board {
         device: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
         published_at: "2026-11-23T11:59:30Z".into(),
         sessions: vec!["s1".into()],
         tasks: vec![task("s1", TaskState::Canceled, "github.com/acme/app", None, "fixing CI", "2026-11-23T11:30:00Z")],
+        load_history: Vec::new(),
     };
     vec![laptop, server]
 }
@@ -719,7 +721,7 @@ fn sl05_an_over_budget_board_is_trimmed_in_order_and_read_elsewhere() {
         t.history = (0..MAX_HISTORY).map(report).collect();
         t
     }));
-    let board = Board { device: p.device(a), published_at: "2026-11-23T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks };
+    let board = Board { device: p.device(a), published_at: "2026-11-23T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
     assert!(board.sealed_len() > MAX_SEALED);
     gruntas_harness::sync::boards::publish(&board, &announcer, &gruntas_client::status::statistics_id()).unwrap();
     let read = p.board_of(b, a, |_| true);

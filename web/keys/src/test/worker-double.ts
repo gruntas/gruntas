@@ -87,7 +87,7 @@ export class WorkerDouble {
         case "cancelConfirmation":
           return { id: r.id, ok: true, op: "cancelConfirmation", result: this.confirmations.cancel(r.requestId) };
         case "openBoard": {
-          const board = { device: r.host, publishedAt: "2026-11-30T00:00:00Z", sessions: [SESSION], tasks: [{ id: SESSION, status: { state: "TASK_STATE_WORKING" as const, message: { messageId: "m", role: "ROLE_AGENT", parts: [{ text: "storefront" }] }, timestamp: "2026-11-30T00:00:00Z" }, metadata: {} }] };
+          const board = { device: r.host, publishedAt: "2026-11-30T00:00:00Z", sessions: [SESSION], tasks: [{ id: SESSION, status: { state: "TASK_STATE_WORKING" as const, message: { messageId: "m", role: "ROLE_AGENT", parts: [{ text: "storefront" }] }, timestamp: "2026-11-30T00:00:00Z" }, metadata: {} }], loadHistory: [{ at: "2026-11-30T00:00:00Z", inUse: 1, total: 4, percent: 25 }] };
           this.confirmations.sawBoard(r.host, board);
           return { id: r.id, ok: true, op: "openBoard", result: board };
         }

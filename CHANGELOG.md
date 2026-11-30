@@ -19,6 +19,21 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- A machine now reports what kind it is, and how loaded its agents have been
+  for the last six hours, to your other devices, so a dashboard can draw each
+  machine as a desktop, a laptop or a mini and chart its load. Both ride inside
+  the records the machine already seals to your devices, so the registry still
+  sees neither. The kind (`form`: `desktop`, `laptop` or `mini`) comes from the
+  machine's own OS (the chassis type on Linux, the model on macOS) and is left
+  out where the OS does not say. The load history is one sample every ten
+  minutes of agent slots in use over slots in all, as a percent; the daemon
+  keeps it across restarts, and it is the first thing dropped when a status
+  board has to shrink to fit. Older versions ignore both fields. The key
+  origin's page and its WebAssembly typings carry them, so a release of this
+  carries a new key-origin site hash.
+
 ## [2026.11.9] - 2026-11-30
 
 **Lists, decisions and the assistant; your browser as a device.** Agents

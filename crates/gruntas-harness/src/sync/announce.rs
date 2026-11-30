@@ -243,6 +243,79 @@ fn free_memory() -> u64 {
     0
 }
 
+/// What kind of machine this is, where the OS says so (IC01): the DMI
+/// chassis type on Linux, the model on macOS. None anywhere else, and where
+/// the OS gives no answer that names one. Read once.
+pub fn form() -> Option<presence::Form> {
+    static FORM: std::sync::OnceLock<Option<presence::Form>> = std::sync::OnceLock::new();
+    *FORM.get_or_init(read_form)
+}
+
+#[cfg(target_os = "linux")]
+fn read_form() -> Option<presence::Form> {
+    form_of_chassis(std::fs::read_to_string("/sys/class/dmi/id/chassis_type").ok()?.trim().parse().ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn read_form() -> Option<presence::Form> {
+    let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let model = run("/usr/sbin/sysctl", &["-n", "hw.model"])?;
+    // Apple silicon's generic identifiers ("Mac14,3") name no shape: its
+    // hardware report does.
+    form_of_mac_model(model.trim()).or_else(|| {
+        let report = run("/usr/sbin/system_profiler", &["SPHardwareDataType"])?;
+        report.lines().find_map(|l| l.trim().strip_prefix("Model Name:")).and_then(|n| form_of_mac_name(n.trim()))
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn read_form() -> Option<presence::Form> {
+    None
+}
+
+/// The form an SMBIOS chassis type (DMTF DSP0134 §7.4.1) names: a desktop,
+/// all-in-one or tower is a desktop; a notebook, portable, tablet or
+/// convertible a laptop; a mini PC or a stick a mini. A server, a rack or
+/// anything else is none.
+pub fn form_of_chassis(kind: u32) -> Option<presence::Form> {
+    use presence::Form::{Desktop, Laptop, Mini};
+    match kind {
+        3 | 4 | 5 | 6 | 7 | 13 | 15 | 16 | 24 => Some(Desktop),
+        8 | 9 | 10 | 14 | 30 | 31 | 32 => Some(Laptop),
+        35 | 36 => Some(Mini),
+        _ => None,
+    }
+}
+
+/// The form a Mac's `hw.model` names: `Macmini9,1`, `MacBookPro18,1`,
+/// `iMac21,1`. None for a generic identifier (`Mac14,3`).
+pub fn form_of_mac_model(model: &str) -> Option<presence::Form> {
+    use presence::Form::{Desktop, Laptop, Mini};
+    let family = model.split(|c: char| c.is_ascii_digit()).next().unwrap_or("");
+    match family {
+        "Macmini" => Some(Mini),
+        "MacBook" | "MacBookAir" | "MacBookPro" => Some(Laptop),
+        "iMac" | "MacPro" | "iMacPro" => Some(Desktop),
+        _ => None,
+    }
+}
+
+/// The form a Mac's marketing name (its hardware report's "Model Name")
+/// names: "Mac mini", "MacBook Air", "Mac Studio", "iMac".
+pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
+    use presence::Form::{Desktop, Laptop, Mini};
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("mac mini") {
+        Some(Mini)
+    } else if name.starts_with("macbook") {
+        Some(Laptop)
+    } else if name.starts_with("imac") || name.starts_with("mac studio") || name.starts_with("mac pro") {
+        Some(Desktop)
+    } else {
+        None
+    }
+}
+
 /// The allocation fields of `record` filled in before it is fitted
 /// (R-ALLOC-1, R-ALLOC-12): `capacity`; `accepting` from `policy`
 /// (`sync.accept`); and `repositories`, each of `record.directories` whose
@@ -445,6 +518,8 @@ struct Ticks {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// Quick refreshes after a delivered command (D8).
     responsive: Responsive,
+    /// The agent-slot load over the last six hours, kept across restarts (IC01).
+    load: super::load::History,
 }
 
 impl Ticks {
@@ -461,7 +536,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
         return false;
     };
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default() };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()) };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -487,7 +562,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         if t.published && t.paused.is_none() && !t.stopping()
             && let Some(a) = &last
         {
-            board.tick(&c.socket, a);
+            board.tick(&c.socket, a, t.load.samples());
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -554,9 +629,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)) };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
-    fill(&mut record, &policy, capacity(builds, agents));
+    let capacity = capacity(builds, agents);
+    t.load.record(jiff::Timestamp::now(), capacity.agent_slots.in_use, capacity.agent_slots.total);
+    fill(&mut record, &policy, capacity);
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
@@ -635,8 +712,8 @@ struct Boards {
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
-    fn tick(&mut self, socket: &Path, a: &Announcer) {
-        match boards::tick(&mut self.due, socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id) {
+    fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
+        match boards::tick(&mut self.due, socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
@@ -768,8 +845,16 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_os_names_a_form_or_none() {
+        use presence::Form::{Desktop, Laptop, Mini};
+        assert_eq!([3, 9, 10, 31, 35, 17, 1, 0].map(form_of_chassis), [Some(Desktop), Some(Laptop), Some(Laptop), Some(Laptop), Some(Mini), None, None, None]);
+        assert_eq!(["Macmini9,1", "MacBookPro18,1", "MacBookAir10,1", "iMac21,1", "MacPro7,1", "Mac14,3", ""].map(form_of_mac_model), [Some(Mini), Some(Laptop), Some(Laptop), Some(Desktop), Some(Desktop), None, None]);
+        assert_eq!(["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name), [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]);
+    }
+
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

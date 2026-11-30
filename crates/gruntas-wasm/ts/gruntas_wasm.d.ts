@@ -110,7 +110,12 @@ export interface Announcement {
     capacity?: Capacity | null;
     repositories: { directory: string; origin: string }[];
     accepting: boolean;
+    /** What kind of machine it is, where its OS says so; absent when not known (and for a value this module does not know). */
+    form?: Form;
 }
+
+/** The shape of a machine, as its presence announces it (`presence::Form`). */
+export type Form = "desktop" | "laptop" | "mini";
 
 export interface AnnouncedInstance {
     name: string;
@@ -165,6 +170,18 @@ export interface Board {
     publishedAt: string;
     sessions: string[];
     tasks: Task[];
+    /** The machine's agent-slot load over the last six hours, oldest first, a sample every ten minutes (at most 37). Absent when it has none. */
+    loadHistory?: LoadSample[];
+}
+
+/** One sample of agent-slot load (`status::LoadSample`): slots in use ÷ slots in all, as a whole percent. */
+export interface LoadSample {
+    /** When it was taken, RFC 3339, the machine's clock. */
+    at: string;
+    inUse: number;
+    total: number;
+    /** 0 to 100. */
+    percent: number;
 }
 
 /** A host's answer to a command (`host_command::HostAnswer`). `lists` and `decided` carry the `lists` module's shapes, left open here. */

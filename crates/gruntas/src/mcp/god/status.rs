@@ -241,7 +241,7 @@ mod tests {
     }
 
     fn machine(name: &str, tasks: Vec<Task>) -> Machine {
-        let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks };
+        let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
         Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap() }
     }
 
