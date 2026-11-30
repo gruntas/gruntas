@@ -212,8 +212,13 @@ export class Keys {
   private forget(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.held) drop(this.held.device);
+    const held = this.held;
     this.held = null;
+    try {
+      if (held) drop(held.device);
+    } catch {
+      // Freed all the same: nothing here holds it any longer.
+    }
   }
 
   private wipe(): Promise<void> {

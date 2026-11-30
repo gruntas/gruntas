@@ -215,11 +215,18 @@ export class Store {
     const stores = [...new Set(changes.map((c) => c.store))];
     if (stores.length === 0) return Promise.resolve();
     const tx = this.db.transaction(stores, "readwrite", { durability: "strict" });
-    for (const c of changes) {
-      const s = tx.objectStore(c.store);
-      if ("clear" in c) s.clear();
-      else if (c.value === undefined) s.delete(c.key);
-      else s.put(c.value, c.key);
+    try {
+      for (const c of changes) {
+        const s = tx.objectStore(c.store);
+        if ("clear" in c) s.clear();
+        else if (c.value === undefined) s.delete(c.key);
+        else s.put(c.value, c.key);
+      }
+    } catch (e) {
+      // A write refused on the spot (a value that does not clone) would
+      // otherwise let the ones before it commit.
+      tx.abort();
+      return Promise.reject(e);
     }
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => resolve();
