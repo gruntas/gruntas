@@ -12,8 +12,8 @@
 // Claude Code on the session's gruntas account.
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { installClaude, systemAccounts } from './claude/extension.ts'
-import type { Claude } from './claude/extension.ts'
+import { installClaude, installProvider, systemAccounts } from './claude/extension.ts'
+import type { Claude, Runtime } from './claude/extension.ts'
 import { argv, LIMIT_MS, sessionEnd, sessionStart, stop, systemHost, toolEvent } from './hook.ts'
 import type { HookEvent, Host, Session } from './hook.ts'
 
@@ -166,8 +166,32 @@ export async function claude(pi: ExtensionAPI, host: Host, env: Record<string, s
   }
 }
 
+/**
+ * The environment variable that selects the provider-only entry: `1` registers the `gruntas`
+ * provider alone, on the account GRUNTAS_PI_ACCOUNT names, and nothing else of the extension —
+ * no hooks, no session registration, no gruntas-mcp, no skill, picker or rollover. gruntas's
+ * assistant runs pi so (`assistant/pi.rs`), every tool of the run its own.
+ */
+export const PROVIDER_ONLY = 'GRUNTAS_PI_PROVIDER_ONLY'
+
+/** The provider-only entry: the `gruntas` provider on `env`'s GRUNTAS_PI_ACCOUNT, and only it. */
+export async function providerOnly(pi: ExtensionAPI, host: Pick<Host, 'platform'>, env: Record<string, string | undefined>, load: () => Promise<{ runtime: Runtime }> = loadRuntime): Promise<void> {
+  if (host.platform === 'win32') return
+  const account = env.GRUNTAS_PI_ACCOUNT
+  if (!account) throw new Error(`gruntas: ${PROVIDER_ONLY}=1 needs the account in GRUNTAS_PI_ACCOUNT`)
+  // Without the Agent SDK each turn fails saying how to fetch it.
+  const { runtime } = await load()
+  installProvider(pi, runtime, { name: account })
+}
+
+/** The provider's runtime, from a real pi and the Agent SDK. */
+async function loadRuntime(): Promise<{ runtime: Runtime }> {
+  return (await import('./claude/runtime.ts')).load()
+}
+
 export default async function gruntas(pi: ExtensionAPI): Promise<void> {
   const host = systemHost()
+  if (process.env[PROVIDER_ONLY] === '1') return providerOnly(pi, host, process.env)
   install(pi, host)
   await claude(pi, host, process.env)
 }

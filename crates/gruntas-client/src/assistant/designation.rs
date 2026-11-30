@@ -96,6 +96,9 @@ pub struct Designate {
     /// The machine, in hex.
     pub device: String,
     pub account: String,
+    /// The harness the person named (`--harness`), as `gruntas run` names
+    /// it; none for the account's own.
+    pub harness: Option<String>,
     /// The reach, device ids in hex.
     pub reach: Vec<String>,
     /// `HH:MM`, the designated machine's local time.
@@ -186,8 +189,8 @@ fn checked(want: &Designate) -> Result<(), DesignationRefusal> {
 /// at epoch `seen`. With the assistant off: `want` designated under a new
 /// epoch, naming the designation before it, its lease starting `now`. With
 /// it on and `want` naming the designated machine: the lease renewed (the
-/// epoch kept) with `want`'s account, reach and brief time, which the
-/// person saw listed. Anything else while it is on is refused: a move is
+/// epoch kept) with `want`'s account, harness, reach and brief time, which
+/// the person saw listed. Anything else while it is on is refused: a move is
 /// `move_to`'s. A record at another epoch than `seen` is refused, so a yes
 /// to a renewal never turns the assistant back on after an `off`.
 pub fn turn_on(record: &AssistantRecord, want: &Designate, seen: u64, now: jiff::Timestamp) -> Result<(AssistantRecord, Turned), DesignationRefusal> {
@@ -198,7 +201,7 @@ pub fn turn_on(record: &AssistantRecord, want: &Designate, seen: u64, now: jiff:
         if want.device != d.device {
             return Err(DesignationRefusal::AlreadyOn { device: d.device.clone() });
         }
-        next.designation = Some(Designation { account: want.account.clone(), reach: want.reach.clone(), brief: want.brief.clone(), lease_start: now.to_string(), ..d.clone() });
+        next.designation = Some(Designation { account: want.account.clone(), harness: want.harness.clone(), reach: want.reach.clone(), brief: want.brief.clone(), lease_start: now.to_string(), ..d.clone() });
         return Ok((next, Turned::Renewed));
     }
     next.epoch = record.epoch + 1;
@@ -272,6 +275,7 @@ fn designation(want: &Designate, epoch: u64, before: Option<&Designation>, now: 
     Designation {
         device: want.device.clone(),
         account: want.account.clone(),
+        harness: want.harness.clone(),
         epoch,
         previous: before.map(|b| PreviousDesignation { device: b.device.clone(), epoch: b.epoch }),
         reach: want.reach.clone(),

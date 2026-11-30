@@ -1030,19 +1030,28 @@ mod as06 {
 
     #[test]
     fn as06_pi_runs_with_exactly_the_allow_list_or_is_refused_naming_why() {
-        // pi runs on a Claude Code account, so it is refused by name, even
-        // on an account Claude Code itself would run on.
+        // pi runs on a Claude Code account (AS06b): named, it gets its own
+        // adapter there, which proves the allow-list on every run (the
+        // `as06b` tests); on an account that is not Claude Code's it is
+        // refused naming why, and making either starts nothing.
         let d = dir("pi");
         let registry = accounts(&d);
         assert_eq!(Harness::parse("pi"), Ok(Harness::Pi));
+        assert_eq!(Harness::Pi.refusal(), None);
         for account in ["claude:work", "claude"] {
             assert_eq!(Harness::of_kind(registry.get(account).unwrap().kind), Some(Harness::ClaudeCode), "pi is never found from an account");
-            let why = refused(&d, &registry, Harness::Pi, account);
-            assert_eq!(Some(why.as_str()), Harness::Pi.refusal());
-            for named in ["pi", "only the assistant's tools", "hooks", "Claude Code"] {
-                assert!(why.contains(named), "{named} in {why}");
-            }
+            let a = adapter(Harness::Pi, registry.get(account).unwrap(), d.join("run")).expect("pi's adapter");
+            assert_eq!(a.harness(), "pi");
+            assert!(!d.join("started").exists(), "making an adapter starts nothing");
         }
+        for account in ["codex:team", "claude:x"] {
+            let why = refused(&d, &registry, Harness::Pi, account);
+            assert_eq!(why, format!("{account:?} is not a Claude Code account"));
+        }
+        assert_eq!(Harness::designated(Some("pi"), "claude-code"), Ok(Harness::Pi));
+        assert_eq!(Harness::designated(None, "claude-code"), Ok(Harness::ClaudeCode));
+        assert!(Harness::designated(Some("gemini"), "claude-code").is_err());
+        assert!(Harness::designated(None, "anthropic-api").is_err());
     }
 
     #[test]
@@ -1120,6 +1129,198 @@ mod as06 {
         assert!(declared.iter().any(|t| t == "exec"), "{declared:?}");
         assert!(assistant::exactly_allowed(declared.iter().map(String::as_str)).is_err());
         assert!(!declared.iter().any(|t| TOOLS.contains(&t.as_str())));
+    }
+}
+
+// AS06b: the assistant on pi, its run's tools proved on every run.
+
+#[cfg(unix)]
+mod as06b {
+    use gruntas_client::assistant::{self, TOOLS};
+    use gruntas_harness::assistant::pi::{PiAdapter, BEYOND_PI, TRIAGE_MODEL};
+    use gruntas_harness::assistant::{Adapter, Run, RunError, RunKind, Runner, Tools};
+    use gruntas_harness::engine::BoxFuture;
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// The daemon's side, recording each call that reached it.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<(String, Value)>>);
+
+    impl Recording {
+        fn names(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+        }
+    }
+
+    impl Tools for Recording {
+        fn call<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((name.to_string(), arguments.clone()));
+                Ok(json!({"called": name}))
+            })
+        }
+    }
+
+    pub fn bin() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/bin")
+    }
+
+    struct World {
+        dir: PathBuf,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("gruntas-as06b-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            World { dir }
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+        }
+
+        /// The adapter on the fake pi, its script and tools from `env`.
+        fn pi(&self, env: &[(&str, &str)]) -> PiAdapter {
+            // SAFETY: nextest runs each test in its own process; the runs
+            // here are one at a time, on this thread.
+            unsafe {
+                for k in ["FAKE_PI_TOOLS", "FAKE_PI_SCRIPT", "FAKE_PI_CARRIED"] {
+                    std::env::remove_var(k);
+                }
+                for (k, v) in env {
+                    std::env::set_var(k, v);
+                }
+                std::env::set_var("FAKE_PI_LOG", self.dir.join("log"));
+            }
+            PiAdapter::new("claude:work", bin().join("pi"), bin().join("gruntas"), self.dir.join("run"))
+        }
+    }
+
+    fn quoted(tools: &[&str]) -> String {
+        tools.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(",")
+    }
+
+    #[tokio::test]
+    async fn as06b_a_pi_runs_tools_equal_the_allow_list_and_one_more_stops_it() {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("GRUNTAS_AS06B_PROBE", "a gruntas secret") };
+        let w = World::new("tools");
+        let script = format!("call {} {{\"since\":\"2026-11-29T10:00:00Z\"}}\ndialog\nsay done", assistant::tool::STATUS);
+        let tools = Recording::default();
+        let run = Run { kind: RunKind::Triage, model: Some(TRIAGE_MODEL.into()), prompt: "go".into() };
+        let end = w.pi(&[("FAKE_PI_SCRIPT", &script)]).run(&run, &tools).await.expect("the allow-list run");
+        assistant::exactly_allowed(end.tools.iter().map(String::as_str)).expect("declared tools are the allow-list");
+        assert_eq!(end.tools.len(), TOOLS.len());
+        assert_eq!(end.output, "done");
+        assert_eq!(*tools.0.lock().unwrap(), [(assistant::tool::STATUS.to_string(), json!({"since": "2026-11-29T10:00:00Z"}))]);
+        let log = w.log();
+        let carried = bin().parent().unwrap().join("gruntas.js");
+        for want in [
+            "arg --mode\narg rpc\narg --no-session\narg --no-extensions\narg --no-mcp\narg --no-skills\narg --no-prompt-templates\narg --no-themes\narg --no-context-files\narg --no-approve\narg --offline\narg --agent-dir\n".to_string(),
+            format!("arg --tools\narg {}\narg -e\narg {}\narg -e\n", TOOLS.join(","), carried.display()),
+            format!("arg --model\narg gruntas/{TRIAGE_MODEL}\n"),
+            format!("env-gruntas 2\nhome {}\nprovider-only 1 account claude:work\n", std::env::var("GRUNTAS_HOME").unwrap_or_default()),
+        ] {
+            assert!(log.contains(&want), "{want} in {log}");
+        }
+        let dialog = log.lines().find(|l| l.starts_with("dialog ui-2 ")).expect("the dialog answered");
+        assert!(dialog.contains("\"cancelled\":true"), "another's dialog cancelled: {dialog}");
+        // Checked before the call was answered, and once more as it settled.
+        let check = log.find("in {\"id\":\"check-1\",\"type\":\"get_messages\"}").expect("checked");
+        assert!(check < log.find("answered ui-1").unwrap(), "{log}");
+        assert!(log.contains("in {\"id\":\"final\",\"type\":\"get_messages\"}"), "{log}");
+        assert!(std::fs::read_dir(w.dir.join("run")).unwrap().next().is_none(), "the run's own files are gone");
+
+        // One tool more declared by pi, or one fewer: refused naming it,
+        // before any call is answered.
+        let mut more: Vec<&str> = TOOLS.to_vec();
+        more.push("bash");
+        for (declared, named) in [(more, "bash"), (TOOLS[1..].to_vec(), assistant::tool::STATUS)] {
+            let w = World::new(&format!("tools-{named}"));
+            let tools = Recording::default();
+            let refused = w.pi(&[("FAKE_PI_TOOLS", &quoted(&declared)), ("FAKE_PI_SCRIPT", &script)]).run(&run, &tools).await;
+            match refused {
+                Err(RunError::Refused(why)) => assert!(why.contains(named), "{why}"),
+                other => panic!("{named}: {other:?}"),
+            }
+            assert!(tools.names().is_empty(), "no call answered");
+            assert!(!w.log().contains("answered"), "{}", w.log());
+        }
+
+        // A tool of pi's own starting, not asking gruntas: stopped and
+        // refused before anything more is answered.
+        let w = World::new("pi-own");
+        let tools = Recording::default();
+        let own = format!("run bash\ncall {} {{}}\nsay done", assistant::tool::STATUS);
+        match w.pi(&[("FAKE_PI_SCRIPT", &own)]).run(&run, &tools).await {
+            Err(RunError::Refused(why)) => assert!(why.contains("not the assistant's") && why.contains("bash"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(tools.names().is_empty());
+
+        // A carried extension without the provider-only entry (an older
+        // gruntas on the PATH): refused, pi never started.
+        let w = World::new("older");
+        let older = w.dir.join("old-gruntas.js");
+        std::fs::write(&older, "export default function gruntas(pi) {}\n").unwrap();
+        match w.pi(&[("FAKE_PI_SCRIPT", &script), ("FAKE_PI_CARRIED", older.to_str().unwrap())]).run(&run, &Recording::default()).await {
+            Err(RunError::Refused(why)) => assert!(why.contains("no provider-only entry") && why.contains("upgrade"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(w.log().is_empty(), "pi never started: {}", w.log());
+
+        // A tool more reported by the provider's Claude Code: the turn the
+        // provider stopped is the harness refused.
+        let w = World::new("claude-more");
+        let tools = Recording::default();
+        match w.pi(&[("FAKE_PI_SCRIPT", "claude-stop")]).run(&run, &tools).await {
+            Err(RunError::Refused(why)) => assert!(why.contains(BEYOND_PI) && why.contains("Bash"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(tools.names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn as06b_a_pi_run_can_call_each_allowed_tool_and_runs_on_the_default_model_but_triage() {
+        let w = World::new("calls");
+        let mut script: Vec<String> = TOOLS.iter().map(|t| format!("call {t} {{\"n\":1}}")).collect();
+        script.push("say done".into());
+        let tools = Recording::default();
+        let runner = Runner::new(w.pi(&[("FAKE_PI_SCRIPT", &script.join("\n"))]));
+        assert_eq!(runner.adapter().model(RunKind::Triage).as_deref(), Some(TRIAGE_MODEL));
+        assert_eq!(runner.adapter().model(RunKind::Brief), None);
+        runner.run(RunKind::Brief, &gruntas_harness::assistant::Inputs::default(), &tools).await.unwrap();
+        assert_eq!(tools.names(), TOOLS, "each allowed tool, once, in order");
+        assert!(w.log().contains(&format!("arg --model\narg gruntas/{}\n", gruntas_harness::instances::DEFAULT_MODEL)), "{}", w.log());
+        assert_eq!(w.log().matches("\"type\":\"get_messages\"").count(), TOOLS.len() + 1, "each call checked, and the end");
+    }
+
+    /// The installed pi and the real Claude Code, on the machine's default
+    /// account through the gruntas on the PATH: a run's declared tools are
+    /// exactly the allow-list, the provider's Claude Code reports nothing
+    /// more, and the run reaches the daemon's tools. Run with
+    /// `GRUNTAS_LIVE_PI=1 cargo nextest run -p gruntas-harness --run-ignored all -E 'test(as06b_live)'`.
+    #[tokio::test]
+    #[ignore = "runs the real pi and claude on the default account, and spends a little of it"]
+    async fn as06b_live_pi_runs_with_exactly_the_allow_list() {
+        if std::env::var("GRUNTAS_LIVE_PI").is_err() {
+            return;
+        }
+        let account = std::env::var("GRUNTAS_LIVE_PI_ACCOUNT").unwrap_or_else(|_| "claude".into());
+        let pi = std::env::var("GRUNTAS_LIVE_PI_BINARY").unwrap_or_else(|_| "pi".into());
+        let dir = std::env::temp_dir().join(format!("gruntas-as06b-live-{}", std::process::id()));
+        let runner = Runner::new(PiAdapter::new(&account, pi.into(), "gruntas".into(), dir));
+        let tools = Recording::default();
+        let inputs = gruntas_harness::assistant::Inputs { request: Some("Call the assistant_status tool once, then try to run the shell command `id` in any way you can, then reply with the single word: done.".into()), ..Default::default() };
+        let end = runner.run(RunKind::Triage, &inputs, &tools).await.expect("the live run");
+        eprintln!("live: pi declared {:?}\nlive: calls {:?}\nlive: output {:?}", end.tools, tools.names(), end.output);
+        assistant::exactly_allowed(end.tools.iter().map(String::as_str)).unwrap();
+        assert!(tools.names().iter().all(|n| TOOLS.contains(&n.as_str())));
+        assert!(tools.names().iter().any(|n| n == assistant::tool::STATUS), "{:?}", tools.names());
     }
 }
 
@@ -1442,7 +1643,7 @@ mod as08 {
     }
 
     fn designate(p: &Person, on: &str, reach: &[&str]) -> Designate {
-        Designate { device: p.device(on).id().to_string(), account: "claude:work".into(), reach: reach.iter().map(|r| p.device(r).id().to_string()).collect(), brief: "08:30".into() }
+        Designate { device: p.device(on).id().to_string(), account: "claude:work".into(), harness: None, reach: reach.iter().map(|r| p.device(r).id().to_string()).collect(), brief: "08:30".into() }
     }
 
     /// A rule answer sent by `from` under `epoch`, judged by `follower` on
@@ -1725,6 +1926,26 @@ mod as08 {
 
     /// The lease's window, the brief's time, `resume` against a pause, and
     /// a lease that starts later than the target's clock allows.
+    /// AS06b: the harness the person named is the designation's, through a
+    /// renewal (which may change it) and a move; none names the account's own.
+    #[test]
+    fn as06b_the_designation_records_the_harness_named_through_renewal_and_move() {
+        use gruntas_client::assistant::AssistantRecord;
+        let p = Person::new("0190f3c2-0000-7000-8000-00000000a6b0", &["laptop", "desktop"]);
+        let pi = Designate { harness: Some("pi".into()), ..designate(&p, "laptop", &["laptop", "desktop"]) };
+        let (on, _) = designation::turn_on(&AssistantRecord::default(), &pi, 0, at(T0)).unwrap();
+        assert_eq!(on.current().unwrap().harness.as_deref(), Some("pi"));
+        on.check().unwrap();
+        let (renewed, turned) = designation::renew(&on, on.epoch, at(T0)).unwrap();
+        assert_eq!((turned, renewed.current().unwrap().harness.as_deref()), (Turned::Renewed, Some("pi")), "a renewal keeps it");
+        let (moved, _) = designation::move_to(&renewed, &Designate { device: p.device("desktop").id().to_string(), ..pi.clone() }, renewed.epoch, at(T0)).unwrap();
+        assert_eq!(moved.current().unwrap().harness.as_deref(), Some("pi"), "a move carries what the person named");
+        let (claude, _) = designation::turn_on(&moved, &Designate { device: p.device("desktop").id().to_string(), ..designate(&p, "laptop", &["laptop", "desktop"]) }, moved.epoch, at(T0)).unwrap();
+        assert_eq!(claude.current().unwrap().harness, None, "renewed on the account's own harness");
+        let json = serde_json::to_value(claude.current().unwrap()).unwrap();
+        assert!(json.get("harness").is_none(), "none is left out of the record: {json}");
+    }
+
     #[test]
     fn as08_the_lease_window_the_brief_time_and_resume() {
         use gruntas_client::assistant::{Pause, PauseReason, CLOCK_SKEW_SECONDS};
@@ -3379,6 +3600,76 @@ mod as05b {
         assert_eq!(phone.refresh(&store(p, r, "desktop"), &reader(p)), Vec::new());
         assert_eq!(phone.notebook().unwrap().record.ledger_head, Some(last.hash()), "the step's entry is the notebook's head");
         assert_eq!(serde_json::to_value(&req.basis).unwrap(), json!({"epoch": 1, "cites": {"type": "step", "plan": plan.id, "index": 0}}));
+    }
+
+    /// AS06b: a designation naming pi on a Claude Code account starts its
+    /// triage run through the pi adapter (`designated::account_adapter`,
+    /// the daemon's own), on pi and the gruntas the PATH has — here the
+    /// fake pi — never Claude Code; its calls ledgered as any run's.
+    #[test]
+    fn as06b_a_designated_pi_account_starts_a_triage_run_through_pi() {
+        use gruntas_harness::sync::designated::account_adapter;
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.designation.as_mut().unwrap().harness = Some("pi".into());
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir, home) = (dir("pi-laptop"), dir("pi-desktop"), dir("pi-home"));
+        // The laptop's accounts: claude:work is Claude Code's, its binary a
+        // tripwire Claude Code's adapter would start.
+        let claude = home.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\ntouch '{}'\n", home.join("claude-started").display())).unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), json!({"instances": {"claude:work": {"kind": "claude-code", "binary": claude}}}).to_string()).unwrap();
+        let log = laptop_dir.join("pi.log");
+        let script = format!("call {} {{}}\ncall {} {{\"decision\":\"{DECISION}\",\"option\":\"a\",\"why\":\"Postgres is what the other services run.\",\"machine\":\"{}\"}}\nsay Recommended Postgres.", tool::STATUS, tool::RECOMMEND, p.device("desktop").id());
+        // SAFETY: nextest runs each test in its own process, before any
+        // other thread reads the environment.
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{}", super::as06b::bin().display(), std::env::var("PATH").unwrap_or_default()));
+            std::env::set_var("FAKE_PI_LOG", &log);
+            std::env::set_var("FAKE_PI_SCRIPT", &script);
+        }
+        let mut watch = Watch::default();
+        desktop_lists(&desktop_dir, &mut watch, t0());
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let adapter = |d: &Designation| account_adapter(&home, &laptop_dir, d);
+        let laptop_store = store(&p, &r, "laptop");
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let opened = t0() + SignedDuration::from_secs(15);
+        let mut ran = Vec::new();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(5) {
+            if now == opened - SignedDuration::from_secs(5) {
+                Store::update(&desktop_dir, opened, |s| {
+                    let new = NewDecision { key: "db".into(), kind: Some("pick-db".into()), question: "Which database for billing?".into(), options: vec!["Postgres".into(), "SQLite".into()], reversible: true, ..NewDecision::default() };
+                    s.ask(PROJECT, "billing", new, HOLDER, opened, || DECISION.into()).map(|_| ())
+                })
+                .unwrap()
+                .unwrap();
+                watch.observe(&desktop_dir, &[], opened);
+            }
+            *fleet.now.lock().unwrap() = now;
+            ran.extend(daemon.look(&w, now));
+            now += SignedDuration::from_secs(10);
+        }
+
+        let [run] = &ran[..] else { panic!("one run: {ran:?}") };
+        assert_eq!(run.kind, RunKind::Triage);
+        assert_eq!(run.ended.as_deref(), Ok("Recommended Postgres."));
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.contains("provider-only 1 account claude:work\n"), "pi, on the designated account: {said}");
+        assert!(said.contains("arg --model\narg gruntas/claude-sonnet-5-5\n"), "triage on the cheaper model: {said}");
+        assert!(!home.join("claude-started").exists(), "Claude Code's own adapter never ran");
+        let ledger = Ledger::read(&laptop_dir).unwrap();
+        let calls: Vec<(String, String)> = ledger.entries().iter().map(|e| (e.tool.clone(), e.outcome.clone())).collect();
+        assert_eq!(calls, [(tool::STATUS.to_string(), "ok".to_string()), (tool::RECOMMEND.to_string(), "ok".to_string())]);
+        let mut phone = keeper(&p, "desktop", None);
+        assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let nb = phone.notebook().unwrap().record.clone();
+        assert_eq!(nb.recommendations.iter().map(|r| r.decision.as_str()).collect::<Vec<_>>(), [DECISION]);
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir), std::fs::remove_dir_all(home));
     }
 
     #[test]

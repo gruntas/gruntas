@@ -341,9 +341,10 @@ fn as08_a_steer_children_machine_not_named_at_on_refuses() {
     w.judged("server", "desktop").expect("the moved assistant still reaches the server");
 }
 
-/// D2 (AS08b): `on` and `move` refuse an account whose harness can't run
-/// the assistant (a Codex account, or pi named with `--harness`), naming
-/// why, before they list the reach or ask, and write nothing.
+/// D2 (AS08b, AS06b): `on` and `move` refuse an account whose harness
+/// can't run the assistant (a Codex account, or pi named on one), naming
+/// why, before they list the reach or ask, and write nothing; pi named on
+/// a Claude Code account is designated, the designation saying so.
 #[test]
 #[cfg(all(feature = "harness", unix))]
 fn as08b_on_and_move_refuse_a_harness_that_cant_run_the_assistant_naming_why() {
@@ -359,12 +360,16 @@ fn as08b_on_and_move_refuse_a_harness_that_cant_run_the_assistant_naming_why() {
     };
     let codex = Harness::Codex.refusal().unwrap();
     refused("laptop", &["assistant", "on", "--account", "codex:team"], codex);
-    refused("laptop", &["assistant", "on", "--account", "claude:work", "--harness", "pi"], Harness::Pi.refusal().unwrap());
+    assert_eq!(Harness::Pi.refusal(), None);
+    refused("laptop", &["assistant", "on", "--account", "codex:team", "--harness", "pi"], "not a Claude Code account");
     refused("laptop", &["assistant", "on", "--account", "codex:team", "--harness", "claude"], "not a Claude Code account");
     assert!(w.record().is_none(), "nothing was written");
 
-    let on = answered("laptop", &["assistant", "on", "--account", "claude:work"]);
+    let on = answered("laptop", &["assistant", "on", "--account", "claude:work", "--harness", "pi"]);
     assert!(on.status.success(), "{on:?}");
+    assert!(String::from_utf8_lossy(&on.stderr).contains("Runs use pi, on the usage of account claude:work"), "{on:?}");
+    let d = w.record().unwrap().0.designation.unwrap();
+    assert_eq!((d.account.as_str(), d.harness.as_deref()), ("claude:work", Some("pi")), "the daemon starts pi, not Claude Code");
     refused("laptop", &["assistant", "move", "desktop", "--harness", "codex"], codex);
     // The desktop's own Codex account, known from what it announced.
     refused("laptop", &["assistant", "move", "desktop", "--account", "codex:desk"], codex);
@@ -418,7 +423,7 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     let kept = Rule { id: "r-old".into(), project: project.into(), kind: "deploy".into(), list: Some("ship".into()), labels: vec!["Later".into(), "Now".into()], answer: "Later".into(), statement: "Deploys wait for the morning.".into(), accepted_at: "2026-11-20T08:00:00Z".into() };
     let record = AssistantRecord {
         epoch: 1,
-        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: jiff::Timestamp::now().to_string(), brief: "08:30".into() }),
+        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: jiff::Timestamp::now().to_string(), brief: "08:30".into() }),
         rules: vec![kept.clone()],
         ..AssistantRecord::default()
     };
@@ -578,7 +583,7 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     items.push(BriefItem { number: 5, machine: there.to_string(), decision: ids[4].clone(), fingerprint: "00".repeat(32), ..BriefItem::default() });
     let record = AssistantRecord {
         epoch: 1,
-        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![me.to_string(), there.to_string()], lease_start: now.to_string(), brief: "08:30".into() }),
+        designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![me.to_string(), there.to_string()], lease_start: now.to_string(), brief: "08:30".into() }),
         ..AssistantRecord::default()
     };
     let mut k = Keeper::new(me, None);
@@ -1177,7 +1182,7 @@ mod as15 {
             let now = jiff::Timestamp::now();
             let record = AssistantRecord {
                 epoch: 1,
-                designation: Some(Designation { device: self.device(on), account: "claude:work".into(), epoch: 1, previous: None, reach: vec![self.device(DESK), self.device(LAPTOP)], lease_start: now.to_string(), brief: "08:30".into() }),
+                designation: Some(Designation { device: self.device(on), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![self.device(DESK), self.device(LAPTOP)], lease_start: now.to_string(), brief: "08:30".into() }),
                 ..AssistantRecord::default()
             };
             // Written from the laptop's terminal; the notebook by the

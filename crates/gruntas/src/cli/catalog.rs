@@ -832,7 +832,7 @@ fn devices_command() -> Command {
 #[cfg(all(feature = "harness", unix))]
 fn assistant_command() -> Command {
     let include = repeatable("include", "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one");
-    let harness = flag("harness", STRING, "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today");
+    let harness = flag("harness", STRING, "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused");
     Command {
         subcommands: vec![
             Command {

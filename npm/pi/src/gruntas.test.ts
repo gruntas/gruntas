@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import gruntas, { INSTALL_HINT, install } from './gruntas.ts'
+import gruntas, { INSTALL_HINT, install, PROVIDER_ONLY, providerOnly } from './gruntas.ts'
 import { argv, claudeToolName, onPath, run, sessionEnd, sessionStart, stop, toolEvent } from './hook.ts'
 import type { Host, Session } from './hook.ts'
 
@@ -339,4 +339,24 @@ test('PI04: with gruntas but no gruntas-mcp on the PATH (npm installs them apart
   const { host } = fakeHost()
   install(pi.api, { ...host, onPath: (name?: string) => name !== 'gruntas-mcp' })
   assert.deepEqual(pi.mcp, [])
+})
+
+// --- AS06b: the provider-only entry -------------------------------------------
+
+test('the provider-only entry registers the gruntas provider on the asked account, and nothing else', async () => {
+  const calls: string[] = []
+  const api = new Proxy({}, { get: (_t, name: string) => (...args: any[]) => void calls.push(name === 'registerProvider' ? `registerProvider ${args[0]}` : name === 'on' ? `on ${args[0]}` : name) })
+  const runtime = { ai: {}, createSession: () => { throw new Error('no turn here') } }
+  const { host, runs } = fakeHost()
+  await providerOnly(api as never, host, { GRUNTAS_PI_ACCOUNT: 'claude:work' }, async () => ({ runtime: runtime as never }))
+  // No hook, session registration, gruntas-mcp, skill, command or tool: the provider, and its shutdown.
+  assert.deepEqual(calls, ['registerProvider gruntas', 'on session_shutdown'])
+  await settle()
+  assert.deepEqual(runs, [], 'no gruntas hook ran')
+  await assert.rejects(providerOnly(api as never, host, {}, async () => ({ runtime: runtime as never })), /GRUNTAS_PI_ACCOUNT/)
+  const win = fakeHost(undefined, { platform: 'win32' })
+  calls.length = 0
+  await providerOnly(api as never, win.host, { GRUNTAS_PI_ACCOUNT: 'claude:work' }, async () => ({ runtime: runtime as never }))
+  assert.deepEqual(calls, [])
+  assert.equal(PROVIDER_ONLY, 'GRUNTAS_PI_PROVIDER_ONLY')
 })

@@ -856,15 +856,16 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
     }
 }
 
-/// The adapter for the designation's account on this machine (AS06), its
-/// runs started in the daemon's `assistant` directory.
+/// The adapter for the designation's harness and account on this machine
+/// (AS06, AS06b), its runs started in the daemon's `assistant` directory.
 pub fn account_adapter(home: &Path, dir: &Path, d: &Designation) -> Result<Box<dyn Adapter>, RunError> {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
     let cfg = crate::instances::from_config_json(&raw).map_err(|why| RunError::Failed(format!("this machine's accounts could not be read: {why}")))?;
     let instances = crate::instances::Registry::resolve(&cfg, &env);
     let account = instances.get(&d.account).map_err(|_| RunError::Refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` shows them", clean(&d.account))))?;
-    let harness = crate::assistant::Harness::of_kind(account.kind).ok_or_else(|| RunError::Refused(format!("{:?} is no harness's account", clean(&d.account))))?;
+    // The harness the designation names (pi, on a Claude Code account), else the account's own.
+    let harness = crate::assistant::Harness::designated(d.harness.as_deref(), account.kind).map_err(|why| RunError::Refused(format!("{:?}: {}", clean(&d.account), clean(&why))))?;
     let cwd = dir.join("assistant");
     std::fs::create_dir_all(&cwd).map_err(|e| RunError::Failed(format!("the assistant's run directory could not be made: {e}")))?;
     crate::assistant::adapter(harness, account, cwd)

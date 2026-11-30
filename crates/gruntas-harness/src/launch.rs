@@ -494,6 +494,20 @@ pub fn pi(account: Option<&str>, model: Option<&str>, extension: &Path, skill: O
     PiLaunch { args: out, env_set: set, env_remove: remove }
 }
 
+/// The account the Claude Code behind one of the assistant's pi runs
+/// starts on (pi's gruntas provider with its provider-only entry,
+/// `assistant::pi::PROVIDER_ONLY`, running `gruntas run claude --no-plugin`):
+/// its config home, login and environment, none of its own arguments or
+/// `--settings`, which could name tools, plugins or hooks — as the
+/// assistant's Claude Code adapter leaves them out (D5).
+pub fn assistant_instance(instance: &Resolved) -> Resolved {
+    let mut bare = instance.clone();
+    if let Some(b) = bare.backend.as_mut() {
+        b.args.clear();
+    }
+    bare
+}
+
 /// `pi`'s launch, as data: what follows `pi`, and its environment's changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiLaunch {
@@ -763,6 +777,22 @@ mod tests {
         assert_eq!(plugin_dir(&env), Some(PathBuf::from("/h/.local/share/gruntas/plugin")));
         let xdg = |k: &str| if k == "XDG_DATA_HOME" { "/d".into() } else { env(k) };
         assert_eq!(plugin_dir(&xdg), Some(PathBuf::from("/d/gruntas/plugin")));
+    }
+
+    /// The Claude Code behind the assistant's pi run: the account's own
+    /// arguments and `--settings` left out, its home and environment kept.
+    #[test]
+    fn the_assistants_pi_run_starts_claude_code_without_the_accounts_own_arguments() {
+        let r = registry();
+        let inst = account(&r, Harness::Claude, "claude:own").unwrap();
+        let bare = assistant_instance(inst);
+        let p = plan(&Request { plugin: false, ..request(Harness::Claude, Mode::Attended, &bare, &["--tools", ""]) }, &no_file).unwrap();
+        assert!(!p.settings.clone().unwrap().to_string().contains("opus"), "the account's own --settings left out: {:?}", p.settings);
+        let work = assistant_instance(account(&r, Harness::Claude, "claude:work").unwrap());
+        let p = plan(&Request { plugin: false, ..request(Harness::Claude, Mode::Attended, &work, &[]) }, &no_file).unwrap();
+        assert!(!p.args.iter().any(|a| a == "--verbose"), "{:?}", p.args);
+        assert_eq!(set(&p, "CLAUDE_CONFIG_DIR"), Some("/h/.gruntas/accounts/claude-work"));
+        assert_eq!(set(&p, "ANTHROPIC_BASE_URL"), Some("https://router"));
     }
 
     /// `--no-plugin`: no plugin directory and no gruntas hook, an installed

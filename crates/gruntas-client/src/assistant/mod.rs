@@ -120,6 +120,11 @@ pub struct Designation {
     pub device: String,
     /// The launcher's account the runs use (`claude:work`, say).
     pub account: String,
+    /// The harness the runs use when the person named one (`gruntas
+    /// assistant on --harness pi`), as `gruntas run` names it: `pi` runs on
+    /// a Claude Code account. None: the harness the account's kind runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// The epoch it was made under. It is current while it equals the
     /// record's `epoch`; `off` raises the record's and leaves this one, so
     /// the next `on` can name it.
@@ -392,6 +397,9 @@ impl AssistantRecord {
                 return Err(Refusal::Cap { what: format!("the machines the assistant reaches ({})", d.reach.len()), most: MAX_REACH });
             }
             name("the designated account", &d.account, MAX_NAME)?;
+            if let Some(h) = &d.harness {
+                name("the designated harness", h, MAX_NAME)?;
+            }
             let ids = std::iter::once(&d.device).chain(&d.reach).chain(d.previous.as_ref().map(|p| &p.device));
             if let Some(bad) = ids.into_iter().find(|s| DeviceId::parse(s).is_none_or(|id| id.to_string() != **s)) {
                 return Err(Refusal::Invalid(format!("the designation names {:?}, which is not a device id", clean(bad))));

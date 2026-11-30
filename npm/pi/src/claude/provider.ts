@@ -38,6 +38,12 @@ export interface ProviderOptions {
 	ai: { createAssistantMessageEventStream: () => AssistantMessageEventStream; calculateCost: (model: Model<Api>, usage: AssistantMessage["usage"]) => AssistantMessage["usage"]["cost"] };
 	/** Each usage-limit reading Claude Code reports, with the account it is for. */
 	onRateLimit?: (account: Account, info: unknown) => void;
+	/**
+	 * Claude Code as gruntas's assistant runs it (the provider-only entry): with no installed
+	 * plugin, hook, skill, command or MCP server of the account's (`--safe-mode`,
+	 * `--disable-slash-commands`), and no transcript kept.
+	 */
+	restricted?: boolean;
 }
 
 /**
@@ -131,6 +137,7 @@ export class ClaudeSdkProvider {
 				noCache: options?.cacheRetention === "none",
 				...thinking,
 				maxOutputTokens: options?.maxTokens ?? model.maxTokens,
+				...(this.opts.restricted ? { restricted: true } : {}),
 				debug: this.opts.debug,
 			} satisfies SessionSpec;
 
@@ -233,6 +240,8 @@ export class ClaudeSdkProvider {
 			if (m.role === "assistant") last = i;
 		});
 		if (last >= 0) {
+			// The assistant's run keeps no transcript to resume: it ends with its Claude Code.
+			if (spec.restricted) throw new Error("gruntas: the assistant's Claude Code session ended mid-run, so the run stops here");
 			if (!spec.account.home) throw new Error(`gruntas: ${spec.account.name} has no Claude Code config home to continue this conversation in`);
 			resume = synthesizeSession(spec.account.home, spec.cwd, spec.model, [contextMessage(t.systemPrompt), ...t.messages.slice(0, last + 1)]);
 			prefix = last + 1;
