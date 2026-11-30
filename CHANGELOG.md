@@ -53,6 +53,15 @@ breaking changes may affect it without notice.
   step before a steer or a decision answer is signed), are in
   `crates/gruntas-wasm/ts`. Nothing changes for the CLI.
 
+- **A browser device's keys, sealed under a passkey.** The key origin's site
+  (`web/keys`) keeps a browser device's keys in IndexedDB only sealed: to a
+  key that only the passkey's PRF output unwraps (relying party the key
+  origin, one fixed salt for every browser). One passkey tap unlocks them for
+  24 hours, shared by every tab through one SharedWorker, and reopening the
+  browser inside that window needs no tap; Lock and the 24 hours delete the
+  unlock and clear memory. A passkey without PRF is refused at pairing, with
+  the reason. Its browser tests run in Chrome with a virtual authenticator.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

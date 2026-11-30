@@ -69,6 +69,7 @@ jobs:
   # to the exports BRD-2 lists, with the key origin's TypeScript type-checked
   # against its declarations (`make wasm-check`). wasm-bindgen's CLI is the
   # version Cargo.lock names; scripts/wasm_pkg.sh fails when they differ.
+  # Then the key origin's site over that module (`make keys-test`, BRD-5).
   browser-device-module:
     runs-on: ubuntu-24.04
     steps:
@@ -95,6 +96,11 @@ jobs:
 
       - name: The module's exports and the key origin's TypeScript
         run: make wasm-check
+
+      - name: The key origin's site, in Chrome with a virtual authenticator
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: make keys-test
 
   # The pi extension's tests (`make pi-test`): seconds, and they hold its
   # payloads to the hook fixtures the Rust tests read, and its carried bundle
