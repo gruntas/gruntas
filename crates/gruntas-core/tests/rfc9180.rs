@@ -14,6 +14,9 @@
 //! paid audit, and these vectors passing — so a change here is a change
 //! to what that document may claim.
 
+// Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 use hpke::rand_core::{TryCryptoRng, TryRng};
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use gruntas_core::e2e::{HpkeAead, Kdf, Kem};

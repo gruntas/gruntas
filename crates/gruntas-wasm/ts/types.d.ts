@@ -1,0 +1,179 @@
+// The values `BrowserDevice` takes and returns (BRD-2). Spliced into the
+// generated declarations (src/lib.rs); camelCase throughout, as the module
+// writes them. A field the core marks optional is absent or null.
+
+/** The slots a browser device keeps: the keystore's own, minus the account key it never holds. */
+export type SlotName = "device" | "signing" | "user-keys" | "device-list";
+
+/** One slot as the keystore wrote it, for the caller to seal and keep before it relies on it. `null`: the slot was emptied. */
+export interface SlotWrite {
+  slot: SlotName;
+  bytes: Uint8Array | null;
+}
+
+/** Public values only; never a key. */
+export interface Identity {
+  /** This device's id, 32 lowercase hex digits. */
+  id: string;
+  devicePublic: string;
+  signingPublic: string;
+}
+
+export type DeviceKind = "device" | "recovery" | "browser";
+
+/** A device on the verified list, as a confirmation names it. */
+export interface DeviceSummary {
+  id: string;
+  name: string;
+  os: string;
+  kind: DeviceKind;
+  /** This browser. */
+  own: boolean;
+}
+
+/** What the module holds. `paired` means the user keys and the device list are held and agree. */
+export interface State {
+  device: Identity | null;
+  paired: boolean;
+  heldGeneration: number | null;
+  /** Above `heldGeneration` after a rotation: fetch this browser's wrap and call `adoptKeyGeneration`. */
+  listGeneration: number | null;
+  listSeq: number | null;
+  devices: DeviceSummary[];
+}
+
+/** A pairing whose reply checked and was kept in memory. Seal and keep `takeWrites()`, then `pairAcknowledge()` and send that to A. */
+export interface Paired {
+  seq: number;
+  generation: number;
+  devices: DeviceSummary[];
+}
+
+/** One entry of the registry's device list, as it serves it (hex). */
+export interface ListEntry {
+  entry: string;
+  signatures: string;
+}
+
+/** This browser's wrap of the generation the list names, and every generation's `wrapped_previous` (hex, generation 1 has none). */
+export interface KeyWraps {
+  generation: number;
+  wrappedKey: string;
+  links: string[];
+}
+
+/** What the dashboard may ask of a host, as typed fields. The origin is the person's, set by the module. */
+export type CommandRequest =
+  | { type: "ping"; session?: string | null }
+  | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
+  | { type: "decide"; decision: string; choice: { option: string } | { text: string } }
+  | { type: "message"; session: string; text: string }
+  | { type: "interrupt"; session: string };
+
+/** A signed request, for the dashboard to send as it is. */
+export interface SignedRequest {
+  method: "GET" | "POST";
+  /** Path and query as sent, with the API's `/v1`. */
+  target: string;
+  /** The body as sent; null for a GET. */
+  body: string | null;
+  headers: {
+    "X-Krowk-Device": string;
+    "X-Krowk-Timestamp": string;
+    "X-Krowk-Signature": string;
+    "X-Krowk-Signature-Version": "2";
+  };
+}
+
+/** A sealed command, signed as the POST that carries it. Poll its answer by `commandId`. */
+export interface CommandPost {
+  commandId: string;
+  to: string;
+  request: SignedRequest;
+}
+
+/** JSON the core leaves open (a tool's input, a provider's blob). */
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+/** A host's presence (`presence::Announcement`). */
+export interface Announcement {
+  device: string;
+  name: string;
+  os: string;
+  version: string;
+  onlineSinceMs: number;
+  instances: AnnouncedInstance[];
+  directories: string[];
+  sessions: string[];
+  capacity?: Capacity | null;
+  repositories: { directory: string; origin: string }[];
+  accepting: boolean;
+}
+
+export interface AnnouncedInstance {
+  name: string;
+  kind: string;
+  ready: boolean;
+  state: string;
+  fix?: string | null;
+  models: string[];
+  limit?: Json | null;
+}
+
+export interface Capacity {
+  cores: number;
+  load1m: number;
+  freeMemory: number;
+  buildSlots: { inUse: number; total: number };
+  agentSlots: { inUse: number; total: number };
+}
+
+export type TaskState =
+  | "TASK_STATE_SUBMITTED"
+  | "TASK_STATE_WORKING"
+  | "TASK_STATE_COMPLETED"
+  | "TASK_STATE_FAILED"
+  | "TASK_STATE_CANCELED"
+  | "TASK_STATE_INPUT_REQUIRED"
+  | "TASK_STATE_REJECTED"
+  | "TASK_STATE_AUTH_REQUIRED"
+  | "TASK_STATE_UNSPECIFIED";
+
+/** An A2A Message as far as status uses it (`status::Message`); the extension's report rides in `metadata`. */
+export interface TaskMessage {
+  messageId: string;
+  role?: Json;
+  parts?: Json;
+  metadata?: Json;
+  [key: string]: Json | undefined;
+}
+
+/** A session's A2A Task (`status::Task`). */
+export interface Task {
+  /** The session id. */
+  id: string;
+  status: { state: TaskState; message?: TaskMessage | null; timestamp: string };
+  history?: TaskMessage[];
+  metadata: Json;
+}
+
+/** A machine's status board (`status::Board`). */
+export interface Board {
+  device: string;
+  publishedAt: string;
+  sessions: string[];
+  tasks: Task[];
+}
+
+/** A host's answer to a command (`host_command::HostAnswer`). `lists` and `decided` carry the `lists` module's shapes, left open here. */
+export type HostAnswer =
+  | { type: "started"; sessionId: string }
+  | { type: "taken"; sessionId: string }
+  | { type: "refused"; code: string; message: string }
+  | { type: "pong"; session?: { health: string; lastActivity?: string | null; at: string } | null }
+  | { type: "recorded" }
+  | { type: "page"; session: string; text: string; next?: string | null }
+  | { type: "changes"; since: string; at: string; changes: Json[] }
+  | { type: "delivered"; session: string }
+  | { type: "lists"; [key: string]: Json }
+  | { type: "decided"; [key: string]: Json };

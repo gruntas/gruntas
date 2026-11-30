@@ -13,7 +13,7 @@ targets = [
   "x86_64-apple-darwin",
   "aarch64-apple-darwin",
   "x86_64-pc-windows-gnu",
-  # The browser device's: gruntas-core alone, built by `make core-wasm`.
+  # The browser device's: gruntas-core and gruntas-wasm, built by `make core-wasm`.
   "wasm32-unknown-unknown",
 ]
 # The full build is `--features harness`, a superset of the lean one.

@@ -1,0 +1,42 @@
+# The browser device's module: gruntas-core compiled to WebAssembly with only
+# the operations a browser does (BRD-2), and nothing else. The key origin's
+# worker loads it; the dashboard never does. Crypto is implemented in
+# gruntas-core and nowhere else (R-E2E-2): this crate names no crypto crate,
+# and no other crate of this workspace but the core, so no networking, no
+# filesystem and no home directory can reach the browser through it.
+[package]
+name = "gruntas-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` is the module wasm-bindgen wraps; `rlib` lets the same logic run
+# natively under `cargo test`, where the JavaScript layer is not loaded.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gruntas-core = { path = "../gruntas-core" }
+# The bridge to JavaScript. The version getrandom's `wasm_js` backend already
+# links (Cargo.lock), and the one `wasm-bindgen-cli` must match.
+wasm-bindgen = "0.2"
+# Typed values across the bridge (a presence, a board, an answer, a command's
+# fields) as plain JavaScript objects; bytes as `Uint8Array` (serde_bytes).
+serde-wasm-bindgen = "0.6"
+serde_bytes = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The body's digest in the registry's signing input. A hash, not end-to-end
+# encryption: not on the crypto-boundary list, and linked already by the core.
+sha2 = "0.11"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+js-sys = "0.3"
+
+# Only to hold the signing input to the registry client's: the module itself
+# never links it (tests/exports.rs), and it does not build for the browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+gruntas-api = { path = "../gruntas-api" }

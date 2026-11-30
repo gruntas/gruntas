@@ -1,0 +1,120 @@
+//! The scenarios over the exported `BrowserDevice`, in WebAssembly under
+//! `wasm-bindgen-test`: the module itself, its crypto and its bridge, run
+//! through the same pairing, opening, signing and sealing the native tests
+//! run (`make wasm-test`). The core's own vectors (RFC 9180's HPKE vector,
+//! the SPAKE2 ones, the pairing payload's checks) run beside them in
+//! WebAssembly: their test files are `wasm_bindgen_test` there.
+#![cfg(target_arch = "wasm32")]
+
+mod common;
+
+use common::Api;
+use gruntas_core::device_chain::SignedEntry;
+use gruntas_core::e2e;
+use gruntas_wasm::BrowserDevice;
+use js_sys::{Array, Reflect, Uint8Array};
+use serde_json::Value;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_test::wasm_bindgen_test;
+
+struct Wasm(BrowserDevice);
+
+/// A thrown error as its words: the module's message is in its `Debug`.
+fn words(e: impl Into<JsValue>) -> String {
+    format!("{:?}", e.into())
+}
+
+fn json(v: JsValue) -> Value {
+    serde_wasm_bindgen::from_value(v).unwrap()
+}
+
+fn field(v: &JsValue, name: &str) -> JsValue {
+    Reflect::get(v, &name.into()).unwrap()
+}
+
+impl Api for Wasm {
+    fn new(origin: &str) -> Result<Self, String> {
+        BrowserDevice::new(origin).map(Wasm).map_err(words)
+    }
+    fn load_slot(&mut self, slot: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.load_slot(slot, bytes).map_err(words)
+    }
+    fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+        let writes: Array = self.0.take_writes().unwrap().unchecked_into();
+        writes
+            .iter()
+            .map(|w| {
+                let bytes = field(&w, "bytes");
+                (field(&w, "slot").as_string().unwrap(), (!bytes.is_null()).then(|| bytes.unchecked_into::<Uint8Array>().to_vec()))
+            })
+            .collect()
+    }
+    fn state(&mut self) -> Result<Value, String> {
+        self.0.state().map(json).map_err(words)
+    }
+    fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code).map_err(words)
+    }
+    fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_receive_spake(m).map_err(words)
+    }
+    fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String> {
+        self.0.pair_receive_reply(m).map(json).map_err(words)
+    }
+    fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String> {
+        self.0.pair_acknowledge().map_err(words)
+    }
+    fn pair_cancel(&mut self) {
+        self.0.pair_cancel()
+    }
+    fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
+        let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
+        self.0.adopt_device_list(to_js(&list)).map(json).map_err(words)
+    }
+    fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String> {
+        self.0.adopt_key_generation(to_js(&wraps)).map(json).map_err(words)
+    }
+    fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        self.0.open_presence(host, sealed).map(json).map_err(words)
+    }
+    fn open_board(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        self.0.open_board(host, sealed).map(json).map_err(words)
+    }
+    fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        self.0.open_answer(command, host, sealed).map(json).map_err(words)
+    }
+    fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        self.0.open_answer_record(command, host, sealed).map(json).map_err(words)
+    }
+    fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_request(method, target, now as f64).map(json).map_err(words)
+    }
+    fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
+        self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
+    }
+    fn lock(&mut self) {
+        self.0.lock()
+    }
+}
+
+fn to_js<T: serde::Serialize>(v: &T) -> JsValue {
+    v.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).unwrap()
+}
+
+macro_rules! scenarios {
+    ($($name:ident),* $(,)?) => { $( #[wasm_bindgen_test] fn $name() { common::$name::<Wasm>() } )* };
+}
+
+scenarios!(
+    pairs_keeps_and_opens,
+    unpaired_does_nothing,
+    pairing_steps_are_in_order_and_codes_are_used_up,
+    a_paired_browser_does_not_pair_again,
+    lock_wipes_and_the_slots_restore,
+    signs_only_the_allowed_requests_over_the_registrys_lines,
+    host_commands_are_built_sealed_and_signed_here,
+    a_rotation_is_taken_up_only_as_the_list_commits_to_it,
+    a_removed_browser_is_told_so,
+    a_reply_that_does_not_check_is_refused_and_kept_nowhere,
+    a_pairing_is_ended_by_what_changes_under_it,
+);

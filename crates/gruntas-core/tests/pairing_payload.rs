@@ -9,6 +9,9 @@
 //! A's list has been through a removal before B joins, so the user key is
 //! at generation 2 and the reply carries generation 1 wrapped under it.
 
+// Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::NewDevice;
