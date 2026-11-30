@@ -106,9 +106,9 @@ pub trait KeyStorage: Send + Sync {
     fn describe(&self, slot: Slot) -> String;
 }
 
-/// How long a `MemoryStorage` lock is waited for without the slot being
-/// freed, as long as a file's is. Measured by the condition variable's own
-/// timeout, never the clock: the core reads no time of its own.
+/// How long a `MemoryStorage` lock is waited for, as long as a file's is.
+/// The condition variable keeps the deadline: the core calls no clock
+/// itself.
 const MEMORY_LOCK_WAIT: Duration = Duration::from_secs(45);
 
 type Held = Arc<(Mutex<HashSet<Slot>>, Condvar)>;
@@ -171,21 +171,23 @@ impl KeyStorage for MemoryStorage {
 
     fn lock(&self, slot: Slot) -> Result<StorageLock, String> {
         let (slots, freed) = &*self.held;
-        let busy = || format!("another writer held {} for {} seconds — try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs());
-        let mut held = unpoisoned(slots);
-        while held.contains(&slot) {
-            // One thread and nothing to wait on: the holder is this thread,
-            // so waiting would never end (and wasm32-unknown-unknown's
-            // std cannot block at all).
-            if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
-                return Err(busy());
+        let held = unpoisoned(slots);
+        // wasm32-unknown-unknown (a browser) cannot block a thread, so a
+        // held slot is refused at once rather than waited for; its holder
+        // is another task on the one thread. Builds with `+atomics` take
+        // this path too.
+        let mut held = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+            if held.contains(&slot) {
+                return Err(format!("{} is locked by another operation — try again", self.describe(slot)));
             }
-            let (guard, waited) = freed.wait_timeout(held, MEMORY_LOCK_WAIT).unwrap_or_else(PoisonError::into_inner);
-            held = guard;
+            held
+        } else {
+            let (held, waited) = freed.wait_timeout_while(held, MEMORY_LOCK_WAIT, |h| h.contains(&slot)).unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() && held.contains(&slot) {
-                return Err(busy());
+                return Err(format!("another writer held {} for {} seconds — try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs()));
             }
-        }
+            held
+        };
         held.insert(slot);
         Ok(StorageLock::new(MemoryLock { held: self.held.clone(), slot }))
     }
