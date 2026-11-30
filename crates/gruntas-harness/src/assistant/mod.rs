@@ -19,9 +19,14 @@
 //! naming the difference; the harness is then refused for the assistant,
 //! never run with a weaker sandbox.
 //!
-//! Codex and pi cannot prove it yet, so either is refused for the
-//! assistant, naming why (`Harness::refusal`), and no adapter is made for
-//! it (`adapter`): nothing of theirs is ever started for a run.
+//! The pi adapter (`pi`) does the same on pi: it checks the tools pi
+//! declared to the model before it answers any call, and the gruntas
+//! provider pi's Claude turns run through stops a turn whose Claude Code
+//! reports a tool beyond pi's.
+//!
+//! Codex cannot prove it yet, so it is refused for the assistant, naming
+//! why (`Harness::refusal`), and no adapter is made for it (`adapter`):
+//! nothing of Codex's is ever started for a run.
 //!
 //! Every call a run makes is written to the ledger by the daemon
 //! (`ledger`, through `ledger::Ledgered`), and the runs and rule answers a
@@ -46,6 +51,7 @@
 
 pub mod caps;
 pub mod claude;
+pub mod pi;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
 pub mod ledger;
@@ -336,12 +342,6 @@ pub enum Harness {
 /// could be checked. The live test `as06_live_codex_*` shows it again.
 const CODEX_REFUSED: &str = "Codex can't run with only the assistant's tools yet: with every Codex feature that can be turned off turned off, a run still has `exec` (JavaScript that calls Codex's other tools) and subagents, and Codex doesn't report a run's tools so they could be checked";
 
-/// Why pi is refused (D2): pi can start with only the tools it is named
-/// (`--no-extensions --no-mcp --tools …`), but its Claude turns run through
-/// gruntas's pi extension, which also loads gruntas's own hooks into the
-/// run, and whose Claude Code is never checked for the tools it was given.
-const PI_REFUSED: &str = "pi can't run with only the assistant's tools yet: its Claude turns go through gruntas's pi extension, which also loads gruntas's hooks into the run, and the tools Claude Code is given for those turns aren't checked";
-
 impl Harness {
     /// The harness a word names, as `gruntas run` takes it: `claude`,
     /// `codex` or `pi`.
@@ -356,13 +356,40 @@ impl Harness {
 
     /// The harness an account of `kind` (`Resolved::kind`) runs by itself:
     /// none for an account that is no harness's. pi has no accounts of its
-    /// own — it runs on a Claude Code account — so it is named, never
-    /// found here.
+    /// own — it runs on a Claude Code account (`account_harness`) — so it
+    /// is named, never found here.
     pub fn of_kind(kind: &str) -> Option<Harness> {
         match kind {
             "claude-code" => Some(Harness::ClaudeCode),
             "codex-app-server" => Some(Harness::Codex),
             _ => None,
+        }
+    }
+
+    /// The harness whose accounts it runs on: pi's Claude turns run on a
+    /// Claude Code account; every other harness on its own.
+    pub fn account_harness(self) -> Harness {
+        match self {
+            Harness::Pi => Harness::ClaudeCode,
+            h => h,
+        }
+    }
+
+    /// The harness a designation's runs are on: the one it names (`gruntas
+    /// assistant on --harness`), else the one an account of `kind` runs.
+    pub fn designated(named: Option<&str>, kind: &str) -> Result<Harness, String> {
+        match named {
+            Some(word) => Harness::parse(word),
+            None => Harness::of_kind(kind).ok_or_else(|| "it is no harness's account".to_string()),
+        }
+    }
+
+    /// The word `parse` takes for it, as a designation records it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "claude",
+            Harness::Codex => "codex",
+            Harness::Pi => "pi",
         }
     }
 
@@ -377,30 +404,32 @@ impl Harness {
     /// Why the assistant can't run on it, naming it; none when it can.
     pub fn refusal(self) -> Option<&'static str> {
         match self {
-            Harness::ClaudeCode => None,
+            Harness::ClaudeCode | Harness::Pi => None,
             Harness::Codex => Some(CODEX_REFUSED),
-            Harness::Pi => Some(PI_REFUSED),
         }
     }
 }
 
 /// The adapter for the assistant's runs on `harness` with `account`, started
 /// in `cwd`. A refused harness gets none, whatever the account, and so does
-/// an account that is not one of the harness's own (by its kind, never its
-/// name): nothing of either is started, and nothing runs in its place —
-/// `RunError::Refused`, naming why.
+/// an account that is not one the harness runs on (by its kind, never its
+/// name; pi's are Claude Code's): nothing of either is started, and nothing
+/// runs in its place — `RunError::Refused`, naming why.
 pub fn adapter(harness: Harness, account: &Resolved, cwd: PathBuf) -> Result<Box<dyn Adapter>, RunError> {
     if let Some(why) = harness.refusal() {
         return Err(RunError::Refused(why.into()));
     }
-    let not_its = || RunError::Refused(format!("{:?} is not a {} account", account.name, harness.name()));
-    if Harness::of_kind(account.kind) != Some(harness) {
+    let not_its = || RunError::Refused(format!("{:?} is not a {} account", account.name, harness.account_harness().name()));
+    if Harness::of_kind(account.kind) != Some(harness.account_harness()) {
         return Err(not_its());
     }
     let backend = account.backend.clone().ok_or_else(not_its)?;
     match harness {
         Harness::ClaudeCode => Ok(Box::new(claude::ClaudeAdapter::new(backend, cwd))),
-        Harness::Codex | Harness::Pi => Err(RunError::Refused(format!("{} has no adapter for the assistant", harness.name()))),
+        // pi and gruntas as the PATH has them, as `gruntas run pi` and pi's
+        // gruntas provider start them.
+        Harness::Pi => Ok(Box::new(pi::PiAdapter::new(&account.name, "pi".into(), "gruntas".into(), cwd))),
+        Harness::Codex => Err(RunError::Refused(format!("{} has no adapter for the assistant", harness.name()))),
     }
 }
 

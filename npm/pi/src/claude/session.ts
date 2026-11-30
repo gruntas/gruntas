@@ -9,6 +9,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { Tool, ToolResultMessage } from "@earendil-works/pi-ai";
 import { type Account, childEnv, gruntasPath, spawnOnAccount } from "./launch.ts";
 import { MCP_PREFIX, MCP_SERVER, toolUseId } from "./transcript.ts";
+import { ToolCheck } from "./check.ts";
 import { AsyncQueue, errorText } from "./util.ts";
 
 
@@ -29,10 +30,13 @@ export interface SessionSpec {
 	resume?: { sessionId: string; at?: string };
 	/** The gruntas account whose Claude Code runs this session. */
 	account: Account;
+	/** As gruntas's assistant runs it (`ProviderOptions.restricted`). */
+	restricted?: boolean;
 	debug?: (msg: string) => void;
 }
 
 type CallToolResult = { content: any[]; isError?: boolean };
+
 
 /** What the provider needs from a Claude Code session; LiveSession is the real one. */
 export interface ClaudeSession {
@@ -93,6 +97,8 @@ export class LiveSession implements ClaudeSession {
 	private readonly assistantEntries = new Map<string, string>();
 	private readonly entryWaiters = new Map<string, Set<(uuid: string | undefined) => void>>();
 	private stderrTail = "";
+	/** The tools Claude Code reports, against pi's. */
+	private readonly check: ToolCheck;
 
 	constructor(spec: SessionSpec, chain: string, count: number, sdkQuery: typeof query) {
 		this.spec = spec;
@@ -101,11 +107,12 @@ export class LiveSession implements ClaudeSession {
 		this.chain = chain;
 		this.count = count;
 		this.sessionId = spec.resume?.sessionId ?? randomUUID();
+		this.check = new ToolCheck(spec.tools);
 		this.exited = new Promise((r) => {
 			this.markExited = r;
 		});
 
-		const persist = spec.tools.length > 0;
+		const persist = spec.tools.length > 0 && !spec.restricted;
 
 		this.q = sdkQuery({
 			prompt: this.input,
@@ -128,6 +135,7 @@ export class LiveSession implements ClaudeSession {
 				title: "pi",
 				thinking: spec.thinking,
 				...(spec.effort ? { effort: spec.effort } : {}),
+				...(spec.restricted ? { extraArgs: { "safe-mode": null, "disable-slash-commands": null } } : {}),
 				...(spec.resume ? { resume: spec.resume.sessionId, ...(spec.resume.at ? { resumeSessionAt: spec.resume.at } : {}) } : { sessionId: this.sessionId }),
 				// The account's own Claude Code, started by gruntas (`gruntas run claude --account <name>
 				// --no-plugin`), which keeps the account's login or key: none passes through here.
@@ -170,6 +178,10 @@ export class LiveSession implements ClaudeSession {
 		try {
 			for await (const m of this.q) {
 				const sdkMessage = m as any;
+				// The tools Claude Code reports, checked before anything of the turn reaches pi: a turn
+				// whose Claude Code has a tool pi did not give it, or that answers before saying, stops.
+				const stopped = this.check.see(sdkMessage);
+				if (stopped) return this.stop(stopped);
 				if (sdkMessage.type === "assistant" && !sdkMessage.parent_tool_use_id && sdkMessage.message?.id && sdkMessage.uuid) this.rememberEntry(sdkMessage.message.id, sdkMessage.uuid);
 				if (m.type === "user" && !m.parent_tool_use_id && Array.isArray(m.message.content)) {
 					// A tool_result Claude Code produced without asking pi (e.g. an unknown tool name).
@@ -189,6 +201,12 @@ export class LiveSession implements ClaudeSession {
 			this.parked.clear();
 			this.markExited();
 		}
+	}
+
+	/** The turn stopped for `error`: its reader gets it, and Claude Code is closed. */
+	private stop(error: string): void {
+		this.events.push({ type: "pi_error", error } as any);
+		this.close();
 	}
 
 	private rememberEntry(messageId: string, uuid: string): void {

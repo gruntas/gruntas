@@ -52,7 +52,7 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
 /// The end of stderr a failure names.
-const STDERR_TAIL: usize = 2048;
+pub(super) const STDERR_TAIL: usize = 2048;
 
 /// The Claude Code adapter, on one account.
 pub struct ClaudeAdapter {
@@ -139,32 +139,16 @@ impl Adapter for ClaudeAdapter {
     fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
         Box::pin(async move {
             let mut proc = self.spawn(run.model.as_deref())?;
-            let ended = match drive(&mut proc.child, run, tools).await {
-                Err(RunError::Failed(why)) => {
-                    // What it said last, once read: its reason for exiting.
-                    if let Some(drained) = proc.drained.take() {
-                        let _ = tokio::time::timeout(Duration::from_secs(1), drained).await;
-                    }
-                    Err(RunError::Failed(proc.with_stderr(&why)))
-                }
-                other => other,
-            };
-            // The run is over: the process gets its grace to exit outside the
-            // run's time, then is stopped with everything it started. A run
-            // dropped before this (past its limit) stops it at once.
-            tokio::spawn(async move {
-                let _ = tokio::time::timeout(EXIT_GRACE, proc.child.wait()).await;
-                drop(proc);
-            });
-            ended
+            let ended = drive(&mut proc.child, run, tools).await;
+            proc.end(ended).await
         })
     }
 }
 
-/// A run's `claude`: its own process group, registered so a gruntas that
-/// exits stops it, and killed whole when let go of.
-struct Proc {
-    child: tokio::process::Child,
+/// A run's harness process: its own process group, registered so a gruntas
+/// that exits stops it, and killed whole when let go of.
+pub(super) struct Proc {
+    pub(super) child: tokio::process::Child,
     pid: Option<u32>,
     /// The end of what it wrote to stderr, read as it is written so a full
     /// pipe never stalls it.
@@ -174,6 +158,58 @@ struct Proc {
 }
 
 impl Proc {
+    /// `cmd` started in its own process group, piped, stderr's end kept;
+    /// `what` names it in a failure.
+    pub(super) fn start(mut cmd: tokio::process::Command, what: &str) -> Result<Proc, RunError> {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd.spawn().map_err(|e| RunError::Failed(format!("{what} could not be started: {e}")))?;
+        let pid = child.id();
+        crate::group::register(pid);
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let drained = child.stderr.take().map(|mut err| {
+            let keep = stderr.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut s = keep.lock().unwrap_or_else(|e| e.into_inner());
+                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if s.len() > 2 * STDERR_TAIL {
+                        let cut = s.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
+                        s.drain(..cut);
+                    }
+                }
+            })
+        });
+        Ok(Proc { child, pid, stderr, drained })
+    }
+
+    /// The run over, `ended` as it ended: a failure names the end of
+    /// stderr; the process gets its grace to exit outside the run's time,
+    /// then is stopped with everything it started. A run dropped before
+    /// this (past its limit) stops it at once.
+    pub(super) async fn end(mut self, ended: Result<RunEnd, RunError>) -> Result<RunEnd, RunError> {
+        let ended = match ended {
+            Err(RunError::Failed(why)) => {
+                // What it said last, once read: its reason for exiting.
+                if let Some(drained) = self.drained.take() {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), drained).await;
+                }
+                Err(RunError::Failed(self.with_stderr(&why)))
+            }
+            other => other,
+        };
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(EXIT_GRACE, self.child.wait()).await;
+            drop(self);
+        });
+        ended
+    }
+
     /// `why`, with the end of stderr, as text a record may keep.
     fn with_stderr(&self, why: &str) -> String {
         let err = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
@@ -202,7 +238,7 @@ impl ClaudeAdapter {
         let binary = b.path.clone().unwrap_or_else(|| PathBuf::from(&b.binary));
         std::fs::create_dir_all(&self.cwd).map_err(|e| RunError::Failed(format!("{} could not be made: {e}", self.cwd.display())))?;
         let mut cmd = tokio::process::Command::new(&binary);
-        cmd.args(args(model)).current_dir(&self.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(args(model)).current_dir(&self.cwd);
         let (remove, set) = crate::claude::environment(b);
         for k in remove {
             cmd.env_remove(k);
@@ -214,30 +250,7 @@ impl ClaudeAdapter {
             }
         }
         cmd.envs(set);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| RunError::Failed(format!("{} could not be started: {e}", b.binary)))?;
-        let pid = child.id();
-        crate::group::register(pid);
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let drained = child.stderr.take().map(|mut err| {
-            let keep = stderr.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = err.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut s = keep.lock().unwrap_or_else(|e| e.into_inner());
-                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if s.len() > 2 * STDERR_TAIL {
-                        let cut = s.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
-                        s.drain(..cut);
-                    }
-                }
-            })
-        });
-        Ok(Proc { child, pid, stderr, drained })
+        Proc::start(cmd, &b.binary)
     }
 }
 

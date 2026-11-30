@@ -233,9 +233,10 @@ fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> 
     Ok(d)
 }
 
-/// The adapter for the designated `account` on this machine (its
-/// `config.json` beside `home`), its runs started in the daemon's `dir`.
-fn request_adapter(home: &Path, dir: &Path, account: &str) -> Result<Box<dyn crate::assistant::Adapter>, HostAnswer> {
+/// The adapter for the designation's harness and account on this machine
+/// (its `config.json` beside `home`), its runs started in the daemon's `dir`.
+fn request_adapter(home: &Path, dir: &Path, d: &gruntas_client::assistant::Designation) -> Result<Box<dyn crate::assistant::Adapter>, HostAnswer> {
+    let account = d.account.as_str();
     let refused = |why: String| HostAnswer::refused("harness_refused", why);
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
@@ -243,7 +244,7 @@ fn request_adapter(home: &Path, dir: &Path, account: &str) -> Result<Box<dyn cra
     let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read: `gruntas providers list` there says why".into())) };
     let instances = crate::instances::Registry::resolve(&cfg, &env);
     let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` there shows them", account.escape_debug().to_string()))) };
-    let Some(harness) = crate::assistant::Harness::of_kind(resolved.kind) else { return Err(refused(format!("{:?} is no harness's account", account.escape_debug().to_string()))) };
+    let harness = crate::assistant::Harness::designated(d.harness.as_deref(), resolved.kind).map_err(|why| refused(format!("{:?}: {}", account.escape_debug().to_string(), gruntas_client::lists::clean(&why))))?;
     let cwd = dir.join("assistant");
     std::fs::create_dir_all(&cwd).map_err(|e| HostAnswer::refused("host_failed", format!("the assistant's run directory could not be made: {e}")))?;
     crate::assistant::adapter(harness, resolved, cwd).map_err(|e| refused(e.to_string()))
@@ -285,7 +286,7 @@ fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnsw
         Ok(d) => d,
         Err(refused) => return refused,
     };
-    let adapter = match request_adapter(&home, dir, &d.designation.account) {
+    let adapter = match request_adapter(&home, dir, &d.designation) {
         Ok(a) => a,
         Err(refused) => return refused,
     };

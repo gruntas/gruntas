@@ -38,6 +38,12 @@ export interface ProviderOptions {
 	ai: { createAssistantMessageEventStream: () => AssistantMessageEventStream; calculateCost: (model: Model<Api>, usage: AssistantMessage["usage"]) => AssistantMessage["usage"]["cost"] };
 	/** Each usage-limit reading Claude Code reports, with the account it is for. */
 	onRateLimit?: (account: Account, info: unknown) => void;
+	/**
+	 * Claude Code as gruntas's assistant runs it (the provider-only entry): with no installed
+	 * plugin, hook, skill, command or MCP server of the account's (`--safe-mode`,
+	 * `--disable-slash-commands`), and no transcript kept.
+	 */
+	restricted?: boolean;
 }
 
 /**
@@ -131,6 +137,7 @@ export class ClaudeSdkProvider {
 				noCache: options?.cacheRetention === "none",
 				...thinking,
 				maxOutputTokens: options?.maxTokens ?? model.maxTokens,
+				...(this.opts.restricted ? { restricted: true } : {}),
 				debug: this.opts.debug,
 			} satisfies SessionSpec;
 

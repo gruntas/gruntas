@@ -11,7 +11,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Accounts, agentDir } from './accounts.ts'
 import type { Gruntas, Listed } from './accounts.ts'
-import { installClaude, PROVIDER } from './extension.ts'
+import { BEYOND_PI, beyondPi, ToolCheck } from './check.ts'
+import { installClaude, installProvider, PROVIDER } from './extension.ts'
 import { childEnv, launcherArgv, launcherEnv, spawnOnAccount } from './launch.ts'
 import { ClaudeSdkProvider } from './provider.ts'
 import { synthesizeSession } from './synth.ts'
@@ -428,4 +429,58 @@ test('the account the launcher asks for (GRUNTAS_PI_ACCOUNT) starts the session,
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// --- AS06b: the tools Claude Code reports, checked ----------------------------
+
+test('a turn whose Claude Code reports a tool beyond pi\'s, or answers before saying, stops', () => {
+  const tools = [{ name: 'bash' }, { name: 'read' }]
+  assert.deepEqual(beyondPi(['mcp__pi__bash', 'mcp__pi__read'], tools), [])
+  assert.deepEqual(beyondPi(['mcp__pi__bash'], tools), [], 'fewer is no more than pi gave it')
+  assert.deepEqual(beyondPi(['mcp__pi__bash', 'Bash', 'mcp__other__read', 'mcp__pi__write', 7], tools), ['Bash', 'mcp__other__read', 'mcp__pi__write', '(not a name)'])
+  assert.deepEqual(beyondPi(undefined, tools), ['(no tool list)'])
+  assert.deepEqual(beyondPi([], []), [])
+
+  const init = (reported: unknown[]) => ({ type: 'system', subtype: 'init', tools: reported })
+  const ok = new ToolCheck(tools)
+  assert.equal(ok.see({ type: 'system', subtype: 'hook_started' }), undefined)
+  assert.equal(ok.see(init(['mcp__pi__bash', 'mcp__pi__read'])), undefined)
+  assert.equal(ok.see(se({ type: 'message_start' })), undefined)
+  // Every init is checked, not only the first.
+  const later = ok.see(init(['mcp__pi__bash', 'Agent']))
+  assert.ok(later?.includes(BEYOND_PI) && later.includes('Agent'), later)
+
+  const more = new ToolCheck(tools).see(init(['mcp__pi__bash', 'Bash', 'WebFetch']))
+  assert.equal(more, `gruntas: ${BEYOND_PI} (Bash, WebFetch), so the turn was stopped`)
+  for (const early of [se({ type: 'message_start' }), { type: 'assistant' }, { type: 'user' }, { type: 'result' }]) {
+    assert.ok(new ToolCheck(tools).see(early)?.includes('before reporting its tools'), JSON.stringify(early))
+  }
+})
+
+test('a turn stopped for its tools fails in pi, and the provider-only entry\'s Claude Code is restricted', async () => {
+  const stopped = [{ type: 'pi_error', error: `gruntas: ${BEYOND_PI} (Bash), so the turn was stopped` }]
+  const h = harness(() => ({ name: 'claude:work' }), [[stopped]])
+  const stream = h.provider.streamSimple(MODEL, { messages: [system, user('hi')] } as never) as unknown as ReturnType<typeof fakeStream>
+  await stream.ended
+  const last = stream.events[stream.events.length - 1]
+  assert.equal(last.type, 'error')
+  assert.ok(last.error.errorMessage.includes(BEYOND_PI), last.error.errorMessage)
+  assert.equal(h.sessions[0]!.closed, true, 'its Claude Code closed')
+  assert.equal(h.sessions[0]!.spec.restricted, undefined, 'a pi session\'s own provider is not restricted')
+
+  const registered: any[] = []
+  const on: string[] = []
+  const pi = { registerProvider: (name: string, config: any) => registered.push({ name, config }), on: (event: string) => on.push(event) }
+  const specs: SessionSpec[] = []
+  const runtime = {
+    ai: { createAssistantMessageEventStream: fakeStream as never, calculateCost: () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }) },
+    createSession: (spec: SessionSpec, chain: string, count: number) => (specs.push(spec), new FakeSession(spec, chain, count, [TEXT_TURN('ok')])),
+  }
+  installProvider(pi as never, runtime as never, { name: 'claude:work' })
+  assert.deepEqual(registered.map(r => r.name), [PROVIDER])
+  assert.deepEqual(on, ['session_shutdown'], 'no session, agent or turn handler: no picker, rollover or catalog refresh')
+  const s = registered[0].config.streamSimple(MODEL, { messages: [system, user('hi')] }) as ReturnType<typeof fakeStream>
+  await s.ended
+  assert.equal(specs[0]!.restricted, true)
+  assert.equal(specs[0]!.account.name, 'claude:work')
 })

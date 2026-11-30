@@ -124,7 +124,7 @@ mod tests {
     use gruntas_client::assistant::{Designation, Pause, PauseReason, StatusCounts};
 
     fn on() -> AssistantRecord {
-        let d = Designation { device: "aa".into(), account: "claude:work".into(), epoch: 1, previous: None, reach: Vec::new(), lease_start: "2026-11-20T00:00:00Z".into(), brief: "08:30".into() };
+        let d = Designation { device: "aa".into(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: Vec::new(), lease_start: "2026-11-20T00:00:00Z".into(), brief: "08:30".into() };
         AssistantRecord { epoch: 1, designation: Some(d), ..AssistantRecord::default() }
     }
 

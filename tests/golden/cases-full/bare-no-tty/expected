@@ -1646,7 +1646,7 @@ stdout:
               "name": "harness",
               "type": "string",
               "default": "",
-              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
             },
             {
               "name": "include",
@@ -1686,7 +1686,7 @@ stdout:
               "name": "harness",
               "type": "string",
               "default": "",
-              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
             },
             {
               "name": "include",
@@ -4087,7 +4087,7 @@ tty:
               "name": "harness",
               "type": "string",
               "default": "",
-              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
             },
             {
               "name": "include",
@@ -4127,7 +4127,7 @@ tty:
               "name": "harness",
               "type": "string",
               "default": "",
-              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); only Claude Code runs the assistant today"
+              "usage": "The harness its runs use, claude, codex or pi (default: the account's own); Claude Code and pi on a Claude Code account run the assistant, Codex is refused"
             },
             {
               "name": "include",

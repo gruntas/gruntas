@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:461f000ef30fd6777867cf7e194dca9483996362f6a7f892ce42ae01ffd8dfbf body sha256:322657489cb67719162d32f4af0793338750e3837ea6206df7ec1d9ac5758f1f. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:baf61b2dd87226d4660b39fb76b5a71b072a6748db77247392752c8ad2a12bfe body sha256:ed0161392b4921a41ca85016b7321ee436325eb656fcaa7bb4778cee59bf4207. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -24456,6 +24456,38 @@ var init_launch = __esm({
   }
 });
 
+// src/claude/check.ts
+function beyondPi(reported, tools) {
+  if (!Array.isArray(reported)) return ["(no tool list)"];
+  const own2 = new Set(tools.map((t) => MCP_PREFIX + t.name));
+  return reported.map((t) => typeof t === "string" ? t : "(not a name)").filter((t) => !own2.has(t));
+}
+var BEYOND_PI, ToolCheck;
+var init_check = __esm({
+  "src/claude/check.ts"() {
+    init_transcript();
+    BEYOND_PI = "Claude Code reported tools beyond pi's";
+    ToolCheck = class {
+      checked = false;
+      tools;
+      constructor(tools) {
+        this.tools = tools;
+      }
+      /** Why the turn stops at `m`, if it does: every `init` is checked, and nothing of a turn comes before the first. */
+      see(m) {
+        if (m.type === "system" && m.subtype === "init") {
+          const extra = beyondPi(m.tools, this.tools);
+          if (extra.length > 0) return `gruntas: ${BEYOND_PI} (${extra.join(", ")}), so the turn was stopped`;
+          this.checked = true;
+        } else if (!this.checked && typeof m.type === "string" && ["assistant", "user", "stream_event", "result"].includes(m.type)) {
+          return "gruntas: Claude Code answered before reporting its tools, so the turn was stopped";
+        }
+        return void 0;
+      }
+    };
+  }
+});
+
 // src/claude/session.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
 var LiveSession;
@@ -24465,6 +24497,7 @@ var init_session = __esm({
     init_types2();
     init_launch();
     init_transcript();
+    init_check();
     init_util();
     LiveSession = class {
       spec;
@@ -24493,6 +24526,8 @@ var init_session = __esm({
       assistantEntries = /* @__PURE__ */ new Map();
       entryWaiters = /* @__PURE__ */ new Map();
       stderrTail = "";
+      /** The tools Claude Code reports, against pi's. */
+      check;
       constructor(spec, chain, count, sdkQuery) {
         this.spec = spec;
         this.model = spec.model;
@@ -24500,10 +24535,11 @@ var init_session = __esm({
         this.chain = chain;
         this.count = count;
         this.sessionId = spec.resume?.sessionId ?? randomUUID2();
+        this.check = new ToolCheck(spec.tools);
         this.exited = new Promise((r) => {
           this.markExited = r;
         });
-        const persist = spec.tools.length > 0;
+        const persist = spec.tools.length > 0 && !spec.restricted;
         this.q = sdkQuery({
           prompt: this.input,
           options: {
@@ -24525,6 +24561,7 @@ var init_session = __esm({
             title: "pi",
             thinking: spec.thinking,
             ...spec.effort ? { effort: spec.effort } : {},
+            ...spec.restricted ? { extraArgs: { "safe-mode": null, "disable-slash-commands": null } } : {},
             ...spec.resume ? { resume: spec.resume.sessionId, ...spec.resume.at ? { resumeSessionAt: spec.resume.at } : {} } : { sessionId: this.sessionId },
             // The account's own Claude Code, started by gruntas (`gruntas run claude --account <name>
             // --no-plugin`), which keeps the account's login or key: none passes through here.
@@ -24564,6 +24601,8 @@ var init_session = __esm({
         try {
           for await (const m of this.q) {
             const sdkMessage = m;
+            const stopped = this.check.see(sdkMessage);
+            if (stopped) return this.stop(stopped);
             if (sdkMessage.type === "assistant" && !sdkMessage.parent_tool_use_id && sdkMessage.message?.id && sdkMessage.uuid) this.rememberEntry(sdkMessage.message.id, sdkMessage.uuid);
             if (m.type === "user" && !m.parent_tool_use_id && Array.isArray(m.message.content)) {
               for (const b of m.message.content) {
@@ -24582,6 +24621,11 @@ var init_session = __esm({
           this.parked.clear();
           this.markExited();
         }
+      }
+      /** The turn stopped for `error`: its reader gets it, and Claude Code is closed. */
+      stop(error2) {
+        this.events.push({ type: "pi_error", error: error2 });
+        this.close();
       }
       rememberEntry(messageId, uuid2) {
         this.assistantEntries.set(messageId, uuid2);
@@ -25391,6 +25435,7 @@ var ClaudeSdkProvider = class {
         noCache: options?.cacheRetention === "none",
         ...thinking,
         maxOutputTokens: options?.maxTokens ?? model.maxTokens,
+        ...this.opts.restricted ? { restricted: true } : {},
         debug: this.opts.debug
       };
       const attached = await this.attach(t, spec);
@@ -25836,6 +25881,25 @@ function rolloverUi(ctx) {
     }
   };
 }
+function providerConfig(provider, models = claudeModels()) {
+  return {
+    name: "gruntas (Claude Code on your accounts)",
+    // Not a credential: Claude Code is started by gruntas, which keeps the account's login or
+    // key. pi only needs a non-empty value to treat the provider as configured.
+    apiKey: "gruntas-account",
+    api: API,
+    baseUrl: "gruntas://claude-code",
+    models,
+    streamSimple: provider.streamSimple
+  };
+}
+function installProvider(pi, runtime, account2) {
+  const provider = new ClaudeSdkProvider({ ...runtime, account: async () => account2, restricted: true });
+  pi.registerProvider(PROVIDER, providerConfig(provider));
+  pi.on("session_shutdown", () => provider.shutdown());
+  process.once("exit", () => provider.shutdown());
+  return provider;
+}
 function installClaude(pi, runtime, accounts, opts = {}) {
   const debugPath = opts.debugPath ?? process.env.GRUNTAS_PI_DEBUG;
   const debug = debugPath ? (msg) => appendFileSync(debugPath, `${(/* @__PURE__ */ new Date()).toISOString()} ${msg}
@@ -25854,16 +25918,7 @@ function installClaude(pi, runtime, accounts, opts = {}) {
   accounts.onMove((to) => provider.retire(to.name));
   for (const event of ["session_start", "agent_start", "turn_start"]) pi.on(event, (_event, ctx) => void (ui = rolloverUi(ctx)));
   installPicker(pi, accounts, PROVIDER);
-  const register = (models = claudeModels()) => pi.registerProvider(PROVIDER, {
-    name: "gruntas (Claude Code on your accounts)",
-    // Not a credential: Claude Code is started by gruntas, which keeps the account's login or
-    // key. pi only needs a non-empty value to treat the provider as configured.
-    apiKey: "gruntas-account",
-    api: API,
-    baseUrl: "gruntas://claude-code",
-    models,
-    streamSimple: provider.streamSimple
-  });
+  const register = (models = claudeModels()) => pi.registerProvider(PROVIDER, providerConfig(provider, models));
   register();
   let refreshed = false;
   pi.on("session_start", (_event, ctx) => {
@@ -26084,15 +26139,29 @@ async function claude(pi, host, env) {
     return void 0;
   }
 }
+var PROVIDER_ONLY = "GRUNTAS_PI_PROVIDER_ONLY";
+async function providerOnly(pi, host, env, load2 = loadRuntime) {
+  if (host.platform === "win32") return;
+  const account2 = env.GRUNTAS_PI_ACCOUNT;
+  if (!account2) throw new Error(`gruntas: ${PROVIDER_ONLY}=1 needs the account in GRUNTAS_PI_ACCOUNT`);
+  const { runtime } = await load2();
+  installProvider(pi, runtime, { name: account2 });
+}
+async function loadRuntime() {
+  return (await Promise.resolve().then(() => (init_runtime(), runtime_exports))).load();
+}
 async function gruntas2(pi) {
   const host = systemHost();
+  if (process.env[PROVIDER_ONLY] === "1") return providerOnly(pi, host, process.env);
   install(pi, host);
   await claude(pi, host, process.env);
 }
 export {
   INSTALL_HINT,
   MCP_SERVER2 as MCP_SERVER,
+  PROVIDER_ONLY,
   claude,
   gruntas2 as default,
-  install
+  install,
+  providerOnly
 };

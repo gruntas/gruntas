@@ -68,6 +68,13 @@
           "description": "The launcher's account the runs use (`claude:work`, say).",
           "type": "string"
         },
+        "harness": {
+          "description": "The harness the runs use when the person named one (`gruntas\nassistant on --harness pi`), as `gruntas run` names it: `pi` runs on\na Claude Code account. None: the harness the account's kind runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "epoch": {
           "description": "The epoch it was made under. It is current while it equals the\nrecord's `epoch`; `off` raises the record's and leaves this one, so\nthe next `on` can name it.",
           "type": "integer",

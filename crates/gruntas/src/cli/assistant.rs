@@ -183,12 +183,14 @@ fn lease_end(d: &gruntas_client::assistant::Designation) -> String {
 
 /// Refused before the yes when the assistant can't run on `account` on
 /// `device` (D2, as `assistant::adapter` refuses it where a run starts):
-/// the harness `--harness` names (pi is only ever named), else the one the
-/// account's kind runs — this machine's own config, read without changing
-/// it, for itself, else what `device` announced. An account of no
-/// harness's kind here (an API key's, which becomes one on first use), or
-/// unknown here, is left to the run's own check.
-fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str) -> Result<(), Error> {
+/// the harness `named` (pi is only ever named; pi's account is a Claude
+/// Code one), else the one the account's kind runs — this machine's own
+/// config, read without changing it, for itself, else what `device`
+/// announced. An account of no harness's kind here (an API key's, which
+/// becomes one on first use), or unknown here, is left to the run's own
+/// check. Returns the harness named, as the designation records it, so the
+/// designated daemon starts that one.
+fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str, named: Option<&str>) -> Result<Option<String>, Error> {
     use gruntas_harness::assistant::Harness;
     let local = || {
         let cfg = gruntas_harness::instances::from_config_json(&super::prompt::config_json().ok()?).ok()?;
@@ -198,23 +200,34 @@ fn runs_there(ctx: &Ctx, w: &World, device: &str, account: &str) -> Result<(), E
     let kind = if device == w.me() { local() } else { None };
     let kind = kind.or_else(|| w.announced.iter().find(|(d, _)| d == device)?.1.iter().find(|i| i.name == account).map(|i| i.kind.clone()));
     let of_kind = kind.as_deref().and_then(Harness::of_kind);
-    let named = match ctx.f.harness.trim() {
-        "" => None,
-        h => Some(Harness::parse(h).map_err(|e| fail("bad_argument", e))?),
+    let named = match named.map(str::trim) {
+        None | Some("") => None,
+        Some(h) => Some(Harness::parse(h).map_err(|e| fail("bad_argument", e))?),
     };
     let refused = |why: String| fail("assistant_harness_refused", format!("the assistant can't run on account {} on {}: {why}", super::sync::printable(account), w.name(device)));
-    let Some(harness) = named.or(of_kind) else { return Ok(()) };
+    let recorded = named.map(|h| h.word().to_string());
+    let Some(harness) = named.or(of_kind) else { return Ok(recorded) };
     if let Some(why) = harness.refusal() {
         return Err(refused(why.to_string()));
     }
     match of_kind {
-        Some(k) if k != harness => Err(refused(format!("it is not a {} account", harness.name()))),
-        _ => Ok(()),
+        Some(k) if k != harness.account_harness() => Err(refused(format!("it is not a {} account", harness.account_harness().name()))),
+        _ => Ok(recorded),
+    }
+}
+
+/// The harness `on` or `move` designates: `--harness`, else the one the
+/// designation before named while the account stays its own.
+fn harness_named(ctx: &Ctx, before: Option<&gruntas_client::assistant::Designation>) -> Option<String> {
+    match ctx.f.harness.trim() {
+        "" if ctx.f.account.trim().is_empty() => before.and_then(|d| d.harness.clone()),
+        "" => None,
+        h => Some(h.to_string()),
     }
 }
 
 /// The reach as `on` and `move` show it before asking.
-fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account: &str) {
+fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account: &str, harness: Option<&str>) {
     let me = w.me();
     let mut out = String::from("Gruntas will be able to act on these machines:\n");
     for m in &reach.reach {
@@ -234,7 +247,8 @@ fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account
             out += &format!("  {}  {why}; add it with --include {}\n", super::sync::printable(&m.name), super::sync::printable(&m.name));
         }
     }
-    out += &format!("Runs use the usage of account {} on {}.\n", super::sync::printable(account), w.name(designated));
+    let on = if harness == Some("pi") { "pi, on " } else { "" };
+    out += &format!("Runs use {on}the usage of account {} on {}.\n", super::sync::printable(account), w.name(designated));
     let _ = write!(ctx.io.stderr, "{out}");
 }
 
@@ -266,12 +280,12 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         b => b.to_string(),
     };
     designation::brief_time(&brief).map_err(|r| fail(r.code(), r.to_string()))?;
-    runs_there(ctx, &w, &host, &account)?;
+    let harness = runs_there(ctx, &w, &host, &account, harness_named(ctx, last).as_deref())?;
     // A renewal keeps every machine in the reach now: it never shrinks it.
     let mut named = named(ctx, &w, &host)?;
     named.extend(current.filter(|_| renewing).map(|d| d.reach.clone()).unwrap_or_default());
     let reach = designation::reach(&w.machines, &named);
-    show_reach(ctx, &w, &reach, &host, &account);
+    show_reach(ctx, &w, &reach, &host, &account, harness.as_deref());
     let question = match current {
         Some(d) if renewing => {
             let since = d.lease_start.parse::<jiff::Timestamp>().map_or_else(|_| d.lease_start.clone(), |t| t.strftime("%Y-%m-%d").to_string());
@@ -283,7 +297,7 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
     };
     yes(ctx, &question)?;
-    let want = Designate { device: host, account, reach: reach.devices(), brief };
+    let want = Designate { device: host, account, harness, reach: reach.devices(), brief };
     let now = jiff::Timestamp::now();
     let (written, turned) = w.write(|r| designation::turn_on(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)
@@ -330,14 +344,14 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "" => d.account.clone(),
         a => a.to_string(),
     };
-    runs_there(ctx, &w, &to, &account)?;
+    let harness = runs_there(ctx, &w, &to, &account, harness_named(ctx, Some(d)).as_deref())?;
     // Every machine in the reach now stays in it.
     let mut named = named(ctx, &w, &to)?;
     named.extend(d.reach.iter().cloned());
     let reach = designation::reach(&w.machines, &named);
-    show_reach(ctx, &w, &reach, &to, &account);
+    show_reach(ctx, &w, &reach, &to, &account, harness.as_deref());
     yes(ctx, &format!("Move the assistant from {} to {}? Plans in flight are cancelled.", w.name(&d.device), w.name(&to)))?;
-    let want = Designate { device: to, account, reach: reach.devices(), brief: d.brief.clone() };
+    let want = Designate { device: to, account, harness, reach: reach.devices(), brief: d.brief.clone() };
     let now = jiff::Timestamp::now();
     let (written, turned) = w.write(|r| designation::move_to(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)

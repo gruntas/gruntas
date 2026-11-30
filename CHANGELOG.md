@@ -163,17 +163,26 @@ breaking changes may affect it without notice.
   answered (project, kind, options and your choice) for 30 days, which is
   what it will learn your standing answers from.
 
-- **The assistant runs on Claude Code; Codex and pi are refused for now,
+- **The assistant runs on Claude Code or pi; Codex is refused for now,
   naming why.** Gruntas starts the assistant only on a harness that proves
   each run has exactly the assistant's tools and nothing else, and never
   runs one with a weaker sandbox instead. Codex can't prove it yet: with
   every feature turned off, a Codex run still has `exec`, which runs
-  JavaScript that calls Codex's other tools, and subagents. pi can't either:
-  its Claude turns go through gruntas's pi extension, which brings
-  gruntas's hooks into the run.
+  JavaScript that calls Codex's other tools, and subagents.
   `gruntas assistant on` and `gruntas assistant move` refuse such an
   account up front, saying why, before they ask for a yes: a Codex account,
-  or any account with `--harness codex` or `--harness pi`.
+  or any account with `--harness codex`.
+
+- **The assistant on pi.** `gruntas assistant on --harness pi --account
+  claude:work` runs the assistant in pi on that Claude Code account, and
+  the designated machine's daemon then starts pi for each run, not Claude
+  Code. A run's pi loads none of your pi extensions, packages, skills,
+  settings or MCP servers, only the gruntas provider for its Claude turns
+  and the assistant's tools; before it answers any call, the daemon checks
+  that the tools pi declared to the model are exactly the assistant's, and
+  the provider stops a turn whose Claude Code reports a tool pi did not give
+  it. Either way the run is refused, naming the tool. For pi's own sessions
+  the provider now checks Claude Code's tools the same way.
 
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>

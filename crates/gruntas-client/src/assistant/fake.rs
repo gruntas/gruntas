@@ -85,6 +85,7 @@ impl Person {
             designation: Some(Designation {
                 device: self.device(device).id().to_string(),
                 account: "claude:work".into(),
+                harness: None,
                 epoch: 1,
                 previous: None,
                 reach: reach.iter().map(|r| self.device(r).id().to_string()).collect(),
