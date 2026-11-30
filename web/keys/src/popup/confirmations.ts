@@ -160,9 +160,12 @@ export class Confirmations {
         view.choice = { option: command.choice.option, label };
       } else view.choice = { text: command.choice.text };
     }
-    for (const [id, old] of this.staged) {
-      if (this.staged.size < MAX_KEPT) break;
-      if (old.state.kind !== "pending") this.staged.delete(id);
+    // Declined and expired first: a confirmed one holds the post a frame may still ask for.
+    for (const keep of ["confirmed", "pending"]) {
+      for (const [id, old] of this.staged) {
+        if (this.staged.size < MAX_KEPT) break;
+        if (old.state.kind !== "pending" && old.state.kind !== keep) this.staged.delete(id);
+      }
     }
     this.staged.set(requestId, { userId, to, command, view, state: { kind: "pending" } });
     (this.options.schedule ?? ((fn, ms) => void setTimeout(fn, ms)))(() => void this.current(requestId), this.ttlMs + 1);

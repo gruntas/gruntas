@@ -8,9 +8,10 @@
 // served with `frame-ancestors 'none'` and COOP `same-origin` as well), Send
 // arms only once the window is a usable size and has been visible and
 // focused for a moment with no click or key in that time, and Send then
-// takes a key on it or a click from a pointer that came onto it after it
-// armed (so a dashboard that opens it under a pointer already clicking gets
-// nothing); every label is set as text, never HTML.
+// takes a key, a click from a mouse or pen that moved over it after it
+// armed, or a touch held on it (so a dashboard that opens it under a pointer
+// already clicking or tapping gets nothing); every label is set as text,
+// never HTML.
 
 import type { ConfirmationView, PopupReply, PopupRequest } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import type { Port } from "../frame/frame.ts";
@@ -90,7 +91,14 @@ export interface PopupPage {
 }
 
 /** The popup's controller: returns `send`, `cancel` and `closing`, for the page's button and window events. */
-export function startPopup(page: PopupPage): { send(byKeyboard?: boolean): void; cancel(): void; closing(): void; tick(): void; input(): void; entered(): void } | null {
+/** How far a mouse or a pen moves over Send, once it armed, before a click on it counts. */
+export const MOVE_PX = 8;
+/** How long a touch holds Send, pressed after it armed, to send. */
+export const HOLD_MS = 500;
+
+export type SendBy = "keyboard" | "pointer" | "hold";
+
+export function startPopup(page: PopupPage): { send(by: SendBy): void; cancel(): void; closing(): void; tick(): void; input(): void; moved(px: number): void; held(ms: number): void } | null {
   const requestId = requestIdFrom(page.hash);
   if (!page.top || requestId === null) {
     page.show({ done: "There is nothing to confirm here." });
@@ -100,9 +108,11 @@ export function startPopup(page: PopupPage): { send(byKeyboard?: boolean): void;
   const arming = new Arming(page.now);
   let view: ConfirmationView | null = null;
   let answered = false;
-  // A pointer that was already over Send when it armed has not chosen it:
-  // a click counts only once the pointer came onto Send after it armed.
-  let enteredArmed = false;
+  // A pointer that was already over Send when it armed has not chosen it: a
+  // click counts once a mouse or pen has moved over Send since it armed. A
+  // touch has no hover, so it holds Send instead, pressed after it armed.
+  let travelled = 0;
+  let pressedArmed = false;
   let next = 0;
   const ask = (op: PopupRequest["op"]): void => worker.postMessage({ id: String(next++), op, requestId } satisfies PopupRequest);
 
@@ -128,22 +138,28 @@ export function startPopup(page: PopupPage): { send(byKeyboard?: boolean): void;
 
   const tick = (): void => {
     arming.observe(page.window());
-    if (!arming.armed) enteredArmed = false;
+    if (!arming.armed) travelled = 0;
     page.setArmed(view !== null && !answered && arming.armed);
   };
   return {
     tick,
     input() {
+      pressedArmed = arming.armed;
       arming.input();
       tick();
     },
-    entered() {
+    moved(px) {
       tick();
-      enteredArmed = arming.armed;
+      if (arming.armed) travelled += px;
     },
-    send(byKeyboard = false) {
+    held(ms) {
       tick();
-      if (view === null || answered || !arming.armed || !(byKeyboard || enteredArmed)) return;
+      if (pressedArmed && ms >= HOLD_MS) this.send("hold");
+    },
+    send(by) {
+      tick();
+      const chosen = by === "keyboard" || (by === "pointer" && travelled > MOVE_PX) || (by === "hold" && pressedArmed);
+      if (view === null || answered || !arming.armed || !chosen) return;
       answered = true;
       page.setArmed(false);
       ask("confirm");

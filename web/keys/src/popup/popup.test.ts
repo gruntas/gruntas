@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { PROTOCOL_VERSION, type FrameEvent, type HostCommandResult, type Reply } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import { startFrame, type Port, type WindowMessage } from "../frame/frame.ts";
 import { appOrigin } from "../frame/origin.ts";
-import { ARM_AFTER_MS, describe, requestIdFrom, startPopup, type PopupPage } from "./popup.ts";
+import { ARM_AFTER_MS, HOLD_MS, describe, requestIdFrom, startPopup, type PopupPage } from "./popup.ts";
 import { MAX_KEPT, MAX_STAGED, clean } from "./confirmations.ts";
 import { DECISION, HOST, OTHER_BROWSER, SESSION, WorkerDouble, channel, settle, until } from "../test/worker-double.ts";
 
@@ -99,18 +99,22 @@ test("a message is signed only after Send in the popup", async () => {
   const p = popup(d.worker, new URL(s.confirmUrl).hash);
   await settle();
   // Not armed until the window has been visible and focused for a moment.
-  p.controller!.send();
+  p.controller!.send("pointer");
   await settle();
   assert.equal(d.worker.device.signed.length, 0);
   assert.equal(p.armed, false);
   p.wait(ARM_AFTER_MS);
   assert.equal(p.armed, true);
-  // Armed, but the pointer was already on Send: a click is not taken until it comes onto Send.
-  p.controller!.send();
+  // Armed, but the pointer was already on Send: a click is not taken until it moves over Send.
+  p.controller!.send("pointer");
   await settle();
   assert.equal(d.worker.device.signed.length, 0);
-  p.controller!.entered();
-  p.controller!.send();
+  p.controller!.moved(4);
+  p.controller!.send("pointer");
+  await settle();
+  assert.equal(d.worker.device.signed.length, 0, "a few pixels are not a move onto Send");
+  p.controller!.moved(10);
+  p.controller!.send("pointer");
   await settle();
   assert.equal(d.worker.device.signed.length, 1);
   assert.deepEqual(d.worker.device.signed[0]!.command, { type: "message", session: SESSION, text: "Ship it after the tests pass" });
@@ -123,7 +127,7 @@ test("a message is signed only after Send in the popup", async () => {
   const again = popup(d.worker, `#${s.requestId}`);
   await settle();
   again.wait(ARM_AFTER_MS);
-  again.controller!.send(true);
+  again.controller!.send("keyboard");
   await settle();
   assert.equal(d.worker.device.signed.length, 1);
   d.close();
@@ -158,7 +162,7 @@ test("Cancel, closing the popup, withdrawing or the time running out refuses it,
   const pe = popup(d.worker, `#${e.requestId}`);
   await settle();
   pe.wait(ARM_AFTER_MS);
-  pe.controller!.send(true);
+  pe.controller!.send("keyboard");
   await settle();
 
   assert.equal(d.worker.device.signed.length, 0);
@@ -240,7 +244,7 @@ test("the popup arms only as the top window, at a usable size, visible and focus
   for (let i = 0; i < 10; i++) {
     q.wait(ARM_AFTER_MS / 2);
     q.controller!.input();
-    q.controller!.send();
+    q.controller!.send("pointer");
   }
   assert.equal(q.armed, false);
   await settle();
@@ -250,6 +254,32 @@ test("the popup arms only as the top window, at a usable size, visible and focus
   // Once armed, the click on Send itself does not disarm it.
   q.controller!.input();
   assert.equal(q.armed, true);
+
+  // Moving over Send before it armed, or before a blur, counts for nothing.
+  const r = popup(worker, `#${s.requestId}`);
+  await settle();
+  r.controller!.moved(100);
+  r.wait(ARM_AFTER_MS);
+  assert.equal(r.armed, true);
+  r.controller!.send("pointer");
+  r.controller!.moved(100);
+  r.win.focused = false;
+  r.wait(0);
+  r.win.focused = true;
+  r.wait(0);
+  r.wait(ARM_AFTER_MS);
+  assert.equal(r.armed, true);
+  r.controller!.send("pointer");
+  // A touch: a tap is no send, and a hold counts only when pressed after Send armed.
+  r.controller!.held(HOLD_MS * 4);
+  r.controller!.input();
+  r.controller!.held(HOLD_MS - 1);
+  await settle();
+  assert.equal(worker.device.signed.length, 0);
+  r.controller!.input();
+  r.controller!.held(HOLD_MS);
+  await settle();
+  assert.equal(worker.device.signed.length, 1);
 });
 
 test("the request id is the fragment's 32 hex digits, and labels are inert, capped text", () => {

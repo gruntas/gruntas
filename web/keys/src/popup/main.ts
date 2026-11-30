@@ -40,9 +40,22 @@ if (controller) {
   // Before anything else sees it: a click or a key while Send is not yet armed restarts the wait.
   window.addEventListener("pointerdown", controller.input, true);
   window.addEventListener("keydown", controller.input, true);
-  // A click with no pointer (detail 0) is Enter or Space on the focused button.
-  send.addEventListener("click", (e) => e.isTrusted && controller.send(e.detail === 0));
-  send.addEventListener("pointerenter", (e) => e.isTrusted && controller.entered());
+  // A click with no pointer (detail 0) is Enter or Space on the focused
+  // button; a touch's click is ignored, since a touch sends by holding.
+  let touch = false;
+  send.addEventListener("click", (e) => e.isTrusted && (e.detail === 0 ? controller.send("keyboard") : !touch && controller.send("pointer")));
+  send.addEventListener("pointermove", (e) => e.isTrusted && e.pointerType !== "touch" && controller.moved(Math.hypot(e.movementX, e.movementY)));
+  let downAt: number | null = null;
+  send.addEventListener("pointerdown", (e) => {
+    touch = e.pointerType === "touch";
+    downAt = e.isTrusted && touch ? performance.now() : null;
+  });
+  send.addEventListener("pointerup", (e) => {
+    if (e.isTrusted && downAt !== null && e.pointerType === "touch") controller.held(performance.now() - downAt);
+    downAt = null;
+  });
+  send.addEventListener("pointercancel", () => void (downAt = null));
+  send.addEventListener("contextmenu", (e) => e.preventDefault());
   cancel.addEventListener("click", () => controller.cancel());
   window.addEventListener("pagehide", () => controller.closing());
   for (const type of ["focus", "blur", "resize"] as const) window.addEventListener(type, controller.tick);
