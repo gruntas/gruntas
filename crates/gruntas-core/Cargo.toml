@@ -96,6 +96,16 @@ unicode-normalization = "0.1.25"
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
+[features]
+# The assistant's fakes (`assistant::fake`): a person, the registry's
+# records in memory and a scripted run. For tests only: turned on by the
+# dev-dependencies of the crates whose tests use them, never in a build
+# gruntas ships.
+fakes = []
+
+[dev-dependencies]
+# Itself, with the assistant's fakes: no new crate, nothing in a shipped build.
+gruntas-core = { path = ".", features = ["fakes"] }
 
 # `make wasm-test` runs the vectors in tests/rfc9180.rs, pairing.rs and
 # pairing_payload.rs in WebAssembly, against the core as the browser links

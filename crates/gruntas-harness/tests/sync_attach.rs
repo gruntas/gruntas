@@ -1238,8 +1238,8 @@ async fn r_sec_4_a_viewers_steering_is_held_to_the_steer_setting() {
     root["startedBySessionId"] = parent.into();
     std::fs::write(&events, format!("{root}\n{rest}")).unwrap();
 
-    let agent = |session: Option<&str>, attendance: Option<Attendance>| Some(Box::new(Origin { kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None }));
-    let person = Some(Box::new(Origin { kind: OriginKind::Person, session_id: None, device: Some("machine-b".into()), attendance: None, via: None }));
+    let agent = |session: Option<&str>, attendance: Option<Attendance>| Some(Box::new(Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None }));
+    let person = Some(Box::new(Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("machine-b".into()), attendance: None, via: None }));
     // (setting, who, origin, whether it passes the setting)
     let cases = vec![
         (None, "a person", person.clone(), true),
@@ -4529,7 +4529,7 @@ async fn r_host_3_a_removed_device_neither_sees_hosts_nor_is_listed() {
     let (a, b) = (w.device("presence-a"), w.device("presence-b"));
     let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
     let sealed = {
-        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false };
+        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None };
         gruntas_client::presence::seal(&record, &w.keys(), w.chain().generation(), &b.key.id()).unwrap()
     };
     w.as_device(&b).put_presence(&sealed, 30).unwrap();

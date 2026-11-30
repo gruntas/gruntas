@@ -199,7 +199,9 @@ fn r_oss_3_releases_are_logged_where_gruntas_upgrade_can_check_them_and_checked_
         job("verify").contains("r_oss_3_the_release_being_published_verifies_as_gruntas_upgrade_will_check_it"),
         "the fresh bundle is checked by gruntas upgrade's code"
     );
-    assert!(job("sign").contains("needs: [check, dist, reproduce]"), "nothing is signed before the rebuild matched");
+    // Other jobs (the key origin's `site`) may sit beside them.
+    let sign_needs = job("sign").lines().find_map(|l| l.trim().strip_prefix("needs: ")).expect("sign names what it needs");
+    assert!(["check", "dist", "reproduce"].iter().all(|n| sign_needs.contains(n)), "nothing is signed before the rebuild matched: {sign_needs}");
     assert!(job("verify").contains("needs: [check, verifier, sign]"), "the check reads the bundles sign wrote");
     let publish = job("publish");
     let needs = publish.lines().find_map(|l| l.trim().strip_prefix("needs: ")).expect("publish names what it needs");

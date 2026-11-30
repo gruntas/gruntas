@@ -641,7 +641,7 @@ fn origin_shaped(o: &str) -> bool {
 /// The person's origin: what the key origin says of its own commands. A
 /// browser's `decide` names no session, and no command here names an agent.
 fn person(browser: &str) -> Origin {
-    Origin { kind: OriginKind::Person, session_id: None, device: Some(browser.to_string()), attendance: None, via: None }
+    Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some(browser.to_string()), attendance: None, via: None }
 }
 
 fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String> {

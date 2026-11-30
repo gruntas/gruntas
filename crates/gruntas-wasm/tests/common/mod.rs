@@ -126,6 +126,7 @@ impl World {
             capacity: None,
             repositories: Vec::new(),
             accepting: true,
+            steer: None,
         }
     }
 

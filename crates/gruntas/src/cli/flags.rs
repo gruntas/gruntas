@@ -89,6 +89,9 @@ pub struct Flags {
     /// `providers list --check`: the readiness check, exit 3 when none is ready.
     #[cfg(feature = "harness")]
     pub check: bool,
+    /// `brief --refresh`: ask the assistant for a new brief.
+    #[cfg(feature = "harness")]
+    pub refresh: bool,
     /// `sync init`, `sync recovery new`: the file the recovery kit is
     /// written to (0600) instead of the screen.
     #[cfg(feature = "harness")]
@@ -100,6 +103,13 @@ pub struct Flags {
     /// there.
     #[cfg(feature = "harness")]
     pub host: String,
+    /// `assistant on`: the brief's time; `decide --brief`: the brief whose
+    /// decisions are answered. `assistant on` and `move`: the machines
+    /// named into the reach.
+    #[cfg(feature = "harness")]
+    pub brief: String,
+    #[cfg(feature = "harness")]
+    pub include: Vec<String>,
     #[cfg(feature = "harness")]
     pub cwd: String,
     /// `sync init`: replace a device list the person already has.
@@ -385,6 +395,10 @@ impl Flags {
             #[cfg(feature = "harness")]
             "account" => text(&mut self.account),
             #[cfg(feature = "harness")]
+            "brief" => text(&mut self.brief),
+            #[cfg(feature = "harness")]
+            "include" => self.include.push(v.into()),
+            #[cfg(feature = "harness")]
             "unattended" => text(&mut self.unattended),
             #[cfg(feature = "harness")]
             "tried" => text(&mut self.tried),
@@ -421,6 +435,8 @@ impl Flags {
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]
                     "check" => &mut self.check,
+                    #[cfg(feature = "harness")]
+                    "refresh" => &mut self.refresh,
                     #[cfg(feature = "harness")]
                     "start-over" => &mut self.start_over,
                     #[cfg(feature = "harness")]

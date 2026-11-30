@@ -332,6 +332,31 @@ struct StatusBoardAnswer {
     status_board: StatusBoardRecord,
 }
 
+/// One of a person's sealed records (the assistant's spec, D3: kind
+/// `assistant` or `notebook`) as the registry holds it: its revision, the
+/// device that wrote it (empty once that device's row is gone), the bytes
+/// (empty in a write's answer) and when it was written by the registry's
+/// clock. Who signed the content is the plaintext's to say.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PersonRecord {
+    #[serde(default, deserialize_with = "nullable")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub revision: u64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub device: String,
+    #[serde(default, deserialize_with = "hex_bytes")]
+    pub sealed: Vec<u8>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PersonRecordAnswer {
+    #[serde(default, deserialize_with = "nullable")]
+    record: PersonRecord,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct PresencesAnswer {
     #[serde(default, deserialize_with = "nullable")]
@@ -977,6 +1002,33 @@ impl Client {
             Err(e) if e.code() == "no_status_board" => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Writes the person's record of `kind` (`assistant` or `notebook`):
+    /// `sealed` at `revision`, only if the stored one is `replaces` (0: none
+    /// stored), `revision` above it. Signed by this device. A stored
+    /// revision other than `replaces` is `record_conflict`, the stored one
+    /// in `details.revision`; over 256 KiB is `record_too_large`. Sent once:
+    /// a retry after a lost answer would conflict with its own write, so
+    /// the caller re-reads instead.
+    pub fn put_person_record(&self, kind: &str, sealed: &[u8], revision: u64, replaces: u64) -> Result<PersonRecord, Error> {
+        let body = json!({ "record": { "sealed": crate::client::hex(sealed), "revision": revision, "replaces": replaces } });
+        let path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
+        let (answer, _): (PersonRecordAnswer, u16) = self.call_as_device("PUT", &path, Some(body), 1, None)?;
+        Ok(answer.record)
+    }
+
+    /// The person's record of `kind`, unless its revision is not above
+    /// `known` (the revision this device has; None for none): then None, a
+    /// `204` with no bytes sent. No record is `no_record`. Signed by this
+    /// device, its query string with it.
+    pub fn person_record(&self, kind: &str, known: Option<u64>) -> Result<Option<PersonRecord>, Error> {
+        let mut path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
+        if let Some(n) = known {
+            path.push_str(&format!("?known={n}"));
+        }
+        let (answer, status): (PersonRecordAnswer, u16) = self.call_as_device("GET", &path, None, ATTEMPTS, None)?;
+        Ok((status != 204).then_some(answer.record))
     }
 
     /// Sends a machine's counts (R-STA-6, D9) under `statistics_id`, a

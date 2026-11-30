@@ -90,6 +90,169 @@ breaking changes may affect it without notice.
   unlock and clear memory. A passkey without PRF is refused at pairing, with
   the reason. Its browser tests run in Chrome with a virtual authenticator.
 
+- **Talk to Gruntas with `/gruntas` in Claude Code.** `/gruntas brief me`
+  returns a brief written by a run on the assistant's machine, from any of
+  your machines, with its open decisions numbered and the `gruntas decide
+  --brief` line that answers them. An intent ("billing ships today, the
+  rest waits") returns the plan Gruntas proposes, with its `gruntas ok
+  <plan>` command; approving it stays on a terminal. A question about what
+  Gruntas did is answered from its ledger. The reply comes when the run
+  ends, within about 10 minutes, and is shown to you alone, never to the
+  model. Only what you type at the prompt counts: the gruntas plugin's mod
+  answers it, and a session started unattended is refused, by this machine
+  and by the assistant's. You get 30 requests a day, apart from the
+  assistant's own runs. When the assistant's machine is offline, `/gruntas`
+  says so at once. `gruntas assistant ask <words…>` is the command behind
+  it. Codex has no `/gruntas`, because its plugins carry no slash commands:
+  ask from Claude Code, or read `gruntas brief` on a terminal.
+- **The designated machine runs the assistant.** With the assistant on, the
+  daemon of the machine `gruntas assistant on` designated — and no other —
+  asks each machine in its reach for its changes every 2 minutes and after a
+  machine comes or goes. When a decision opens, a list finishes or fails, or
+  a holder goes, it starts a short triage run of the designated account's
+  harness; it also starts the brief at its time, the brief you asked for and
+  the follow-ups a run scheduled. One run at a time, each counted against the
+  day's 100 (a pause waits for the next day or `gruntas assistant resume`).
+  A run has exactly the assistant's tools, and every call it makes is written
+  to the ledger. Its recommendations, rule proposals, rule answers and
+  follow-ups land in the notebook, and so does the ledger's latest hash. A
+  plan you approve with `gruntas ok` is carried out by that machine, step by
+  step, each step in the ledger, and stops at a move or `off`. The
+  decisions it sees answered count toward shadow mode's score, and the
+  status line's counts follow the changes it collects. After `gruntas
+  assistant move`, the new machine's ledger carries on from the old one's.
+- **The assistant can read a list's repository, read-only and safely.** An
+  assistant run can read a file, `git log` (the newest 50 commits) or
+  `git diff` of a list's worktree, served by the machine that owns the list.
+  Git never reads the repository's own configuration, so nothing it names
+  runs or is read: no hooks, filters, external diff, text conversion,
+  file-system monitor, pager, includes or alternates. Options can't be
+  slipped in as paths or revisions. Paths outside the worktree, symlinks out
+  of it, ignored files and secret-shaped names (`.env`, `*.pem`, `*.key`,
+  `id_*`, `credentials*`, `*secret*`, `.npmrc` and the like) are refused,
+  and a diff leaves secret-shaped files out and says so. A read answers at
+  most 32 KB, redacted as transcripts are and marked as untrusted text;
+  anything past a limit is refused naming the limit.
+- **Rules: Gruntas answers what you already settled, and only that.** After
+  you answer two decisions of the same project and kind, with the same
+  options, the same way, Gruntas proposes a rule. The daemon takes its
+  project, kind, options and answer from those two recorded answers itself;
+  the run only words the one-sentence statement. `gruntas rules` lists your
+  rules and the proposals with those fields beside each statement;
+  `gruntas rules accept <proposal> [list]` and `gruntas rules delete <rule>`
+  ask for a yes on a terminal and refuse without one. A rule answers a
+  decision only when its project, kind (and list, if you named one) and
+  exact option labels match and the agent marked it reversible; the machine
+  that owns the decision checks this against your latest rules and refuses
+  otherwise, naming which condition failed.
+- **`gruntas brief` and `gruntas focus`.** `gruntas brief` shows Gruntas's
+  latest brief: what changed, the decisions waiting on you numbered with
+  Gruntas's recommendation on each, how often it recommended what you chose
+  in the last 30 days, any gap in what it saw and any pause, with the
+  brief's id for `gruntas decide --brief`. It reads the records, so it works
+  while the assistant's machine is offline, and says its runs wait for it.
+  `gruntas brief --refresh` asks for a new one. In the lease's last 3 days
+  it asks on a terminal whether to keep the assistant on for 30 more days;
+  the answer defaults to no. `gruntas focus "<text>"` tells Gruntas what
+  matters now. `--refresh` and `focus` need you at a terminal.
+- **The assistant on the status line.** The status line the gruntas plugin
+  draws in Claude Code ends with `N waiting on you · M answered by rules`,
+  and `paused` or the lists that failed when so. It is read from a file the
+  daemon keeps, so drawing it makes no network call.
+- **Approve a plan Gruntas proposed, with `gruntas ok <plan>`.** It
+  prints the plan's stored steps: each message with its session and
+  machine, each interrupt, and each new piece of work with its
+  repository, directory, harness, account and model. Text the model wrote
+  has control and bidirectional characters removed. Then it asks for a
+  yes, on a terminal only. Approved, each step runs once, on the machine
+  it names, within 30 minutes. That machine checks the step against your
+  approval itself and refuses one that is altered, expired, replayed (even
+  after it restarts) or approved before an `assistant off`, naming why. A
+  session takes at most 10 plan messages a day. Plans come from the
+  assistant's runs, which arrive in the releases ahead.
+- **Turn the assistant on, off and move it, from a terminal.** `gruntas
+  assistant on --account <account>` lists every machine Gruntas will be
+  able to act on, says whose usage its runs use, and asks for a yes. A
+  machine set to `steer: children` is left out unless you add it with
+  `--include <machine>`. The assistant starts in shadow mode, and its
+  lease lasts 30 days. It renews only when you say yes on a terminal:
+  run `gruntas assistant on` again on its machine, or with `--host <its
+  machine>` from another. `gruntas assistant off`,
+  from any of your machines, stops it everywhere. Each machine refuses
+  what the assistant sends once it reads the change, or on its return if
+  it was offline. `gruntas assistant move <machine>` puts it on another
+  machine and cancels plans in flight. `gruntas assistant resume` lifts a
+  daily cap's pause. `gruntas assistant` and `gruntas status` show its
+  machine, account, mode, lease and pause. A machine's own `gruntas
+  config set assistant off` refuses everything the assistant sends it.
+  Every one of these needs you at a terminal. Machines now announce their
+  `steer` setting to your other machines so `on` can weigh it. The
+  assistant's runs arrive in the releases ahead.
+- **Your answer replaces one Gruntas gave under a rule, until it is applied.**
+  An answer under one of your rules reaches the agent as your standing
+  answer. Until the agent marks it applied, `gruntas decide <id> <option>`
+  on the decision's machine replaces it: the agent is handed your answer
+  as a new one, even at the turn's end right after another, and told to
+  apply it instead. Once applied, it is refused as already applied. No
+  agent can replace it. The gruntas skill now tells agents to give each
+  decision a `kind` and to treat an answer under a rule as yours.
+- **Answer a brief's decisions in one line.** `gruntas decide --brief <id>
+  a - b` answers the decisions a brief numbered, in its order, one option
+  each, `-` skipping one. It answers only those still open and unchanged
+  since the brief showed them, and names each one it skipped and why,
+  including any on another machine, which takes your answer on its own
+  terminal.
+- **Everything the assistant does is in a ledger, and its day is capped.**
+  The designated machine's daemon writes each call an assistant run makes
+  to a ledger kept 30 days, each entry chained to the one before by hash,
+  so an entry edited or dropped is detected; the run never writes it. A
+  run's short "why" note (up to 300 characters) is shown as the run's own,
+  untrusted text. Any of your devices can page through the ledger. Each day,
+  from midnight on the designated machine, Gruntas starts at most 100 runs
+  for changes, the brief and follow-ups, and answers at most 50 decisions
+  under your rules. Past either cap it pauses those until the next day or
+  `gruntas assistant resume`. Your own requests are never counted and still
+  run.
+
+- **Decisions can say what kind of question they are.** `gruntas_ask` takes
+  an optional `kind`, a short slug such as `merge-order` or
+  `deploy-target`, the same for questions alike; `gruntas_decisions` and
+  `gruntas lists` show it. It is what Gruntas will keep your standing
+  answers by, once the assistant comes in the releases ahead. The
+  `reversible` flag now decides one thing: only a decision marked
+  reversible will ever be answered by a standing answer of yours. Older
+  machines read a decision with a kind as before.
+
+- **The assistant starts in shadow mode.** For every open decision it keeps
+  a recommendation: the option it would pick, why in a sentence, and the
+  evidence. It answers nothing. When you answer with an option, Gruntas
+  records whether the recommendation matched, and keeps a match score over
+  the last 30 days. Answers in words, answers by an agent or under a rule,
+  and withdrawn decisions don't count. Gruntas also keeps the decisions you
+  answered (project, kind, options and your choice) for 30 days, which is
+  what it will learn your standing answers from.
+
+- **The assistant runs on Claude Code or pi; Codex is refused for now,
+  naming why.** Gruntas starts the assistant only on a harness that proves
+  each run has exactly the assistant's tools and nothing else, and never
+  runs one with a weaker sandbox instead. Codex can't prove it yet: with
+  every feature turned off, a Codex run still has `exec`, which runs
+  JavaScript that calls Codex's other tools, and subagents.
+  `gruntas assistant on` and `gruntas assistant move` refuse such an
+  account up front, saying why, before they ask for a yes: a Codex account,
+  or any account with `--harness codex`.
+
+- **The assistant on pi.** `gruntas assistant on --harness pi --account
+  claude:work` runs the assistant in pi on that Claude Code account, and
+  the designated machine's daemon then starts pi for each run, not Claude
+  Code. A run's pi loads none of your pi extensions, packages, skills,
+  settings or MCP servers, only the gruntas provider for its Claude turns
+  and the assistant's tools; before it answers any call, the daemon checks
+  that the tools pi declared to the model are exactly the assistant's, and
+  the provider stops a turn whose Claude Code reports a tool pi did not give
+  it. Either way the run is refused, naming the tool. For pi's own sessions
+  the provider now checks Claude Code's tools the same way.
+
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

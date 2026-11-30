@@ -59,6 +59,9 @@
 //!   client; `launch` — the plans `gruntas run` starts the stock `claude` or
 //!   `codex` on an account by.
 //! - `headless` — `gruntas -p`.
+//! - `assistant` — the assistant's runs: each a fresh headless run of the
+//!   person's harness with exactly the assistant's tools, through a
+//!   per-harness adapter (`assistant::claude`), queued one at a time.
 //! - `daemon` — the per-user host daemon a session outlives the terminal
 //!   in, its unix socket, and the service that keeps it up (R-HOST-1,
 //!   R-HOST-2).
@@ -68,6 +71,7 @@
 
 pub mod agents;
 pub mod ask;
+pub mod assistant;
 #[cfg(unix)]
 pub mod attended;
 pub mod bridge;

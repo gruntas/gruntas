@@ -293,6 +293,10 @@ pub struct Answerer {
     /// The channel the answer came through, for example a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// `assistant` for an answer the assistant gave under a rule (the
+    /// assistant's D10): the origin's role, as the basis check passed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::protocol::OriginRole>,
 }
 
 /// A decision's answer: what, who, and when (the owning machine's clock).
@@ -302,6 +306,11 @@ pub struct Answer {
     pub choice: Choice,
     pub by: Answerer,
     pub at: String,
+    /// For a person's answer that replaced an answer under a rule before
+    /// the holder applied it (the assistant's D10): the rule answer's
+    /// choice. The holder applies this answer instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Choice>,
 }
 
 /// A decision (D4): a question on a list, and optionally on one of its
@@ -320,13 +329,21 @@ pub struct Decision {
     /// The task it is about, if one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The asking agent's slug for what sort of question it is
+    /// (`kind_shaped`), the same for questions alike: what a rule names
+    /// (the assistant's D8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     pub options: Vec<DecisionOption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation: Option<Recommendation>,
-    /// Display only: never decides a permission (D11).
+    /// Whether the asking agent says the choice is easy to undo. It
+    /// decides one thing: the assistant answers under a rule only a
+    /// decision marked reversible, absent counting as not (the assistant's
+    /// D9); no other permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reversible: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -373,6 +390,9 @@ pub struct NewDecision {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// `Decision::kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
@@ -403,6 +423,9 @@ pub enum Refusal {
     LiveHolder { holder: String },
     /// A different answer after the first; the one that won.
     AlreadyAnswered { answer: Choice },
+    /// A person's answer to a decision whose answer under a rule the holder
+    /// has already applied (the assistant's D10): too late to replace it.
+    AlreadyApplied { answer: Choice },
     /// A decision already applied or withdrawn; for one withdrawn, the
     /// decision that asks again, if one does.
     Closed { state: DecisionState, asked_again: Option<String> },
@@ -429,6 +452,7 @@ impl Refusal {
             Refusal::NotHolder { .. } => "not_holder",
             Refusal::LiveHolder { .. } => "live_holder",
             Refusal::AlreadyAnswered { .. } => "already_answered",
+            Refusal::AlreadyApplied { .. } => "already_applied",
             Refusal::Closed { .. } => "decision_closed",
             Refusal::NotPermitted { .. } => "not_permitted",
             Refusal::NeedsUpdating { .. } => "needs_updating",
@@ -451,6 +475,10 @@ impl std::fmt::Display for Refusal {
             Refusal::AlreadyAnswered { answer } => match answer {
                 Choice::Option(o) => write!(f, "already answered: option {}", q(o)),
                 Choice::Text(t) => write!(f, "already answered: {}", q(t)),
+            },
+            Refusal::AlreadyApplied { answer } => match answer {
+                Choice::Option(o) => write!(f, "already applied: the answer under a rule (option {}) was applied, so it can't be replaced", q(o)),
+                Choice::Text(t) => write!(f, "already applied: the answer under a rule ({}) was applied, so it can't be replaced", q(t)),
             },
             Refusal::Closed { state, asked_again } => match asked_again {
                 Some(again) => write!(f, "the decision is {}; decision {again} asks again", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),
@@ -499,6 +527,23 @@ pub fn required(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
 
 fn optional(what: &str, s: Option<&str>, most: usize) -> Result<Option<String>, Refusal> {
     Ok(s.map(|s| capped(what, s, most)).transpose()?.filter(|s| !s.is_empty()))
+}
+
+/// A decision's kind (D8 of the assistant's spec): a short slug, at most
+/// `MAX_KIND` characters.
+pub const MAX_KIND: usize = 40;
+
+/// Whether `s` is a kind as a decision and a rule name one: 1 to
+/// `MAX_KIND` lowercase ASCII letters, digits and `-`, starting with a
+/// letter, so two agents' `deploy-target` are the same kind and no kind
+/// passes for another.
+pub fn kind_shaped(s: &str) -> bool {
+    (1..=MAX_KIND).contains(&s.len()) && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A kind as the agent gave it, held to `kind_shaped`.
+fn kind(s: &str) -> Result<String, Refusal> {
+    kind_shaped(s).then(|| s.to_string()).ok_or_else(|| Refusal::Invalid(format!("a decision's kind is a slug of lowercase letters, digits and -, at most {MAX_KIND} characters, starting with a letter, not {:?}", clean(s))))
 }
 
 /// Evidence as it is kept: artifact ids (`art_` and a slug), at most
@@ -657,6 +702,7 @@ impl NewDecision {
             project: list.project.clone(),
             list: list.key.clone(),
             task,
+            kind: self.kind.as_deref().map(kind).transpose()?,
             question: required("the question", &self.question, MAX_QUESTION)?,
             context: optional("the context", self.context.as_deref(), MAX_CONTEXT)?,
             options,
@@ -691,7 +737,8 @@ pub enum Resolution {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum LocalCall {
     /// Open a decision on the list `list` (its key), answered with it.
-    Ask { session: String, list: String, decision: NewDecision },
+    /// The decision is boxed: it is far bigger than the other calls.
+    Ask { session: String, list: String, decision: Box<NewDecision> },
     /// The open and answered decisions on this machine, or on the list
     /// `list`. With `wait`, up to that many seconds (at most
     /// `MAX_WAIT_SECONDS`) for an answer to one on a list `session` holds:
@@ -744,11 +791,17 @@ pub fn answer_line(d: &Decision) -> String {
         }
         Choice::Text(t) => format!("in words: {:?}", clean(t)),
     };
-    let who = match a.by.kind {
-        OriginKind::Person => "a person",
-        OriginKind::Agent => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
+    let who = match (a.by.kind, a.by.role) {
+        (OriginKind::Person, _) => "a person",
+        (OriginKind::Agent, Some(crate::protocol::OriginRole::Assistant)) => "Gruntas under a rule the person accepted (their standing answer: apply it as theirs)",
+        (OriginKind::Agent, _) => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
     };
-    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}.", d.id, clean(&d.list), clean(&d.question))
+    let instead = match &a.replaced {
+        Some(Choice::Option(o)) => format!(", replacing the answer under a rule (option {o}): apply this one instead"),
+        Some(Choice::Text(t)) => format!(", replacing the answer under a rule ({:?}): apply this one instead", clean(t)),
+        None => String::new(),
+    };
+    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}{instead}.", d.id, clean(&d.list), clean(&d.question))
 }
 
 /// The block a holder's turn's end hands it while answered decisions wait

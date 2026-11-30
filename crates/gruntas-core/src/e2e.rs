@@ -92,6 +92,22 @@ pub const LABEL_STATUS_BOARD_V1_KEY: &[u8] = b"gruntas/status-board/v1-key";
 /// agent's D3): kept beside the command as its answer record.
 pub const LABEL_ANSWER_RECORD_V1: &[u8] = b"gruntas/answer-record/v1";
 pub const LABEL_ANSWER_RECORD_V1_KEY: &[u8] = b"gruntas/answer-record/v1-key";
+/// The assistant's two records sealed to the person (`assistant`, its D3):
+/// what the person decides, and the designated daemon's notebook.
+pub const LABEL_ASSISTANT_RECORD_V1: &[u8] = b"gruntas/assistant-record/v1";
+pub const LABEL_ASSISTANT_RECORD_V1_KEY: &[u8] = b"gruntas/assistant-record/v1-key";
+pub const LABEL_NOTEBOOK_V1: &[u8] = b"gruntas/notebook/v1";
+pub const LABEL_NOTEBOOK_V1_KEY: &[u8] = b"gruntas/notebook/v1-key";
+/// What the writing device signs inside either record
+/// (`assistant::signed_message`): sealing to the person proves the person,
+/// not the device.
+pub const LABEL_RECORD_SIGNATURE_V1: &[u8] = b"gruntas/record-signature/v1";
+/// A plan step's hash (`assistant::step_hash`) and a ledger entry's
+/// (`assistant::LedgerEntry::hash`).
+pub const LABEL_PLAN_STEP_V1: &[u8] = b"gruntas/plan-step/v1";
+pub const LABEL_LEDGER_ENTRY_V1: &[u8] = b"gruntas/ledger-entry/v1";
+/// A decision as a brief numbered it (`assistant::fingerprint`).
+pub const LABEL_BRIEF_DECISION_V1: &[u8] = b"gruntas/brief-decision/v1";
 pub const LABEL_TRANSPORT_V1: &[u8] = b"krowk/transport/v1";
 pub const LABEL_IMAGE_NAME_V1: &[u8] = b"krowk/image-name/v1";
 pub const LABEL_IMAGE_V1: &[u8] = b"krowk/image/v1";
@@ -140,6 +156,12 @@ pub fn random<const N: usize>() -> [u8; N] {
 pub(crate) fn id(label: &[u8], bytes: &[u8]) -> [u8; 16] {
     let h = Sha256::new().chain_update(label).chain_update(bytes).finalize();
     h[..16].try_into().expect("sixteen bytes")
+}
+
+/// SHA-256 over a label and the bytes: what a plan step's and a ledger
+/// entry's hash are, so nothing outside this crate names a hash.
+pub fn labelled_hash(label: &[u8], bytes: &[u8]) -> [u8; 32] {
+    Sha256::new().chain_update(label).chain_update(bytes).finalize().into()
 }
 
 /// Lowercase hex, built in one allocation of its exact size: the hex of a
@@ -542,6 +564,10 @@ pub enum Label {
     /// A host's answer too big for the answer itself, kept as the
     /// command's answer record (`host_command::seal_record`).
     AnswerRecord,
+    /// The assistant record (`assistant`).
+    AssistantRecord,
+    /// The assistant's notebook (`assistant`).
+    Notebook,
 }
 
 impl Label {
@@ -552,6 +578,8 @@ impl Label {
             Label::HostAnswer => LABEL_HOST_ANSWER_V1,
             Label::StatusBoard => LABEL_STATUS_BOARD_V1,
             Label::AnswerRecord => LABEL_ANSWER_RECORD_V1,
+            Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1,
+            Label::Notebook => LABEL_NOTEBOOK_V1,
         }
     }
 
@@ -562,6 +590,8 @@ impl Label {
             Label::HostAnswer => LABEL_HOST_ANSWER_V1_KEY,
             Label::StatusBoard => LABEL_STATUS_BOARD_V1_KEY,
             Label::AnswerRecord => LABEL_ANSWER_RECORD_V1_KEY,
+            Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1_KEY,
+            Label::Notebook => LABEL_NOTEBOOK_V1_KEY,
         }
     }
 }
@@ -1271,6 +1301,18 @@ impl SigningKey {
         let origin = canonical_origin(origin).ok_or_else(|| err(format!("{origin:?} is not a relay URL (ws://, wss://, http:// or https:// and a host)")))?;
         Ok(self.0.sign(&relay_join_message(role, session, nonce, device, &origin)).to_bytes())
     }
+
+    /// Signs what a writing device signs inside one of the assistant's
+    /// records (`assistant::signed_message`, which starts with
+    /// `LABEL_RECORD_SIGNATURE_V1`), so a record's signature is never a
+    /// relay join's or a registry call's.
+    pub fn sign_record(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+        use ed25519_dalek::Signer as _;
+        if !message.starts_with(LABEL_RECORD_SIGNATURE_V1) {
+            return Err(err("a record signature signs a record's message"));
+        }
+        Ok(self.0.sign(message).to_bytes())
+    }
 }
 
 /// A device's signing key, signing the registry calls that act as the
@@ -1342,6 +1384,17 @@ impl SigningPublic {
         let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
         let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
         key.verify_strict(&relay_join_message(role, session, nonce, device, &origin), &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
+    }
+
+    /// Checks a record's signature (`SigningKey::sign_record`), strictly.
+    pub fn verify_record(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+        let bad = || err("the signature does not verify");
+        if !message.starts_with(LABEL_RECORD_SIGNATURE_V1) {
+            return Err(bad());
+        }
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
+        let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
+        key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
     }
 }
 

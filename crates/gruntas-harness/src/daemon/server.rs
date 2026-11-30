@@ -237,6 +237,10 @@ pub(super) struct State {
     /// the old one's late `SessionEnd` ends nothing; only a move under way
     /// keeps it from being moved again.
     moving: HashMap<String, (String, Instant, bool)>,
+    /// By session: the replacements of rule answers its turn ends were
+    /// handed and that still wait (`lists::Store::renewed`), dropped as it
+    /// deregisters.
+    handed: HashMap<String, std::collections::HashSet<(String, String)>>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -418,6 +422,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         tasks_written: std::sync::Arc::default(),
         git,
         moving: HashMap::new(),
+        handed: HashMap::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -981,7 +986,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         }
         ClientFrame::Activity { id: cmd_id, activity } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due, mut list, mut answered) = (None, false, None, Vec::new());
+            let (mut task, mut report_due, mut list, mut answered, mut renewed) = (None, false, None, Vec::new(), false);
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
@@ -1013,8 +1018,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         // Every answer it hasn't applied, at each turn's
                         // end the hook may block (R-DEC-3).
                         if !s.tasks.is_capped(session_id) {
-                            // blocking: a small file, read as the registry is.
-                            answered = super::lists::Store::read(s.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session_id)).unwrap_or_default();
+                            (answered, renewed) = s.answered_at_turn_end(session_id);
                         }
                     }
                     let blocked = report_due || !answered.is_empty();
@@ -1031,7 +1035,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered }));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered, renewed }));
         }
         ClientFrame::Lists { id: cmd_id, call } => {
             let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
@@ -1451,6 +1455,22 @@ impl State {
         *n
     }
 
+    /// What `session`'s turn's end hands it: its answered decisions not
+    /// yet applied, and whether a person's answer replacing a rule answer
+    /// among them was not handed before, which blocks even right after
+    /// another block, once (the assistant's D10). A store not read hands
+    /// nothing and leaves what was handed.
+    fn answered_at_turn_end(&mut self, session: &str) -> (Vec<gruntas_client::lists::Decision>, bool) {
+        // blocking: a small file, read as the registry is.
+        let Ok(answered) = super::lists::Store::read(self.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session)) else { return (Vec::new(), false) };
+        let mut handed = self.handed.remove(session).unwrap_or_default();
+        let renewed = super::lists::Store::renewed(&mut handed, &answered);
+        if !handed.is_empty() {
+            self.handed.insert(session.to_string(), handed);
+        }
+        (answered, renewed)
+    }
+
     /// Takes one session's activity: its heavy commands counted
     /// (`builds::RUNNING`), its account's usage windows written to the usage
     /// record (R-KIT-7), the registry, with the entries whose harness has
@@ -1465,6 +1485,10 @@ impl State {
             && self.moving.values().any(|(s, _, _)| s == session_id)
         {
             return;
+        }
+        // Ended, not moved: the replacements it was handed are forgotten.
+        if let Activity::Deregister { session_id } = a {
+            self.handed.remove(session_id);
         }
         {
             let mut running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner());

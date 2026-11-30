@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code/testing'
-import { cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
+import { asked, ASK_COMMAND, ASK_USAGE, assistantFile, assistantSegment, cells, configHome, payload, PICKER, POLL_MS, statusSegments } from './usage'
 import type { Choices } from './usage'
 
 const LIMITS = [
@@ -420,6 +420,35 @@ test('a narrow status line loses the device, then the resets, then the account, 
   expect(text(statusSegments('claude:elvinas-herder', 'thinkpad', l, 10, BEFORE))).toBe('91% weekly, 12% 5-hour')
 })
 
+test('the assistant\'s segment comes last, gives way first, and alone is a line of its own', () => {
+  const waiting = { text: '2 waiting on you · 3 answered by rules · paused', tone: 'warning' as const }
+  const l = windows(69, 12)
+  expect(text(statusSegments('claude:a', 'm', l, 120, BEFORE, waiting))).toBe('a, m     69% weekly, 12% 5-hour     2 waiting on you · 3 answered by rules · paused')
+  expect(statusSegments('claude:a', 'm', l, 120, BEFORE, waiting)?.at(-1)).toEqual(waiting)
+  // Too narrow for it: the line as it was, the device kept.
+  expect(text(statusSegments('claude:a', 'm', l, 80, BEFORE, waiting))).toBe('a, m     69% weekly, 12% 5-hour')
+  expect(text(statusSegments('claude:a', 'm', l, 40, BEFORE, waiting))).toBe('a, m     69% weekly, 12% 5-hour')
+  expect(text(statusSegments(undefined, undefined, [], 120, BEFORE, waiting))).toBe('2 waiting on you · 3 answered by rules · paused')
+  expect(statusSegments(undefined, undefined, [], 10, BEFORE, waiting)).toBeUndefined()
+})
+
+test('the assistant\'s segment file is beside the inboxes, and only a well-formed one is drawn', () => {
+  expect(assistantFile('/run/user/1000/gruntas/abc/inbox')).toBe('/run/user/1000/gruntas/abc/assistant-status.json')
+  expect(assistantFile('/run/user/1000/gruntas/abc/inbox/')).toBe('/run/user/1000/gruntas/abc/assistant-status.json')
+  const now = Date.UTC(2026, 10, 29, 9, 2)
+  const kept = (fields: string) => `{${fields},"at":"2026-11-29T09:00:00Z"}`
+  expect(assistantSegment(kept('"text":"1 waiting on you · 0 answered by rules","tone":"plain"'), now)).toEqual({ text: '1 waiting on you · 0 answered by rules', tone: 'plain' })
+  expect(assistantSegment(kept('"text":"a\\u001b[2Jb\\u202e","tone":"error"'), now)).toEqual({ text: 'a[2Jb', tone: 'error' })
+  expect(assistantSegment(kept('"text":"x","tone":"loud"'), now)).toBeUndefined()
+  expect(assistantSegment(kept('"text":"","tone":"dim"'), now)).toBeUndefined()
+  expect(assistantSegment('not json', now)).toBeUndefined()
+  // The daemon's own stamp, to the nanosecond.
+  expect(assistantSegment('{"text":"x","tone":"dim","at":"2026-11-29T09:00:00.123456789Z"}', now)).toEqual({ text: 'x', tone: 'dim' })
+  // A file a stopped daemon left, or one with no time: nothing.
+  expect(assistantSegment(kept('"text":"1 waiting on you · 0 answered by rules","tone":"plain"'), now + 10 * 60_000)).toBeUndefined()
+  expect(assistantSegment('{"text":"1 waiting on you","tone":"plain"}', now)).toBeUndefined()
+})
+
 test('the status line draws under the prompt from gruntas and Claude Code, a person\'s own line kept above it', async ($, on) => {
   const did = launched(on, undefined, { ...CHOICES, current: 'claude:elvinas-herder', device: 'thinkpad' } as Choices)
   on('session.usage', () => ({ value: { rateLimits: windows(69, 12) } }) as never)
@@ -447,4 +476,26 @@ test('the status line draws under the prompt from gruntas and Claude Code, a per
   const tight = await $.ui.mount({ plugin: 'gruntas', surface: 'terminal', component: 'StatusLine', props: { ...props, text: 'my line', maxRows: 1 } } as never)
   expect(await tight.find({ type: 'Text', text: /69% weekly/ })).toBeUndefined()
   await tight.unmount()
+})
+
+test('/gruntas hands what the person entered to `gruntas assistant ask` and shows its reply; any other run of it is the skill', async ($, on) => {
+  const argvs: string[][] = []
+  let answer = { exitCode: 0, stdout: 'Billing first.\n\nPlan p1-1, 2 steps: approve it on a terminal with `gruntas ok p1-1`.\n', stderr: '' }
+  on('process.run', (_, e) => {
+    argvs.push([...e.argv])
+    return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const entered = (args: string) => $.command.run({ command: ASK_COMMAND, args, origin: { kind: 'composer' } } as never)
+  const r = await entered('  billing ships today, the rest waits ')
+  expect(r).toEqual({ text: 'Billing first.\n\nPlan p1-1, 2 steps: approve it on a terminal with `gruntas ok p1-1`.', isTextDisplayOnly: true })
+  expect(argvs).toEqual([['gruntas', 'assistant', 'ask', '--format', 'human', '--', 'billing ships today, the rest waits']])
+  answer = { exitCode: 6, stdout: '', stderr: "gruntas: desk, the assistant's machine, is offline, so nothing was sent: ask again once it is back\n" }
+  expect((await entered('brief me')).text).toContain('is offline, so nothing was sent')
+  expect((await entered('   ')).text).toBe(ASK_USAGE)
+  expect(argvs).toHaveLength(2)
+  // Only the person's own entry is a request: a plugin's, the SDK's or a
+  // scheduled prompt's run of the command is the skill's, as before.
+  expect([{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'sdk' }, { kind: 'plugin', name: 'x' }, undefined].map(o => asked(o as never))).toEqual([true, true, false, false, false])
+  await $.command.run({ command: ASK_COMMAND, args: 'brief me' }).catch(() => undefined)
+  expect(argvs).toHaveLength(2)
 })
