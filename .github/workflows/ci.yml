@@ -44,6 +44,26 @@ jobs:
       - name: Advisories, licences and sources
         run: cargo deny check
 
+  # BRD-1: the crypto core builds for the browser (`make core-wasm`), with
+  # no networking, libc or home directory of its own. On every pull request,
+  # because a dependency that reaches for the OS breaks it, and this is the
+  # one build that would say so before the merge. Seconds: one crate's graph.
+  core-wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.97.1
+
+      - name: The crypto core for wasm32-unknown-unknown
+        run: make core-wasm
+
   # The pi extension's tests (`make pi-test`): seconds, and they hold its
   # payloads to the hook fixtures the Rust tests read, and its carried bundle
   # (npm/pi/carried/gruntas.js, which the full build embeds) to its source.

@@ -121,7 +121,7 @@ pub const CODE_LEN: usize = 8;
 /// a shown one (SPAKE2 is the only comparison).
 ///
 /// ```compile_fail,E0599
-/// let code = gruntas_client::pairing::PairingCode::generate();
+/// let code = gruntas_core::pairing::PairingCode::generate();
 /// let _again = code.clone();
 /// ```
 #[derive(Zeroize, ZeroizeOnDrop)]

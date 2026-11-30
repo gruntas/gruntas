@@ -38,7 +38,7 @@ and the services it talks to: the registry at `api.gruntas.com`, the relay,
 and the permalinks it serves. The sharpest edges, and the ones we most want
 reports about:
 
-- **End-to-end encryption** (`crates/gruntas-client`): anything that lets the
+- **End-to-end encryption** (`crates/gruntas-core`): anything that lets the
   registry, the relay or storage read, change, reorder or replay session
   content, or learn more than the threat model says it can.
 - **The relay and the registry's sync endpoints**: joining a session, or

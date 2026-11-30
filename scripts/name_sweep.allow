@@ -32,7 +32,7 @@ in crates/gruntas-harness/src/connect.rs :: krowk-
 in crates/gruntas/tests/harness_connect.rs :: krowk-
 # D14: sessions and Codex threads stored under the old harness name are read
 # as gruntas.
-in crates/gruntas-client/src/protocol.rs :: alias = "krowk"
+in crates/gruntas-core/src/protocol.rs :: alias = "krowk"
 in crates/gruntas-harness/src/codex/mod.rs :: "namespace": "krowk"
 in crates/gruntas-store/src/query.rs :: `krowk`|"krowk"
 in crates/gruntas-store/src/writer.rs :: "krowk"|reads krowk as

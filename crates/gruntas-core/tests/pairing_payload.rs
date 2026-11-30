@@ -1,6 +1,6 @@
 //! What the paired device seals to the new one, and the new device's
 //! checks on it (R-E2E-3; engineering/devices.md in Canon → Adding a
-//! device), in gruntas-client so every client runs the one check
+//! device), in gruntas-core so every client runs the one check
 //! (R-CLIENT-1): the reply checks on the device it adds, and each way it
 //! must not — another device added, another signer, another signing key,
 //! another generation, another device's wrap, a newer format, not JSON at
@@ -9,11 +9,11 @@
 //! A's list has been through a removal before B joins, so the user key is
 //! at generation 2 and the reply carries generation 1 wrapped under it.
 
-use gruntas_client::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{DeviceKey, SigningKey};
-use gruntas_client::pairing::NewDevice;
-use gruntas_client::pairing_payload::{check, seal};
-use gruntas_client::user_key::UserKeys;
+use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
+use gruntas_core::e2e::{DeviceKey, SigningKey};
+use gruntas_core::pairing::NewDevice;
+use gruntas_core::pairing_payload::{check, seal};
+use gruntas_core::user_key::UserKeys;
 
 const TIME: u64 = 1_790_000_000;
 

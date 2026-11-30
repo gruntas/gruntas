@@ -73,6 +73,17 @@ breaking changes may affect it without notice.
   applying an agent's answer only where the workflow's rules allow it. The
   tools' descriptions say when to use each.
 
+### Changed
+
+- **The end-to-end encryption lives in a crate of its own, built for the
+  browser too.** `gruntas-core` holds the crypto, the device list, pairing
+  and the sealed records, with no networking, filesystem or home directory,
+  and builds for `wasm32-unknown-unknown`: the groundwork for making a
+  browser one of your devices. It draws randomness through `getrandom`
+  (the browser's `crypto.getRandomValues` there) and takes the time from
+  its caller. `gruntas-client` re-exports it and keeps the home directory,
+  the registry and the clock, so the CLI behaves exactly as before.
+
 ### Removed
 
 - **v1 signing of registry calls, which the registry has retired.** gruntas

@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm name-sweep bench pi-test pi-bundle
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -63,7 +63,7 @@ check: ## Everything CI runs
 	$(MAKE) -j$(CHECK_JOBS) $(OUTPUT_SYNC) check-build
 	$(MAKE) check-run
 
-check-build: lint lean-deps name-sweep test-build test-doc golden-build pi-test
+check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test
 
 check-run: golden-run test-run
 
@@ -104,6 +104,14 @@ pi-bundle: ## Rebuild npm/pi/carried/gruntas.js
 # R-PKG-2: the agent build links exactly the crates crates/gruntas/lean-deps.txt lists, on every target.
 lean-deps: ## Hold the agent build to its dependency list
 	scripts/lean_deps_check.sh
+
+# BRD-1: the crypto core builds for the browser (wasm32-unknown-unknown),
+# with no networking, libc or home directory of its own; getrandom's wasm_js
+# backend is its randomness there (crates/gruntas-core/Cargo.toml). A build
+# directory of its own, as the lints have, so `make -j` runs it beside them.
+# `rustup target add wasm32-unknown-unknown` once, if mise has not.
+core-wasm: ## Build the crypto core for wasm32-unknown-unknown
+	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm cargo build --locked -p gruntas-core --target wasm32-unknown-unknown
 
 # R-REN-13: every use of the old name is on scripts/name_sweep.allow, with why.
 name-sweep: ## Fail on the old product name outside its allowlist

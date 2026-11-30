@@ -30,10 +30,12 @@
 //! Where the five live is the platform's (R-CLIENT-4): `Keystore` makes
 //! every rule above itself — the pin, a generation never going back, a wrap
 //! checked against this device — and reaches storage only through
-//! `KeyStorage`, one slot per file. `FileStorage` is gruntas's home, as above;
-//! another platform's store plugs in the same way, and none writes a
-//! rule again (R-CLIENT-1). `MemoryStorage` holds them in memory, for tests
-//! and fakes.
+//! `KeyStorage`, one slot per file. gruntas-client's `FileStorage` is
+//! gruntas's home, as above; another platform's store (the browser
+//! device's) plugs in the same way, and none writes a rule again
+//! (R-CLIENT-1). `MemoryStorage` holds them in memory. Storage is
+//! synchronous: a platform whose own store is not (IndexedDB) loads the
+//! slots into memory first and persists what is written after.
 
 use crate::e2e::{self, AccountKey, DeviceKey, KeyId, SigningKey};
 use crate::device_chain::{Chain, SignedEntry};
@@ -41,9 +43,8 @@ use crate::user_key::{UserKey, UserKeyId, UserKeys};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// One of the five things a device keeps.
@@ -105,58 +106,9 @@ pub trait KeyStorage: Send + Sync {
     fn describe(&self, slot: Slot) -> String;
 }
 
-/// The keys as files in gruntas's home: each `0600`, each replaced by rename
-/// through gruntas-api's credentials write. A slot's lock is a `.lock` file
-/// beside its file: `account-key.lock`, `device-list.lock`.
-#[derive(Debug, Clone)]
-pub struct FileStorage {
-    home: PathBuf,
-}
-
-impl FileStorage {
-    pub fn new(home: &Path) -> FileStorage {
-        FileStorage { home: home.to_path_buf() }
-    }
-
-    pub fn path(&self, slot: Slot) -> PathBuf {
-        self.home.join(slot.file_name())
-    }
-}
-
-impl KeyStorage for FileStorage {
-    fn read(&self, slot: Slot) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        let path = self.path(slot);
-        match std::fs::read(&path) {
-            Ok(raw) => Ok(Some(Zeroizing::new(raw))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{} cannot be read: {e}", self.describe(slot))),
-        }
-    }
-
-    fn write(&self, slot: Slot, bytes: &[u8]) -> Result<(), String> {
-        gruntas_api::home::make(&self.home)?;
-        gruntas_api::creds::write_bytes(&self.path(slot), bytes)
-    }
-
-    fn remove(&self, slot: Slot) -> Result<(), String> {
-        let path = self.path(slot);
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("could not remove {}: {e}", self.describe(slot))),
-            _ => Ok(()),
-        }
-    }
-
-    fn lock(&self, slot: Slot) -> Result<StorageLock, String> {
-        gruntas_api::home::make(&self.home)?;
-        gruntas_api::creds::lock(&self.path(slot)).map(StorageLock::new)
-    }
-
-    fn describe(&self, slot: Slot) -> String {
-        self.path(slot).display().to_string()
-    }
-}
-
-/// How long a `MemoryStorage` lock is waited for, as long as a file's is.
+/// How long a `MemoryStorage` lock is waited for without the slot being
+/// freed, as long as a file's is. Measured by the condition variable's own
+/// timeout, never the clock: the core reads no time of its own.
 const MEMORY_LOCK_WAIT: Duration = Duration::from_secs(45);
 
 type Held = Arc<(Mutex<HashSet<Slot>>, Condvar)>;
@@ -219,14 +171,20 @@ impl KeyStorage for MemoryStorage {
 
     fn lock(&self, slot: Slot) -> Result<StorageLock, String> {
         let (slots, freed) = &*self.held;
-        let until = Instant::now() + MEMORY_LOCK_WAIT;
+        let busy = || format!("another writer held {} for {} seconds — try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs());
         let mut held = unpoisoned(slots);
         while held.contains(&slot) {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(format!("another writer held {} for {} seconds — try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs()));
+            // One thread and nothing to wait on: the holder is this thread,
+            // so waiting would never end (and wasm32-unknown-unknown's
+            // std cannot block at all).
+            if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+                return Err(busy());
             }
-            held = freed.wait_timeout(held, left).unwrap_or_else(PoisonError::into_inner).0;
+            let (guard, waited) = freed.wait_timeout(held, MEMORY_LOCK_WAIT).unwrap_or_else(PoisonError::into_inner);
+            held = guard;
+            if waited.timed_out() && held.contains(&slot) {
+                return Err(busy());
+            }
         }
         held.insert(slot);
         Ok(StorageLock::new(MemoryLock { held: self.held.clone(), slot }))
@@ -325,11 +283,6 @@ impl Keystore {
     /// The keys kept in `storage`.
     pub fn with(storage: Arc<dyn KeyStorage>) -> Keystore {
         Keystore { storage }
-    }
-
-    /// The keys kept as files in the gruntas home `home`.
-    pub fn new(home: &Path) -> Keystore {
-        Keystore::with(Arc::new(FileStorage::new(home)))
     }
 
     /// How an error message names `slot`: the storage's words for it — a

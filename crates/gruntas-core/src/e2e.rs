@@ -1274,11 +1274,12 @@ impl SigningKey {
 }
 
 /// A device's signing key, signing the registry calls that act as the
-/// device (canon, engineering/crypto.md → Signed registry requests): what
-/// `gruntas_api::Client::signed_by` takes. gruntas-api builds the lines; the
-/// key and the signature stay here (R-E2E-2). The lines begin with their
-/// own label, `krowk/registry/v2`, so a registry signature is never a
-/// relay join's and one is never the other's.
+/// device (canon, engineering/crypto.md → Signed registry requests). The
+/// registry client builds the lines (gruntas-api's `RequestSigner`, which
+/// gruntas-client's `e2e::DeviceSigner` implements over this); the key and
+/// the signature stay here (R-E2E-2). The lines begin with their own label,
+/// `krowk/registry/v2`, so a registry signature is never a relay join's and
+/// one is never the other's.
 pub struct DeviceSigner {
     device: DeviceId,
     key: SigningKey,
@@ -1289,18 +1290,14 @@ impl DeviceSigner {
         DeviceSigner { device, key }
     }
 
-    /// This signer, as the registry client takes one.
-    pub fn shared(self) -> std::sync::Arc<dyn gruntas_api::client::RequestSigner> {
-        std::sync::Arc::new(self)
-    }
-}
-
-impl gruntas_api::client::RequestSigner for DeviceSigner {
-    fn device(&self) -> String {
-        self.device.to_string()
+    /// The device the signed calls act as.
+    pub fn device(&self) -> DeviceId {
+        self.device
     }
 
-    fn sign(&self, message: &[u8]) -> [u8; 64] {
+    /// The signature over a request's signing input, as the registry
+    /// client built it.
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
         self.key.0.sign(message).to_bytes()
     }
