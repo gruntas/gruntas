@@ -40,6 +40,8 @@ export interface ConfirmationsOptions {
 export const MAX_LABEL = 200;
 /** The most commands waiting for the person at once. */
 export const MAX_STAGED = 16;
+/** The most kept at all, settled ones included: the oldest settled go first. */
+export const MAX_KEPT = 64;
 
 // Unicode 16's Cc, Cf, Zl and Zp, as the device list refuses them in names
 // (REFUSED_IN_NAMES in gruntas-core), and the line breaks `clean` turns to
@@ -157,6 +159,10 @@ export class Confirmations {
         if (label === undefined) throw new ConfirmationError(fail("refused", "that decision has no such option"));
         view.choice = { option: command.choice.option, label };
       } else view.choice = { text: command.choice.text };
+    }
+    for (const [id, old] of this.staged) {
+      if (this.staged.size < MAX_KEPT) break;
+      if (old.state.kind !== "pending") this.staged.delete(id);
     }
     this.staged.set(requestId, { userId, to, command, view, state: { kind: "pending" } });
     (this.options.schedule ?? ((fn, ms) => void setTimeout(fn, ms)))(() => void this.current(requestId), this.ttlMs + 1);

@@ -7,9 +7,10 @@
 // What keeps it the person's: it arms only as the top window (the page is
 // served with `frame-ancestors 'none'` and COOP `same-origin` as well), Send
 // arms only once the window is a usable size and has been visible and
-// focused for a moment with no click or key in that time (so a dashboard
-// that opens it under a pointer already clicking gets nothing), and every
-// label is set as text, never HTML.
+// focused for a moment with no click or key in that time, and Send then
+// takes a key on it or a click from a pointer that came onto it after it
+// armed (so a dashboard that opens it under a pointer already clicking gets
+// nothing); every label is set as text, never HTML.
 
 import type { ConfirmationView, PopupReply, PopupRequest } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import type { Port } from "../frame/frame.ts";
@@ -89,7 +90,7 @@ export interface PopupPage {
 }
 
 /** The popup's controller: returns `send`, `cancel` and `closing`, for the page's button and window events. */
-export function startPopup(page: PopupPage): { send(): void; cancel(): void; closing(): void; tick(): void; input(): void } | null {
+export function startPopup(page: PopupPage): { send(byKeyboard?: boolean): void; cancel(): void; closing(): void; tick(): void; input(): void; entered(): void } | null {
   const requestId = requestIdFrom(page.hash);
   if (!page.top || requestId === null) {
     page.show({ done: "There is nothing to confirm here." });
@@ -99,6 +100,9 @@ export function startPopup(page: PopupPage): { send(): void; cancel(): void; clo
   const arming = new Arming(page.now);
   let view: ConfirmationView | null = null;
   let answered = false;
+  // A pointer that was already over Send when it armed has not chosen it:
+  // a click counts only once the pointer came onto Send after it armed.
+  let enteredArmed = false;
   let next = 0;
   const ask = (op: PopupRequest["op"]): void => worker.postMessage({ id: String(next++), op, requestId } satisfies PopupRequest);
 
@@ -124,6 +128,7 @@ export function startPopup(page: PopupPage): { send(): void; cancel(): void; clo
 
   const tick = (): void => {
     arming.observe(page.window());
+    if (!arming.armed) enteredArmed = false;
     page.setArmed(view !== null && !answered && arming.armed);
   };
   return {
@@ -132,9 +137,13 @@ export function startPopup(page: PopupPage): { send(): void; cancel(): void; clo
       arming.input();
       tick();
     },
-    send() {
+    entered() {
       tick();
-      if (view === null || answered || !arming.armed) return;
+      enteredArmed = arming.armed;
+    },
+    send(byKeyboard = false) {
+      tick();
+      if (view === null || answered || !arming.armed || !(byKeyboard || enteredArmed)) return;
       answered = true;
       page.setArmed(false);
       ask("confirm");
@@ -144,8 +153,8 @@ export function startPopup(page: PopupPage): { send(): void; cancel(): void; clo
       answered = true;
       ask("decline");
     },
-    // Closing the window is Cancel. A popup that never answers lapses at
-    // `expiresAt` as well.
+    // Closing the window is Cancel, and so is reloading it. A popup that
+    // never answers lapses at `expiresAt` as well.
     closing() {
       if (answered) return;
       answered = true;

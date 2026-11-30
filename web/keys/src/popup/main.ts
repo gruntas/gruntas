@@ -40,7 +40,9 @@ if (controller) {
   // Before anything else sees it: a click or a key while Send is not yet armed restarts the wait.
   window.addEventListener("pointerdown", controller.input, true);
   window.addEventListener("keydown", controller.input, true);
-  send.addEventListener("click", (e) => e.isTrusted && controller.send());
+  // A click with no pointer (detail 0) is Enter or Space on the focused button.
+  send.addEventListener("click", (e) => e.isTrusted && controller.send(e.detail === 0));
+  send.addEventListener("pointerenter", (e) => e.isTrusted && controller.entered());
   cancel.addEventListener("click", () => controller.cancel());
   window.addEventListener("pagehide", () => controller.closing());
   for (const type of ["focus", "blur", "resize"] as const) window.addEventListener(type, controller.tick);

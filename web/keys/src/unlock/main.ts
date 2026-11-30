@@ -14,9 +14,12 @@ button.addEventListener("click", async () => {
     const key = await unlockKey();
     const worker = connectWorker();
     worker.onmessage = ({ data }) => {
-      const reply = data as { ok: boolean; error?: { message: string } };
+      // Only the reply: the frames' events (unlocked, locked, confirmations) are not this page's.
+      const reply = data as { id?: string; ok: boolean; error?: { message: string } };
+      if (reply.id !== "unlock") return;
       message.textContent = reply.ok ? "This browser is unlocked. You can close this tab." : `It didn't unlock: ${reply.error?.message ?? ""}`;
       button.disabled = reply.ok;
+      (worker as unknown as { close(): void }).close();
     };
     worker.postMessage({ hello: "frame" });
     worker.postMessage({ id: "unlock", op: "unlock", key });

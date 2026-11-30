@@ -7,7 +7,7 @@ import { PROTOCOL_VERSION, type FrameEvent, type HostCommandResult, type Reply }
 import { startFrame, type Port, type WindowMessage } from "../frame/frame.ts";
 import { appOrigin } from "../frame/origin.ts";
 import { ARM_AFTER_MS, describe, requestIdFrom, startPopup, type PopupPage } from "./popup.ts";
-import { MAX_STAGED, clean } from "./confirmations.ts";
+import { MAX_KEPT, MAX_STAGED, clean } from "./confirmations.ts";
 import { DECISION, HOST, OTHER_BROWSER, SESSION, WorkerDouble, channel, settle, until } from "../test/worker-double.ts";
 
 /** The dashboard, connected to a frame on keys.gruntas.com in front of a worker double. */
@@ -105,6 +105,11 @@ test("a message is signed only after Send in the popup", async () => {
   assert.equal(p.armed, false);
   p.wait(ARM_AFTER_MS);
   assert.equal(p.armed, true);
+  // Armed, but the pointer was already on Send: a click is not taken until it comes onto Send.
+  p.controller!.send();
+  await settle();
+  assert.equal(d.worker.device.signed.length, 0);
+  p.controller!.entered();
   p.controller!.send();
   await settle();
   assert.equal(d.worker.device.signed.length, 1);
@@ -118,7 +123,7 @@ test("a message is signed only after Send in the popup", async () => {
   const again = popup(d.worker, `#${s.requestId}`);
   await settle();
   again.wait(ARM_AFTER_MS);
-  again.controller!.send();
+  again.controller!.send(true);
   await settle();
   assert.equal(d.worker.device.signed.length, 1);
   d.close();
@@ -153,7 +158,7 @@ test("Cancel, closing the popup, withdrawing or the time running out refuses it,
   const pe = popup(d.worker, `#${e.requestId}`);
   await settle();
   pe.wait(ARM_AFTER_MS);
-  pe.controller!.send();
+  pe.controller!.send(true);
   await settle();
 
   assert.equal(d.worker.device.signed.length, 0);
@@ -256,4 +261,15 @@ test("the request id is the fragment's 32 hex digits, and labels are inert, capp
   assert.equal(view.heading, `Interrupt Studio · session ${SESSION}`);
   const text = describe({ requestId: "r", action: "message", target: { id: HOST, name: "Studio", os: "" }, session: { id: SESSION }, text: "rm\u202e-rf\u200b\nok", expiresAt: 0 });
   assert.deepEqual(text.details, ["rm[U+202E]-rf[U+200B]\nok"]);
+});
+
+test("staging and withdrawing in a loop keeps at most MAX_KEPT", () => {
+  const worker = new WorkerDouble();
+  worker.confirmations.sawBoard(HOST, { device: HOST, publishedAt: "", sessions: [SESSION], tasks: [] });
+  for (let i = 0; i < 500; i++) {
+    const s = worker.confirmations.hostCommand("u", HOST, { type: "message", session: SESSION, text: "x".repeat(8000) }, worker.device) as Extract<HostCommandResult, { kind: "staged" }>;
+    worker.confirmations.cancel(s.requestId);
+  }
+  assert.ok((worker.confirmations as unknown as { staged: Map<string, unknown> }).staged.size <= MAX_KEPT);
+  assert.equal(worker.device.signed.length, 0);
 });
