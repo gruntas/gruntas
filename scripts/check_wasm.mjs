@@ -85,7 +85,7 @@ const real = WebAssembly.Module.exports(wasm).map((e) => e.name).filter((e) => !
 if (real.length) fail(`the WebAssembly exports ${real}`);
 
 const glue = fs.readFileSync(path.join(pkg, "gruntas_wasm.js"), "utf8");
-for (const banned of ["fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "localStorage", "indexedDB", "postMessage", "import(", "eval(", "new Function"]) {
+for (const banned of ["fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "localStorage", "indexedDB", "postMessage", "import(", "eval(", "new Function", "new Worker", "new Request", "importScripts", "new Image"]) {
   // The default `init` loads the .wasm file with fetch; the key origin passes the bytes (`initSync`) under its CSP.
   if (glue.includes(banned) && banned !== "fetch(") fail(`the glue uses ${banned}`);
 }

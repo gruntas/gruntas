@@ -416,10 +416,16 @@ impl Browser {
         self.ack.take().ok_or_else(|| "no reply is waiting to be acknowledged".into())
     }
 
-    /// Ends a pairing: its code is used up.
+    /// Ends a pairing: its code is used up. A reply that was kept and not yet
+    /// acknowledged is forgotten again (the caller takes the removals), since
+    /// A never adds a browser that did not acknowledge it, and a browser
+    /// holding keys is one that cannot pair again.
     pub fn pair_cancel(&mut self) {
         self.pairing = None;
-        self.ack = None;
+        if self.ack.take().is_some() {
+            self.loaded = None;
+            let _ = self.keystore.forget_user_keys();
+        }
     }
 
     // ----------------------------------------------- the list and the key

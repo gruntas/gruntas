@@ -521,7 +521,7 @@ pub fn a_removed_browser_is_told_so<A: Api>() {
 /// machine. Each is refused, keeps nothing, earns no ack, and cannot be
 /// tried again (the pairing is over).
 pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
-    fn attempt<A: Api>(tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>) {
+    fn attempt<A: Api>(because: &str, tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>) {
         let w = World::new();
         let mut b = A::new(ORIGIN).unwrap();
         let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
@@ -531,7 +531,8 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
         let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
         let payload = tamper(&w, confirmed.device());
         let (_, reply) = confirmed.approve(&payload).unwrap();
-        assert!(b.pair_receive_reply(&reply).is_err());
+        let why = b.pair_receive_reply(&reply).unwrap_err();
+        assert!(why.contains(because), "{why}");
         assert!(b.pair_receive_reply(&reply).is_err(), "the pairing is over, so a retry has none to reach");
         assert!(b.pair_acknowledge().is_err());
         let mut kept = Kept::default();
@@ -545,25 +546,81 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
         let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
         ([w.entries.clone(), batch.entries].concat(), next.generation(), wrap)
     }
-    attempt::<A>(|w, new| {
+    attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
         pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
     });
-    attempt::<A>(|w, new| {
+    attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.second);
         pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
     });
-    attempt::<A>(|w, new| {
+    attempt::<A>("not the generation", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
         pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public())
     });
-    attempt::<A>(|w, new| {
+    attempt::<A>("wrapped for another device", |w, new| {
         let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
         let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
         pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public())
     });
-    attempt::<A>(|w, new| {
+    attempt::<A>("not on the chain with the signing key it sent", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
         pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public())
     });
+}
+
+/// B's reply in hand, a valid one: the pairing driven to just before
+/// `pair_receive_reply` against `w`.
+fn reach_reply<A: Api>(w: &World, b: &mut A) -> Vec<u8> {
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+    let code = a.code().to_string();
+    let hello = b.pair_start("Firefox", "linux", USER, &host_of(w), &code).unwrap();
+    let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
+    let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+    let new = confirmed.device().clone();
+    let subject = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], w.host.id(), &w.host.signing, T + 1).unwrap();
+    let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
+    let all = [w.entries.clone(), batch.entries].concat();
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
+    confirmed.approve(&payload).unwrap().1
+}
+
+/// Nothing may change under a pairing: slots loaded between its start and
+/// the reply end it, a cancel or a lock after the reply forgets what it kept,
+/// and an ack waits for the writes, once.
+pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
+    // Another browser's slots, valid ones, to load where they do not belong.
+    let (_, other, _) = paired::<A>(&mut World::new());
+    let slot = |name: &str| other.0.iter().find(|(s, _)| s == name).unwrap().1.clone();
+    for (loaded, because) in [("user-keys", "holds keys already"), ("device-list", "holds keys already"), ("signing", "keys changed"), ("device", "keys changed")] {
+        let w = World::new();
+        let mut b = A::new(ORIGIN).unwrap();
+        let reply = reach_reply(&w, &mut b);
+        b.load_slot(loaded, &slot(loaded)).unwrap();
+        let why = b.pair_receive_reply(&reply).unwrap_err();
+        assert!(why.contains(because), "{loaded}: {why}");
+        assert!(b.pair_acknowledge().is_err());
+        let mut kept = Kept::default();
+        kept.keep(b.take_writes());
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "{loaded}: the reply kept nothing");
+    }
+    // Cancelled after the reply: forgotten again, and the removals are to be taken.
+    let w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    let reply = reach_reply(&w, &mut b);
+    b.pair_receive_reply(&reply).unwrap();
+    b.pair_cancel();
+    assert!(b.pair_acknowledge().is_err(), "a cancelled pairing has no ack");
+    let mut kept = Kept::default();
+    kept.keep(b.take_writes());
+    assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
+    assert_eq!(b.state().unwrap()["paired"], false);
+    // Locked after the reply: the pending ack goes with the keys.
+    let mut b = A::new(ORIGIN).unwrap();
+    let reply = reach_reply(&w, &mut b);
+    b.pair_receive_reply(&reply).unwrap();
+    b.take_writes();
+    b.lock();
+    assert!(b.pair_acknowledge().is_err());
 }

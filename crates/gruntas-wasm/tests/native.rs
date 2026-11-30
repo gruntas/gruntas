@@ -92,6 +92,7 @@ scenarios!(
     a_rotation_is_taken_up_only_as_the_list_commits_to_it,
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
+    a_pairing_is_ended_by_what_changes_under_it,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's

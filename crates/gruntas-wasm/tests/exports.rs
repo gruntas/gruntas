@@ -1,7 +1,7 @@
 //! The module exports exactly the operations BRD-2 lists, and a test fails
 //! when another appears. Read from the source, so it runs with every
 //! `cargo test`; the generated declarations and the WebAssembly's own
-//! export table are held to the same list by `scripts/check_wasm.ts` (`make
+//! export table are held to the same list by `scripts/check_wasm.mjs` (`make
 //! wasm-check`).
 
 #![cfg(not(target_arch = "wasm32"))]
