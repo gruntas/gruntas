@@ -86,6 +86,10 @@ breaking changes may affect it without notice.
 
 ### Security
 
+- **The bundled root certificates drop the distrusted emSign roots
+  (RUSTSEC-2026-0383).** `webpki-root-certs` before 1.0.10 still trusted
+  certificate paths through emSign intermediates the browsers distrust; 1.0.12
+  removes them. Nothing else changes.
 - **The curve25519 library is patched (RUSTSEC-2026-0620).** Its AVX-512
   backend could compute a scalar multiplication on an attacker-chosen point
   wrongly; at worst a valid signature under an attacker's key would read as
