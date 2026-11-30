@@ -19,6 +19,17 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.11.9] - 2026-11-30
+
+**Lists, decisions and the assistant; your browser as a device.** Agents
+declare their work as lists and ask decisions instead of stopping, and any
+of your devices can answer them, once. Gruntas, the assistant, triages those
+decisions on a machine you designate, recommends in shadow mode, answers what
+your rules settle and briefs you, running on your own Claude Code or pi
+account. And a web browser can join your devices: its keys sealed under a
+passkey, held by a separate key origin, and limited to what a dashboard needs
+(ping, lists, decide, message, interrupt), never signing your device list.
+
 ### Added
 
 - **Pair a browser from its own page.** The key origin's site now has a
