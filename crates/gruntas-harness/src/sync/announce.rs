@@ -632,7 +632,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
-    t.load.record(jiff::Timestamp::now(), capacity.agent_slots.in_use, capacity.agent_slots.total);
+    // A pool that cannot be read counts as full for the announcement, but is
+    // no sample: a chart would draw a load that never was.
+    if agents.in_use().is_ok() {
+        t.load.record(jiff::Timestamp::now(), capacity.agent_slots.in_use, capacity.agent_slots.total);
+    }
     fill(&mut record, &policy, capacity);
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's

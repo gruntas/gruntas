@@ -452,6 +452,13 @@ fn ic01_a_load_history_is_held_to_its_bounds() {
         let read: Board = serde_json::from_value(json.clone()).unwrap();
         assert!(read.load_history.is_empty());
     }
+    // Too many samples, or one no machine could have, reads as none too: a
+    // later build's wider history never makes this reader refuse the board.
+    let mut wide = history();
+    wide.push(sample(0, 1, 4));
+    json["loadHistory"] = serde_json::to_value(&wide).unwrap();
+    let read: Board = serde_json::from_value(json.clone()).unwrap();
+    assert!(read.load_history.is_empty() && read.check().is_ok());
 }
 
 /// IC01: over budget, the load history is the first thing dropped, and

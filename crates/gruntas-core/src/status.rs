@@ -351,7 +351,7 @@ pub struct Board {
     /// How loaded the machine's agent slots were over the last six hours,
     /// oldest first, one sample every ten minutes (IC01). Empty from a host
     /// older than it, and the first thing `fit` drops. One an older or a
-    /// newer reader cannot read (a shape changed since) reads as empty,
+    /// newer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,
     /// rather than refusing the whole board.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_samples")]
     pub load_history: Vec<LoadSample>,
@@ -389,7 +389,10 @@ impl LoadSample {
 
 fn lenient_samples<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LoadSample>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
+    let samples: Vec<LoadSample> = v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    // A chart is never a reason to refuse a board: one a later build
+    // widened (more samples, another bound) reads as no history here.
+    Ok(if samples.len() > MAX_LOAD_SAMPLES || samples.iter().any(|l| !l.holds()) { Vec::new() } else { samples })
 }
 
 impl Board {
