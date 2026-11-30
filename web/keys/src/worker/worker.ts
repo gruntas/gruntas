@@ -71,8 +71,10 @@ const pairingOf = (k: Keys) =>
   (pairings ??= new Pairing({
     keys: k,
     outgoing(outgoing) {
-      broadcast({ kind: "event", event: "pairing", outgoing });
-      return frames.size > 0;
+      // One dashboard relays a pairing, so the registry never sees a step twice.
+      const relay = frames.values().next().value;
+      relay?.postMessage({ kind: "event", event: "pairing", outgoing } satisfies FrameEvent);
+      return relay !== undefined;
     },
     page(event) {
       for (const p of pairingPages) p.postMessage(event);

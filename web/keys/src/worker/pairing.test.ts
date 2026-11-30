@@ -35,6 +35,11 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
         log.push("kept");
         return r;
       },
+      completePairing: async (reply: Uint8Array, deliver: (a: Uint8Array) => void) => {
+        device.pairReceiveReply(reply);
+        log.push("kept");
+        deliver(device.pairAcknowledge());
+      },
     } as never,
     outgoing: (m) => (out.push(m), options.frames !== false),
     page: (e) => void page.push(e),

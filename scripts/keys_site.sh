@@ -31,7 +31,7 @@ cp web/keys/_headers web/keys/_headers.development "$stage/"
 
 epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 # GNU tar (the release runners') for the sorted, time-fixed, owner-free form.
-tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=ustar -cf - -C "$stage" . | gzip -n -9 >"$out/$name"
+tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' --format=ustar -cf - -C "$stage" $(cd "$stage" && ls | sort | tr '\n' ' ') | gzip -n -9 >"$out/$name"
 (cd "$out" && sha256sum "$name" >"$name.sha256")
 echo "keys_site.sh: $out/$name"
 cat "$out/$name.sha256"

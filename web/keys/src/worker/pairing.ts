@@ -48,6 +48,8 @@ const text = (v: unknown, most: number): v is string => typeof v === "string" &&
 
 export class Pairing {
   private open = false;
+  /** Moves on every end, so a step still running when its pairing ended does nothing more. */
+  private generation = 0;
   private timer: unknown;
   private readonly d: PairingDeps;
 
@@ -62,7 +64,9 @@ export class Pairing {
     this.end();
     this.open = true;
     return this.run(async () => {
+      const generation = this.generation;
       const hello = await this.d.keys.use((dev) => dev.pairStart(name, os, userId, aDevice, code));
+      if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
       this.send({ step: "hello", message: hello });
       this.timer = (this.d.timeout ?? setTimeout)(() => void this.fail(new PairingError("expired", "the pairing took too long: its code is used up, so ask for a new one")), PAIRING_MS);
       this.d.page({ kind: "pairing", state: "waiting" });
@@ -87,13 +91,18 @@ export class Pairing {
     if (!this.open) throw new PairingError("refused", "no pairing is open");
     return this.run(async () => {
       if (m.step === "spake") {
-        this.send({ step: "confirmation", message: await this.d.keys.use((dev) => dev.pairReceiveSpake(m.message)) });
+        const generation = this.generation;
+        const confirmation = await this.d.keys.use((dev) => dev.pairReceiveSpake(m.message));
+        if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
+        this.send({ step: "confirmation", message: confirmation });
         return null;
       }
-      // `use` resolves once the writes are sealed and committed; only then the acknowledgement.
-      await this.d.keys.use((dev) => dev.pairReceiveReply(m.message));
-      const ack = await this.d.keys.use((dev) => dev.pairAcknowledge());
-      this.send({ step: "acknowledgement", message: ack });
+      // One step: the reply kept (sealed and committed), and only then the acknowledgement handed on.
+      const generation = this.generation;
+      await this.d.keys.completePairing(m.message, (ack) => {
+        if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
+        this.send({ step: "acknowledgement", message: ack });
+      });
       this.end();
       this.d.page({ kind: "pairing", state: "paired" });
       this.d.paired();
@@ -117,12 +126,14 @@ export class Pairing {
   private async fail(e: unknown): Promise<void> {
     const was = this.open;
     this.end();
-    if (was) await this.d.keys.use((dev) => dev.pairCancel()).catch(() => {});
+    if (!was) return;
+    await this.d.keys.use((dev) => dev.pairCancel()).catch(() => {});
     this.d.page({ kind: "pairing", state: "failed", error: this.d.failure(e) });
   }
 
   private end(): void {
     this.open = false;
+    this.generation++;
     if (this.timer !== undefined) (this.d.clear ?? clearTimeout)(this.timer as never);
     this.timer = undefined;
   }

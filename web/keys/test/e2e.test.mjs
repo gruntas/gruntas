@@ -142,8 +142,9 @@ async function scenario() {
   const info = await startWorld();
   const dash = await context.newPage();
   await dash.goto(`${appOrigin}/`);
+  await dash.frames().find((f) => f.url().startsWith(keysOrigin))?.waitForLoadState("load");
   await dash.waitForFunction(() => document.getElementById("f")?.contentWindow);
-  await sleep(300);
+  await sleep(500);
   await dash.evaluate(() => window.connect());
   const ask = (m) => dash.evaluate((m) => window.ask(m), m);
   const keysTab = await context.newPage();

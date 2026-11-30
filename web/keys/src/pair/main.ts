@@ -40,6 +40,7 @@ else if (!link) stop("This page needs the link from the dashboard's Settings →
 let port: ReturnType<typeof connectWorker> | null = null;
 const waiting = new Map<string, (r: Reply) => void>();
 let n = 0;
+let cancelled = false;
 
 function ask(request: Record<string, unknown>): Promise<Reply> {
   const id = String(++n);
@@ -50,6 +51,7 @@ function ask(request: Record<string, unknown>): Promise<Reply> {
 }
 
 function connect(): void {
+  if (port) return;
   port = connectWorker();
   port.onmessage = ({ data }) => {
     const m = data as Reply | PairingPageEvent;
@@ -86,13 +88,16 @@ form.addEventListener("submit", async (event) => {
   if (typed === "") return;
   pair.disabled = code.disabled = true;
   cancel.hidden = false;
+  cancelled = false;
   try {
     message.textContent = "Creating this browser's passkey…";
     const passkey = await createPasskey(me.name);
+    if (cancelled) return;
     connect();
     // The passkey first: the worker keeps nothing of the pairing until it has it.
     const enrolled = await ask({ op: "enroll", credentialId: passkey.credentialId, key: passkey.key });
     if (!enrolled.ok) throw new Error(enrolled.error.message);
+    if (cancelled) return;
     const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed });
     if (!begun.ok) throw new Error(begun.error.message);
   } catch (e) {
@@ -102,6 +107,7 @@ form.addEventListener("submit", async (event) => {
 });
 
 cancel.addEventListener("click", async () => {
+  cancelled = true;
   if (port) await ask({ op: "pairCancel" });
   message.textContent = "Pairing was cancelled. Run gruntas devices add again for a new code.";
   idle();

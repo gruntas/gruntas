@@ -270,6 +270,37 @@ export class Keys {
     });
   }
 
+  /**
+   * A's reply, kept and acknowledged as one step: nothing else runs between
+   * the module taking the reply, the writes being sealed and committed, and
+   * the acknowledgement being handed on (`deliver`). If anything after the
+   * reply fails, the keys it brought are removed from storage and memory, so
+   * the browser is not left holding keys A never added it for.
+   */
+  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<void> {
+    return this.serial(async () => {
+      await this.expire();
+      const held = this.held;
+      if (!held) throw new KeyError("not_paired", "this browser's keys are locked: pair it again");
+      try {
+        held.device.pairReceiveReply(reply);
+        await this.keep(held);
+        deliver(held.device.pairAcknowledge());
+      } catch (e) {
+        this.forget();
+        await this.store
+          .commit([
+            { store: STORES.sealed, key: "user-keys", value: undefined },
+            { store: STORES.sealed, key: "device-list", value: undefined },
+            { store: STORES.unlocked, clear: true },
+            { store: STORES.unlock, key: keyOf.unlock, value: undefined },
+          ])
+          .catch(() => {});
+        throw e;
+      }
+    });
+  }
+
   private async keep(held: Held): Promise<void> {
     const writes = held.device.takeWrites();
     try {
