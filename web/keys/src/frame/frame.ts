@@ -9,7 +9,7 @@
 // The frame holds no key and signs nothing: the worker does, and a steer or
 // a decision answer only after the confirmation popup (popup/).
 
-import { PROTOCOL_VERSION, type Ready, type Reply, type Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
+import { PROTOCOL_VERSION, type ProtocolError, type Ready, type Reply, type Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import { admit } from "./allow.ts";
 
 /** A `MessagePort` as the frame uses one, the worker's or the dashboard's. */
@@ -34,12 +34,11 @@ export interface FrameOptions {
   /** A port to the SharedWorker, introduced as a frame. */
   connectWorker(): Port;
   /**
-   * How `unlock` reaches the worker. The passkey prompt (WebAuthn PRF, which
-   * a worker cannot run) goes here, in the frame, falling back to a
-   * top-level key-origin tab where the browser refuses it in a frame. By
-   * default the request is passed on as it is.
+   * The passkey prompt, which a worker cannot run: what `unlock` carries to
+   * the worker besides the op (the key the passkey derives, `{ key }`). A
+   * refusal is the dashboard's reply. By default `unlock` carries nothing.
    */
-  unlock?(request: Extract<Request, { op: "unlock" }>, worker: Port): void;
+  unlock?(): Promise<Record<string, unknown>>;
 }
 
 /** A frame's id for a worker request: never the dashboard's, which is only echoed back. */
@@ -77,8 +76,18 @@ function relay(dashboard: Port, options: FrameOptions): void {
     const id = `${ID_PREFIX}${next++}`;
     pending.set(id, dashboardId);
     const forwarded = { ...request, id };
-    if (forwarded.op === "unlock" && options.unlock) options.unlock(forwarded, worker);
-    else worker.postMessage(forwarded);
+    if (forwarded.op !== "unlock" || !options.unlock) {
+      worker.postMessage(forwarded);
+      return;
+    }
+    // The key goes to the worker in this one message, and the frame keeps no reference to it.
+    options.unlock().then(
+      (extra) => worker.postMessage({ ...extra, ...forwarded }),
+      (e: { code?: ProtocolError["code"]; message?: string }) => {
+        pending.delete(id);
+        dashboard.postMessage({ id: request.id, ok: false, error: { code: e.code ?? "locked", message: e.message ?? String(e) } } satisfies Reply);
+      },
+    );
   };
 
   worker.onmessage = ({ data }) => {

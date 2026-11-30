@@ -49,12 +49,16 @@ breaking changes may affect it without notice.
   device's operations, rebuilt from their own fields, and signs only a GET of
   the device list, this browser's own wrapped key, and a command's answer and
   answer record. A message, an interrupt or a decision answer is signed only
-  after Send in a `keys.gruntas.com` popup, whose machine, session and
-  decision names come from the device list, board and lists answer the key
-  origin verified, never from the dashboard; Cancel, closing it or letting it
-  lapse sends nothing. Ping and lists sign without a prompt. The site ships
+  after Send in a `keys.gruntas.com` popup, and only for a session or
+  decision the browser opened from that machine itself: the popup's machine,
+  session and decision names come from the device list, board and lists
+  answer the key origin verified, never from the dashboard, and the text
+  shows any hidden or direction-changing characters. Cancel, closing it or
+  letting it lapse sends nothing. Ping and lists sign without a prompt. The
+  passkey prompt runs in the frame, or in a key-origin `/unlock` tab where
+  the browser refuses it there. The site ships
   its headers for production and development: a CSP with no inline script,
-  Trusted Types, no network (`connect-src 'none'`), framing by the app origin
+  Trusted Types (one policy, for the worker's URL), no network (`connect-src 'none'`), framing by the app origin
   only, `Origin-Agent-Cluster`, and COOP `same-origin` on top-level pages.
 - **The crypto core, compiled for a browser.** A new WebAssembly module
   (`gruntas-wasm`) is `gruntas-core`'s own code with exactly the operations a

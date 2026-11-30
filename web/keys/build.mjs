@@ -1,6 +1,7 @@
 // Builds the key origin's site into dist/: every page's script and the
 // SharedWorker (`/worker.js`, an ES module carrying the WebAssembly module
-// it runs, src/worker/module.ts), with the pages' HTML beside them. The
+// it runs, src/worker/module.ts), with the pages' HTML and CSS beside them:
+// /frame (the key frame), /confirm (the confirmation popup) and /unlock. The
 // module and its glue come from `make wasm-pkg` (target/wasm-pkg, or
 // GRUNTAS_WASM_PKG). `--test` also builds the browser tests' harness into
 // dist-test/, which never ships.
@@ -23,7 +24,7 @@ for (const f of ["gruntas_wasm.js", "gruntas_wasm_bg.wasm"]) {
 }
 
 /** The site's scripts: one entry each, served at the site's root by name. */
-const entries = { worker: "src/worker/worker.ts" };
+const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts" };
 
 const common = {
   bundle: true,
@@ -40,7 +41,7 @@ const common = {
 
 function pages(from, to) {
   for (const dir of readdirSync(from, { recursive: true, withFileTypes: true })) {
-    if (dir.isFile() && dir.name.endsWith(".html")) cpSync(join(dir.parentPath, dir.name), join(to, basename(dir.name)));
+    if (dir.isFile() && /\.(html|css)$/.test(dir.name)) cpSync(join(dir.parentPath, dir.name), join(to, basename(dir.name)));
   }
 }
 
