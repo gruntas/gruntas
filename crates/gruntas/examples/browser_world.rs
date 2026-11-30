@@ -122,6 +122,7 @@ fn main() {
             capacity: None,
             repositories: vec![],
             accepting: true,
+            steer: None,
         };
         let board = Board { device: host.to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: vec![] };
         loop {
