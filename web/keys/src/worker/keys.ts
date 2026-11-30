@@ -43,9 +43,20 @@ interface Held {
   restPublic: CryptoKey;
 }
 
-/** A key the frame or the pairing page derived from the passkey: AES-GCM, unable to leave WebCrypto, able only to unwrap the rest key. */
-function passkeyShaped(k: unknown): k is CryptoKey {
-  return k instanceof CryptoKey && k.algorithm.name === "AES-GCM" && !k.extractable && k.usages.includes("unwrapKey");
+/** A key the frame or the pairing page derived from the passkey: AES-GCM, unable to leave WebCrypto, with `use` among what it may do. */
+function passkeyShaped(k: unknown, use: KeyUsage): k is CryptoKey {
+  return k instanceof CryptoKey && k.algorithm.name === "AES-GCM" && !k.extractable && k.usages.includes(use);
+}
+
+/** Paired, or part of the way there: the module refuses to pair again over either slot, and so does `enroll`. */
+function pairedIn(sealed: Map<SlotName, unknown>): boolean {
+  return sealed.has("user-keys") || sealed.has("device-list");
+}
+
+/** A module that holds nothing any more. */
+function drop(device: BrowserDevice): void {
+  device.lock();
+  device.free();
 }
 
 export class Keys {
@@ -56,7 +67,7 @@ export class Keys {
   /**
    * @param makeDevice a fresh module, holding nothing.
    * @param now the clock the expiry is held to.
-   * @param onLock told when the keys leave memory without being asked (the expiry).
+   * @param onLock told when the keys leave memory without being asked (the expiry, a storage failure).
    */
   constructor(
     private readonly store: Store,
@@ -84,7 +95,7 @@ export class Keys {
   }
 
   private async describe(): Promise<Status> {
-    const paired = (await this.store.enrollment()) !== undefined && (await this.store.sealed()).has("device-list");
+    const paired = (await this.store.enrollment()) !== undefined && pairedIn(await this.store.sealed());
     if (!this.held) return { locked: true, paired, unlockedUntil: null, state: null };
     return { locked: false, paired, unlockedUntil: this.held.until, state: this.held.device.state() as State };
   }
@@ -98,11 +109,10 @@ export class Keys {
    */
   enroll(credentialId: Uint8Array, passkey: unknown): Promise<Status> {
     return this.serial(async () => {
-      if (!passkeyShaped(passkey) || !(credentialId instanceof Uint8Array) || credentialId.length === 0) throw new KeyError("bad_request", "pairing takes the passkey's credential id and the key its PRF output derives");
-      if ((await this.store.sealed()).has("user-keys")) throw new KeyError("refused", "this browser is paired already — remove it from Settings, then pair it again");
-      this.forget();
-      const { enrollment, restPrivate } = await newRestKey(passkey, credentialId);
-      void restPrivate; // nothing is sealed yet: the pairing's writes are sealed to the public half
+      if (!passkeyShaped(passkey, "wrapKey") || !(credentialId instanceof Uint8Array) || credentialId.length === 0) throw new KeyError("bad_request", "pairing takes the passkey's credential id and the key its PRF output derives");
+      if (pairedIn(await this.store.sealed())) throw new KeyError("refused", "this browser is paired already — remove it from Settings, then pair it again");
+      // Nothing is sealed yet: the pairing's writes are sealed to the rest key's public half.
+      const enrollment = await newRestKey(passkey, credentialId);
       const wrap = await newWrapKey();
       const until = this.now() + UNLOCK_MS;
       await this.store.commit([
@@ -111,6 +121,7 @@ export class Keys {
         { store: STORES.passkey, key: keyOf.enrollment, value: enrollment },
         { store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord },
       ]);
+      this.forget();
       this.hold(this.makeDevice(), wrap, until, enrollment.restPublic);
       return this.describe();
     });
@@ -121,7 +132,7 @@ export class Keys {
   /** One passkey tap: every sealed slot opened, kept in memory, and sealed again under a fresh wrap key for 24 hours. */
   unlockWith(passkey: unknown): Promise<Status> {
     return this.serial(async () => {
-      if (!passkeyShaped(passkey)) throw new KeyError("bad_request", "unlock takes the key the passkey's PRF output derives");
+      if (!passkeyShaped(passkey, "unwrapKey")) throw new KeyError("bad_request", "unlock takes the key the passkey's PRF output derives");
       const enrollment = await this.store.enrollment();
       if (!enrollment) throw new KeyError("not_paired", "this browser holds no device: pair it first");
       let restPrivate: CryptoKey;
@@ -131,10 +142,11 @@ export class Keys {
         throw new KeyError("refused", "that passkey is not the one this browser's keys are sealed under");
       }
       const slots: [SlotName, Uint8Array][] = [];
+      let device: BrowserDevice | undefined;
       try {
         for (const [slot, sealed] of await this.store.sealed()) slots.push([slot, await openFromRest(restPrivate, slot, sealed)]);
         await this.lockNow();
-        const device = this.makeDevice();
+        device = this.makeDevice();
         for (const [slot, bytes] of slots) device.loadSlot(slot, bytes);
         const wrap = await newWrapKey();
         const until = this.now() + UNLOCK_MS;
@@ -143,8 +155,10 @@ export class Keys {
         changes.push({ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord });
         await this.store.commit(changes);
         this.hold(device, wrap, until, enrollment.restPublic);
+        device = undefined;
       } finally {
         for (const [, bytes] of slots) bytes.fill(0);
+        if (device) drop(device);
       }
       return this.describe();
     });
@@ -160,16 +174,18 @@ export class Keys {
     const enrollment = await this.store.enrollment();
     if (!enrollment) return this.wipe();
     const slots: [SlotName, Uint8Array][] = [];
+    let device: BrowserDevice | undefined;
     try {
       for (const [slot, sealed] of await this.store.unlocked()) slots.push([slot, await openUnder(record.key, slot, sealed)]);
-      const device = this.makeDevice();
+      device = this.makeDevice();
       for (const [slot, bytes] of slots) device.loadSlot(slot, bytes);
       this.hold(device, record.key, record.expiresAt, enrollment.restPublic);
+      device = undefined;
     } catch {
-      this.forget();
       await this.wipe();
     } finally {
       for (const [, bytes] of slots) bytes.fill(0);
+      if (device) drop(device);
     }
   }
 
@@ -191,8 +207,7 @@ export class Keys {
   private forget(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.held?.device.lock();
-    this.held?.device.free();
+    if (this.held) drop(this.held.device);
     this.held = null;
   }
 
@@ -205,16 +220,23 @@ export class Keys {
 
   private hold(device: BrowserDevice, wrap: CryptoKey, until: number, restPublic: CryptoKey): void {
     this.held = { device, wrap, until, restPublic };
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.serial(() => this.expire()), Math.max(0, until - this.now()));
+    this.arm(until);
   }
 
-  /** Locks when the 24 hours are up, and says so. */
+  /** Locks when the 24 hours are up, and says so; a timer that fired early is set again. */
   private async expire(): Promise<void> {
-    if (this.held && this.now() >= this.held.until) {
+    if (!this.held) return;
+    if (this.now() >= this.held.until) {
       await this.lockNow();
       this.onLock();
+    } else {
+      this.arm(this.held.until);
     }
+  }
+
+  private arm(until: number): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.serial(() => this.expire()), Math.max(0, until - this.now()));
   }
 
   // ----------------------------------------------------------------- use
@@ -256,6 +278,7 @@ export class Keys {
       // is relied on that a reopened browser would not have.
       this.forget();
       await this.wipe().catch(() => {});
+      this.onLock();
       throw new KeyError("internal", `the sealed storage failed, so the keys were locked: ${String(e)}`);
     } finally {
       for (const w of writes) w.bytes?.fill(0);

@@ -105,7 +105,7 @@ function assertShapes(dump) {
   if (u) assert.deepEqual(u.key.cryptoKey, { type: "secret", extractable: false, algorithm: "AES-GCM", usages: ["encrypt", "decrypt"] });
 }
 
-test("keys are never written to IndexedDB unsealed, through pairing, lock and unlock", async () => {
+test("keys are never written to IndexedDB unsealed, through pairing, lock and unlock", { timeout: 60_000 }, async () => {
   const context = await launch(profile());
   try {
     const { h, page } = await tab(context);
@@ -140,7 +140,7 @@ test("keys are never written to IndexedDB unsealed, through pairing, lock and un
   }
 });
 
-test("a passkey without PRF is refused at pairing, with the reason, and nothing is kept", async () => {
+test("a passkey without PRF is refused at pairing, with the reason, and nothing is kept", { timeout: 60_000 }, async () => {
   const context = await launch(profile());
   try {
     const { h } = await tab(context, false);
@@ -158,7 +158,7 @@ test("a passkey without PRF is refused at pairing, with the reason, and nothing 
   }
 });
 
-test("an unlock lasts 24 hours, a fresh worker inside them needs no tap, and Lock or the expiry ends it", async () => {
+test("an unlock lasts 24 hours, a fresh worker inside them needs no tap, and Lock or the expiry ends it", { timeout: 60_000 }, async () => {
   const context = await launch(profile());
   try {
     const { h, assertions } = await tab(context);
@@ -209,7 +209,7 @@ test("an unlock lasts 24 hours, a fresh worker inside them needs no tap, and Loc
   }
 });
 
-test("the SharedWorker: one unlock serves every tab, reopening the browser needs no tap, Lock and the expiry lock every tab", async () => {
+test("the SharedWorker: one unlock serves every tab, reopening the browser needs no tap, Lock and the expiry lock every tab", { timeout: 60_000 }, async () => {
   const dir = profile();
   let context = await launch(dir);
   try {

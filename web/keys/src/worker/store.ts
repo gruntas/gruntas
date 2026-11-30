@@ -102,15 +102,13 @@ const P256 = { name: "ECDH", namedCurve: "P-256" } as const;
 /**
  * A new rest key, its private half wrapped under the passkey's key at once:
  * the extractable private key exists only inside this function, and its
- * bytes never reach script (`wrapKey`). The private half comes back unwrapped
- * again, non-extractable, for the unlock pairing starts.
+ * bytes never reach script (`wrapKey`).
  */
-export async function newRestKey(passkey: CryptoKey, credentialId: Uint8Array): Promise<{ enrollment: Enrollment; restPrivate: CryptoKey }> {
+export async function newRestKey(passkey: CryptoKey, credentialId: Uint8Array): Promise<Enrollment> {
   const pair = await subtle.generateKey(P256, true, ["deriveBits"]);
   const iv = random(12);
   const wrappedRest = new Uint8Array(await subtle.wrapKey("pkcs8", pair.privateKey, passkey, { name: "AES-GCM", iv, additionalData: additional("rest key") }));
-  const enrollment: Enrollment = { credentialId: new Uint8Array(credentialId), restPublic: pair.publicKey, wrappedRest, iv };
-  return { enrollment, restPrivate: await openRestKey(passkey, enrollment) };
+  return { credentialId: new Uint8Array(credentialId), restPublic: pair.publicKey, wrappedRest, iv };
 }
 
 /** The rest key's private half, non-extractable. Throws when `passkey` is not the key it was wrapped under. */

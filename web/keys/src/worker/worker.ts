@@ -110,7 +110,10 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
 }
 
 function serve(port: MessagePort, role: Role): void {
-  if (role === "frame") frames.add(port);
+  if (role === "frame") {
+    frames.add(port);
+    port.addEventListener("close", () => frames.delete(port));
+  }
   port.onmessage = async (event: MessageEvent) => {
     const m = (event.data ?? {}) as Incoming;
     const id = text(m.id) ? m.id : "";

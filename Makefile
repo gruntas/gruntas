@@ -139,7 +139,8 @@ wasm-typings: wasm-pkg ## Regenerate crates/gruntas-wasm/ts/gruntas_wasm.d.ts
 # BRD-5: the key origin's site (web/keys): its TypeScript against the
 # module's declarations, then its browser tests, in Chromium with the virtual
 # authenticator, over the module `wasm-pkg` builds. CHROME names the browser
-# (CI's is the runner's Chrome); without it, Playwright's own.
+# (CI's is the runner's Chrome); without it, Playwright's own, which
+# `cd web/keys && npx playwright-core install chromium` downloads.
 keys-test: wasm-pkg ## Type-check and test the key origin's site in a browser
 	cd web/keys && npm ci --no-audit --no-fund && npm run typecheck && npm test
 

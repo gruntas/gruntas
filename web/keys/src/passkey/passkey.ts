@@ -4,7 +4,13 @@
 // refuses a prompt in a frame) asks for it to unlock. Either way the PRF
 // output stays inside this file: it becomes a non-extractable AES-GCM key at
 // once, and only that key goes to the worker, which uses it to unwrap the
-// rest key (`worker/store.ts`) and for nothing else.
+// rest key (`worker/store.ts`) and for nothing else. That key opens the
+// rest key whenever it is presented, so a page holds it only for the one
+// message that carries it, and never keeps or forwards it.
+//
+// User verification is required, both at pairing and at every unlock: an
+// authenticator's PRF output differs with and without it, so a mix would
+// lock the person out, and presence alone should not open the keys.
 //
 // The relying party is the key origin's own host (`keys.gruntas.com`, or
 // `keys.gruntas.localhost` in development), and the PRF input is the one
@@ -35,8 +41,11 @@ function random(n: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(n));
 }
 
-/** The key the worker unwraps the rest key with, from the PRF output, which is wiped. */
-export async function passkeyKey(prf: ArrayBuffer): Promise<CryptoKey> {
+/**
+ * The key the worker unwraps the rest key with, from the PRF output, which is
+ * wiped. Only pairing's may also wrap (`wrapKey`); an unlock's only unwraps.
+ */
+export async function passkeyKey(prf: ArrayBuffer, uses: KeyUsage[] = ["unwrapKey"]): Promise<CryptoKey> {
   try {
     const ikm = await crypto.subtle.importKey("raw", prf, "HKDF", false, ["deriveKey"]);
     return await crypto.subtle.deriveKey(
@@ -44,7 +53,7 @@ export async function passkeyKey(prf: ArrayBuffer): Promise<CryptoKey> {
       ikm,
       { name: "AES-GCM", length: 256 },
       false,
-      ["wrapKey", "unwrapKey"],
+      uses,
     );
   } finally {
     new Uint8Array(prf).fill(0);
@@ -63,7 +72,7 @@ async function prfOutput(credentialId: Uint8Array<ArrayBuffer>): Promise<ArrayBu
         challenge: random(32),
         rpId: location.hostname,
         allowCredentials: [{ type: "public-key", id: credentialId }],
-        userVerification: "preferred",
+        userVerification: "required",
         extensions: { prf: { eval: { first: PRF_SALT } } },
       },
     });
@@ -98,7 +107,7 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
           { type: "public-key", alg: -7 },
           { type: "public-key", alg: -257 },
         ],
-        authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+        authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
         extensions: { prf: { eval: { first: PRF_SALT } } },
       },
     });
@@ -110,9 +119,10 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
   const credentialId = new Uint8Array(credential.rawId);
   // Some authenticators evaluate the PRF only on an assertion: enabled, with
   // no results yet, means one more prompt.
-  if (prf?.results?.first) return { credentialId, key: await passkeyKey(copy(prf.results.first)) };
+  const uses: KeyUsage[] = ["wrapKey", "unwrapKey"];
+  if (prf?.results?.first) return { credentialId, key: await passkeyKey(copy(prf.results.first), uses) };
   if (prf?.enabled !== true) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
-  return { credentialId, key: await passkeyKey(await prfOutput(credentialId)) };
+  return { credentialId, key: await passkeyKey(await prfOutput(credentialId), uses) };
 }
 
 /** Asks for this browser's passkey, to unlock: the key the worker's `unlockWith` takes. */
