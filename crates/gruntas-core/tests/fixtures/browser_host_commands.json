@@ -1,5 +1,5 @@
 {
-  "about": "Which host commands a browser device may send (browser-device spec, D9, BRD-3). Each case is a command as it opens, from a browser or from any other device. `browser` is the refusal code from a browser, or null when it opens (each of those five still goes on to the host's steer and decide settings); no other device is ever refused with not_for_browser. A new command type must be added here, or the host_command test fails.",
+  "about": "Which host commands a browser device may send (browser-device spec, D9, BRD-3). Each case is a command as it opens, from a browser or from any other device. `browser` is the refusal code from a browser, or null when it opens; no other device is ever refused with not_for_browser. A new command type must be added here, or the host_command test fails.",
   "may": ["ping", "lists", "decide", "message", "interrupt"],
   "cases": [
     {"type": "ping", "command": {"type": "ping"}, "browser": null},

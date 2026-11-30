@@ -12,8 +12,10 @@
 //! `lists`, a machine's lists and decisions, and `decide`, an answer to one
 //! of its decisions, held to its `decide` setting.
 //! A browser device sends only `ping`, `lists`, `decide`, `message` and
-//! `interrupt` (`BROWSER_MAY`); a host refuses every other `not_for_browser`,
-//! and a browser's steers carry the person as their origin.
+//! `interrupt` (`BROWSER_MAY`); a host refuses every other `not_for_browser`.
+//! A browser's steers and answers carry the person as their origin, which
+//! the `steer` and `decide` settings (they govern agents) let through, as
+//! a terminal's person does (`steer` module docs).
 //! An answer too big for the registry's 4 KB (a transcript page, a long
 //! list of changes) goes in the command's answer record, up to 64 KB, and
 //! the answer itself is `recorded` (`seal_answer_or_record`). A host older
