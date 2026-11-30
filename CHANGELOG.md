@@ -34,11 +34,11 @@ breaking changes may affect it without notice.
   changed on the way fails the pairing.
 - **A browser can only do what a dashboard needs.** A machine now accepts
   just `ping`, `lists`, `decide`, `message` and `interrupt` from a browser
-  device, and refuses every
-  other command `not_for_browser`. What a person confirms at a browser is a person's own steer, which the
-  `steer` and `decide` settings (they govern agents) let through, as at a
-  terminal. A command added later stays closed to a
-  browser until it is allowed on purpose.
+  device, and refuses every other command `not_for_browser`. What a person
+  confirms at a browser is a person's own steer, which the `steer` and
+  `decide` settings (they govern agents) let through, as at a terminal. A
+  command added later stays closed to a browser until it is allowed on
+  purpose.
 
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
