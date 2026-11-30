@@ -25,6 +25,11 @@ sessions = ["dep:gruntas-store", "dep:gruntas-import"]
 # `gruntas sync`'s end-to-end keys (gruntas-client): sync is a full-build thing.
 harness = ["sessions", "dep:gruntas-harness", "dep:gruntas-client"]
 
+# The other side of the key origin's browser test (web/keys, `make keys-e2e`).
+[[example]]
+name = "browser_world"
+required-features = ["harness"]
+
 [dependencies]
 gruntas-api = { path = "../gruntas-api" }
 gruntas-store = { path = "../gruntas-store", optional = true }

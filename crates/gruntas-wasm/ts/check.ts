@@ -31,6 +31,8 @@ export function handle(r: Request): string {
     case "confirmation":
     case "cancelConfirmation":
       return r.requestId;
+    case "pairingMessage":
+      return r.step;
   }
 }
 

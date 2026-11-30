@@ -84,6 +84,15 @@ export type Request = { id: string } & (
   | { op: "confirmation"; requestId: string }
   /** Withdraws a staged command that has not been confirmed. */
   | { op: "cancelConfirmation"; requestId: string }
+  /**
+   * The registry's side of a browser's pairing (D2, BRD-10): A's SPAKE2
+   * message, A's sealed reply, or word that the pairing ended at the
+   * registry (A refused the code, the pairing expired or was cancelled), which
+   * ends it here. The key origin answers the first two with a
+   * `PairingOutgoing` event for the dashboard to relay.
+   */
+  | { op: "pairingMessage"; step: "spake" | "reply"; message: Uint8Array }
+  | { op: "pairingMessage"; step: "ended" }
 );
 
 export type Op = Request["op"];
@@ -115,6 +124,8 @@ export interface Results {
   hostCommand: HostCommandResult;
   confirmation: ConfirmationState;
   cancelConfirmation: ConfirmationState;
+  /** Nothing to report: what comes next arrives as a `pairing` event. */
+  pairingMessage: null;
 }
 
 /** Every `Request` has a `Results` entry, and the reverse. */
@@ -270,10 +281,12 @@ export function confirmUrl(keyOrigin: string, requestId: string): string {
 export type PairingOutgoing = { step: "hello" | "confirmation" | "acknowledgement"; message: Uint8Array };
 
 /** Dashboard → frame, with A's message as the registry served it. */
-export type PairingIncoming = { id: string; op: "pairingMessage"; step: "spake" | "reply"; message: Uint8Array };
+export type PairingIncoming = Extract<Request, { op: "pairingMessage" }>;
 
 /** Pairing page → SharedWorker. The code is typed on the key origin and goes nowhere else. */
 export type PairingPageRequest = { id: string } & (
+  /** The new passkey's credential id and the key its PRF output derives: the first message, before the worker keeps anything. */
+  | { op: "enroll"; credentialId: Uint8Array; key: CryptoKey }
   | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string }
   | { op: "pairCancel" }
 );

@@ -86,7 +86,7 @@ test("an operation outside the allowlist is refused, and never reaches the worke
   const { connect, worker } = frameAt("https://keys.gruntas.com");
   const app = connect("https://app.gruntas.com");
   await settle();
-  const ops = ["pairingMessage", "pending", "confirm", "decline", "sealHostCommand", "takeWrites", "loadSlot", "exportKey", "pairStart", "__proto__", "constructor"];
+  const ops = ["pending", "confirm", "decline", "sealHostCommand", "takeWrites", "loadSlot", "exportKey", "pairStart", "__proto__", "constructor"];
   ops.forEach((op, i) => app.port.postMessage({ id: `r${i}`, op, requestId: "x" }));
   await settle();
   const replies = app.received.slice(1) as Reply[];

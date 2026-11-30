@@ -21,6 +21,15 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Pair a browser from its own page.** The key origin's site now has a
+  pairing page (`/pair`): a browser without the SharedWorker or passkey PRF
+  support it needs is told it can't pair, and one that has them creates its
+  passkey, types the code `gruntas machines add` shows, and is named
+  `<browser> on <os>` in your device list. The page makes no network request
+  and has no opener: its messages reach the registry through the key frame and
+  the dashboard. Every release now attaches the site as one archive,
+  `gruntas-keys_<version>.tar.gz`, with its SHA-256 in a signed
+  `.sha256` file beside it; that hash is what the site's deploy is held to.
 - **Add a browser to your devices.** `gruntas machines add` now pairs a
   browser as well as a machine, once the browser's own pairing page exists:
   it asks "Add the browser '…'?" and the device list records it as a
