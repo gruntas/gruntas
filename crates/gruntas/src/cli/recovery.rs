@@ -343,7 +343,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     };
     let listed = chain::listed_devices(ctx, &client);
     let revoked = chain::revoked_on_dashboard(&v.chain, &listed);
-    let devices: Vec<_> = v.chain.devices().iter().map(|d| json!({ "id": d.id().to_string(), "kind": if d.kind == Kind::Recovery { "recovery" } else { "device" }, "name": d.name, "os": d.os, "this_device": d.id() == me.device.id(), "revoked": revoked.iter().any(|r| r.id() == d.id()) })).collect();
+    let devices: Vec<_> = v.chain.devices().iter().map(|d| json!({ "id": d.id().to_string(), "kind": super::chain::kind_label(d.kind), "name": d.name, "os": d.os, "this_device": d.id() == me.device.id(), "revoked": revoked.iter().any(|r| r.id() == d.id()) })).collect();
     let mut data = json!({ "checked": true, "seq": v.chain.head().seq, "generation": v.chain.generation(), "devices": devices, "recovery_kit": v.chain.recovery().is_some() });
     let auto = auto_sync(ctx);
     auto.add_to(&mut data);
@@ -521,7 +521,7 @@ fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
 /// wrapped to any of them before it is done. The removals, and the names
 /// kept.
 fn review(ctx: &mut Ctx, chain: &Chain, entries: &[SignedEntry], revoked: &[&Device]) -> Result<(Vec<Change<'static>>, Vec<String>), Error> {
-    let devices: Vec<_> = chain.devices().iter().filter(|d| d.kind == Kind::Device).collect();
+    let devices: Vec<_> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery).collect();
     let _ = writeln!(ctx.io.stderr, "Your device list has {} device(s). Keep only the ones you still have — a device you lost, or don't recognise, is removed and gets none of your keys from now on.", devices.len());
     let (mut changes, mut kept) = (Vec::new(), Vec::new());
     for d in devices {

@@ -77,7 +77,7 @@ pub fn check(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &Device
         .collect::<Result<Vec<_>, String>>()?;
     let chain = Chain::verify(&entries, None).map_err(|e| e.0)?;
     let last = Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
-    let mine = Subject { kind: Kind::Device, name: me.name.clone(), os: me.os.clone(), device: me.device, signing: me.signing };
+    let mine = Subject { kind: me.kind, name: me.name.clone(), os: me.os.clone(), device: me.device, signing: me.signing };
     if last.action != Action::Add || last.subjects != [mine] || last.signers != [a_device] || last.seq == 0 {
         return Err("the chain's last entry does not add exactly this device, signed by the device that paired it".into());
     }

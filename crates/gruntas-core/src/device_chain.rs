@@ -16,7 +16,7 @@
 //! prev        [32]      SHA-256 of the previous entry's bytes; zeros at seq 0
 //! action      u8        1 add, 2 remove, 3 rotate-recovery
 //! subjects    u8        how many: 1, or 2 at seq 0 (first device, recovery)
-//!   kind      u8          1 device, 2 recovery
+//!   kind      u8          1 device, 2 recovery, 3 browser
 //!   name      u16 + utf8  1–64 bytes (see "Names" below)
 //!   os        u16 + utf8  0–32 bytes, the same characters refused
 //!   x25519    [32]        the key the user key is wrapped to
@@ -40,6 +40,10 @@
 //! signed it.
 //!
 //! Who must sign is one rule (`required_signers`):
+//! - a **browser** never signs: it reads and signs commands but not the
+//!   list, so an entry whose signer is a browser-kind key is refused
+//!   whatever it does (an add, a removal or a rotation). A machine signs
+//!   the entry that adds a browser, and a machine the one that removes it;
 //! - every device an entry adds as proof of possession — both subjects at
 //!   seq 0, the new recovery device in `rotate-recovery` — signs it itself,
 //!   so no one can build a chain around the person's real recovery device
@@ -59,10 +63,10 @@
 //! - `seq` is one more than the previous entry's, and `prev` is its hash.
 //! - Seq 0 must `add` a `device`, may add one `recovery` device as its
 //!   second subject, and leaves generation 1 with its key id.
-//! - `add` adds a `device` whose keys this chain has never held (X25519
+//! - `add` adds a `device` or a `browser` whose keys this chain has never held (X25519
 //!   and Ed25519 are one pool, so a key reused across the two kinds is
 //!   refused too), and leaves the generation and key id as they were.
-//! - `remove` names an active `device` exactly as the list holds it. A
+//! - `remove` names an active `device` or `browser` exactly as the list holds it. A
 //!   `recovery` device cannot be removed.
 //! - `rotate-recovery` replaces the recovery device at once (or makes the
 //!   first, when setup skipped the kit).
@@ -140,6 +144,10 @@ impl Action {
 pub enum Kind {
     Device = 1,
     Recovery = 2,
+    /// A web browser's key, held on the key origin. It is on the list so
+    /// the user key is wrapped to it like any device, but it never signs
+    /// the list (`Chain::authorizer`).
+    Browser = 3,
 }
 
 /// The device an entry is about.
@@ -392,6 +400,7 @@ impl Reader<'_> {
         let kind = match self.u8()? {
             1 => Kind::Device,
             2 => Kind::Recovery,
+            3 => Kind::Browser,
             k => return Err(refuse(self.seq, format!("unknown device kind {k}"))),
         };
         let name = self.text()?;
@@ -606,7 +615,7 @@ impl Chain {
     }
 
     fn apply_add(&mut self, subject: &Subject, seq: u64) -> Result<(), Error> {
-        if subject.kind != Kind::Device {
+        if subject.kind == Kind::Recovery {
             return Err(refuse(seq, "a recovery device is added only by rotate-recovery"));
         }
         self.add(subject, seq)
@@ -690,6 +699,9 @@ impl Chain {
 
     fn authorizer(&self, e: &Entry, id: DeviceId) -> Result<&Device, Error> {
         let d = self.devices.iter().find(|d| d.id() == id).ok_or_else(|| refuse(e.seq, "its signer is not a device on the list"))?;
+        if d.kind == Kind::Browser {
+            return Err(refuse(e.seq, format!("a browser never signs the device list, and {:?} is one", d.name)));
+        }
         if !may_authorize(e.action, d, self.recovery()) {
             return Err(refuse(e.seq, format!("{:?} may not sign a {:?}", d.name, e.action)));
         }
@@ -1053,6 +1065,67 @@ mod tests {
         // The old kit, gone, cannot sign.
         let e = c.next_entry(Action::Add, Dev::new("x").subject(), T).sign(&[kit.signs()]).unwrap();
         assert!(c.extend(&e).is_err());
+    }
+
+    fn browser(name: &'static str) -> Dev {
+        Dev { kind: Kind::Browser, ..Dev::new(name) }
+    }
+
+    /// BC02: a browser is added by a machine's entry, verifies, holds the
+    /// user key wrapped to it like any device, and its kind byte is 3.
+    #[test]
+    fn bc02_a_machine_adds_a_browser_and_the_user_key_is_wrapped_to_it() {
+        let (laptop, _kit, _phone, entries, g1) = three();
+        let web = browser("firefox");
+        let (next, batch) = chain(&entries).batch(&g1, vec![Change::Add(web.subject())], laptop.id(), &laptop.signing, T + 2).unwrap();
+        // The kind byte is the 44th: version, seq, prev, action, count.
+        assert_eq!(batch.entries[0].bytes[1 + 8 + 32 + 1 + 1], 3);
+        let e = Entry::decode(&batch.entries[0].bytes).unwrap();
+        assert_eq!(e.subjects[0].kind, Kind::Browser);
+        assert_eq!(e.encode().unwrap(), batch.entries[0].bytes);
+        let all = [entries, batch.entries].concat();
+        let c = chain(&all);
+        assert_eq!(c, next);
+        assert_eq!(c.devices().iter().find(|d| d.id() == web.id()).unwrap().kind, Kind::Browser);
+        let wrap = &batch.wraps.iter().find(|(d, _)| *d == web.id()).expect("wrapped to the browser").1;
+        assert_eq!(UserKey::unwrap(wrap, 1, g1.id(), &web.key).unwrap(), g1);
+        // A machine removes it again, and the key rotates away from it.
+        let (after, gone) = c.batch(&g1, vec![Change::Remove(Subject::of(c.devices().iter().find(|d| d.id() == web.id()).unwrap()))], laptop.id(), &laptop.signing, T + 3).unwrap();
+        assert!(after.devices().iter().all(|d| d.id() != web.id()));
+        assert!(gone.wraps.iter().all(|(d, _)| *d != web.id()));
+    }
+
+    /// BC02: whatever the entry does, a browser's signature is refused, and
+    /// a browser is never the first device.
+    #[test]
+    fn bc02_an_entry_signed_by_a_browser_is_refused() {
+        let (laptop, _kit, phone, entries, g1) = three();
+        let web = browser("firefox");
+        let (_, add) = chain(&entries).batch(&g1, vec![Change::Add(web.subject())], laptop.id(), &laptop.signing, T + 2).unwrap();
+        let all = [entries, add.entries].concat();
+        let c = chain(&all);
+        let refused = |e: SignedEntry| assert!(c.extend(&e).unwrap_err().0.contains("a browser never signs"), "{e:?}");
+        refused(signed(&all, Action::Add, Dev::new("tablet").subject(), &[&web], |_| {}));
+        refused(signed(&all, Action::Remove, phone.subject(), &[&web], rotate));
+        // With no recovery device any device may make one, so only the
+        // browser rule stands in the way.
+        let (laptop2, web2) = (Dev::new("laptop"), browser("firefox"));
+        let (c2, start) = Chain::start(laptop2.subject(), &laptop2.signing, None, T).unwrap();
+        let (_, add2) = c2.batch(&start.newest, vec![Change::Add(web2.subject())], laptop2.id(), &laptop2.signing, T + 1).unwrap();
+        let all2 = [start.entries, add2.entries].concat();
+        let kit2 = Dev::recovery(&RecoveryKit::generate());
+        let rotation = signed(&all2, Action::RotateRecovery, kit2.subject(), &[&web2, &kit2], rotate);
+        assert!(chain(&all2).extend(&rotation).unwrap_err().0.contains("a browser never signs"));
+        let rotation = signed(&all2, Action::RotateRecovery, kit2.subject(), &[&laptop2, &kit2], rotate);
+        assert!(chain(&all2).extend(&rotation).is_ok(), "the same entry, signed by a machine, is fine");
+        // Entry 0 adds a machine.
+        let first = signed_genesis(&web);
+        assert!(Chain::genesis(&first).unwrap_err().0.contains("must add the first device"));
+    }
+
+    fn signed_genesis(d: &Dev) -> SignedEntry {
+        let e = Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects: vec![d.subject()], generation: 1, key_id: UserKey::first().id(), time: T, signers: Vec::new() };
+        e.sign(&[d.signs()]).unwrap()
     }
 
     /// C1 (review of #199): every entry commits to the current user key id.

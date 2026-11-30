@@ -21,6 +21,17 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Add a browser to your devices.** `gruntas machines add` now pairs a
+  browser as well as a machine, once the browser's own pairing page exists:
+  it asks "Add the browser '…'?" and the device list records it as a
+  `browser`, which `gruntas devices` and `gruntas machines --json` show. A
+  browser opens what your machines seal and signs commands, but never signs
+  your device list: every client refuses an entry a browser signed, whatever
+  it does. Before adding one, `machines add` names every other device on your
+  list and warns that each must run this release or later, or it stops
+  syncing the list, since no version is recorded. Machines pair exactly as
+  before; a browser pairs by a new transcript that binds its kind, so a kind
+  changed on the way fails the pairing.
 - **Answer a decision from any of your devices, once.** `gruntas_decide`
   answers with an option or in words, and `gruntas decide <id>
   <option|text>` answers on a terminal as you. The machine that owns the

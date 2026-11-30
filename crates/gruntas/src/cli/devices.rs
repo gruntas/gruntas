@@ -30,7 +30,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         .chain
         .devices()
         .iter()
-        .map(|d| json!({ "id": d.id().to_string(), "kind": if d.kind == Kind::Recovery { "recovery" } else { "device" }, "name": printable(&d.name), "os": printable(&d.os), "this_device": d.id() == me.device.id(), "revoked": revoked.iter().any(|r| r.id() == d.id()) }))
+        .map(|d| json!({ "id": d.id().to_string(), "kind": chain::kind_label(d.kind), "name": printable(&d.name), "os": printable(&d.os), "this_device": d.id() == me.device.id(), "revoked": revoked.iter().any(|r| r.id() == d.id()) }))
         .collect();
     let lines: Vec<String> = v
         .chain
@@ -66,7 +66,7 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let client = keyed_client(ctx, "`gruntas machines remove`")?;
     let v = chain::verified(ctx, &client, &me)?;
     let target = v.chain.devices().iter().find(|d| gruntas_client::device_chain::same_name(&d.name, &wanted)).ok_or_else(|| {
-        let names: Vec<String> = v.chain.devices().iter().filter(|d| d.kind == Kind::Device).map(|d| format!("'{}'", printable(&d.name))).collect();
+        let names: Vec<String> = v.chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| format!("'{}'", printable(&d.name))).collect();
         fail("no_such_device", format!("no device on your list is called '{}' — it has {}", printable(&wanted), names.join(", ")))
     })?;
     if target.kind == Kind::Recovery {

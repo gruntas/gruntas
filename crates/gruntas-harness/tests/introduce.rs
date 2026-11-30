@@ -153,8 +153,8 @@ fn join(p: &Person, name: &str, typed: &str) -> std::thread::JoinHandle<Result<p
         let store = Keystore::with(Arc::new(MemoryStorage::new()));
         let device = store.device_key().unwrap();
         let signing = store.signing_key().unwrap();
-        let me = NewDevice { device: device.public(), signing: signing.public(), name, os: "Linux".into() };
-        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: device.id() };
+        let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os: "Linux".into() };
+        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
         let mail = Mail { client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()), id: open.id };
         pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&typed).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() })
     })

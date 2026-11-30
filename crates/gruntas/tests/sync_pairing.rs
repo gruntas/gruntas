@@ -478,9 +478,9 @@ fn a_new_device_that_never_acknowledges_is_listed_so_it_can_be_removed() {
     let user = b.verify_key().unwrap().user_id;
     let open = b.find_open_pairing().unwrap();
     let (key, signing) = (e2e::DeviceKey::generate(), e2e::SigningKey::generate());
-    let me = gruntas_client::pairing::NewDevice { device: key.public(), signing: signing.public(), name: "stranger".into(), os: "Linux".into() };
+    let me = gruntas_client::pairing::NewDevice { kind: Kind::Device, device: key.public(), signing: signing.public(), name: "stranger".into(), os: "Linux".into() };
     let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
-    let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id() };
+    let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Device };
     let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me).unwrap();
     b.pairing_step(gruntas_api::sync::PairingStep::Join, &hello).unwrap();
     let field = |f: fn(&gruntas_api::sync::Pairing) -> &String| loop {
@@ -500,6 +500,54 @@ fn a_new_device_that_never_acknowledges_is_listed_so_it_can_be_removed() {
     assert!(!a.status.success() && said.contains("pairing_unconfirmed") && said.contains("gruntas machines remove 'stranger'"), "{said}");
     let chain = served(&api);
     assert!(chain.devices().iter().any(|d| d.name == "stranger"), "listed, so it can be removed");
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// BC02: a browser pairs by v2 against `devices add`, which asks about "the
+/// browser", records it as kind `browser` signed by this machine, and
+/// `devices list` shows it so.
+#[test]
+fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("browser");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    let mut a = gruntas(&laptop, &api, LAPTOP, &["devices", "add"]).spawn().unwrap();
+    let a_err = lines(&mut a);
+    let code = gruntas_client::pairing::PairingCode::parse(&code_shown(&a_err)).unwrap();
+    let b = gruntas_api::Client::new(&api, DESKTOP);
+    let user = b.verify_key().unwrap().user_id;
+    let open = b.find_open_pairing().unwrap();
+    let (key, signing) = (e2e::DeviceKey::generate(), e2e::SigningKey::generate());
+    let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: "Firefox on Linux".into(), os: "Linux".into() };
+    let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
+    let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
+    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me).unwrap();
+    b.pairing_step(gruntas_api::sync::PairingStep::Join, &hello).unwrap();
+    let field = |f: fn(&gruntas_api::sync::Pairing) -> &String| loop {
+        let p = b.show_pairing(&open.id).unwrap();
+        if !f(&p).is_empty() {
+            break e2e::unhex(f(&p)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (await_reply, confirm) = pb.receive_spake(&field(|p| &p.initiator_message)).unwrap();
+    b.pairing_step(gruntas_api::sync::PairingStep::Confirmation, &confirm).unwrap();
+    let (_, ack) = await_reply.receive_reply(&field(|p| &p.sealed_reply)).unwrap().acknowledge();
+    b.pairing_step(gruntas_api::sync::PairingStep::Acknowledgement, &ack).unwrap();
+
+    let a = wait(a, Duration::from_secs(30));
+    let said = rest(&a_err);
+    assert!(a.status.success(), "{said}");
+    assert!(said.contains("Add the browser 'Firefox on Linux' (Linux) to your devices? [Y/n]"), "{said}");
+    let chain = served(&api);
+    let listed = chain.devices().iter().find(|d| d.name == "Firefox on Linux").expect("the browser is on the list");
+    assert_eq!(listed.kind, Kind::Browser);
+    let list = wait(gruntas(&laptop, &api, LAPTOP, &["devices", "list", "--json"]).spawn().unwrap(), Duration::from_secs(30));
+    let json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&list.stderr)));
+    let kinds: Vec<_> = json["data"]["devices"].as_array().unwrap().iter().map(|d| (d["name"].as_str().unwrap().to_string(), d["kind"].as_str().unwrap().to_string())).collect();
+    assert!(kinds.contains(&("Firefox on Linux".into(), "browser".into())), "{kinds:?}");
     let _ = std::fs::remove_dir_all(&r);
 }
 

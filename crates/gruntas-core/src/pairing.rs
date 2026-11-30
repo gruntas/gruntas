@@ -14,6 +14,16 @@
 //! transcript cannot be moved to another person or another pair of
 //! devices.
 //!
+//! **Two versions.** A machine pairs by v1, byte for byte as it always has.
+//! A browser pairs by v2, which binds the new device's kind (`browser`) into
+//! the SPAKE2 identities and the transcript, and carries it in B's hello:
+//! every message's first byte is the version, and A follows B's hello. A
+//! kind changed in transit — a registry turning a browser's hello into a
+//! machine's, or the reverse — makes the two sides' keys differ, so the
+//! pairing fails at B's confirmation, and the person is never asked about a
+//! kind the code did not cover. v2 is for the kinds v1 cannot say; a v2
+//! hello naming `device` is refused, so a machine has one encoding.
+//!
 //! SPAKE2 yields a key with no confirmation, so the flow adds it both ways
 //! before anything is trusted:
 //!
@@ -57,6 +67,7 @@ use sha2::{Digest as _, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::device_chain::Kind;
 use crate::e2e::{DeviceId, DevicePublic, Error, SigningPublic, random};
 
 // Historical labels, kept byte for byte (the gruntas crate's
@@ -65,6 +76,8 @@ use crate::e2e::{DeviceId, DevicePublic, Error, SigningPublic, random};
 /// The protocol's label, the first thing in both SPAKE2 identities and the
 /// transcript.
 pub const LABEL: &[u8] = b"krowk/pair/v1";
+/// The label of v2, which binds the new device's kind.
+pub const LABEL_V2: &[u8] = b"krowk/pair/v2";
 /// HKDF-SHA256's info for the key all three MACs are made under.
 pub const CONFIRM_KEY: &[u8] = b"krowk/pair-confirm/v1";
 /// HKDF-SHA256's info for the key the reply is sealed under: a key apart
@@ -78,8 +91,10 @@ pub const MAC_B_ACK: &[u8] = b"krowk/pair/v1 b-ack";
 /// The reply's associated data starts with this.
 pub const REPLY_AD: &[u8] = b"krowk/pair/v1 reply";
 
-/// Every message's first byte, then its type.
+/// Every message's first byte, then its type. v1 pairs a machine, v2 a
+/// browser (`version_of`).
 const V1: u8 = 1;
+const V2: u8 = 2;
 const HELLO: u8 = 1;
 const SPAKE_A: u8 = 2;
 const CONFIRM: u8 = 3;
@@ -99,6 +114,20 @@ const TAG: usize = 16;
 /// one would pass the pairing and be refused by every verifier after it.
 pub const MAX_NAME: usize = 64;
 pub const MAX_OS: usize = 32;
+
+/// The pairing version that binds a new device of this kind. A recovery
+/// device is never paired.
+fn version_of(kind: Kind) -> Result<u8, Error> {
+    match kind {
+        Kind::Device => Ok(V1),
+        Kind::Browser => Ok(V2),
+        Kind::Recovery => Err(failed()),
+    }
+}
+
+fn label_of(version: u8) -> &'static [u8] {
+    if version == V2 { LABEL_V2 } else { LABEL }
+}
 
 fn failed() -> Error {
     Error("the pairing failed — run `gruntas machines add` again for a new code".into())
@@ -228,15 +257,23 @@ pub struct Binding {
     pub user_id: String,
     pub a_device: DeviceId,
     pub b_device: DeviceId,
+    /// What the new device is: `Device` pairs by v1, `Browser` by v2, which
+    /// binds it. Never `Recovery`.
+    pub b_kind: Kind,
 }
 
 impl Binding {
-    /// `LABEL ‖ kind ‖ len ‖ user id ‖ device id`, one per side. The user id
-    /// is length-prefixed so no two bindings encode alike.
+    /// `LABEL ‖ kind ‖ len ‖ user id ‖ device id`, one per side; v2 is
+    /// `LABEL_V2 ‖ kind ‖ new device's kind ‖ len ‖ user id ‖ device id`.
+    /// The user id is length-prefixed so no two bindings encode alike.
     fn identity(&self, device: &DeviceId) -> Result<Vec<u8>, Error> {
-        let mut v = Vec::with_capacity(LABEL.len() + 3 + self.user_id.len() + 16);
-        v.extend_from_slice(LABEL);
+        let version = version_of(self.b_kind)?;
+        let mut v = Vec::with_capacity(LABEL_V2.len() + 4 + self.user_id.len() + 16);
+        v.extend_from_slice(label_of(version));
         v.push(self.kind.byte());
+        if version == V2 {
+            v.push(self.b_kind as u8);
+        }
         if self.user_id.is_empty() {
             return Err(failed());
         }
@@ -259,6 +296,8 @@ impl Binding {
 /// shows it to the person and keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDevice {
+    /// What it is: the kind its pairing bound (`Binding::b_kind`).
+    pub kind: Kind,
     pub device: DevicePublic,
     pub signing: SigningPublic,
     pub name: String,
@@ -303,9 +342,9 @@ fn put_str(v: &mut Vec<u8>, s: &str, max: usize) -> Result<(), Error> {
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn header(b: &'a [u8], kind: u8) -> Result<Reader<'a>, Error> {
+    fn header(b: &'a [u8], version: u8, kind: u8) -> Result<Reader<'a>, Error> {
         match b {
-            [V1, k, rest @ ..] if *k == kind => Ok(Reader(rest)),
+            [v, k, rest @ ..] if *v == version && *k == kind => Ok(Reader(rest)),
             _ => Err(failed()),
         }
     }
@@ -347,19 +386,21 @@ impl<'a> Reader<'a> {
 /// transcript every MAC and the reply are bound to. Wiped when dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Keys {
+    /// The pairing's version, the first byte of its messages.
+    version: u8,
     confirm: [u8; 32],
     seal: [u8; 32],
     transcript: [u8; 32],
 }
 
 impl Keys {
-    fn derive(shared: &[u8], transcript: [u8; 32]) -> Keys {
+    fn derive(version: u8, shared: &[u8], transcript: [u8; 32]) -> Keys {
         let hk = hkdf::Hkdf::<Sha256>::new(None, shared);
         let mut confirm = [0u8; 32];
         let mut seal = [0u8; 32];
         hk.expand(CONFIRM_KEY, &mut confirm).expect("32 bytes is a valid HKDF-SHA256 length");
         hk.expand(SEAL_KEY, &mut seal).expect("32 bytes is a valid HKDF-SHA256 length");
-        Keys { confirm, seal, transcript }
+        Keys { version, confirm, seal, transcript }
     }
 
     fn mac(&self, what: &[u8], extra: &[u8]) -> [u8; MAC] {
@@ -380,15 +421,16 @@ impl Keys {
     }
 
     fn reply_ad(&self) -> Vec<u8> {
-        [REPLY_AD, &[V1, REPLY], &self.transcript[..]].concat()
+        [REPLY_AD, &[self.version, REPLY], &self.transcript[..]].concat()
     }
 }
 
 /// SHA-256 over everything both sides said and bound: the identities, both
-/// SPAKE2 messages, and B's keys, name and OS.
+/// SPAKE2 messages, and B's keys, name and OS; v2 adds B's kind.
 fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> Result<[u8; 32], Error> {
+    let version = version_of(me.kind)?;
     let mut v = Vec::new();
-    v.extend_from_slice(LABEL);
+    v.extend_from_slice(label_of(version));
     v.extend_from_slice(identities);
     v.extend_from_slice(msg_a);
     v.extend_from_slice(msg_b);
@@ -396,6 +438,9 @@ fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> 
     v.extend_from_slice(&me.signing.0);
     put_str(&mut v, &me.name, MAX_NAME)?;
     put_str(&mut v, &me.os, MAX_OS)?;
+    if version == V2 {
+        v.push(me.kind as u8);
+    }
     Ok(Sha256::digest(&v).into())
 }
 
@@ -472,16 +517,21 @@ impl PairA {
 
     /// Takes B's hello, and answers with A's SPAKE2 message.
     pub fn receive_hello(self, hello: &[u8]) -> Result<(AwaitConfirm, Vec<u8>), Error> {
-        let mut r = Reader::header(hello, HELLO)?;
+        // v1 is a machine's hello; v2 names the kind it binds, a browser.
+        let (b_kind, mut r) = match hello {
+            [V1, HELLO, rest @ ..] => (Kind::Device, Reader(rest)),
+            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 => (Kind::Browser, Reader(rest)),
+            _ => return Err(failed()),
+        };
         let b_device = DeviceId(r.array()?);
         let msg_b = r.array::<SPAKE_MSG>()?;
         r.end()?;
-        let binding = Binding { kind: self.kind, user_id: self.user_id, a_device: self.a_device, b_device };
+        let binding = Binding { kind: self.kind, user_id: self.user_id, a_device: self.a_device, b_device, b_kind };
         let (id_a, id_b, identities) = binding.identities()?;
         let (state, msg_a) =
             Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
-        let out = [&[V1, SPAKE_A][..], &msg_a].concat();
+        let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
         Ok((AwaitConfirm { binding, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
     }
 }
@@ -500,15 +550,15 @@ impl AwaitConfirm {
     /// device its hello named. A wrong code fails here, and ends the
     /// pairing.
     pub fn receive_confirm(self, confirm: &[u8]) -> Result<Confirmed, Error> {
-        let mut r = Reader::header(confirm, CONFIRM)?;
+        let mut r = Reader::header(confirm, version_of(self.binding.b_kind)?, CONFIRM)?;
         let device = DevicePublic(r.array()?);
         let signing = SigningPublic(r.array()?);
         let name = r.string(MAX_NAME)?;
         let os = r.string(MAX_OS)?;
         let tag = r.array::<MAC>()?;
         r.end()?;
-        let new = NewDevice { device, signing, name, os };
-        let keys = Keys::derive(&self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
+        let new = NewDevice { kind: self.binding.b_kind, device, signing, name, os };
+        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
             return Err(failed());
@@ -545,7 +595,7 @@ impl Confirmed {
         let sealed = aead
             .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &self.keys.reply_ad() })
             .map_err(|_| failed())?;
-        let reply = [&[V1, REPLY][..], &nonce, &sealed].concat();
+        let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
         Ok((AwaitAck { binding: self.binding, new: self.new, keys: self.keys, reply_hash }, reply))
     }
@@ -563,7 +613,7 @@ impl AwaitAck {
     /// Checks B's ack. The `Paired` this returns is the only proof that B
     /// confirmed the reply.
     pub fn receive_ack(self, ack: &[u8]) -> Result<Paired, Error> {
-        let mut r = Reader::header(ack, ACK)?;
+        let mut r = Reader::header(ack, self.keys.version, ACK)?;
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
@@ -615,23 +665,27 @@ impl PairB {
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
     pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        if binding.b_device != me.id() || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
+        if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
         let (id_a, id_b, identities) = binding.identities()?;
         let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(&Password::new(code.as_bytes()), &id_a, &id_b, OsRng);
-        let hello = [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat();
+        let hello = match version_of(binding.b_kind)? {
+            V1 => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
+            v => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
+        };
         Ok((PairB { binding, me, identities, msg_b, state }, hello))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
     pub fn receive_spake(self, msg: &[u8]) -> Result<(AwaitReply, Vec<u8>), Error> {
-        let mut r = Reader::header(msg, SPAKE_A)?;
+        let version = version_of(self.binding.b_kind)?;
+        let mut r = Reader::header(msg, version, SPAKE_A)?;
         let msg_a = r.array::<SPAKE_MSG>()?;
         r.end()?;
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(&shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?);
-        let mut out = vec![V1, CONFIRM];
+        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?);
+        let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
         put_str(&mut out, &self.me.name, MAX_NAME)?;
@@ -652,7 +706,7 @@ impl AwaitReply {
     /// kept: the caller checks the chain adds exactly B's keys, and only
     /// then acknowledges.
     pub fn receive_reply(self, reply: &[u8]) -> Result<Received, Error> {
-        let mut r = Reader::header(reply, REPLY)?;
+        let mut r = Reader::header(reply, self.keys.version, REPLY)?;
         let nonce = r.array::<NONCE>()?;
         let sealed = r.rest();
         if sealed.len() < MAC + TAG {
@@ -695,7 +749,46 @@ impl Received {
 
     /// The payload checked out: the ack for A, and the payload to keep.
     pub fn acknowledge(self) -> (Zeroizing<Vec<u8>>, Vec<u8>) {
-        let ack = [&[V1, ACK][..], &self.keys.mac(MAC_B_ACK, &self.reply_hash)].concat();
+        let ack = [&[self.keys.version, ACK][..], &self.keys.mac(MAC_B_ACK, &self.reply_hash)].concat();
         (self.payload, ack)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed(kind: Kind) -> (Binding, NewDevice) {
+        let me = NewDevice { kind, device: DevicePublic([3; 32]), signing: SigningPublic([4; 32]), name: "Firefox".into(), os: "Linux".into() };
+        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: "user-1".into(), a_device: DeviceId([0xA1; 16]), b_device: DeviceId([0xB2; 16]), b_kind: kind };
+        (binding, me)
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Known answers for the identities and the transcript, v1 and v2: a
+    /// change to either encoding fails here, since two implementations
+    /// (this one, and the browser's build of it) must agree byte for byte.
+    #[test]
+    fn bc02_the_v1_and_v2_identities_and_transcripts_are_pinned() {
+        let (msg_a, msg_b) = ([0x11u8; SPAKE_MSG], [0x22u8; SPAKE_MSG]);
+        let (v1, me1) = fixed(Kind::Device);
+        let id_a = v1.identity(&v1.a_device).unwrap();
+        assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
+        let (_, _, both1) = v1.identities().unwrap();
+        let t1 = transcript(&both1, &msg_a, &msg_b, &me1).unwrap();
+        let (v2, me2) = fixed(Kind::Browser);
+        let id_a = v2.identity(&v2.a_device).unwrap();
+        assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
+        let (_, _, both2) = v2.identities().unwrap();
+        let t2 = transcript(&both2, &msg_a, &msg_b, &me2).unwrap();
+        assert_ne!(t1, t2);
+        assert_eq!(hex(&t1), V1_TRANSCRIPT, "v1 transcript");
+        assert_eq!(hex(&t2), V2_TRANSCRIPT, "v2 transcript");
+    }
+
+    const V1_TRANSCRIPT: &str = "19ff6d2d5e65a20dff30ac4d8cdb19e969f3a88c919b284d1e9a4375584b3048";
+    const V2_TRANSCRIPT: &str = "7d884baf017ea6353931ee5bd49be6802e75caf6fd12c1b7248d4bc420570256";
 }

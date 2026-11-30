@@ -404,7 +404,7 @@ pub(super) fn older_of(keys: &UserKeys) -> Vec<Vec<u8>> {
 /// yet: they are refused already, but a new user key wrapped to the list
 /// would still reach them, so the next rotation must take them off.
 pub(super) fn revoked_on_dashboard<'a>(chain: &'a Chain, listed: &[ListedDevice]) -> Vec<&'a Device> {
-    chain.devices().iter().filter(|d| d.kind == Kind::Device && listed.iter().any(|l| l.id.eq_ignore_ascii_case(&d.id().to_string()) && !l.revoked_at.is_empty() && l.removed_seq.is_none())).collect()
+    chain.devices().iter().filter(|d| d.kind != Kind::Recovery && listed.iter().any(|l| l.id.eq_ignore_ascii_case(&d.id().to_string()) && !l.revoked_at.is_empty() && l.removed_seq.is_none())).collect()
 }
 
 /// The dashboard's revocations, or none with that said: they only annotate
@@ -416,14 +416,25 @@ pub(super) fn listed_devices(ctx: &mut Ctx, client: &Client) -> Vec<ListedDevice
     })
 }
 
+/// A device's kind as `gruntas machines --json` and the recovery review
+/// say it.
+pub(super) fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Device => "device",
+        Kind::Recovery => "recovery",
+        Kind::Browser => "browser",
+    }
+}
+
 /// How a device reads in a prompt: its name, its system, and when it was
 /// added, by the entry's own time.
 pub(super) fn describe(d: &Device, entries: &[SignedEntry]) -> String {
     let day = entry_time(entries, d.added).map(|t| utc(t)[..10].to_string());
     match d.kind {
         Kind::Recovery => format!("{KIT_NAME} (made {})", day.unwrap_or_else(|| "?".into())),
-        Kind::Device => {
-            let about: Vec<String> = [(!d.os.is_empty()).then(|| printable(&d.os)), day.map(|d| format!("added {d}"))].into_iter().flatten().collect();
+        Kind::Device | Kind::Browser => {
+            let kind = (d.kind == Kind::Browser).then(|| "browser".to_string());
+            let about: Vec<String> = [kind, (!d.os.is_empty()).then(|| printable(&d.os)), day.map(|d| format!("added {d}"))].into_iter().flatten().collect();
             match about.is_empty() {
                 true => format!("'{}'", printable(&d.name)),
                 false => format!("'{}' ({})", printable(&d.name), about.join(", ")),
