@@ -162,13 +162,16 @@ fn status_with_no_config_lists_the_two_implicit_accounts_in_their_states() {
     // the failure's details.
     std::fs::remove_file(b.home().join(".claude/fake-login")).unwrap();
     std::fs::remove_file(b.root.join("bin/codex")).unwrap();
-    let out = b.gruntas(&["providers", "list", "--check", "--json"], &[]);
+    // Only the fakes on the PATH: a system that packages Codex puts it in /usr/bin.
+    let fakes = b.root.join("bin").display().to_string();
+    let only_fakes = [("PATH", fakes.as_str())];
+    let out = b.gruntas(&["providers", "list", "--check", "--json"], &only_fakes);
     assert_eq!(out.status.code(), Some(3));
     let err: Value = serde_json::from_str(String::from_utf8_lossy(&out.stderr).trim()).unwrap();
     assert_eq!(err["error"]["error"], "none_ready", "{err}");
     let details = instances(&err["error"]["details"]);
     assert_eq!((details.len(), row(&details, "codex")["state"].as_str(), row(&details, "claude")["state"].as_str()), (2, Some("not_installed"), Some("not_signed_in")));
-    let out = b.gruntas(&["providers", "list", "--check", "--format", "human"], &[]);
+    let out = b.gruntas(&["providers", "list", "--check", "--format", "human"], &only_fakes);
     assert_eq!(out.status.code(), Some(3));
     // Two lines an account: its readiness, then its login and usage (D8).
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 4, "the table, before the failure");
