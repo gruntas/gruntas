@@ -26,6 +26,13 @@
         "$ref": "#/$defs/Task"
       },
       "default": []
+    },
+    "loadHistory": {
+      "description": "How loaded the machine's agent slots were over the last six hours,\noldest first, one sample every ten minutes (IC01). Empty from a host\nolder than it, and the first thing `fit` drops. One an older or a\nnewer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,\nrather than refusing the whole board.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LoadSample"
+      }
     }
   },
   "required": [
@@ -589,6 +596,39 @@
       "required": [
         "value",
         "source"
+      ]
+    },
+    "LoadSample": {
+      "description": "One sample of a machine's agent-slot load: the slots in use and in all\nat `at`, and the load as a whole percent of them (D14: in use ÷ total).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it was taken, RFC 3339, the machine's clock.",
+          "type": "string"
+        },
+        "inUse": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "percent": {
+          "description": "`in_use` ÷ `total`, rounded, 0 to 100.",
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "required": [
+        "at",
+        "inUse",
+        "total",
+        "percent"
       ]
     }
   }

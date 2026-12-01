@@ -83,6 +83,20 @@ pub struct Announcement {
     /// assistant; one this device cannot read reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub steer: Option<Steer>,
+    /// What kind of machine it is, where the OS says so: a dashboard draws
+    /// its glyph from it (IC01). None where it is not known, from a host
+    /// older than it, and for a value this device does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub form: Option<Form>,
+}
+
+/// The shape of a machine as it announces it (`Announcement::form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Form {
+    Desktop,
+    Laptop,
+    Mini,
 }
 
 /// A machine's `steer` setting as it announces it (`Announcement::steer`).

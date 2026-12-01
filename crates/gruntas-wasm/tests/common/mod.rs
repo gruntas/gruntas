@@ -127,11 +127,12 @@ impl World {
             repositories: Vec::new(),
             accepting: true,
             steer: None,
+            form: Some(presence::Form::Laptop),
         }
     }
 
     pub fn board(&self) -> Board {
-        Board { device: self.host.id().to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: Vec::new() }
+        Board { device: self.host.id().to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: Vec::new(), load_history: vec![status::LoadSample { at: "2026-11-30T05:40:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 3, total: 4, percent: 75 }] }
     }
 }
 
@@ -195,8 +196,17 @@ pub fn pairs_keeps_and_opens<A: Api>() {
     let opened = b.open_presence(&host.to_string(), &presence).unwrap();
     assert_eq!(opened["name"], "studio");
     assert_eq!(opened["accepting"], true);
+    // IC01: the machine's form opens with its presence, and is absent when it did not say.
+    assert_eq!(opened["form"], "laptop");
+    let unsaid = presence::seal(&Announcement { form: None, ..w.announcement() }, &w.keys, generation, &host).unwrap();
+    assert!(!b.open_presence(&host.to_string(), &unsaid).unwrap().as_object().unwrap().contains_key("form"));
     let board = status::seal_board(&w.board(), &w.keys, generation, &host).unwrap();
-    assert_eq!(b.open_board(&host.to_string(), &board).unwrap()["device"], host.to_string());
+    let opened = b.open_board(&host.to_string(), &board).unwrap();
+    assert_eq!(opened["device"], host.to_string());
+    // IC01: the load history opens with the board, in the typings' names.
+    assert_eq!(opened["loadHistory"], json!([{"at": "2026-11-30T05:40:00Z", "inUse": 1, "total": 4, "percent": 25}, {"at": "2026-11-30T05:50:00Z", "inUse": 3, "total": 4, "percent": 75}]));
+    let bare = status::seal_board(&Board { load_history: Vec::new(), ..w.board() }, &w.keys, generation, &host).unwrap();
+    assert!(!b.open_board(&host.to_string(), &bare).unwrap().as_object().unwrap().contains_key("loadHistory"));
 
     let me = DeviceId::parse(&id).unwrap();
     let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";

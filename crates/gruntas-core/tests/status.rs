@@ -179,7 +179,7 @@ fn world() -> (K, K, K, Chain) {
 }
 
 fn board(device: &DeviceId, tasks: Vec<Task>) -> Board {
-    Board { device: device.to_string(), published_at: PUBLISHED.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks }
+    Board { device: device.to_string(), published_at: PUBLISHED.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
 }
 
 /// R-STA-5: a board sealed on one device opens on another as it was, and
@@ -401,4 +401,117 @@ fn sl05_quiet_for_never_compares_clocks_across_machines() {
 fn r_sta_4_a_machine_is_serving_while_its_presence_is_live() {
     assert_eq!(Health::of_machine(true), Health::Serving);
     assert_eq!(Health::of_machine(false), Health::Unknown);
+}
+
+fn sample(minutes_ago: i64, in_use: u32, total: u32) -> status::LoadSample {
+    let at = "2026-11-23T12:00:00Z".parse::<jiff::Timestamp>().unwrap() - jiff::SignedDuration::from_mins(minutes_ago);
+    status::LoadSample::of(at, in_use, total).unwrap()
+}
+
+fn history() -> Vec<status::LoadSample> {
+    (0..status::MAX_LOAD_SAMPLES as i64).rev().map(|i| sample(i * 10, (i % 5) as u32, 4)).collect()
+}
+
+/// IC01: the load history is sealed in the board and opens with it, in the
+/// wire's names; a board without one carries no field at all.
+#[test]
+fn ic01_the_load_history_seals_and_opens_with_the_board() {
+    let (laptop, phone, _, chain) = world();
+    let mut b = board(&laptop.id(), vec![task("s1", TaskState::Working, PUBLISHED)]);
+    assert!(serde_json::to_value(&b).unwrap().get("loadHistory").is_none(), "absent when empty");
+    b.load_history = history();
+    let sealed = status::seal_board(&b, &keys(), 1, &laptop.id()).unwrap();
+    let opened = status::open_board(&sealed, &laptop.id(), &keys(), &chain).unwrap();
+    assert_eq!(opened.load_history, b.load_history);
+    assert_eq!(opened.load_history.len(), 37);
+    let _ = phone;
+    let wire = serde_json::to_value(&b).unwrap();
+    assert_eq!(wire["loadHistory"][36], json!({"at": "2026-11-23T12:00:00Z", "inUse": 0, "total": 4, "percent": 0}));
+    assert_eq!(wire["loadHistory"][35]["percent"], 25);
+    assert_eq!(status::LoadSample::of("2026-11-23T12:00:00Z".parse().unwrap(), 1, 3).map(|s| s.percent), Some(33));
+    assert_eq!(status::LoadSample::of("2026-11-23T12:00:00Z".parse().unwrap(), 0, 0), None, "no slots, no load");
+}
+
+/// IC01: a history no machine could have is refused on open, and cut to
+/// what could be on seal; one that does not read at all is an empty history.
+#[test]
+fn ic01_a_load_history_is_held_to_its_bounds() {
+    let (laptop, ..) = world();
+    let mut b = board(&laptop.id(), Vec::new());
+    b.load_history = history();
+    b.load_history.push(sample(0, 1, 4));
+    assert!(b.check().is_err(), "38 samples");
+    b.sanitise();
+    assert_eq!(b.load_history.len(), status::MAX_LOAD_SAMPLES);
+    b.check().unwrap();
+    b.load_history[0].in_use = 9;
+    assert!(b.check().is_err(), "more slots in use than there are");
+    let mut json = serde_json::to_value(board(&laptop.id(), Vec::new())).unwrap();
+    for odd in [json!("a lot"), json!([{"at": 1}]), json!({"at": "now"})] {
+        json["loadHistory"] = odd;
+        let read: Board = serde_json::from_value(json.clone()).unwrap();
+        assert!(read.load_history.is_empty());
+    }
+    // Too many samples, or one no machine could have, reads as none too: a
+    // later build's wider history never makes this reader refuse the board.
+    let mut wide = history();
+    wide.push(sample(0, 1, 4));
+    json["loadHistory"] = serde_json::to_value(&wide).unwrap();
+    let read: Board = serde_json::from_value(json.clone()).unwrap();
+    assert!(read.load_history.is_empty() && read.check().is_ok());
+}
+
+/// IC01: over budget, the load history is the first thing dropped, and
+/// nothing else when that is enough; within budget, it stays.
+#[test]
+fn ic01_the_load_history_is_the_first_thing_dropped() {
+    let (laptop, ..) = world();
+    let mut kept = board(&laptop.id(), vec![heavy("live", TaskState::Working, PUBLISHED, 10)]);
+    kept.load_history = history();
+    let before = kept.clone();
+    kept.fit().unwrap();
+    assert_eq!(kept, before, "within budget, the history stays");
+    // The fullest board that fits without a history; with one it does not.
+    let mut b = board(&laptop.id(), vec![heavy("old-done", TaskState::Completed, "2026-11-23T09:00:00Z", 10), heavy("live", TaskState::Working, PUBLISHED, 10)]);
+    let mut filler = 0;
+    loop {
+        b.tasks[1].metadata.gruntas.worktree = Some(Field::harness("w".repeat(filler + 100)));
+        if b.sealed_len() > status::MAX_SEALED {
+            break;
+        }
+        filler += 100;
+    }
+    b.tasks[1].metadata.gruntas.worktree = Some(Field::harness("w".repeat(filler)));
+    assert!(b.sealed_len() <= status::MAX_SEALED);
+    b.load_history = history();
+    assert!(b.sealed_len() > status::MAX_SEALED, "the history is what tips it");
+    let mut expected = b.clone();
+    expected.load_history.clear();
+    b.fit().unwrap();
+    assert_eq!(b, expected, "the history went, and nothing else, old finished tasks included");
+}
+
+/// IC01: a reader built before the load history (the board's previous
+/// shape) reads a board that carries it and ignores the field.
+#[test]
+fn ic01_a_reader_from_before_the_load_history_ignores_it() {
+    #[derive(serde::Deserialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    struct Previous {
+        device: String,
+        published_at: String,
+        #[serde(default)]
+        sessions: Vec<String>,
+        #[serde(default)]
+        tasks: Vec<Task>,
+    }
+    let (laptop, ..) = world();
+    let mut b = board(&laptop.id(), vec![task("s1", TaskState::Working, PUBLISHED)]);
+    b.load_history = history();
+    let old: Previous = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
+    assert_eq!((old.device.as_str(), old.published_at.as_str(), old.sessions.len(), old.tasks.len()), (laptop.id().to_string().as_str(), PUBLISHED, 1, 1));
+    // And a board from before it opens here, with none.
+    let mut json = serde_json::to_value(&b).unwrap();
+    json.as_object_mut().unwrap().remove("loadHistory");
+    assert!(serde_json::from_value::<Board>(json).unwrap().load_history.is_empty());
 }

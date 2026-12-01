@@ -257,8 +257,11 @@ test("a browser pairs against `devices add`, unlocks, opens a board, and a ping'
     assert.ok(presences, JSON.stringify(read));
     const presence = presences.find((p) => p.device === info.host);
     assert.equal((await ask({ op: "openPresence", host: info.host, sealed: presence.sealed })).result.name, "studio");
+    assert.equal((await ask({ op: "openPresence", host: info.host, sealed: presence.sealed })).result.form, "laptop");
     const board = (await registry(info, "GET", `/v1/users/${info.user}/devices/${info.host}/status_board`, { token: info.reader })).json.status_board;
-    assert.deepEqual((await ask({ op: "openBoard", host: info.host, sealed: board.sealed })).result.sessions, ["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"]);
+    const opened = (await ask({ op: "openBoard", host: info.host, sealed: board.sealed })).result;
+    assert.deepEqual(opened.sessions, ["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"]);
+    assert.deepEqual(opened.loadHistory.map((l) => l.percent), [25, 50]);
 
     // A ping, sealed and signed by the key origin; the host answers; the answer opens.
     const sent = await ask({ op: "hostCommand", userId: info.user, to: info.host, command: { type: "ping" } });

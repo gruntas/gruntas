@@ -51,6 +51,14 @@ pub const SHORT_SUMMARY: usize = 80;
 /// The most Tasks one board lists: the daemon's own limit on registrations.
 pub const MAX_TASKS: usize = 1024;
 
+/// How far back a board's load history reaches, in seconds (IC01): six hours.
+pub const LOAD_WINDOW_SECONDS: i64 = 6 * 60 * 60;
+/// The least time between two load samples, in seconds: ten minutes.
+pub const LOAD_INTERVAL_SECONDS: i64 = 10 * 60;
+/// The most load samples a board keeps: the window at the interval, both
+/// ends counted.
+pub const MAX_LOAD_SAMPLES: usize = 37;
+
 /// A2A's `TaskState`, as ProtoJSON writes it. A state this build does not
 /// know reads as `Unspecified`, rather than refusing the whole board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -340,6 +348,51 @@ pub struct Board {
     pub sessions: Vec<String>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// How loaded the machine's agent slots were over the last six hours,
+    /// oldest first, one sample every ten minutes (IC01). Empty from a host
+    /// older than it, and the first thing `fit` drops. One an older or a
+    /// newer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,
+    /// rather than refusing the whole board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_samples")]
+    pub load_history: Vec<LoadSample>,
+}
+
+/// One sample of a machine's agent-slot load: the slots in use and in all
+/// at `at`, and the load as a whole percent of them (D14: in use ÷ total).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadSample {
+    /// When it was taken, RFC 3339, the machine's clock.
+    pub at: String,
+    pub in_use: u32,
+    pub total: u32,
+    /// `in_use` ÷ `total`, rounded, 0 to 100.
+    pub percent: u8,
+}
+
+impl LoadSample {
+    /// The sample of `in_use` of `total` slots at `at`. None when there are
+    /// no slots: a load of nothing is not 0 %.
+    pub fn of(at: jiff::Timestamp, in_use: u32, total: u32) -> Option<LoadSample> {
+        if total == 0 {
+            return None;
+        }
+        let in_use = in_use.min(total);
+        let percent = u8::try_from((u64::from(in_use) * 100 + u64::from(total) / 2) / u64::from(total)).unwrap_or(100);
+        Some(LoadSample { at: at.to_string(), in_use, total, percent })
+    }
+
+    fn holds(&self) -> bool {
+        self.total > 0 && self.in_use <= self.total && self.percent <= 100 && timestamp(&self.at).is_some()
+    }
+}
+
+fn lenient_samples<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LoadSample>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    let samples: Vec<LoadSample> = v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    // A chart is never a reason to refuse a board: one a later build
+    // widened (more samples, another bound) reads as no history here.
+    Ok(if samples.len() > MAX_LOAD_SAMPLES || samples.iter().any(|l| !l.holds()) { Vec::new() } else { samples })
 }
 
 impl Board {
@@ -361,6 +414,9 @@ impl Board {
         if self.tasks.iter().any(|t| t.metadata.gruntas.cost.as_ref().is_some_and(|c| !c.value.is_finite())) {
             return Err("the board has a cost that is not a number".into());
         }
+        if self.load_history.len() > MAX_LOAD_SAMPLES || self.load_history.iter().any(|l| !l.holds()) {
+            return Err(format!("the board's load history has more than {MAX_LOAD_SAMPLES} samples, or one no machine could have"));
+        }
         timestamp(&self.published_at).ok_or("the board's publish time is not an RFC 3339 time")?;
         Ok(())
     }
@@ -375,6 +431,9 @@ impl Board {
                 t.metadata.gruntas.cost = None;
             }
         }
+        self.load_history.retain(LoadSample::holds);
+        let over = self.load_history.len().saturating_sub(MAX_LOAD_SAMPLES);
+        self.load_history.drain(..over);
         let Ok(mut v) = serde_json::to_value(&*self) else { return };
         if !refused_string(&v) {
             return;
@@ -392,12 +451,17 @@ impl Board {
     }
 
     /// Brings the board within `MAX_SEALED` by D8's rule, each step only
-    /// when the one before left it over: finished Tasks whose state was set
+    /// when the one before left it over: the load history goes first (a
+    /// chart is the least a reader needs), then finished Tasks whose state was set
     /// more than an hour before the publish time go, then every Task's
     /// history beyond its last `TRIMMED_HISTORY` reports, then summaries
     /// are shortened to `SHORT_SUMMARY` characters. An error when it is
     /// over even then.
     pub fn fit(&mut self) -> Result<(), String> {
+        if self.sealed_len() <= MAX_SEALED {
+            return Ok(());
+        }
+        self.load_history.clear();
         if self.sealed_len() <= MAX_SEALED {
             return Ok(());
         }

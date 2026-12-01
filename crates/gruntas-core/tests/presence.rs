@@ -113,6 +113,7 @@ fn record(me: &DeviceId) -> Announcement {
         repositories: vec![AnnouncedRepository { directory: "/home/someone/Repositories/secret-project".into(), origin: "github.com/someone/secret-project".into() }],
         accepting: true,
         steer: Some(gruntas_core::presence::Steer::Attended),
+        form: Some(gruntas_core::presence::Form::Laptop),
     }
 }
 
@@ -384,4 +385,63 @@ fn r_host_3_a_sealed_announcement_one_byte_over_the_bound_is_refused_before_it_o
     assert!(presence::open(&fits, &me, &keys(1), &chain(&w)).unwrap_err().contains("does not decode"));
     let over = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &vec![b' '; most + 1]).unwrap();
     assert!(presence::open(&over, &me, &keys(1), &chain(&w)).unwrap_err().contains("longer than"));
+}
+
+/// IC01: a machine's form is sealed in its presence and opens with it; a
+/// machine that does not know its form says nothing, rather than null.
+#[test]
+fn ic01_a_known_form_opens_and_an_unknown_one_is_absent() {
+    let w = world();
+    let me = w.laptop.id();
+    let c = chain(&w);
+    for form in [presence::Form::Desktop, presence::Form::Laptop, presence::Form::Mini] {
+        let a = Announcement { form: Some(form), ..record(&me) };
+        let sealed = presence::seal(&a, &keys(1), c.generation(), &me).unwrap();
+        assert_eq!(presence::open(&sealed, &me, &keys(1), &c).unwrap().form, Some(form));
+    }
+    let wire = |a: &Announcement| serde_json::to_value(a).unwrap();
+    assert_eq!(wire(&record(&me))["form"], "laptop");
+    let unknown = Announcement { form: None, ..record(&me) };
+    assert!(wire(&unknown).get("form").is_none(), "absent, not null");
+    let sealed = presence::seal(&unknown, &keys(1), c.generation(), &me).unwrap();
+    assert_eq!(presence::open(&sealed, &me, &keys(1), &c).unwrap().form, None);
+}
+
+/// IC01: a form this build does not know (a shape added since) reads as
+/// none, and the rest of the record still opens.
+#[test]
+fn ic01_a_form_added_since_reads_as_none() {
+    let w = world();
+    let me = w.laptop.id();
+    for odd in [serde_json::json!("tablet"), serde_json::json!(7), serde_json::Value::Null] {
+        let mut json = serde_json::to_value(record(&me)).unwrap();
+        json["form"] = odd;
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(&json).unwrap()).unwrap();
+        let opened = presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap();
+        assert_eq!((opened.form, opened.accepting), (None, true));
+    }
+}
+
+/// IC01: a reader built before `form` (the first fields' types, as they
+/// were) reads a record that carries it and ignores the field.
+#[test]
+fn ic01_a_reader_from_before_form_ignores_it() {
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    struct Previous {
+        device: String,
+        name: String,
+        os: String,
+        version: String,
+        online_since_ms: i64,
+        #[serde(default)]
+        sessions: Vec<String>,
+        #[serde(default)]
+        accepting: bool,
+    }
+    let me = world().laptop.id();
+    let a = record(&me);
+    assert_eq!(a.form, Some(presence::Form::Laptop));
+    let old: Previous = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+    assert_eq!(old, Previous { device: a.device.clone(), name: a.name.clone(), os: a.os.clone(), version: a.version.clone(), online_since_ms: a.online_since_ms, sessions: a.sessions.clone(), accepting: true });
 }

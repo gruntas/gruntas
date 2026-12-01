@@ -521,7 +521,7 @@ mod tests {
             task("c", TaskState::Working, "claude", Some("b"), "wiring the handoff"),
             task("x", TaskState::Working, "claude", None, "something else"),
         ];
-        let board = Board { device: "aa".into(), published_at: "2026-11-24T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks };
+        let board = Board { device: "aa".into(), published_at: "2026-11-24T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
         let now: jiff::Timestamp = "2026-11-24T12:00:00Z".parse().unwrap();
         let machines = [Machine { device: "aa".into(), name: "laptop".into(), health: Health::Serving, board, received_at: now }];
         let (tree, _) = tree(&machines, None, now);

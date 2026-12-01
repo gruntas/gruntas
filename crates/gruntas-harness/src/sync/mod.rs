@@ -21,6 +21,7 @@ pub mod host;
 pub mod hosts;
 pub mod introduce;
 pub mod lists;
+pub mod load;
 pub mod mdns;
 pub mod placement;
 pub mod plans;

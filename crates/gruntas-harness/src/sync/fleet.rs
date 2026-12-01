@@ -163,6 +163,7 @@ impl Fleet for Registry {
             repositories: Vec::new(),
             accepting: true,
             steer: None,
+            form: None,
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0 }
     }

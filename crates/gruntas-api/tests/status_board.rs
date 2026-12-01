@@ -87,7 +87,7 @@ fn board(p: &Person) -> Board {
     working.metadata.gruntas.health = Some(Field::harness(Health::Serving));
     working.metadata.gruntas.project = Some(Field::harness("github.com/acme/secret".into()));
     let waiting = Task { id: "s2".into(), status: TaskStatus { state: TaskState::InputRequired, message: None, timestamp: "2026-11-23T12:00:00Z".into() }, ..working.clone() };
-    Board { device: p.host.id(), published_at: "2026-11-23T12:00:01Z".into(), sessions: vec!["s1".into(), "s2".into()], tasks: vec![working, waiting] }
+    Board { device: p.host.id(), published_at: "2026-11-23T12:00:01Z".into(), sessions: vec!["s1".into(), "s2".into()], tasks: vec![working, waiting], load_history: Vec::new() }
 }
 
 /// R-STA-5: the host seals and publishes its board; the phone, which has
