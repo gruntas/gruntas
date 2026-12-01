@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-01
+
+**Your machines' kind and load, for a dashboard.** A machine now tells your
+other devices whether it is a desktop, a laptop or a mini, and how loaded its
+agents have been over the last six hours, inside the records it already seals
+to them, so a dashboard can draw it and chart its load while the registry
+still sees neither.
+
 ### Added
 
 - A machine now reports what kind it is, and how loaded its agents have been
