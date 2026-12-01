@@ -28,7 +28,7 @@
       "default": []
     },
     "loadHistory": {
-      "description": "How loaded the machine's agent slots were over the last six hours,\noldest first, one sample every ten minutes (IC01). Empty from a host\nolder than it, and the first thing `fit` drops. One an older or a\nnewer reader cannot read (a shape changed since) reads as empty,\nrather than refusing the whole board.",
+      "description": "How loaded the machine's agent slots were over the last six hours,\noldest first, one sample every ten minutes (IC01). Empty from a host\nolder than it, and the first thing `fit` drops. One an older or a\nnewer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,\nrather than refusing the whole board.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/LoadSample"
