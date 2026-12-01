@@ -28,7 +28,7 @@
       "default": []
     },
     "loadHistory": {
-      "description": "How loaded the machine's agent slots were over the last six hours,\noldest first, one sample every ten minutes (IC01). Empty from a host\nolder than it, and the first thing `fit` drops. One an older or a\nnewer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,\nrather than refusing the whole board.",
+      "description": "How loaded the machine's processor was over the last six hours,\noldest first, one sample every ten minutes (IC01). Empty from a host\nolder than it, and the first thing `fit` drops. One an older or a\nnewer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,\nrather than refusing the whole board.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/LoadSample"
@@ -599,7 +599,7 @@
       ]
     },
     "LoadSample": {
-      "description": "One sample of a machine's agent-slot load: the slots in use and in all\nat `at`, and the load as a whole percent of them (D14: in use ÷ total).",
+      "description": "One sample of a machine's load: what was in use and in all at `at`, and\nthe load as a whole percent of them (D14: in use ÷ total). A host fills\nit with its processor load: the 1-minute load average and its cores,\nboth in hundredths (since 2026.12.1; agent slots before).",
       "type": "object",
       "properties": {
         "at": {
