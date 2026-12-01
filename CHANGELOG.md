@@ -19,6 +19,28 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A session stops waiting on you once you answer it.** A session whose
+  agent reported itself `input-required` ("waiting on you") stayed that way in
+  `gruntas status` and on the dashboard after you replied and it went back to
+  work, until the agent happened to report again. Now your next prompt, or a
+  message sent from another device, ends the wait: the session is working
+  again from the first tool call of its new turn. Within the turn that reported
+  it, and across a compaction or a resume, the wait still stands; a session
+  stopped at the API-key spend cap stays waiting until it is moved on.
+
+### Changed
+
+- **A machine's load history charts its processor, not its agent slots.**
+  The six-hour history a machine seals for your dashboard was agent slots in
+  use, which only sessions gruntas starts itself take, so a machine busy
+  with sessions you started read 0 % all day. Each sample is now the
+  machine's 1-minute load average over its cores (100 % with every core
+  busy), the highest seen in its ten minutes, so a busy stretch between two
+  samples still shows. The wire shape is unchanged; a dashboard reads it as
+  before. Placement still goes by agent slots.
+
 ## [2026.12.0] - 2026-12-01
 
 **Your machines' kind and load, for a dashboard.** A machine now tells your

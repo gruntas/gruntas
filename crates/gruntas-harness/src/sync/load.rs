@@ -1,9 +1,11 @@
-//! The rolling six-hour history of this machine's agent-slot load (IC01),
+//! The rolling six-hour history of this machine's processor load (IC01),
 //! one sample every ten minutes, that rides in its sealed status board
-//! (`status::Board::load_history`). The daemon keeps it in a file under
-//! gruntas's home, so a restart picks up where it left off instead of
-//! starting a chart over. Nothing in it names a session or a project: slots
-//! in use and in all, and when.
+//! (`status::Board::load_history`): the 1-minute load average over the
+//! cores, the highest seen since the sample before, so a busy stretch
+//! between two samples is not lost. Agent slots would not do: a session the
+//! person runs takes none. The daemon keeps it in a file under gruntas's
+//! home, so a restart picks up where it left off instead of starting a
+//! chart over. Nothing in it names a session or a project: a load, and when.
 
 use gruntas_client::status::{LoadSample, LOAD_INTERVAL_SECONDS, LOAD_WINDOW_SECONDS, MAX_LOAD_SAMPLES};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,8 @@ pub const FILE: &str = "load-history.json";
 pub struct History {
     samples: Vec<LoadSample>,
     path: Option<PathBuf>,
+    /// The highest load seen since the last sample, as `(in_use, total)`.
+    peak: Option<(u32, u32)>,
 }
 
 impl History {
@@ -25,7 +29,7 @@ impl History {
     pub fn open(home: Option<&Path>, now: jiff::Timestamp) -> History {
         let path = home.map(|h| h.join(FILE));
         let samples = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str::<Vec<LoadSample>>(&s).ok()).unwrap_or_default();
-        let mut h = History { samples, path };
+        let mut h = History { samples, path, peak: None };
         h.prune(now);
         h
     }
@@ -35,13 +39,19 @@ impl History {
         &self.samples
     }
 
-    /// `in_use` of `total` agent slots at `now`, kept when the last sample
-    /// is at least `LOAD_INTERVAL_SECONDS` old, and written to disk. A pool
-    /// of no slots has no load to sample. Answers whether one was added.
+    /// A load of `in_use` of `total` at `now`: kept as a sample, the highest
+    /// seen since the last one, when that is at least
+    /// `LOAD_INTERVAL_SECONDS` old, and written to disk. A total of 0 has no
+    /// load to sample. Answers whether one was added.
     pub fn record(&mut self, now: jiff::Timestamp, in_use: u32, total: u32) -> bool {
         self.prune(now);
+        let share = |(u, t): (u32, u32)| f64::from(u.min(t)) / f64::from(t);
+        if total > 0 && self.peak.is_none_or(|p| share((in_use, total)) > share(p)) {
+            self.peak = Some((in_use, total));
+        }
         let due = self.samples.last().and_then(|l| l.at.parse::<jiff::Timestamp>().ok()).is_none_or(|at| now.as_second() - at.as_second() >= LOAD_INTERVAL_SECONDS);
-        let Some(sample) = LoadSample::of(now, in_use, total).filter(|_| due) else { return false };
+        let Some(sample) = self.peak.filter(|_| due).and_then(|(u, t)| LoadSample::of(now, u, t)) else { return false };
+        self.peak = None;
         self.samples.push(sample);
         self.prune(now);
         self.save();
@@ -96,7 +106,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pool_of_no_slots_has_no_load_and_percent_rounds() {
+    fn a_sample_is_the_highest_load_since_the_last() {
+        let mut h = History::default();
+        assert!(h.record(at(0), 50, 400));
+        assert!(!h.record(at(3), 390, 400));
+        assert!(!h.record(at(6), 20, 400));
+        assert!(h.record(at(10), 10, 400));
+        assert_eq!(h.samples()[1].percent, 98, "the busy minute between samples");
+        assert!(h.record(at(20), 10, 400));
+        assert_eq!(h.samples()[2].percent, 3, "and only until it is sampled");
+    }
+
+    #[test]
+    fn a_total_of_none_has_no_load_and_percent_rounds() {
         let mut h = History::default();
         assert!(!h.record(at(0), 0, 0));
         assert!(h.record(at(0), 1, 3));

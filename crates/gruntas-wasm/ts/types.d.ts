@@ -168,11 +168,11 @@ export interface Board {
   publishedAt: string;
   sessions: string[];
   tasks: Task[];
-  /** The machine's agent-slot load over the last six hours, oldest first, a sample every ten minutes (at most 37). Absent when it has none. */
+  /** The machine's processor load over the last six hours, oldest first, a sample every ten minutes (at most 37). Absent when it has none. */
   loadHistory?: LoadSample[];
 }
 
-/** One sample of agent-slot load (`status::LoadSample`): slots in use ÷ slots in all, as a whole percent. */
+/** One sample of a machine's load (`status::LoadSample`): in use ÷ in all, as a whole percent; its processor's 1-minute load average over its cores, in hundredths. */
 export interface LoadSample {
   /** When it was taken, RFC 3339, the machine's clock. */
   at: string;

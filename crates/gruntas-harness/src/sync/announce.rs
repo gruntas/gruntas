@@ -204,6 +204,16 @@ fn slots(size: usize, held: Option<usize>, more: usize) -> presence::Slots {
     presence::Slots { in_use, total }
 }
 
+/// The machine's processor load for its load history: the 1-minute load
+/// average in hundredths, of its cores in hundredths, so a machine whose
+/// every core is busy is at 100 %. A load past the cores is 100 %.
+fn processor_load(c: &presence::Capacity) -> (u32, u32) {
+    let total = c.cores.saturating_mul(100);
+    // `as` saturates: a load too great for a u32 is the whole of it.
+    let in_use = ((c.load_1m * 100.0).round() as u32).min(total);
+    (in_use, total)
+}
+
 /// The 1-minute load average, 0 when the OS gives none.
 fn load_1m() -> f64 {
     let mut load = [0f64; 1];
@@ -518,7 +528,7 @@ struct Ticks {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// Quick refreshes after a delivered command (D8).
     responsive: Responsive,
-    /// The agent-slot load over the last six hours, kept across restarts (IC01).
+    /// The processor load over the last six hours, kept across restarts (IC01).
     load: super::load::History,
 }
 
@@ -632,11 +642,8 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
-    // A pool that cannot be read counts as full for the announcement, but is
-    // no sample: a chart would draw a load that never was.
-    if agents.in_use().is_ok() {
-        t.load.record(jiff::Timestamp::now(), capacity.agent_slots.in_use, capacity.agent_slots.total);
-    }
+    let (in_use, total) = processor_load(&capacity);
+    t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity);
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
@@ -979,6 +986,15 @@ mod tests {
         assert_eq!(slots(4, Some(3), 5), presence::Slots { in_use: 4, total: 4 }, "clamped to the total");
         assert_eq!(slots(4, Some(usize::MAX), usize::MAX), presence::Slots { in_use: 4, total: 4 });
         assert_eq!(slots(4, None, 0), presence::Slots { in_use: 4, total: 4 });
+    }
+
+    #[test]
+    fn the_load_history_samples_the_processor_not_the_slots() {
+        let c = |cores, load_1m| presence::Capacity { cores, load_1m, free_memory: 0, build_slots: presence::Slots { in_use: 0, total: 0 }, agent_slots: presence::Slots { in_use: 0, total: 4 } };
+        assert_eq!(processor_load(&c(8, 2.0)), (200, 800));
+        assert_eq!(processor_load(&c(8, 0.004)), (0, 800));
+        assert_eq!(processor_load(&c(4, 9.5)), (400, 400), "past the cores is full");
+        assert_eq!(processor_load(&c(1, f64::INFINITY)), (100, 100));
     }
 
     /// Slice 02 (R-ALLOC-1): this machine reads its own capacity, its slot

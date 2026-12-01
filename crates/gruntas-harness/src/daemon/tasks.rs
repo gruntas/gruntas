@@ -8,6 +8,10 @@
 //! - `PermissionRequest` makes it input-required; its next activity of any
 //!   other kind (`PostToolUse`, `PermissionDenied`, a tool call, the turn's
 //!   end) clears that back to the agent's last state.
+//! - An agent's own input-required (a report) lasts until the person
+//!   answers: the first activity after its turn ended, which only the
+//!   person's next prompt starts, makes it working again. Within the turn
+//!   that reported it, it stands.
 //! - `SessionEnd` makes it completed, unless its agent last reported a
 //!   terminal state, which stands.
 //! - A harness process gone without `SessionEnd` makes it canceled, again
@@ -211,7 +215,15 @@ impl Tasks {
             && let Some(e) = activity_session(a).and_then(|id| self.tasks.get_mut(id))
             && (e.turn == Turn::Ended || matches!(a, Activity::Register(_)))
         {
+            let answered = e.turn == Turn::Ended && !matches!(a, Activity::Register(_));
             going = !std::mem::take(&mut e.turn).going();
+            // A turn after an ended one is the person's answer: an agent
+            // waiting on them waits no more. A registration (a compaction,
+            // a resume) is no answer.
+            if answered && e.agent_state == Some(TaskState::InputRequired) && !e.capped {
+                e.agent_state = None;
+                set_state(&mut e.task, TaskState::Working, Provenance::Harness, now);
+            }
         }
         going | match a {
             Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
@@ -841,6 +853,37 @@ mod tests {
         assert!(t.apply(&Activity::Active { session_id: "s".into() }, T1));
         assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Agent)), "the agent's own input-required stands");
         assert_eq!(t.get("s").unwrap().metadata.gruntas.last_activity, Some(Field::harness(T1.into())));
+    }
+
+    #[test]
+    fn an_agents_input_required_ends_when_the_person_answers() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&report("s", TaskState::InputRequired), T0);
+        turn_end(&mut t, "s", false);
+        // A compaction or resume registers again: no answer.
+        t.apply(&reg("s"), T1);
+        turn_end(&mut t, "s", false);
+        assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Agent)));
+        // The person's next prompt starts a turn: its first activity.
+        assert!(t.apply(&Activity::ToolEnd { session_id: "s".into() }, T2));
+        assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
+        assert_eq!(t.get("s").unwrap().status.timestamp, T2);
+        // And it stays working through the turn's end, as an unreported session.
+        turn_end(&mut t, "s", false);
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+        assert_eq!(state(&t, "s").0, TaskState::Working);
+    }
+
+    #[test]
+    fn the_spend_cap_is_no_input_required_an_answer_ends() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&report("s", TaskState::InputRequired), T0);
+        t.capped("s", "at the cap", T0);
+        turn_end(&mut t, "s", false);
+        t.apply(&Activity::ToolEnd { session_id: "s".into() }, T1);
+        assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
     }
 
     #[test]

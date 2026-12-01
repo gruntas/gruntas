@@ -348,7 +348,7 @@ pub struct Board {
     pub sessions: Vec<String>,
     #[serde(default)]
     pub tasks: Vec<Task>,
-    /// How loaded the machine's agent slots were over the last six hours,
+    /// How loaded the machine's processor was over the last six hours,
     /// oldest first, one sample every ten minutes (IC01). Empty from a host
     /// older than it, and the first thing `fit` drops. One an older or a
     /// newer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,
@@ -357,8 +357,10 @@ pub struct Board {
     pub load_history: Vec<LoadSample>,
 }
 
-/// One sample of a machine's agent-slot load: the slots in use and in all
-/// at `at`, and the load as a whole percent of them (D14: in use ÷ total).
+/// One sample of a machine's load: what was in use and in all at `at`, and
+/// the load as a whole percent of them (D14: in use ÷ total). A host fills
+/// it with its processor load: the 1-minute load average and its cores,
+/// both in hundredths (since 2026.12.1; agent slots before).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadSample {

@@ -1,5 +1,5 @@
 {
-  "about": "Wire documents of a machine's sealed presence and status board, as they are before sealing: the fields a dashboard reads for a machine's form and its six-hour agent-slot load. Each case is read by the current types, which say what it opens as (`form`, or null when absent; `load`, the percents in the history, empty when absent), and by the previous types, which ignore both fields and still read the rest.",
+  "about": "Wire documents of a machine's sealed presence and status board, as they are before sealing: the fields a dashboard reads for a machine's form and its six-hour load. Each case is read by the current types, which say what it opens as (`form`, or null when absent; `load`, the percents in the history, empty when absent), and by the previous types, which ignore both fields and still read the rest.",
   "presence": [
     {"case": "a laptop", "doc": {"device": "d", "name": "n", "os": "linux", "version": "0.31.0", "onlineSinceMs": 1, "form": "laptop"}, "form": "laptop"},
     {"case": "a desktop", "doc": {"device": "d", "name": "n", "os": "linux", "version": "0.31.0", "onlineSinceMs": 1, "form": "desktop"}, "form": "desktop"},
