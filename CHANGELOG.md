@@ -19,6 +19,13 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-01
+
+**Waiting on you ends when you answer; load is the processor's.** A session
+that said it was waiting on you is working again as soon as you reply, and a
+machine's six-hour load chart shows how busy its processor is, not how many
+of gruntas's own agent slots were taken.
+
 ### Fixed
 
 - **A session stops waiting on you once you answer it.** A session whose
