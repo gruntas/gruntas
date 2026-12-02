@@ -279,9 +279,10 @@ Managing them:
   gruntas machines recovery          whether you have a recovery kit; `new`,
                                      `check` or `discard-old` act on it
 
-`gruntas server install` keeps this machine serving the others while you're
-away. `gruntas devices`, `gruntas machines always-on on|off` and
-`gruntas sync recovery` are older names and still work.
+This machine takes work from the others while its server runs: `gruntas
+server` says whether it does and what is in the way, and `gruntas server
+install` starts it at boot. `gruntas devices` and `gruntas sync recovery` are
+older names and still work.
 
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
@@ -1019,7 +1020,7 @@ fn host_command() -> Command {
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
-        ..cmd("host", "", "The daemon sessions run in, which outlives the terminal")
+        ..cmd("host", "", "The daemon sessions run in: gruntas server is its name now")
     }
 }
 
@@ -1434,8 +1435,8 @@ synced by itself. `sync.auto: false` in ~/.gruntas/config.json turns that off,
 and `sync.exclude` or a `.gruntas/no-sync` file keeps a directory off sync. A
 session idle for `sync.idleMinutes` (10), with no other device watching it,
 stops syncing until its next prompt here, or until another device opens it
-while the host daemon runs and has stayed online (`gruntas machines always-on
-on` keeps it running).",
+while this machine's server runs and has stayed online (`gruntas server
+install` keeps it running).",
         #[cfg(feature = "harness")]
         "devices" => "\
 Adding a machine: `gruntas machines add` here shows a code, valid 10 minutes and
@@ -1515,9 +1516,11 @@ leaves linger alone. On macOS it is a launchd agent, which starts at login.
 Run again, it repairs what is missing and changes nothing else.",
         #[cfg(feature = "harness")]
         "host" => "\
-The first gruntas that needs it starts the daemon, and it exits after ten idle
-minutes (host.idleMinutes in config.json, or GRUNTAS_HOST_IDLE seconds).
-`gruntas server install` keeps it running instead, from boot.",
+The daemon is this machine's server, and `gruntas server` is its name now:
+`gruntas server` says how it is, and `gruntas server install` starts it at
+boot and keeps it running. Not installed, the first gruntas that needs it
+starts the daemon, and it exits after ten idle minutes (host.idleMinutes in
+config.json, or GRUNTAS_HOST_IDLE seconds).",
         _ => "",
     }
 }
@@ -1754,6 +1757,66 @@ mod tests {
         assert!(checked >= 10, "{checked}");
         // `help` routes before dispatch.
         assert!(source.contains("positionals[0] == \"help\""));
+    }
+
+    /// The old names of the server's commands (D10), as a message or a
+    /// help text would teach them. `host stop` is left to `server stop`'s
+    /// own change.
+    const OLD_SERVER_NAMES: [&str; 4] = ["gruntas machines always-on", "gruntas host enable", "gruntas host disable", "gruntas host status"];
+
+    fn says_an_old_server_name(text: &str) -> Option<&'static str> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        OLD_SERVER_NAMES.into_iter().find(|old| text.contains(old))
+    }
+
+    /// R-SRV-13: no help names an old server command but the hidden
+    /// aliases' own entries — every visible command's usage, summary,
+    /// arguments and flags, and every long help text.
+    #[test]
+    fn r_srv_13_no_help_names_an_old_server_command() {
+        fn walk(c: &Command, path: &str) {
+            let name = if path.is_empty() { c.name.clone() } else { format!("{path} {}", c.name) };
+            assert_eq!(says_an_old_server_name(about(&name)), None, "the long help of `gruntas {name}`");
+            if !c.hidden {
+                let own = serde_json::to_string(&Command { subcommands: Vec::new(), ..c.clone() }).unwrap();
+                assert_eq!(says_an_old_server_name(&own), None, "`gruntas {name}`: {own}");
+            }
+            for sub in &c.subcommands {
+                walk(sub, &name);
+            }
+        }
+        for c in &catalog("dev").commands {
+            walk(c, "");
+        }
+    }
+
+    /// R-SRV-13: no message names an old server command. Read from the
+    /// sources, outside comments, tests and the catalog's alias entries,
+    /// with lines joined so a name wrapped across two is found.
+    #[test]
+    fn r_srv_13_no_message_names_an_old_server_command() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for dir in ["src", "../gruntas-harness/src"] {
+            sources(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 50, "{}", files.len());
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            let code = source.split("mod tests {").next().unwrap();
+            let said: Vec<&str> = code.lines().map(str::trim).filter(|l| !l.starts_with("//") && !l.contains("cmd(\"")).collect();
+            assert_eq!(says_an_old_server_name(&said.join(" ")), None, "{}", file.display());
+        }
     }
 
     #[test]
