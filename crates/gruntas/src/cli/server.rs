@@ -360,7 +360,7 @@ mod tests {
     fn r_srv_2_an_on_demand_daemon_not_installed_is_limited() {
         let i = Inputs { service_file: None, ..serving() };
         assert_eq!((i.state(&i.blockers()), codes(&i)), ("limited", vec!["not_installed"]));
-        assert_eq!(i.starts_at_boot(), false);
+        assert!(!i.starts_at_boot());
         assert!(i.lines()[0].starts_with("! Server on — 'desk' is reachable, taking work"), "{:?}", i.lines());
     }
 
