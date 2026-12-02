@@ -23,6 +23,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -1281,14 +1282,48 @@ stdout:
       "hidden": true
     },
     {
+      "name": "server",
+      "summary": "This machine as a server for your other machines",
+      "subcommands": [
+        {
+          "name": "status",
+          "usage": "gruntas server [status] [--check]",
+          "summary": "Whether this machine serves, and what is in the way",
+          "flags": [
+            {
+              "name": "check",
+              "type": "bool",
+              "default": "false",
+              "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "accept",
+          "usage": "gruntas server accept on|off",
+          "summary": "Take work from your other machines, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
       "name": "host",
       "summary": "The daemon sessions run in, which outlives the terminal",
       "subcommands": [
         {
           "name": "status",
           "usage": "gruntas host status",
-          "summary": "Whether the daemon runs: socket, pid, uptime, sessions",
-          "hidden": false
+          "summary": "The same as gruntas server status",
+          "hidden": true
         },
         {
           "name": "attach",
@@ -1396,8 +1431,8 @@ stdout:
         },
         {
           "name": "accept",
-          "usage": "gruntas machines accept on|off",
-          "summary": "Take work from your other machines, or not",
+          "usage": "gruntas server accept on|off",
+          "summary": "The same as gruntas server accept",
           "args": [
             {
               "name": "state",
@@ -1405,7 +1440,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "add",
@@ -2413,6 +2448,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -2464,6 +2500,7 @@ tty:
 \e[1mWork\e[0m
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -3722,14 +3759,48 @@ tty:
       "hidden": true
     },
     {
+      "name": "server",
+      "summary": "This machine as a server for your other machines",
+      "subcommands": [
+        {
+          "name": "status",
+          "usage": "gruntas server [status] [--check]",
+          "summary": "Whether this machine serves, and what is in the way",
+          "flags": [
+            {
+              "name": "check",
+              "type": "bool",
+              "default": "false",
+              "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "accept",
+          "usage": "gruntas server accept on|off",
+          "summary": "Take work from your other machines, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
       "name": "host",
       "summary": "The daemon sessions run in, which outlives the terminal",
       "subcommands": [
         {
           "name": "status",
           "usage": "gruntas host status",
-          "summary": "Whether the daemon runs: socket, pid, uptime, sessions",
-          "hidden": false
+          "summary": "The same as gruntas server status",
+          "hidden": true
         },
         {
           "name": "attach",
@@ -3837,8 +3908,8 @@ tty:
         },
         {
           "name": "accept",
-          "usage": "gruntas machines accept on|off",
-          "summary": "Take work from your other machines, or not",
+          "usage": "gruntas server accept on|off",
+          "summary": "The same as gruntas server accept",
           "args": [
             {
               "name": "state",
@@ -3846,7 +3917,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "add",

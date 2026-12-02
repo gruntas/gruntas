@@ -259,7 +259,7 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
         match a.not_accepting() {
             None => {}
             Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
-            Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on")),
+            Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas server accept on")),
             // A reason from a newer gruntas: no fix this one can name.
             Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
         }

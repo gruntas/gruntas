@@ -718,7 +718,7 @@ fn alloc_09_a_join_ends_offering_the_host_service_and_saying_it_takes_work() {
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
     assert!(b.status.success(), "{said}");
     assert!(said.contains("[Y/n]") && said.to_lowercase().contains("host service"), "the offer, yes by default: {said}");
-    assert!(said.contains("This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas machines accept off."), "{said}");
+    assert!(said.contains("This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off."), "{said}");
     let _ = wait(a, Duration::from_secs(30));
     let _ = std::fs::remove_dir_all(&r);
 }

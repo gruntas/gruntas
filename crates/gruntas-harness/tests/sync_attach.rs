@@ -3299,6 +3299,7 @@ impl World {
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
             take: None,
             introductions: None,
+            announced: None,
             on_battery: Box::new(|| false),
         }
     }

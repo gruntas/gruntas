@@ -581,7 +581,7 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
         return Err((RunRefusal::BadJob, "the task came after the time its sender gave up waiting for an answer, so it was not run — send it again".into()));
     }
     if !here.accepting {
-        return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines — gruntas machines accept on, there, turns that on".into()));
+        return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines — gruntas server accept on, there, turns that on".into()));
     }
     if here.on_battery {
         return Err((RunRefusal::OnBattery, "this machine is on battery — it takes work again on mains power".into()));

@@ -124,7 +124,7 @@ pub const ON_BATTERY: &str = "on battery — it takes work again on mains power"
 pub fn fix(a: &Announcement, origin: &str, clone_url: &str) -> Option<String> {
     match a.not_accepting() {
         None => {}
-        Some(NotAccepting::AcceptOff) => return Some("gruntas machines accept on".into()),
+        Some(NotAccepting::AcceptOff) => return Some("gruntas server accept on".into()),
         Some(NotAccepting::OnBattery) => return Some(ON_BATTERY.into()),
         Some(NotAccepting::Other) => return Some("it does not take work from your other machines now".into()),
     }
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(fix(&unclone, origin, url).as_deref(), Some("run: git clone git@github.com:acme/app.git"));
         assert_eq!(fix(&unclone, origin, "https://ann:ghp_secret@github.com/acme/app.git").as_deref(), Some("run: git clone https://github.com/acme/app.git"), "never a credential");
         let off = Announcement { accepting: false, ..a.clone() };
-        assert_eq!(fix(&off, origin, url).as_deref(), Some("gruntas machines accept on"));
+        assert_eq!(fix(&off, origin, url).as_deref(), Some("gruntas server accept on"));
         // R-SRV-9: on battery, the fix says mains power, never `accept on`.
         let battery = Announcement { accepting: false, not_accepting_reason: Some(NotAccepting::OnBattery), ..a.clone() };
         assert_eq!(fix(&battery, origin, url).as_deref(), Some("on battery — it takes work again on mains power"));
