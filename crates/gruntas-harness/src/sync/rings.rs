@@ -156,8 +156,14 @@ struct Outbox {
     waiting: Vec<Waiting>,
 }
 
-fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> T {
-    std::fs::read(dir.join(file)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// `file` read: the default when there is none yet, and an error when it
+/// does not read, so it is never saved over.
+fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> std::io::Result<T> {
+    match std::fs::read(dir.join(file)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{file} does not read: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
 }
 
 fn save<T: Serialize>(dir: &Path, file: &str, v: &T) -> std::io::Result<()> {
@@ -173,7 +179,7 @@ fn at(s: &str) -> Option<Timestamp> {
 /// that was not queued.
 fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io::Result<T> {
     let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES), load(dir, FILE));
+    let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES)?, load(dir, FILE)?);
     let before = (serde_json::to_vec(&nonces).ok(), serde_json::to_vec(&outbox).ok());
     let out = f(&mut nonces, &mut outbox);
     if serde_json::to_vec(&outbox).ok() != before.1 {
@@ -216,7 +222,9 @@ pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
     }
     // Written whole and renamed into place: read without `LOCK`, so a send
     // in progress never holds up the answer.
-    let nonces: Nonces = load(dir, NONCES);
+    let Ok(nonces) = load::<Nonces>(dir, NONCES) else {
+        return HostAnswer::refused("unreadable", format!("this machine's {NONCES} could not be read"));
+    };
     match nonces.rung.into_iter().find(|k| k.nonce == nonce) {
         Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at })),
         _ => refused(),
@@ -248,36 +256,35 @@ impl Ringer for gruntas_api::Client {
 
 /// The waiting rings due at `now` sent as the machine `name` with device
 /// `me`, outside `LOCK`; one refused waits its backoff and the rest due wait
-/// as long, one refused as malformed goes, one older than `OUTBOX_KEPT`
-/// goes. The first failure, if any.
+/// as long, one refused as malformed goes (said in host.log), one older
+/// than `OUTBOX_KEPT` goes. The failure to try again after, if any.
 pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
     let oldest = now - OUTBOX_KEPT;
     let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
     let due: Vec<Waiting> = {
         let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        load::<Outbox>(dir, FILE).waiting.into_iter().filter(|w| fresh(w) && !at(&w.next).is_some_and(|t| t > now)).collect()
+        load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting.into_iter().filter(|w| fresh(w) && !at(&w.next).is_some_and(|t| t > now)).collect()
     };
     let machine = ring::machine_name(name);
     let mut gone: Vec<String> = Vec::new();
     let mut failed: Option<(String, String)> = None;
-    let mut said: Option<String> = None;
+
     for w in &due {
         let r = RingRequest { class: w.class, count: w.count, machine: machine.clone(), fingerprint: me.to_string(), nonce: w.nonce.clone(), digest: w.digest.clone() };
         match to.ring(&r) {
             Ok(()) => gone.push(w.nonce.clone()),
             Err(Unsent::Final(e)) => {
                 gone.push(w.nonce.clone());
-                said.get_or_insert(format!("the registry refused a ring, which is dropped: {e}"));
+                eprintln!("gruntas: the registry refused one of this machine's rings, which is dropped: {e}");
             }
             Err(Unsent::Later(e)) => {
-                said.get_or_insert(e.clone());
                 failed = Some((w.nonce.clone(), e));
                 break;
             }
         }
     }
     let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut o: Outbox = load(dir, FILE);
+    let mut o: Outbox = load(dir, FILE).map_err(|e| e.to_string())?;
     let before = o.waiting.clone();
     o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));
     if let Some((nonce, _)) = &failed {
@@ -294,7 +301,7 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
     if o.waiting != before {
         save(dir, FILE, &o).map_err(|e| format!("{FILE} could not be written: {e}"))?;
     }
-    said.map_or(Ok(()), Err)
+    failed.map_or(Ok(()), |(_, e)| Err(e))
 }
 
 /// Whether a rule of `record`'s could answer `d` on this machine `me`: the

@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn a_digest_is_keyed_by_the_machine() {
-        let event = "list_failed:github.com/acme/app\0train\02026-12-02T10:00:00Z";
+        let event = "list_failed:github.com/acme/app\u{0}train\u{0}2026-12-02T10:00:00Z";
         assert_eq!(digest(b"k1", event), digest(b"k1", event));
         assert_ne!(digest(b"k1", event), digest(b"k2", event));
         assert_eq!(digest(b"k1", event).len(), 64);

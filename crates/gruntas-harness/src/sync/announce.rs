@@ -752,6 +752,8 @@ struct Rings {
     at: Option<Instant>,
     /// The failure said since the last send that went.
     said: Option<String>,
+    /// The failure to keep rings said since the last look that kept them.
+    unkept: Option<String>,
 }
 
 impl Rings {
@@ -767,8 +769,13 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
-        if let Err(e) = super::rings::observe(dir, &tasks, record, &a.device, now) {
-            eprintln!("gruntas: this machine's rings could not be kept: {e}");
+        match super::rings::observe(dir, &tasks, record, &a.device, now) {
+            Ok(()) => self.unkept = None,
+            Err(e) => {
+                if self.unkept.replace(e.to_string()).is_none() {
+                    eprintln!("gruntas: this machine's rings could not be kept: {e}");
+                }
+            }
         }
         let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
         match super::rings::flush(dir, a.api.as_ref(), &name, &a.device, now) {

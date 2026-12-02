@@ -245,7 +245,7 @@ fn tg06_a_decision_a_rule_could_answer_waits_for_the_rule_check() {
     lists(d, now, |s| s.answer("dec-1", &Choice::Option("a".into()), by, now).map(|_| ()));
     until(t0 + RULE_CHECK + SignedDuration::from_mins(1), &mut now);
     assert_eq!(classes(&rang), [(Class::RuleAnswer, 1), (Class::Decision, 1)], "dec-1 under the rule, dec-2 once the check had its time");
-    let rung: Nonces = load(d, NONCES);
+    let rung: Nonces = load(d, NONCES).unwrap();
     assert_eq!(rung.rung.iter().map(|k| k.item.clone()).collect::<Vec<_>>(), [Item::Decision { decision: "dec-1".into(), project: PROJECT.into(), list: "train".into() }, Item::Decision { decision: "dec-2".into(), project: PROJECT.into(), list: "train".into() }]);
     let _ = std::fs::remove_dir_all(d);
 }
@@ -319,19 +319,40 @@ fn tg06_a_ring_refused_as_malformed_holds_up_none() {
     for i in 0..3 {
         ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: format!("l{i}") }, &format!("e{i}"), t0).unwrap();
     }
-    let first: Outbox = load(d, FILE);
+    let first: Outbox = load(d, FILE).unwrap();
     let rang = Rang::default();
     rang.malformed.borrow_mut().push(first.waiting[0].nonce.clone());
-    assert!(flush(d, &rang, "laptop", &me(), t0).unwrap_err().contains("dropped"));
+    flush(d, &rang, "laptop", &me(), t0).unwrap();
     assert_eq!(classes(&rang).len(), 2, "the two behind it went");
-    assert!(load::<Outbox>(d, FILE).waiting.is_empty());
+    assert!(load::<Outbox>(d, FILE).unwrap().waiting.is_empty());
     // Queued while a send is in progress, and kept.
     ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "l3".into() }, "e3", t0).unwrap();
     *rang.during.borrow_mut() = Some(d.to_path_buf());
     flush(d, &rang, "laptop", &me(), t0).unwrap();
-    assert_eq!(load::<Outbox>(d, FILE).waiting.iter().map(|w| w.class).collect::<Vec<_>>(), [Class::Brief]);
-    let n: Nonces = load(d, NONCES);
+    assert_eq!(load::<Outbox>(d, FILE).unwrap().waiting.iter().map(|w| w.class).collect::<Vec<_>>(), [Class::Brief]);
+    let n: Nonces = load(d, NONCES).unwrap();
     assert_ne!(first.waiting[0].digest, ring::digest(b"", "e0"));
     assert_eq!(first.waiting[0].digest, ring::digest(n.key.as_bytes(), "e0"));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A file that does not read is never saved over: the rings waiting in it,
+/// and the nonces, are there once it reads again.
+#[test]
+fn tg06_an_unreadable_file_is_not_saved_over() {
+    let dir = scratch("unreadable");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "l".into() }, "e", t0).unwrap();
+    let (outbox, nonces) = (std::fs::read(d.join(FILE)).unwrap(), std::fs::read(d.join(NONCES)).unwrap());
+    std::fs::write(d.join(FILE), b"{not json").unwrap();
+    assert!(ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "m".into() }, "f", t0).is_err());
+    assert!(observe(d, &[], None, &me(), t0).is_err());
+    assert!(flush(d, &Rang::default(), "laptop", &me(), t0).is_err());
+    assert_eq!(std::fs::read(d.join(NONCES)).unwrap(), nonces, "the nonces kept");
+    std::fs::write(d.join(FILE), &outbox).unwrap();
+    let rang = Rang::default();
+    flush(d, &rang, "laptop", &me(), t0).unwrap();
+    assert_eq!(classes(&rang), [(Class::ListFailed, 1)]);
     let _ = std::fs::remove_dir_all(d);
 }
