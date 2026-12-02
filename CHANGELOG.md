@@ -53,9 +53,11 @@ breaking changes may affect it without notice.
   agent, enables and starts it, and on Linux turns on linger for you
   (`loginctl enable-linger`, no sudo), printing each command before it runs
   it; it ends with the server record. Run again, it repairs only what is
-  missing: the file, its enablement, linger, or a binary that moved. It never
-  restarts a server that is running, so no turn is cut short: a rewritten
-  unit applies at its next start. Where linger needs root, the server still runs and the record names the fix,
+  missing: the file, its enablement, linger, or a binary that moved. On
+  Linux it never restarts a server that is running, so no turn is cut short:
+  a rewritten unit applies at its next start; on macOS a changed agent is
+  reloaded, as `always-on on` did on every run. Where linger needs root, the
+  server still runs and the record names the fix,
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
