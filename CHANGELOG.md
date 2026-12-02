@@ -64,8 +64,34 @@ breaking changes may affect it without notice.
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
   work, as hidden names for these.
+- **`gruntas server status` says when a laptop is on battery.** Its `power`
+  is `ac`, `battery` or `unknown`, and on battery the record has an
+  `on_battery` blocker with no fix: "'laptop' is reachable, but not taking
+  work: on battery", and that it takes work again on mains power.
+
+### Changed
+
+- **First run offers the server with a default of yes on every machine,
+  laptops too.** A laptop on battery takes no one else's work, so pressing
+  Enter at "Keep this machine available while you're away?" installs the
+  server everywhere. A no is recorded as `gruntas server uninstall` records
+  it, and so is a no at the end of `gruntas sync join`; a machine whose server
+  is installed, or that declined it, is not asked again.
+- **Every message and help text names `gruntas server`.** An offline or
+  UNKNOWN machine in `gruntas machines`, `gruntas sync new --host`, `gruntas
+  status` and `gruntas ping`, a server that failed to start, and the daemon's
+  own errors now name `gruntas server install`, `status`, `stop` or `logs`
+  instead of `gruntas machines always-on on` or `gruntas host …`, which still
+  work.
 
 ### Breaking change
+
+- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
+  this machine serves, or is held back only by its battery; otherwise it fails
+  with the first blocker's fix from `gruntas server status` (`gruntas server
+  install` when it is not installed). It is skipped when you declined the
+  server, when this machine is not registered for sync, and where there is no
+  service. A script that read `always_on` from `doctor --json` reads `server`.
 
 - **On Linux, run `gruntas server install` once to start at boot.** A server
   installed before this release (`gruntas machines always-on on`) still
