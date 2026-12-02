@@ -66,7 +66,7 @@ export interface KeyWraps {
 export type CommandRequest =
   | { type: "ping"; session?: string | null }
   | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
-  | { type: "decide"; decision: string; choice: { option: string } | { text: string } }
+  | { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval }
   | { type: "message"; session: string; text: string }
   | { type: "interrupt"; session: string };
 

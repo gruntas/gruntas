@@ -434,7 +434,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
-        HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
+        HostCommand::Decide(request) => return tell(super::lists::decide(c, host, from, request)),
         // What a ring's nonce names (the Telegram spec, D7): a hint for the
         // Mini App, never authority.
         HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now())),

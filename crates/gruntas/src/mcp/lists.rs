@@ -167,7 +167,7 @@ fn decide(args: &Value) -> Outcome {
         return Err(fail("no_session", "gruntas_decide answers as this session, and gruntas has no session registered here to answer as"));
     };
     let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
-    let request = DecideRequest { decision: decision.clone(), choice, origin };
+    let request = DecideRequest { decision: decision.clone(), choice, origin, approval: None };
     let asked = crate::cli::ask_every(|_| HostCommand::Decide(request.clone()))?;
     decided(&decision, asked)
 }

@@ -186,7 +186,14 @@ pub struct CommandPost {
 pub enum CommandRequest {
     Ping { session: Option<String> },
     Lists { project: Option<String>, key: Option<String>, page: Option<String> },
-    Decide { decision: String, choice: Choice },
+    /// `approval`: a permission prompt's Allow, approved with `approve`
+    /// over its `permissionInputHash` (the Telegram spec, D12).
+    Decide {
+        decision: String,
+        choice: Choice,
+        #[serde(default)]
+        approval: Option<gruntas_core::approval::Approval>,
+    },
     Message { session: String, text: String },
     Interrupt { session: String },
 }
@@ -687,7 +694,7 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
             }
             HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
         }
-        CommandRequest::Decide { decision, choice } => {
+        CommandRequest::Decide { decision, choice, approval } => {
             if !session_id_shaped(decision) {
                 return Err("that is not a decision id".into());
             }
@@ -696,7 +703,7 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
                 Choice::Text(t) if !(1..=lists::MAX_ANSWER_TEXT).contains(&lists::clean(t).chars().count()) => return Err(format!("the answer is empty or longer than {} characters", lists::MAX_ANSWER_TEXT)),
                 _ => {}
             }
-            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: origin.clone() })
+            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: origin.clone(), approval: approval.clone() })
         }
         CommandRequest::Message { session: s, text } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {

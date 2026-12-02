@@ -440,6 +440,8 @@ pub enum Refusal {
     /// A permission decision (Telegram spec D12) answered by other than a
     /// person: an agent, a rule or the assistant.
     PersonOnly,
+    /// A step-up act refused (Telegram spec D10): its own code and words.
+    StepUp(crate::approval::StepUpRefusal),
     /// The machine that owns the list is on an older gruntas.
     NeedsUpdating { machine: String },
     /// No list by that project and key.
@@ -465,6 +467,7 @@ impl Refusal {
             Refusal::Closed { .. } => "decision_closed",
             Refusal::NotPermitted { .. } => "not_permitted",
             Refusal::PersonOnly => "person_only",
+            Refusal::StepUp(r) => r.code(),
             Refusal::NeedsUpdating { .. } => "needs_updating",
             Refusal::UnknownList(_) => "unknown_list",
             Refusal::UnknownDecision(_) => "unknown_decision",
@@ -495,6 +498,7 @@ impl std::fmt::Display for Refusal {
                 None => write!(f, "the decision is {}", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),
             },
             Refusal::NotPermitted { why } => write!(f, "not permitted: {why}"),
+            Refusal::StepUp(r) => write!(f, "{r}"),
             Refusal::PersonOnly => f.write_str("only a person answers a permission prompt: allow or deny it from your phone, or in the session's own dialog"),
             Refusal::NeedsUpdating { machine } => write!(f, "{machine}: {}", crate::host_command::NEEDS_UPDATING),
             Refusal::UnknownList(key) => write!(f, "no list {} on this machine", q(key)),

@@ -263,7 +263,7 @@ impl Tasks {
                 };
                 set_state(&mut e.task, state, source, now);
             }),
-            Activity::PermissionRequest { session_id } => self.change(session_id, now, |e| {
+            Activity::PermissionRequest { session_id, .. } => self.change(session_id, now, |e| {
                 if !e.task.status.state.is_terminal() {
                     set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
                 }
@@ -526,7 +526,7 @@ pub fn activity_session(a: &Activity) -> Option<&str> {
         | Activity::TurnEnd { session_id }
         | Activity::ToolEnd { session_id }
         | Activity::Report { session_id, .. }
-        | Activity::PermissionRequest { session_id }
+        | Activity::PermissionRequest { session_id, .. }
         | Activity::Active { session_id }
         | Activity::List { session_id, .. }
         | Activity::ListTask { session_id, .. } => Some(session_id),
@@ -773,7 +773,7 @@ mod tests {
             let mut t = Tasks::default();
             t.apply(&reg("s"), T0);
             assert!(t.agent_state("s", TaskState::Working, T0));
-            assert!(t.apply(&Activity::PermissionRequest { session_id: "s".into() }, T1));
+            assert!(t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: None, tool_input: None }, T1));
             assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
             assert_eq!(t.get("s").unwrap().status.timestamp, T1);
             assert!(t.apply(&clearing, T2));
@@ -782,7 +782,7 @@ mod tests {
         // With no report, back to working as the harness sees it.
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(&Activity::PermissionRequest { session_id: "s".into() }, T1);
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: None, tool_input: None }, T1);
         t.apply(&Activity::Active { session_id: "s".into() }, T2);
         assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
     }
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(health(&t, "a"), Health::NotServing);
         // A permission prompt changes nothing once it is over; a resume
         // starts it again.
-        assert!(!t.apply(&Activity::PermissionRequest { session_id: "a".into() }, T1));
+        assert!(!t.apply(&Activity::PermissionRequest { session_id: "a".into(), tool_name: None, tool_input: None }, T1));
         t.apply(&reg("b"), T2);
         assert_eq!(state(&t, "b"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(health(&t, "b"), Health::Serving);
@@ -936,7 +936,7 @@ mod tests {
         for id in ["live", "gone", "done"] {
             t.apply(&reg(id), T0);
         }
-        t.apply(&Activity::PermissionRequest { session_id: "gone".into() }, T0);
+        t.apply(&Activity::PermissionRequest { session_id: "gone".into(), tool_name: None, tool_input: None }, T0);
         t.agent_state("done", TaskState::Completed, T0);
         assert!(t.vanished(|id| id == "live", T1));
         assert!(!t.vanished(|id| id == "live", T2), "once");

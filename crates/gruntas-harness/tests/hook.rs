@@ -141,8 +141,13 @@ fn sl03_the_report_tools_own_call_is_not_unreported_work() {
 fn sl04_a_permission_request_and_a_denial_are_told() {
     let c = PluginHarness::Claude;
     let ctx = Context::default();
-    assert_eq!(normalised(c, "PermissionRequest"), HookEvent::PermissionRequest { session: claude_session() });
-    assert_eq!(hook::to_activity(c, &normalised(c, "PermissionRequest"), &ctx), Some(Activity::PermissionRequest { session_id: CLAUDE.into() }));
+    let input = serde_json::json!({ "command": "rm -rf build", "description": "Remove the build directory" });
+    assert_eq!(normalised(c, "PermissionRequest"), HookEvent::PermissionRequest { session: claude_session(), tool_name: Some("Bash".into()), input: Some(input.clone()) });
+    assert_eq!(hook::to_activity(c, &normalised(c, "PermissionRequest"), &ctx), Some(Activity::PermissionRequest { session_id: CLAUDE.into(), tool_name: Some("Bash".into()), tool_input: Some(input) }));
+    // TG05 (D12): Claude Code's prompts only are held, so only its hook
+    // tells the tool.
+    let pi = hook::to_activity(PluginHarness::Pi, &normalised(c, "PermissionRequest"), &ctx);
+    assert_eq!(pi, Some(Activity::PermissionRequest { session_id: CLAUDE.into(), tool_name: None, tool_input: None }));
     assert_eq!(hook::to_activity(c, &normalised(c, "PermissionDenied"), &ctx), Some(Activity::Active { session_id: CLAUDE.into() }));
 }
 

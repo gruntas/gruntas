@@ -45,6 +45,14 @@ fn level_in(raw: &Map<String, Value>) -> Remote {
     }
 }
 
+/// This machine's `permissions` setting (D12), as its global config's
+/// `permissionPrompts` names it: `off`, `deny` or `allow`; `off` when none
+/// is named or the config or the value does not read.
+pub fn permission_prompts(sessions: &Path) -> &'static str {
+    let named = config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map(|raw| current(&raw, Lowered::Permissions));
+    Lowered::Permissions.values().iter().copied().find(|v| named.as_deref() == Some(*v)).unwrap_or("off")
+}
+
 /// The approval keys this machine pinned on a terminal; none when the
 /// config does not read.
 pub fn pins(sessions: &Path) -> Vec<Pin> {

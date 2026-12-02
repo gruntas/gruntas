@@ -241,6 +241,10 @@ pub(super) struct State {
     /// handed and that still wait (`lists::Store::renewed`), dropped as it
     /// deregisters.
     handed: HashMap<String, std::collections::HashSet<(String, String)>>,
+    /// The sessions with a permission prompt held for the phone (the
+    /// Telegram spec, D12): withdrawn at their next activity, which says
+    /// the prompt was answered in the session's own dialog.
+    holding: std::collections::HashSet<String>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -423,6 +427,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         git,
         moving: HashMap::new(),
         handed: HashMap::new(),
+        holding: std::collections::HashSet::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -986,7 +991,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         }
         ClientFrame::Activity { id: cmd_id, activity } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due, mut list, mut answered, mut renewed) = (None, false, None, Vec::new(), false);
+            let (mut task, mut report_due, mut list, mut answered, mut renewed, mut hold) = (None, false, None, Vec::new(), false, None);
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
@@ -1031,11 +1036,12 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                     if let Activity::Report { session_id, .. } = &activity {
                         task = s.registry.task(session_id).cloned().map(Box::new);
                     }
+                    hold = s.held(&activity);
                     None
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered, renewed }));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered, renewed, hold }));
         }
         ClientFrame::Lists { id: cmd_id, call } => {
             let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
@@ -1469,6 +1475,37 @@ impl State {
             self.handed.insert(session.to_string(), handed);
         }
         (answered, renewed)
+    }
+
+    /// A permission prompt held for the phone (the Telegram spec, D12):
+    /// opened when `a` is one with its tool and this machine's
+    /// `permissions` is on, its decision's id for the hook to wait on; and
+    /// a session's held prompts withdrawn at its next other activity.
+    fn held(&mut self, a: &Activity) -> Option<String> {
+        let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let now = jiff::Timestamp::now();
+        if let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a {
+            let sessions = self.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok())?;
+            let r = self.registry.get(session_id);
+            let input = tool_input.clone().unwrap_or(serde_json::Value::Null);
+            // blocking: a small file, as a list's change is.
+            return match super::held::open(&dir, &sessions, session_id, tool, &input, r.and_then(|r| r.attendance), r.and_then(|r| r.repository.as_deref()), now) {
+                Ok(Some(id)) => {
+                    self.holding.insert(session_id.clone());
+                    Some(id)
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    eprintln!("gruntas: session {session_id}'s permission prompt was not held for the phone: {e}");
+                    None
+                }
+            };
+        }
+        if let Some(session) = super::tasks::activity_session(a).filter(|s| self.holding.contains(*s)).map(String::from) {
+            self.holding.remove(&session);
+            tokio::task::spawn_blocking(move || super::held::withdraw(&dir, &session, now));
+        }
+        None
     }
 
     /// Takes one session's activity: its heavy commands counted

@@ -1618,6 +1618,11 @@ pub enum ServerFrame {
         /// block (the assistant's D10).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         renewed: bool,
+        /// For a `permissionRequest` this machine holds for the phone (the
+        /// Telegram spec, D12): the decision of kind `permission` its hook
+        /// waits on. None: the hook returns at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold: Option<String>,
     },
     /// The answer to `lists`: its reply, or why not, a refusal's code and
     /// words (`lists::Refusal`).
@@ -1674,8 +1679,16 @@ pub enum Activity {
         report: crate::status::Report,
     },
     /// A permission prompt waits on the person: the session is
-    /// input-required until its next activity (D3).
-    PermissionRequest { session_id: String },
+    /// input-required until its next activity (D3). With the tool and its
+    /// input, the daemon may hold it for the phone (the Telegram spec, D12):
+    /// it answers with the decision to wait on (`hold`).
+    PermissionRequest {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_input: Option<serde_json::Value>,
+    },
     /// The session did something the daemon keeps nothing else of (a tool
     /// call off the heavy list, a refused permission): its last activity,
     /// and the end of a permission prompt.

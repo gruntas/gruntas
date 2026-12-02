@@ -27,6 +27,7 @@
 
 use gruntas_client::host_command::ListsQuery;
 use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
+use gruntas_client::permission;
 use gruntas_client::protocol::{OriginKind, OriginRole};
 use gruntas_client::status::Health;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,15 @@ pub struct Store {
     lists: Vec<List>,
     #[serde(default)]
     decisions: Vec<Decision>,
+    /// The approvals spent on a permission prompt's Allow (the Telegram
+    /// spec, D12), by signature: each is taken once. The newest
+    /// `SPENT_KEPT` are kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spent: Vec<String>,
 }
+
+/// The spent approvals kept (`Store::spend`).
+const SPENT_KEPT: usize = 4096;
 
 /// A list as a session creates or claims it (R-LIST-1). On a claim, a
 /// `reference` left out keeps the list's, one given empty clears it.
@@ -146,6 +155,16 @@ impl Store {
         let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
         let person = by.kind == OriginKind::Person && by.role.is_none();
+        // A permission prompt (the Telegram spec, D12): a person's, and one
+        // of its two options.
+        if d.permission.is_some() {
+            if !person {
+                return Err(Refusal::PersonOnly);
+            }
+            if matches!(choice, Choice::Text(_)) {
+                return Err(Refusal::Invalid("a permission prompt is answered Allow once or Deny, never in words".into()));
+            }
+        }
         let mut replaced = None;
         match &d.answer {
             Some(won) if won.choice == choice => return Ok(d),
@@ -182,8 +201,10 @@ impl Store {
         self.decisions.iter().find(|d| d.id == id)
     }
 
+    /// The unfinished lists the cap counts: not the per-session
+    /// permissions lists (the Telegram spec, D12).
     fn unfinished(&self) -> usize {
-        self.lists.iter().filter(|l| !l.state.is_finished()).count()
+        self.lists.iter().filter(|l| !l.state.is_finished() && !l.key.starts_with(permission::LIST_PREFIX)).count()
     }
 
     /// A refusal when one more unfinished list would be over the cap.
@@ -221,7 +242,7 @@ impl Store {
         let holder = Holder { session: claim.holder, started_by: claim.started_by, since: at.clone(), health: None, last_activity: None };
         let i = match self.lists.iter().position(|l| l.project == project && l.key == key) {
             Some(i) => {
-                if self.lists[i].state.is_finished() {
+                if self.lists[i].state.is_finished() && !key.starts_with(permission::LIST_PREFIX) {
                     self.room()?;
                 }
                 let l = &mut self.lists[i];
@@ -237,7 +258,9 @@ impl Store {
                 i
             }
             None => {
-                self.room()?;
+                if !key.starts_with(permission::LIST_PREFIX) {
+                    self.room()?;
+                }
                 let reference = reference.filter(|r| !r.is_empty());
                 let mut l = List { project, key, title, reference, state: ListState::Working, holder, pr: None, tasks: Vec::new(), created_at: at.clone(), updated_at: at, finished_at: None };
                 lists::merge_tasks(&mut l.tasks, claim.tasks)?;
@@ -346,6 +369,60 @@ impl Store {
         Ok(self.decisions.last().expect("just pushed"))
     }
 
+    /// A Claude Code permission prompt held for the phone (the Telegram
+    /// spec, D12): a decision of kind `permission` opened by `session` on a
+    /// list it holds, else on its own `permissions/<session>` list in
+    /// `project`, which the cap doesn't count. Its id from `mint`.
+    pub fn hold(&mut self, session: &str, project: &str, prompt: permission::Prompt, now: jiff::Timestamp, mint: impl FnOnce() -> String) -> Result<&Decision, Refusal> {
+        self.prune(now);
+        let own = self.held_by(session).map(|l| (l.project.clone(), l.key.clone())).next();
+        let (project, key) = match own {
+            Some(at) => at,
+            None => {
+                let key = format!("{}{session}", permission::LIST_PREFIX);
+                let claim = Claim { title: "Permission prompts".into(), reference: None, tasks: Vec::new(), holder: session.into(), started_by: None };
+                let l = self.put(project, &key, claim, now)?;
+                (l.project.clone(), l.key.clone())
+            }
+        };
+        let id = mint();
+        let new = NewDecision { key: format!("permission:{id}"), question: prompt.question(), options: permission::OPTIONS.map(String::from).to_vec(), ..NewDecision::default() };
+        self.ask(&project, &key, new, session, now, || id.clone())?;
+        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(id.clone()))?;
+        (d.kind, d.permission) = (Some(permission::KIND.into()), Some(Box::new(prompt)));
+        Ok(d)
+    }
+
+    /// A held prompt's decision closed (`outcome`), and its per-session
+    /// list finished once nothing on it is open or answered.
+    pub fn release(&mut self, id: &str, outcome: lists::Resolution, now: jiff::Timestamp) -> Result<(), Refusal> {
+        let d = self.resolve(id, outcome, None, now)?.clone();
+        let rest = self.decisions.iter().any(|o| o.project == d.project && o.list == d.list && matches!(o.state, DecisionState::Open | DecisionState::Answered));
+        if d.list.starts_with(permission::LIST_PREFIX) && !rest && self.list(&d.project, &d.list).is_some_and(|l| !l.state.is_finished()) {
+            self.set_state(&d.project, &d.list, ListState::Completed, now)?;
+        }
+        Ok(())
+    }
+
+    /// The open permission decisions `session` opened, withdrawn: its
+    /// prompt was answered in its own dialog, or it moved on. Their ids.
+    pub fn withdraw_held(&mut self, session: &str, now: jiff::Timestamp) -> Vec<String> {
+        let ids: Vec<String> = self.decisions.iter().filter(|d| d.permission.is_some() && d.opened_by == session && d.state == DecisionState::Open).map(|d| d.id.clone()).collect();
+        ids.into_iter().filter(|id| self.release(id, lists::Resolution::Withdrawn, now).is_ok()).collect()
+    }
+
+    /// `signature`, an approval for a permission prompt's Allow, taken: a
+    /// second time is refused, so one approval allows one prompt.
+    pub fn spend(&mut self, signature: &str) -> Result<(), Refusal> {
+        if self.spent.iter().any(|s| s == signature) {
+            return Err(Refusal::NotPermitted { why: "this approval was used already: each Allow is approved once".into() });
+        }
+        self.spent.push(signature.into());
+        let over = self.spent.len().saturating_sub(SPENT_KEPT);
+        self.spent.drain(..over);
+        Ok(())
+    }
+
     /// The unfinished lists `session` holds.
     pub fn held_by<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a List> + 'a {
         self.lists.iter().filter(move |l| l.holder.session == session && !l.state.is_finished())
@@ -359,7 +436,7 @@ impl Store {
     /// The answered decisions not yet applied on the lists `session` holds
     /// (D7): what its claim, its wait and its turn's end hand it.
     pub fn answered_for(&self, session: &str) -> Vec<Decision> {
-        self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).cloned().collect()
+        self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).filter(|d| d.permission.is_none()).cloned().collect()
     }
 
     /// Whether `answered` (what a turn's end hands its session) holds a
@@ -443,11 +520,14 @@ pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, projec
             Ok(one(store.ask(&project, &key, (**decision).clone(), &caller.session, now, mint)?))
         }
         LocalCall::Decisions { list, .. } => {
-            let decisions = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
+            let decisions = store.decisions.iter().filter(|d| d.permission.is_none() && matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
             Ok(lists::LocalReply { decision: None, decisions })
         }
         LocalCall::Resolve { decision, outcome, asked_again, .. } => {
             let d = store.decision(decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(decision)))?;
+            if d.permission.is_some() {
+                return Err(Refusal::Invalid("a permission prompt is gruntas's to close: its hook does, as the prompt ends".into()));
+            }
             let l = store.list(&d.project, &d.list).ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
             caller.may_write(&l.holder)?;
             Ok(one(store.resolve(decision, *outcome, asked_again.as_deref(), now)?))
@@ -532,6 +612,7 @@ pub fn take(dir: &Path, a: &gruntas_client::protocol::Activity, registry: &super
         continues: tasks.get(session).and_then(|t| t.metadata.gruntas.continued_from.as_ref()).map(|c| c.value.clone()),
     };
     let changed = Store::update(dir, now, |store| match a {
+        Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => Err(Refusal::Invalid(format!("list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another", permission::LIST_PREFIX))),
         Activity::List { key, title, reference, tasks: given, state, pr, .. } => {
             let mut holder = (caller.session.clone(), caller.started_by.clone());
             let mut reopens = true;
