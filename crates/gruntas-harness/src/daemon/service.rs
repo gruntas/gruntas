@@ -83,7 +83,7 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
     let log = log.display().to_string().replace('%', "%%");
     let vars: String = environment(env).iter().map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}")))).collect();
     format!(
-        "# Written by `gruntas machines always-on on`; `gruntas machines always-on off` removes it.\n\
+        "# Written by `gruntas server install`; `gruntas server uninstall` removes it.\n\
          [Unit]\n\
          Description=gruntas host: agent sessions that outlive the terminal\n\
          \n\
