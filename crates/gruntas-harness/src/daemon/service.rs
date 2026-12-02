@@ -184,7 +184,7 @@ pub struct Found {
     pub linger: Option<bool>,
     /// A daemon gruntas started on demand runs a turn and holds the socket
     /// the service would bind: the service is enabled, not started, and
-    /// that daemon starts it once its turns finish (R-SRV-6, `start`).
+    /// that daemon starts it once its turns finish (R-SRV-6, `handover_start`).
     pub held: bool,
 }
 
@@ -448,7 +448,7 @@ mod tests {
 
     /// R-SRV-6: a daemon gruntas started that runs a turn holds the socket:
     /// the unit is enabled, not started, and the agent not loaded; the
-    /// daemon runs `start` once its turns finish.
+    /// daemon runs `handover_start` once its turns finish.
     #[test]
     fn r_srv_6_install_enables_without_starting_while_a_turn_holds_the_socket() {
         let file = Path::new("/home/ada/.config/systemd/user/gruntas-host.service");
