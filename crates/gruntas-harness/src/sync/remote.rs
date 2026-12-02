@@ -5,26 +5,21 @@
 
 use gruntas_client::host_command::{refusal, HostAnswer};
 use gruntas_client::remote::{Lowered, Remote};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The global config beside the `sessions` directory, in gruntas's home.
 fn config(sessions: &Path) -> Option<PathBuf> {
     sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG))
 }
 
-/// What the global config names for `key`: `Ok(None)` when the file or
-/// the key is not there, `Err` when the file or the value does not read.
-fn named(sessions: &Path, key: &str) -> Result<Option<String>, ()> {
-    let Some(file) = config(sessions) else { return Ok(None) };
-    let raw = match std::fs::read(&file) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
-    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| ())?;
-    match v.get(key).filter(|v| !v.is_null()) {
+/// What `raw`, the global config, names for `key`: `Err` for a value that
+/// is no string.
+fn named<'a>(raw: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, ()> {
+    match raw.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
-        Some(v) => v.as_str().map(|s| Some(s.to_string())).ok_or(()),
+        Some(v) => v.as_str().map(Some).ok_or(()),
     }
 }
 
@@ -32,40 +27,60 @@ fn named(sessions: &Path, key: &str) -> Result<Option<String>, ()> {
 /// narrowest, when the file or the value does not read, so a broken
 /// config never widens what a browser may do.
 pub fn level(sessions: &Path) -> Remote {
-    match named(sessions, gruntas_client::remote::KEY) {
+    config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map_or(Remote::Off, |raw| level_in(&raw))
+}
+
+fn level_in(raw: &Map<String, Value>) -> Remote {
+    match named(raw, gruntas_client::remote::KEY) {
         Ok(None) => Remote::default(),
-        Ok(Some(s)) => Remote::parse(&s).unwrap_or(Remote::Off),
+        Ok(Some(s)) => Remote::parse(s).unwrap_or(Remote::Off),
         Err(()) => Remote::Off,
     }
 }
 
-/// `setting`'s value as this machine acts on it.
-fn current(sessions: &Path, setting: Lowered) -> String {
+/// `setting`'s value in `raw` as this machine acts on it: each one's
+/// default when none is named, its narrowest when the value does not read
+/// (as `steer::read_key` reads `steer` and `decide`).
+fn current(raw: &Map<String, Value>, setting: Lowered) -> String {
     match setting {
-        Lowered::Remote => level(sessions).name().into(),
-        Lowered::Steer | Lowered::Decide => crate::steer::read_key(sessions, setting.key()).name().into(),
-        // Off unless the config names a value it knows (spec, D12).
-        Lowered::Permissions => named(sessions, setting.key()).ok().flatten().filter(|v| setting.rank(v).is_some()).unwrap_or_else(|| "off".into()),
+        Lowered::Remote => level_in(raw).name().into(),
+        Lowered::Steer | Lowered::Decide => match named(raw, setting.key()) {
+            Ok(None) => crate::steer::Setting::default(),
+            Ok(Some(s)) => crate::steer::Setting::parse(s).unwrap_or(crate::steer::Setting::Children),
+            Err(()) => crate::steer::Setting::Children,
+        }
+        .name()
+        .into(),
+        // Off, its default (spec, D12), unless a value it knows is named.
+        Lowered::Permissions => named(raw, setting.key()).ok().flatten().filter(|v| setting.rank(v).is_some()).unwrap_or("off").into(),
     }
 }
 
 /// The `lower` command on `host`: `setting` set to `value` in the global
 /// config when it is no wider than the current value, answered `lowered`
-/// with it; refused `widen_on_terminal` otherwise.
+/// with it; refused `widen_on_terminal` otherwise. One at a time, the
+/// check made on the config it writes back, so two lowerings at once never
+/// leave a setting wider than either, nor undo each other.
 pub(crate) fn lower(sessions: &Path, host: &str, setting: Lowered, value: &str) -> HostAnswer {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let key = setting.key();
-    let now = current(sessions, setting);
-    if !setting.narrows(value, &now) {
-        return HostAnswer::refused(refusal::WIDEN_ON_TERMINAL, format!("{value} widens {key} on {host}, which is {now}. Only a terminal widens it: on {host}, run {}.", setting.raise_with(value)));
-    }
     let Some(file) = config(sessions) else { return HostAnswer::refused("host_failed", format!("{host} has no config to write {key} to")) };
-    let written = crate::connect::read_config(&file).and_then(|mut raw| {
-        raw.insert(key.into(), serde_json::Value::String(value.into()));
-        crate::connect::write_config(&file, &raw).map_err(|e| format!("writing {}: {e}", file.display()))
-    });
-    match written {
+    // A config that does not read is not written over: what it holds is
+    // read as the narrowest already.
+    let mut raw = match crate::connect::read_config(&file) {
+        Ok(raw) => raw,
+        Err(e) => return HostAnswer::refused("host_failed", format!("{host} could not lower {key}: {e}")),
+    };
+    let now = current(&raw, setting);
+    if !setting.narrows(value, &now) {
+        let how = setting.raise_with(value).map_or_else(|| "on a terminal there".to_string(), |c| format!("on {host}, run {c}"));
+        return HostAnswer::refused(refusal::WIDEN_ON_TERMINAL, format!("{value} widens {key} on {host}, which is {now}. Only a terminal widens it: {how}."));
+    }
+    raw.insert(key.into(), Value::String(value.into()));
+    match crate::connect::write_config(&file, &raw) {
         Ok(()) => HostAnswer::Lowered { setting, value: value.into() },
-        Err(e) => HostAnswer::refused("host_failed", format!("{host} could not lower {key}: {e}")),
+        Err(e) => HostAnswer::refused("host_failed", format!("{host} could not lower {key}: writing {}: {e}", file.display())),
     }
 }
 
@@ -110,12 +125,34 @@ mod tests {
         }
         assert_eq!(read(&sessions)["rollover"], "off");
         let before = read(&sessions);
-        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "gruntas config set permissions allow")] {
+        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "on a terminal there.")] {
             let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value) else { panic!("{setting:?} {value} widened") };
             assert_eq!(code, refusal::WIDEN_ON_TERMINAL);
-            assert!(message.contains(&format!("on box, run {raise}.")), "{message}");
+            assert!(message.ends_with(raise) || message.contains(&format!("on box, run {raise}.")), "{message}");
         }
         assert_eq!(read(&sessions), before, "nothing was written");
+    }
+
+    /// TG02: lowerings at once each hold: none undoes another, and the
+    /// setting ends no wider than the narrowest asked.
+    #[test]
+    fn tg02_lowerings_at_once_never_widen_nor_undo_each_other() {
+        let sessions = home("race", Some(r#"{"remote":"full","steer":"any"}"#));
+        std::thread::scope(|s| {
+            for (setting, value) in [(Lowered::Remote, "answer"), (Lowered::Remote, "off"), (Lowered::Steer, "children"), (Lowered::Remote, "steer")] {
+                let sessions = &sessions;
+                s.spawn(move || lower(sessions, "box", setting, value));
+            }
+        });
+        assert_eq!(read(&sessions), serde_json::json!({"remote": "off", "steer": "children"}));
+    }
+
+    /// TG02: a config that does not read is not written over.
+    #[test]
+    fn tg02_lower_leaves_a_broken_config_alone() {
+        let sessions = home("broken", Some("not json"));
+        assert!(matches!(lower(&sessions, "box", Lowered::Remote, "off"), HostAnswer::Refused { code, .. } if code == "host_failed"));
+        assert_eq!(std::fs::read(config(&sessions).unwrap()).unwrap(), b"not json");
     }
 
     /// TG02: with no config, each setting's default is what is narrowed.

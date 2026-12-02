@@ -684,7 +684,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant or remote",
               "required": true
             }
           ],
@@ -697,7 +697,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant` and `remote`, which always write the global config",
               "required": true
             },
             {
@@ -1561,6 +1561,19 @@ stdout:
           "name": "target",
           "summary": "A machine (by name, or 8+ characters of its id) or a session id",
           "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "remote",
+      "usage": "gruntas remote [off|answer|steer|full]",
+      "summary": "How much your phone and other browser devices may do on this machine",
+      "args": [
+        {
+          "name": "level",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "required": false
         }
       ],
       "hidden": true
@@ -3125,7 +3138,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant or remote",
               "required": true
             }
           ],
@@ -3138,7 +3151,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant` and `remote`, which always write the global config",
               "required": true
             },
             {
@@ -4002,6 +4015,19 @@ tty:
           "name": "target",
           "summary": "A machine (by name, or 8+ characters of its id) or a session id",
           "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "remote",
+      "usage": "gruntas remote [off|answer|steer|full]",
+      "summary": "How much your phone and other browser devices may do on this machine",
+      "args": [
+        {
+          "name": "level",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "required": false
         }
       ],
       "hidden": true

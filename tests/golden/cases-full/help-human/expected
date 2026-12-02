@@ -144,6 +144,8 @@ More
   devices list        The devices on your device list, this one marked
   devices add         Show a code that adds a new machine to your devices
   devices remove      Take a device off your list and rotate your key
+  remote              How much your phone and other browser devices may do on
+                      this machine
   host status         Whether the daemon runs: socket, pid, uptime, sessions
   host attach         Follow a session in the daemon, live, as stream-json
   host stop           Stop the daemon, once no turn runs in it

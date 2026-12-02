@@ -208,6 +208,27 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "The answer to a `lower`: the setting and the value it has now.",
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/Lowered"
+        },
+        "value": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "lowered"
+        }
+      },
+      "required": [
+        "type",
+        "setting",
+        "value"
+      ]
     }
   ],
   "$defs": {
@@ -1128,6 +1149,16 @@
       },
       "required": [
         "text"
+      ]
+    },
+    "Lowered": {
+      "description": "A setting the `lower` command narrows (D10, D11): any of them, from\nany device, at every remote level.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "steer",
+        "decide",
+        "permissions"
       ]
     }
   }

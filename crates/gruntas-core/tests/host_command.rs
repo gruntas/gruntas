@@ -762,6 +762,23 @@ fn tg02_lower_names_a_setting_and_one_of_its_values() {
     assert!(Lowered::Permissions.narrows("deny", "allow") && !Lowered::Permissions.narrows("allow", "off"));
 }
 
+/// TG02 (D10): whether a sender is a browser is its kind on the verified
+/// list, and a refusal names the host by its name there; a machine is
+/// never held to `remote`, whatever the command says of itself.
+#[test]
+fn tg02_open_command_judges_a_browser_by_its_kind_on_the_list() {
+    let w = World { tablet: K { kind: Kind::Browser, ..K::device(3, "Telegram on iPhone") }, ..world() };
+    let c = chain(&w);
+    let read = HostCommand::Read { session: GOD_SESSION.into(), page: None };
+    let open = |from: &K, remote: Remote| {
+        let sealed = host_command::seal_command(&read, ID, &from.id(), &w.host.id(), &keys(1), 1).unwrap();
+        host_command::open_command(&sealed, ID, &from.id(), &w.host.id(), &keys(1), &c, remote).unwrap()
+    };
+    assert_eq!(open(&w.tablet, Remote::Steer), Err(HostAnswer::refused("remote_too_low", "host doesn't take this from a phone. On host, run gruntas remote full.")));
+    assert_eq!(open(&w.tablet, Remote::Full), Ok(read.clone()));
+    assert_eq!(open(&w.phone, Remote::Off), Ok(read.clone()), "a machine is never held to remote");
+}
+
 /// BC07: every command type a host knows is classified in the corpus.
 #[test]
 fn bc07_every_command_the_host_knows_is_classified() {

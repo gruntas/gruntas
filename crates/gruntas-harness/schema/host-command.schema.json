@@ -281,6 +281,27 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "`setting` narrowed to `value` (Telegram spec, D10, D11), taken from\nany device at every `remote` level. Answered `lowered` with the\nvalue now set, or refused `widen_on_terminal` for a value wider\nthan the current one, which only a person at a terminal sets.",
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/Lowered"
+        },
+        "value": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "lower"
+        }
+      },
+      "required": [
+        "type",
+        "setting",
+        "value"
+      ]
     }
   ],
   "$defs": {
@@ -895,6 +916,16 @@
       "required": [
         "text",
         "origin"
+      ]
+    },
+    "Lowered": {
+      "description": "A setting the `lower` command narrows (D10, D11): any of them, from\nany device, at every remote level.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "steer",
+        "decide",
+        "permissions"
       ]
     }
   }
