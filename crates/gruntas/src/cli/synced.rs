@@ -261,8 +261,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         .map(|(h, online)| {
             let (origin, url) = here.as_ref().filter(|_| !h.this_machine)?;
             Some(match &h.announced {
-                None => "no announcement yet: run gruntas machines always-on on there".to_string(),
-                Some(_) if !online => "offline: start gruntas's host service there".to_string(),
+                None => "no announcement yet: run gruntas server install there".to_string(),
+                Some(_) if !online => "offline: start the server there: gruntas server install".to_string(),
                 Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url).unwrap_or_else(|| "ready".into()),
             })
         })
@@ -979,7 +979,7 @@ fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announ
 
 /// The refusal of a host that is offline, `seen` saying since when.
 fn offline(name: &str, seen: &str) -> Error {
-    fail("host_offline", format!("{} is offline ({seen}): start gruntas there, or gruntas machines always-on on", super::sync::printable(name)))
+    fail("host_offline", format!("{} is offline ({seen}): start gruntas there, or gruntas server install", super::sync::printable(name)))
 }
 
 /// `dir` as the host is asked for it: `~` expanded to `home`, made absolute
@@ -1078,8 +1078,8 @@ mod tests {
         a.announcement.instances.retain(|i| !i.ready);
         assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai — set the key of openai".into()));
         a.online = false;
-        assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas machines always-on on".into()));
-        assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas machines always-on on");
+        assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas server install".into()));
+        assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas server install");
     }
 
     /// R-HOST-4: `--host` names a machine on the list by its name in any

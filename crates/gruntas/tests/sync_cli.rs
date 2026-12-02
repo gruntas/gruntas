@@ -1289,7 +1289,7 @@ fn r_host_4_an_offline_host_is_refused_and_nothing_is_sent() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &a.repo.display().to_string(), "say hi"]);
-    assert!(err.contains("a is offline (") && err.contains("): start gruntas there, or gruntas machines always-on on"), "{err}");
+    assert!(err.contains("a is offline (") && err.contains("): start gruntas there, or gruntas server install"), "{err}");
     let err = sync_new_refused(&w, &b, &["--host", "nobody", "--cwd", "/x", "say hi"]);
     assert!(err.contains("no machine named 'nobody' — gruntas machines lists yours"), "{err}");
 }

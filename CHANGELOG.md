@@ -34,6 +34,14 @@ breaking changes may affect it without notice.
   reports `linger_off`. A server running then is not restarted: its new unit
   applies at its next start. gruntas never changes linger by itself.
 
+- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
+  this machine serves, or is held back only by its battery; otherwise it fails
+  with the first blocker's fix from `gruntas server status` (`gruntas server
+  install` when it is not installed). It is skipped when you declined the
+  server — a no at an earlier gruntas's first run counts — when this machine
+  is not registered for sync, and where there is no service. A script that
+  read `always_on` from `doctor --json` reads `server`.
+
 ### Added
 
 - **`gruntas server` says whether this machine serves your other machines.**
@@ -52,6 +60,7 @@ breaking changes may affect it without notice.
   is installed again with `gruntas server install`, which rewrites the unit.
   `gruntas server accept on|off` is the new name of `gruntas machines accept`,
   which still works.
+
 - **A machine on battery takes no work from your other machines.** While a
   laptop draws from its battery, its announcement says it is not accepting,
   with the reason `on_battery`, and a task another machine hands it anyway is
@@ -63,6 +72,7 @@ breaking changes may affect it without notice.
   on battery the fix and placement's reason say "on battery — it takes work
   again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
+
 - **`gruntas server install` starts the server at boot; `gruntas server
   uninstall` takes it away.** Install writes the systemd user unit or launchd
   agent, enables and starts it, and on Linux turns on linger for you
@@ -83,6 +93,7 @@ breaking changes may affect it without notice.
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
   work, as hidden names for these.
+
 - **`gruntas server install` while an agent is working hands over when it
   finishes.** A host daemon gruntas started on its own, with a turn running,
   is no longer stopped or refused: install enables the service without
@@ -112,6 +123,11 @@ breaking changes may affect it without notice.
   it. `gruntas host stop` and `gruntas host serve` still work, as hidden
   aliases.
 
+- **`gruntas server status` says when a laptop is on battery.** Its `power`
+  is `ac`, `battery` or `unknown`, and on battery the record has an
+  `on_battery` blocker with no fix: "'laptop' is reachable, but not taking
+  work: on battery", and that it takes work again on mains power.
+
 ### Changed
 
 - **A delegated task goes to a machine with clearly more room.** A task
@@ -126,6 +142,22 @@ breaking changes may affect it without notice.
   `Running on desk: it has more room (headroom 0.81, here 0.30).` How the other
   machines rank, a host pin, and the fallback to this machine when they all
   refuse are unchanged.
+
+- **First run offers the server with a default of yes on every machine,
+  laptops too.** A laptop on battery takes no one else's work, so pressing
+  Enter at "Keep this machine available while you're away?" installs the
+  server everywhere. A no is recorded as `gruntas server uninstall` records
+  it, and so is a no at the end of `gruntas sync join` (Esc, Ctrl-C or a
+  closed input is no answer, and nothing is recorded); a machine whose server
+  is installed, or that declined it, is not asked again.
+
+- **Every message and help text names `gruntas server`.** An offline or
+  UNKNOWN machine in `gruntas machines`, `gruntas sync new --host`, `gruntas
+  status` and `gruntas ping`, a server that failed to start, and the daemon's
+  own errors now name `gruntas server install`, `status`, `stop` or `logs`
+  instead of `gruntas machines always-on on` or `gruntas host …`, which still
+  work. `gruntas host` leaves `gruntas help` (`help --all` still lists it):
+  every command under it is the server's now, and `host attach` stays, hidden.
 
 ## [2026.12.1] - 2026-12-01
 

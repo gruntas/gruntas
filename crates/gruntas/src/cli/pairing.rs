@@ -588,7 +588,7 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
 /// The first-run flow's hand-off for an account that already has machines
 /// (`first_run::add_a_machine`): the same join, as the machine just signed
-/// in, ending at "Joined as …". The always-on offer is not made here — the
+/// in, ending at "Joined as …". The server is not offered here — the
 /// setup flow asks it after the model step.
 pub(super) fn join_new_machine(ctx: &mut Ctx, client: Client) -> Result<(), Error> {
     terminal(ctx, JOIN_OFF_TERMINAL)?;
@@ -755,35 +755,52 @@ fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
 /// What a join ends saying (R-ALLOC-13): acceptance is the default.
 const TAKES_WORK: &str = "This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off.";
 
-/// The always-on host service a machine needs to take work, offered at the
-/// end of a join, yes by default: a laptop joined only to follow declines.
-/// The join is done whatever happens here, so a service that will not start
-/// is said, never an error. Whether it was enabled.
+/// The server a machine needs to take work, offered at the end of a join,
+/// yes by default: a laptop joined only to follow declines, and that no
+/// is recorded as `gruntas server uninstall` records it (R-SRV-11). The
+/// join is done whatever happens here, so a server that will not start is
+/// said, never an error. Whether it was installed.
 #[cfg(unix)]
 fn offer_service(ctx: &mut Ctx) -> bool {
-    let question = "Run the always-on host service, so this machine can take work from your other machines?";
-    let yes = if unattended(ctx) {
+    use gruntas_harness::daemon::service;
+    // Asked once: a person who declined it keeps their answer, and a server
+    // already installed has nothing to ask.
+    if super::server::declined() {
+        return false;
+    }
+    if service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+        return true;
+    }
+    let question = "Install the server, so this machine takes work from your other machines while you're away (never on battery)?";
+    // `None` is no answer: stdin closed, Esc or Ctrl-C.
+    let answer = if unattended(ctx) {
         let mut line = String::new();
-        // No line at all (stdin closed) is no: a test stand-in never
+        // No line at all (stdin closed) is no answer: a test stand-in never
         // installs a service it was not asked to.
         let read = std::io::stdin().read_line(&mut line).unwrap_or(0);
-        let yes = read > 0 && !matches!(line.trim().to_lowercase().as_str(), "n" | "no");
-        let _ = writeln!(ctx.io.stderr, "{question} [Y/n] {}", if yes { "y" } else { "n" });
-        yes
+        let answer = (read > 0).then(|| !matches!(line.trim().to_lowercase().as_str(), "n" | "no"));
+        let _ = writeln!(ctx.io.stderr, "{question} [Y/n] {}", if answer == Some(true) { "y" } else { "n" });
+        answer
     } else {
-        inquire::Confirm::new(question).with_default(true).prompt().unwrap_or(false)
+        inquire::Confirm::new(question).with_default(true).prompt().ok()
     };
-    if !yes {
-        let _ = writeln!(ctx.io.stderr, "Not enabled. `gruntas machines always-on on` does it later.");
+    if answer != Some(true) {
+        // Only a real no is kept as declined, as first run keeps it.
+        if answer == Some(false)
+            && let Err(e) = super::server::decline(true)
+        {
+            let _ = writeln!(ctx.io.stderr, "Your answer was not kept: {}", e.fix());
+        }
+        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
         return false;
     }
     match super::host::set_service(ctx, true) {
         Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "The host daemon runs as a service: {}", file.display());
+            let _ = writeln!(ctx.io.stderr, "The server starts on its own: {}", file.display());
             true
         }
         Err(e) => {
-            let _ = writeln!(ctx.io.stderr, "The host service did not start: {e} Run `gruntas machines always-on on` to try again.");
+            let _ = writeln!(ctx.io.stderr, "The server did not start: {e} Run `gruntas server install` to try again.");
             false
         }
     }

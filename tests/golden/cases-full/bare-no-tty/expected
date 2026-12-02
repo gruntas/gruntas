@@ -1392,7 +1392,7 @@ stdout:
     },
     {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
@@ -1411,7 +1411,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",
@@ -3950,7 +3950,7 @@ tty:
     },
     {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
@@ -3969,7 +3969,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",

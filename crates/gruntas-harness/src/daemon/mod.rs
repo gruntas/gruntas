@@ -208,7 +208,7 @@ pub async fn ensure(env: &dyn Fn(&str) -> String, cwd: &Path, version: &str, ans
             Err(client::ConnectError::Absent) if tokio::time::Instant::now() >= deadline => {
                 return Err(EngineError::new(
                     "host_unavailable",
-                    format!("the host daemon did not open {} within {} s — its log says why: `gruntas host status`", path.display(), SPAWN_WAIT.as_secs()),
+                    format!("the host daemon did not open {} within {} s — its log says why: `gruntas server logs`", path.display(), SPAWN_WAIT.as_secs()),
                 ));
             }
             Err(client::ConnectError::Absent) => {
@@ -489,7 +489,7 @@ pub fn attach(env: &dyn Fn(&str) -> String, version: &str, session: &str, out: &
                     }
                     live = true;
                 }
-                else => return Err(EngineError::new("host_gone", "the host daemon closed the connection before the turn ended — `gruntas host status` says whether it is up")),
+                else => return Err(EngineError::new("host_gone", "the host daemon closed the connection before the turn ended — `gruntas server status` says whether it is up")),
             }
         }
     })
