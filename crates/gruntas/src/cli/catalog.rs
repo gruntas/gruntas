@@ -1792,7 +1792,9 @@ mod tests {
 
     /// R-SRV-13: no message names an old server command. Read from the
     /// sources, outside comments, tests and the catalog's alias entries,
-    /// with lines joined so a name wrapped across two is found.
+    /// with lines joined so a name wrapped across two is found. The
+    /// protocol's doc comments are read too: the harness's JSON Schema
+    /// publishes them.
     #[test]
     fn r_srv_13_no_message_names_an_old_server_command() {
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1807,14 +1809,16 @@ mod tests {
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for dir in ["src", "../gruntas-harness/src"] {
-            sources(&root.join(dir), &mut files);
+        for (dir, docs) in [("src", false), ("../gruntas-harness/src", false), ("../gruntas-core/src", true)] {
+            let mut found = Vec::new();
+            sources(&root.join(dir), &mut found);
+            files.extend(found.into_iter().map(|f| (f, docs)));
         }
         assert!(files.len() > 50, "{}", files.len());
-        for file in files {
+        for (file, docs) in files {
             let source = std::fs::read_to_string(&file).unwrap();
             let code = source.split("mod tests {").next().unwrap();
-            let said: Vec<&str> = code.lines().map(str::trim).filter(|l| !l.starts_with("//") && !l.contains("cmd(\"")).collect();
+            let said: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
             assert_eq!(says_an_old_server_name(&said.join(" ")), None, "{}", file.display());
         }
     }

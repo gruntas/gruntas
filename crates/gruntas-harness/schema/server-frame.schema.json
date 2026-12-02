@@ -2431,7 +2431,7 @@
       ]
     },
     "HostStatus": {
-      "description": "How the host daemon is: `gruntas host status`.",
+      "description": "How the host daemon is: `gruntas server status`.",
       "type": "object",
       "properties": {
         "pid": {

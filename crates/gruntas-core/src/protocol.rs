@@ -1502,7 +1502,7 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renamed_to: Option<String>,
     },
-    /// Asks the daemon to exit — `gruntas host stop`, or `gruntas machines always-on on`
+    /// Asks the daemon to exit — `gruntas server stop`, or `gruntas server install`
     /// handing over to the service. Refused with `host_busy` while a turn
     /// runs, and with `host_in_use` while another client is connected
     /// unless `force` (an interactive client connected to it reconnects to the next one);
@@ -1856,7 +1856,7 @@ pub enum OfferStage {
     Failed,
 }
 
-/// How the host daemon is: `gruntas host status`.
+/// How the host daemon is: `gruntas server status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
