@@ -29,7 +29,7 @@ most 1 KiB holding exactly these eight fields:
 | 400 | a field missing, extra or malformed, or the body too big |
 | 401 | the bearer is wrong |
 | 429 | the chat's budget is spent (a message a second, 30 an hour); `Retry-After` says when |
-| 502 | the Bot API refused: `{"error":"bot_api","status":<its HTTP status>}` |
+| 502 | the Bot API refused, or could not be reached: `{"error":"bot_api","status":<its HTTP status, or 0>}` |
 | 503 | the Worker's secrets are missing or shorter than 32 characters |
 
 The message is the class's template over the count and the machine

@@ -182,12 +182,38 @@ function configured(secret: string | undefined): boolean {
   return typeof secret === "string" && secret.length >= SECRET_MIN;
 }
 
-/** The body as text, or null past `max` bytes. */
+/**
+ * The body as UTF-8 text, or null past `max` bytes or when it is not UTF-8.
+ * Read a chunk at a time and abandoned at the limit, so a body that declares
+ * no length is never held whole.
+ */
 async function read(req: Request, max: number): Promise<string | null> {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > max) return null;
-  const bytes = await req.arrayBuffer();
-  return bytes.byteLength > max ? null : new TextDecoder().decode(bytes);
+  if (Number(req.headers.get("content-length") ?? "0") > max) return null;
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 /** Two secrets compared in constant time: their SHA-256s, byte by byte. */
@@ -208,14 +234,22 @@ async function take(env: Env, chat: number): Promise<number> {
   return res.status === 200 ? 0 : Number(res.headers.get("retry-after") ?? "1");
 }
 
-/** sendMessage, the one Bot API method the relay calls; the Bot API's HTTP status. */
+/**
+ * sendMessage, the one Bot API method the relay calls; the Bot API's HTTP
+ * status, or 0 when it could not be reached. The error is dropped, never
+ * thrown or logged: the URL it was raised over holds the token.
+ */
 async function send(env: Env, message: Record<string, unknown>): Promise<number> {
-  const res = await fetch(`${API}/bot${env.BOT_TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(message),
-  });
-  return res.status;
+  try {
+    const res = await fetch(`${API}/bot${env.BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(message),
+    });
+    return res.status;
+  } catch {
+    return 0;
+  }
 }
 
 function status(code: number): Response {

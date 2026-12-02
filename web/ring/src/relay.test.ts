@@ -175,6 +175,31 @@ test("any extra, missing or malformed field is rejected, and nothing is sent", a
   assert.equal(calls.length, 0);
 });
 
+test("a body past the limit is refused without a declared length, and an unreachable Bot API is a 502", async () => {
+  const big = new ReadableStream<Uint8Array>({
+    pull(c) {
+      c.enqueue(new Uint8Array(512).fill(0x20));
+    },
+  });
+  const req = new Request("https://ring.example/ring", {
+    method: "POST",
+    body: big,
+    headers: { authorization: `Bearer ${SECRET}` },
+    duplex: "half",
+  } as RequestInit);
+  assert.equal((await relay.fetch(req, env)).status, 400);
+  assert.equal(calls.length, 0);
+
+  globalThis.fetch = (async () => {
+    throw new TypeError(`fetch failed: https://api.telegram.org/bot${TOKEN}/sendMessage`);
+  }) as typeof fetch;
+  const res = await ring(good);
+  assert.equal(res.status, 502);
+  const body = await res.text();
+  assert.ok(!body.includes(TOKEN), body);
+  assert.deepEqual(JSON.parse(body), { error: "bot_api", status: 0 });
+});
+
 test("no caller text but the machine reaches a message", async () => {
   // Every string field at its most hostile valid value: only the machine is in the text.
   for (const cls of Object.keys(TEMPLATES)) {
