@@ -48,8 +48,30 @@ breaking changes may affect it without notice.
   on battery the fix and placement's reason say "on battery — it takes work
   again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
+- **`gruntas server install` starts the server at boot; `gruntas server
+  uninstall` takes it away.** Install writes the systemd user unit or launchd
+  agent, enables and starts it, and on Linux turns on linger for you
+  (`loginctl enable-linger`, no sudo), printing each command before it runs
+  it; it ends with the server record. Run again, it repairs only what is
+  missing: the file, its enablement, linger, or a binary that moved. Where
+  linger needs root, the server still runs and the record names the fix,
+  `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
+  and leaves linger alone. On macOS it stays a launchd agent that starts at
+  login. The systemd unit now appends the daemon's output to `host.log` in
+  gruntas's home, as the launchd agent does. `uninstall` stops the service,
+  removes its file, leaves linger alone, and records that you declined the
+  server (`server.declined` in config.json), which `install` clears.
+  `gruntas machines always-on on|off` and `gruntas host enable|disable` still
+  work, as hidden names for these.
 
 ### Breaking change
+
+- **On Linux, run `gruntas server install` once to start at boot.** A server
+  installed before this release (`gruntas machines always-on on`) still
+  starts only when you log in and stops when you log out. Running
+  `gruntas server install` once turns on linger, so it starts at boot and keeps
+  running while you are logged out; until then `gruntas server status`
+  reports `linger_off`. gruntas never changes linger by itself.
 
 - **`gruntas host status` is now `gruntas server status`.** It still runs, and
   prints the server record. Its `--json` keeps every field it had, where it
