@@ -518,6 +518,9 @@ pub enum RunRefusal {
     NoSlot,
     /// This machine takes no handed-over tasks (`gruntas machines accept off`, D14).
     NotAccepting,
+    /// This machine draws from its battery (R-SRV-8): it takes work again on
+    /// mains power.
+    OnBattery,
     /// The child's lease was refused as over the person's machine limit (D15).
     MachineLimit,
     /// The job did not open, or did not apply here, or the `run` came past
@@ -526,7 +529,7 @@ pub enum RunRefusal {
 }
 
 impl RunRefusal {
-    pub const ALL: [RunRefusal; 6] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::MachineLimit, RunRefusal::BadJob];
+    pub const ALL: [RunRefusal; 7] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -534,6 +537,7 @@ impl RunRefusal {
             RunRefusal::NoModel => "no_model",
             RunRefusal::NoSlot => "no_slot",
             RunRefusal::NotAccepting => "not_accepting",
+            RunRefusal::OnBattery => "on_battery",
             RunRefusal::MachineLimit => "machine_limit",
             RunRefusal::BadJob => "bad_job",
         }
