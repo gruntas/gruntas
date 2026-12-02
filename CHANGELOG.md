@@ -76,7 +76,9 @@ breaking changes may affect it without notice.
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
-  gruntas's home, as the launchd agent does. `uninstall` stops the service,
+  gruntas's home, as the launchd agent does. The unit and the agent run
+  `gruntas server run`; one installed earlier, running `host serve`, keeps
+  working until `install` rewrites it. `uninstall` stops the service,
   removes its file, leaves linger alone, and records that you declined the
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
@@ -97,10 +99,8 @@ breaking changes may affect it without notice.
   `gruntas server run` runs it in the foreground, for a supervisor of your
   own. `gruntas server logs` prints the last 200 lines of `host.log` (`-n N`
   for another number; `--json` as `lines`) and `--follow` keeps printing
-  it; the systemd unit now
-  writes there too once installed again, as the launchd agent and a daemon
-  started on demand already do. `gruntas host stop` and `gruntas host serve`
-  still work, as hidden aliases.
+  it. `gruntas host stop` and `gruntas host serve` still work, as hidden
+  aliases.
 
 ### Changed
 
