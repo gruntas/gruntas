@@ -136,7 +136,7 @@ impl Inputs {
             out.push(Blocker::new("no_account_ready", "accepting", "No account here can run a task", Some("gruntas connect")));
         }
         if self.config_unreadable {
-            out.push(Blocker::new("accept_off", "accepting", "config.json cannot be read, so it takes no work: fix or remove ~/.gruntas/config.json", None));
+            out.push(Blocker::new("accept_off", "accepting", "gruntas's config.json cannot be read, so it takes no work until it is fixed", None));
         } else if !self.accept_setting {
             out.push(Blocker::new("accept_off", "accepting", "Set not to take work from your other machines", Some("gruntas server accept on")));
         }
