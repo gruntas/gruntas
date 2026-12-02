@@ -256,10 +256,18 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "later: no kit");
 
     // The next run: reminded again, never offered the kit again; piped too.
+    // A setup that forgot it asked does not ask again either: the service
+    // installed is the answer (R-SRV-11).
+    let path = b.root.join("home/.gruntas/first-run.json");
+    let mut state = b.state();
+    state["always_on_asked"] = false.into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     let mut t = wide(b.command(&api, &[]));
     says(&t, REMINDER);
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
+    assert!(!t.text().contains("Keep this machine"), "installed: not asked again: {:?}", t.text());
+    assert_eq!(b.state()["always_on_asked"], true);
     let out = b.command(&api, &[]).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
     let out = b.command(&api, &["machines", "--format", "human"]).output().unwrap();
