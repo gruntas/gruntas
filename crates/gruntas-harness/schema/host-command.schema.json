@@ -283,6 +283,27 @@
       ]
     },
     {
+      "description": "`setting` narrowed to `value` (Telegram spec, D10, D11), taken from\nany device at every `remote` level. Answered `lowered` with the\nvalue now set, or refused `widen_on_terminal` for a value wider\nthan the current one, which only a person at a terminal sets.",
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/Lowered"
+        },
+        "value": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "lower"
+        }
+      },
+      "required": [
+        "type",
+        "setting",
+        "value"
+      ]
+    },
+    {
       "description": "What a ring's nonce names (the Telegram spec, D7), on the machine\nthat rang. Answered `ring`, or refused `unknown_ring` for a nonce it\ndoes not hold or held for over 7 days.",
       "type": "object",
       "properties": {
@@ -909,6 +930,16 @@
       "required": [
         "text",
         "origin"
+      ]
+    },
+    "Lowered": {
+      "description": "A setting the `lower` command narrows (D10, D11): any of them, from\nany device, at every remote level.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "steer",
+        "decide",
+        "permissions"
       ]
     },
     "RingQuery": {

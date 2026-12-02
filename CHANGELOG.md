@@ -21,6 +21,21 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Each machine sets how much your phone may do there: `gruntas remote`.**
+  A browser device (the dashboard's, and soon Telegram's) used to get a
+  fixed set of commands everywhere. Now each machine has a `remote` setting:
+  `off` (only a ping), `answer` (adds reading lists, answering decisions and
+  opening a ring's item), `steer` (adds messaging and interrupting sessions;
+  the default, what a browser could do before, and rings' items) or `full` (adds reading transcripts, what
+  changed, the assistant's ledger, and talking to Gruntas). Raise it with
+  `gruntas remote <level>` (or `gruntas config set remote <level>`), which
+  asks for a yes at a terminal and refuses without one; `gruntas remote`
+  alone shows it. A command above the level is refused with the command
+  that raises it ("studio doesn't take this from a phone. On studio, run
+  gruntas remote full."). Any device can lower `remote`, `steer`, `decide`
+  or `permissions` at once, at every level, but never raise one. Machines
+  are unaffected.
+
 - **The ring relay, released with its hash.** @GruntasBot's token now has
   one holder: a small Cloudflare Worker in this repository (`web/ring`) that
   the registry asks to ring and that sends only a fixed message per kind of

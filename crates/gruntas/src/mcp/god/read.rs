@@ -90,7 +90,7 @@ mod tests {
             for _ in 0..200 {
                 if let Some(c) = host.api.put_presence(b"announcement", 30).unwrap().commands.into_iter().next() {
                     let from = DeviceId::parse(&c.from).unwrap();
-                    let Ok(HostCommand::Read { session, page: None }) = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap() else { panic!("not a first read") };
+                    let Ok(HostCommand::Read { session, page: None }) = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain, gruntas_client::remote::Remote::Steer).unwrap() else { panic!("not a first read") };
                     let answer = HostAnswer::Page(TranscriptPage { session, text: "<transcript from \"session\">\nassistant: done\n".repeat(200), next: Some("before:a7.0".into()) });
                     let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host.device, &from, &host.keys, host.chain.generation()).unwrap();
                     host.api.put_answer_record(&c.id, &record.expect("too big for an answer")).unwrap();
