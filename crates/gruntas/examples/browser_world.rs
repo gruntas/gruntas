@@ -122,6 +122,7 @@ fn main() {
             capacity: None,
             repositories: vec![],
             accepting: true,
+            not_accepting_reason: None,
             steer: None,
             form: Some(presence::Form::Laptop),
         };

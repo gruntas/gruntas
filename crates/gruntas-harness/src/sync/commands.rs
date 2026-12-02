@@ -56,7 +56,9 @@
 //! command opens (`host_command::open_command`). Then it is admitted
 //! (`admit`) before anything else, in this order: within its
 //! `notAfterMs` by this machine's clock (else `bad_job`), accepting (else
-//! `not_accepting`), a trusted directory whose origin is the task's (else
+//! `not_accepting`), on mains power (else `on_battery`, R-SRV-8; a task
+//! already running when the machine goes on battery runs to its end), a
+//! trusted directory whose origin is the task's (else
 //! `no_clone`), the model's instance ready here (else `no_model`), then an
 //! agent slot claimed (else `no_slot`), held until the child's turn
 //! completes. Then the job is read (never spent: a fallback machine may
@@ -555,6 +557,8 @@ pub struct Admission<'a> {
     /// This machine's clock, in milliseconds since the Unix epoch.
     pub now_ms: i64,
     pub accepting: bool,
+    /// Drawing from its battery now (R-SRV-8).
+    pub on_battery: bool,
     pub repositories: &'a [AnnouncedRepository],
     pub instances: &'a [AnnouncedInstance],
     pub agents: &'a crate::slots::Pool,
@@ -578,6 +582,9 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
     }
     if !here.accepting {
         return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines — gruntas machines accept on, there, turns that on".into()));
+    }
+    if here.on_battery {
+        return Err((RunRefusal::OnBattery, "this machine is on battery — it takes work again on mains power".into()));
     }
     let Some(repository) = here.repositories.iter().find(|r| r.origin == task.origin) else {
         return Err((RunRefusal::NoClone, format!("this machine has no trusted clone of {}", task.origin)));
@@ -677,7 +684,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let (registry, reports) = (o.instances)();
     let Some(agents) = registry.agents.as_ref() else { return tell(RunRefusal::NoSlot.answer(format!("{host} has no agent slots to run a task in"))) };
     let instances = super::announce::instances(&registry, &reports, None);
-    let here = Admission { now_ms: now_ms(), accepting, repositories: &repositories, instances: &instances, agents };
+    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents };
     let Admitted { directory, model, slot } = match admit(&task, &here) {
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
@@ -1167,7 +1174,7 @@ mod tests {
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 1);
         let repositories = [AnnouncedRepository { directory: "/home/ann/app".into(), origin: "github.com/acme/app".into() }];
         let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None }];
-        let here = Admission { now_ms: 1_000, accepting: true, repositories: &repositories, instances: &instances, agents: &agents };
+        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents };
         let task = RunTask {
             origin: "github.com/acme/app".into(),
             model: crate::protocol::ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() },
@@ -1180,12 +1187,21 @@ mod tests {
         let refused = |t: &RunTask, h: &Admission<'_>| admit(t, h).map(|_| ()).unwrap_err().0;
         assert_eq!(refused(&task, &Admission { now_ms: 31_001, ..here }), RunRefusal::BadJob, "past its deadline: the supervisor has moved on");
         assert_eq!(refused(&task, &Admission { accepting: false, ..here }), RunRefusal::NotAccepting);
+        assert_eq!(refused(&task, &Admission { accepting: false, on_battery: true, ..here }), RunRefusal::NotAccepting, "accept off says so first");
         assert_eq!(refused(&RunTask { origin: "github.com/acme/other".into(), ..task.clone() }, &here), RunRefusal::NoClone);
         assert_eq!(refused(&RunTask { model: crate::protocol::ModelRef { instance: "codex".into(), model: "gpt-5.5".into() }, ..task.clone() }, &here), RunRefusal::NoModel);
+        // R-SRV-8: on battery, refused before its one agent slot is claimed.
+        let (refusal, fix) = admit(&task, &Admission { on_battery: true, ..here }).unwrap_err();
+        assert_eq!((refusal, refusal.code()), (RunRefusal::OnBattery, "on_battery"));
+        assert!(fix.contains("mains power") && !fix.contains("accept on"), "{fix}");
         let admitted = admit(&task, &here).unwrap();
         assert_eq!(admitted.directory, std::path::PathBuf::from("/home/ann/app"));
         assert_eq!(admitted.model.instance, "anthropic");
         assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "its one agent slot is held by the first");
+        // On battery with the slot held, a new `run` is refused with
+        // `on_battery`, and the refusal leaves the held slot as it was.
+        assert_eq!(refused(&task, &Admission { on_battery: true, ..here }), RunRefusal::OnBattery, "a new run on battery is refused");
+        assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "the held slot is untouched by the refusal");
         drop(admitted);
         assert!(admit(&task, &here).is_ok(), "let go as the child's turn completes");
         let _ = std::fs::remove_dir_all(&runtime);

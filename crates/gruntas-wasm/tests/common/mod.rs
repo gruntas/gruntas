@@ -126,6 +126,7 @@ impl World {
             capacity: None,
             repositories: Vec::new(),
             accepting: true,
+            not_accepting_reason: None,
             steer: None,
             form: Some(presence::Form::Laptop),
         }

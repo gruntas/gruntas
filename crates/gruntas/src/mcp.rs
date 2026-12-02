@@ -1276,7 +1276,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work, and whether it is ready for this repository or what would make it ready.",
+            "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]

@@ -131,6 +131,9 @@ pub struct Options {
     /// hosts for one (R-EASE-5): handed each refresh's requests. None
     /// opens none.
     pub introductions: Option<Arc<super::introduce::Introductions>>,
+    /// Whether this machine draws from its battery now (R-SRV-8), read at
+    /// each refresh and each `run`: on battery it takes no one else's work.
+    pub on_battery: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// The host's default permission mode for a directory.
@@ -327,14 +330,28 @@ pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
 }
 
 /// The allocation fields of `record` filled in before it is fitted
-/// (R-ALLOC-1, R-ALLOC-12): `capacity`; `accepting` from `policy`
-/// (`sync.accept`); and `repositories`, each of `record.directories` whose
-/// `origin` remote normalises (`presence::normalise_origin`), a directory
-/// with none left out. The publisher calls it.
-pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: presence::Capacity) {
+/// (R-ALLOC-1, R-ALLOC-12): `capacity`; `accepting` and why not from
+/// `policy` (`sync.accept`) and `on_battery` (`acceptance`); and
+/// `repositories`, each of `record.directories` whose `origin` remote
+/// normalises (`presence::normalise_origin`), a directory with none left
+/// out. The publisher calls it.
+pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: presence::Capacity, on_battery: bool) {
     record.capacity = Some(capacity);
-    record.accepting = policy.accepting;
+    record.not_accepting_reason = acceptance(policy.accepting, on_battery);
+    record.accepting = record.not_accepting_reason.is_none();
     record.repositories = repositories(&record.directories);
+}
+
+/// Why this machine takes no task another hands it, None when it takes
+/// them (R-SRV-8): `sync.accept` off first, then on battery.
+pub fn acceptance(accept: bool, on_battery: bool) -> Option<presence::NotAccepting> {
+    if !accept {
+        Some(presence::NotAccepting::AcceptOff)
+    } else if on_battery {
+        Some(presence::NotAccepting::OnBattery)
+    } else {
+        None
+    }
 }
 
 /// The repositories among `directories`, in order, at most `MAX_REPOSITORIES`:
@@ -639,12 +656,12 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form() };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer_of(&c.sessions)), form: form() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
-    fill(&mut record, &policy, capacity);
+    fill(&mut record, &policy, capacity, (o.on_battery)());
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
@@ -865,7 +882,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
@@ -966,14 +983,29 @@ mod tests {
         a.directories = vec![app.display().to_string(), plain.display().to_string()];
         let capacity = presence::Capacity { cores: 4, load_1m: 0.5, free_memory: 1 << 33, ..Default::default() };
         let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
-        fill(&mut a, &off, capacity);
+        fill(&mut a, &off, capacity, false);
         assert_eq!(a.capacity, Some(capacity));
         assert!(!a.accepting, "sync.accept false");
         assert_eq!(a.repositories, [presence::AnnouncedRepository { directory: app.display().to_string(), origin: "github.com/acme/app".into() }], "the directory with an origin, normalised; none without");
         let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
-        fill(&mut a, &on, capacity);
+        fill(&mut a, &on, capacity, false);
         assert!(a.accepting, "on by default");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R-SRV-8: each combination of `sync.accept` and the battery, as the
+    /// record says it: `accept_off` wins over `on_battery`.
+    #[test]
+    fn r_srv_8_the_record_says_why_it_is_not_accepting() {
+        use presence::NotAccepting::{AcceptOff, OnBattery};
+        let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
+        let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
+        for (policy, on_battery, accepting, reason, wire) in [(&on, false, true, None, None), (&on, true, false, Some(OnBattery), Some("on_battery")), (&off, false, false, Some(AcceptOff), Some("accept_off")), (&off, true, false, Some(AcceptOff), Some("accept_off"))] {
+            let mut a = record();
+            fill(&mut a, policy, presence::Capacity::default(), on_battery);
+            assert_eq!((a.accepting, a.not_accepting_reason, a.not_accepting()), (accepting, reason, reason), "accept {}, on battery {on_battery}", policy.accepting);
+            assert_eq!(serde_json::to_value(&a).unwrap().get("notAcceptingReason").and_then(|v| v.as_str()), wire);
+        }
     }
 
     /// KT03 (R-KIT-5): the heavy commands Claude Code and Codex report are
