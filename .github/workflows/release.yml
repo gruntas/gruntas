@@ -247,7 +247,8 @@ jobs:
   # D3, D12, BRD-6: the key origin's site (web/keys), built at this tag and
   # attached to the release as one archive with its SHA-256, which is what
   # keys.gruntas.com is deployed from and held to. After the same gates as the
-  # binaries. The hash file is signed like checksums.txt (`sign`).
+  # binaries. The hash file is signed like checksums.txt (`sign`). The ring
+  # relay (web/ring) is archived here the same way, with its own hash.
   site:
     needs: [check, passed, full, bench]
     if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
@@ -277,6 +278,12 @@ jobs:
           make wasm-pkg
           (cd web/keys && npm ci --no-audit --no-fund)
           scripts/keys_site.sh "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # D3, R-TG-1: the ring relay, beside the site with its own SHA-256.
+      - name: The ring relay
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: scripts/ring_relay.sh "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -370,7 +377,7 @@ jobs:
       - name: Sign
         run: |
           set -euo pipefail
-          for file in dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256; do
+          for file in dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/gruntas-ring_*.sha256; do
             cosign sign-blob --yes --signing-config .github/sigstore/signing-config.json \
               --bundle "$file.sigstore.json" "$file"
           done
@@ -505,12 +512,17 @@ jobs:
           \`gruntas-keys_${VERSION}.tar.gz.sha256\`, signed the same way, and
           is what its deploy is held to.
 
+          \`gruntas-ring_${VERSION}.tar.gz\` is the ring relay, the Worker
+          that holds @GruntasBot's token (worker.js and its wrangler.toml);
+          its SHA-256 is in \`gruntas-ring_${VERSION}.tar.gz.sha256\`, signed
+          the same way, and it is deployed at that hash only.
+
           The \`.cdx.json\` files are CycloneDX SBOMs of the full and lean
           builds, each signed the same way. SECURITY.md in the repository says
           how to rebuild a release and compare the bytes; this release's
           \`reproduce\` job already did it once for Linux x86-64.
           EOF
-          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/*.sigstore.json)
+          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/gruntas-ring_*.sha256 dist/*.sigstore.json)
           prerelease=()
           case "$tag" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$tag" >/dev/null 2>&1; then
