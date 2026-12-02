@@ -18,23 +18,27 @@
 //!   again only after it left input-required.
 //!
 //! The designated daemon rings the brief and a failed plan step through
-//! `ring` (`super::designated`), and a held permission prompt rings through
-//! it too (class `permission`).
+//! `ring` (`super::designated`); a held permission prompt (TG05) is to ring
+//! through it too, with class `permission`.
 //!
 //! **What a ring carries** is `ring::RingRequest`: the class, a count (the
 //! open decisions for `decision`, the stalled sessions for `stalled`, else
 //! 1), the machine's name and fingerprint, a fresh nonce and the digest of
 //! this machine's own id for the event; never a title, a question or any
-//! other text an agent wrote.
+//! other text an agent wrote. The digest is keyed by a secret this
+//! machine keeps beside its nonces (`ring::digest`), so the registry cannot
+//! confirm a guess at a project or list behind it.
 //!
 //! **Kept.** Each nonce, with its class, what it rang for and when, is kept
 //! for `ring::NONCE_KEPT` in `NONCES`, a file of its own; an event whose
 //! digest is there already never rings again. The rings not yet taken by
 //! the registry wait in `FILE`'s outbox with the change log's cursor, the
 //! decisions waiting on the rule check and the stalls; `flush` sends them
-//! on the presence publisher's thread, a failure tried again after a
-//! backoff (`BACKOFF` doubling to `BACKOFF_MOST`) and never blocking the
-//! daemon, for `OUTBOX_KEPT`. `resolve` answers the `ring` host command.
+//! on the presence publisher's thread, outside the files' lock, a failure
+//! tried again after a backoff (`BACKOFF` doubling to `BACKOFF_MOST`) and
+//! never blocking the daemon, for `OUTBOX_KEPT`; one the registry refuses
+//! as malformed is dropped, so it holds up none behind it. `resolve`
+//! answers the `ring` host command.
 
 use super::god::changes;
 use crate::daemon::lists::Store;
@@ -90,8 +94,20 @@ struct Kept {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Nonces {
+    /// The digests' key: 32 random bytes, hex, made on first use.
+    #[serde(default)]
+    key: String,
     #[serde(default)]
     rung: Vec<Kept>,
+}
+
+impl Nonces {
+    fn key(&mut self) -> Vec<u8> {
+        if self.key.len() != 64 {
+            self.key = format!("{}{}", ring::nonce(), ring::nonce());
+        }
+        self.key.as_bytes().to_vec()
+    }
 }
 
 /// A ring the registry has not taken yet.
@@ -152,13 +168,20 @@ fn at(s: &str) -> Option<Timestamp> {
     s.parse().ok()
 }
 
-/// Both files, loaded under `LOCK`, changed by `f` and saved.
+/// Both files, loaded under `LOCK`, changed by `f` and saved when they
+/// changed: the outbox first, so a ring whose digest is kept is never one
+/// that was not queued.
 fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io::Result<T> {
     let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES), load(dir, FILE));
+    let before = (serde_json::to_vec(&nonces).ok(), serde_json::to_vec(&outbox).ok());
     let out = f(&mut nonces, &mut outbox);
-    save(dir, NONCES, &nonces)?;
-    save(dir, FILE, &outbox)?;
+    if serde_json::to_vec(&outbox).ok() != before.1 {
+        save(dir, FILE, &outbox)?;
+    }
+    if serde_json::to_vec(&nonces).ok() != before.0 {
+        save(dir, NONCES, &nonces)?;
+    }
     Ok(out)
 }
 
@@ -170,7 +193,7 @@ pub fn ring(dir: &Path, class: Class, count: u32, item: Item, event: &str, now: 
 }
 
 fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, event: &str, now: Timestamp) -> bool {
-    let digest = ring::digest(event);
+    let digest = ring::digest(&n.key(), event);
     let oldest = now - ring::NONCE_KEPT;
     n.rung.retain(|k| at(&k.at).is_some_and(|t| t > oldest));
     if n.rung.iter().any(|k| k.digest == digest) {
@@ -191,72 +214,87 @@ pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
     if !ring::nonce_shaped(nonce) {
         return refused();
     }
-    let nonces: Nonces = {
-        let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        load(dir, NONCES)
-    };
+    // Written whole and renamed into place: read without `LOCK`, so a send
+    // in progress never holds up the answer.
+    let nonces: Nonces = load(dir, NONCES);
     match nonces.rung.into_iter().find(|k| k.nonce == nonce) {
         Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at })),
         _ => refused(),
     }
 }
 
+/// Why a ring did not go: `Later` is tried again after its backoff;
+/// `Final` (the registry refused the ring itself as malformed) never is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unsent {
+    Later(String),
+    Final(String),
+}
+
 /// Where a ring goes: the registry (`gruntas_api::Client::ring`), or a
 /// test's stand-in.
 pub trait Ringer {
-    fn ring(&self, r: &RingRequest) -> Result<(), String>;
+    fn ring(&self, r: &RingRequest) -> Result<(), Unsent>;
 }
 
 impl Ringer for gruntas_api::Client {
-    fn ring(&self, r: &RingRequest) -> Result<(), String> {
-        gruntas_api::Client::ring(self, r).map_err(|e| format!("{} ({})", super::announce::words(&e), e.code()))
+    fn ring(&self, r: &RingRequest) -> Result<(), Unsent> {
+        gruntas_api::Client::ring(self, r).map_err(|e| {
+            let words = format!("{} ({})", super::announce::words(&e), e.code());
+            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+        })
     }
 }
 
 /// The waiting rings due at `now` sent as the machine `name` with device
-/// `me`; one refused waits its backoff, one older than `OUTBOX_KEPT` goes.
-/// The first failure, if any.
+/// `me`, outside `LOCK`; one refused waits its backoff and the rest due wait
+/// as long, one refused as malformed goes, one older than `OUTBOX_KEPT`
+/// goes. The first failure, if any.
 pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
+    let oldest = now - OUTBOX_KEPT;
+    let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
+    let due: Vec<Waiting> = {
+        let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        load::<Outbox>(dir, FILE).waiting.into_iter().filter(|w| fresh(w) && !at(&w.next).is_some_and(|t| t > now)).collect()
+    };
+    let machine = ring::machine_name(name);
+    let mut gone: Vec<String> = Vec::new();
+    let mut failed: Option<(String, String)> = None;
+    let mut said: Option<String> = None;
+    for w in &due {
+        let r = RingRequest { class: w.class, count: w.count, machine: machine.clone(), fingerprint: me.to_string(), nonce: w.nonce.clone(), digest: w.digest.clone() };
+        match to.ring(&r) {
+            Ok(()) => gone.push(w.nonce.clone()),
+            Err(Unsent::Final(e)) => {
+                gone.push(w.nonce.clone());
+                said.get_or_insert(format!("the registry refused a ring, which is dropped: {e}"));
+            }
+            Err(Unsent::Later(e)) => {
+                said.get_or_insert(e.clone());
+                failed = Some((w.nonce.clone(), e));
+                break;
+            }
+        }
+    }
     let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut o: Outbox = load(dir, FILE);
     let before = o.waiting.clone();
-    let oldest = now - OUTBOX_KEPT;
-    o.waiting.retain(|w| at(&w.queued).is_some_and(|t| t > oldest));
-    let mut failed: Option<String> = None;
-    let mut retry = now;
-    let machine = ring::machine_name(name);
-    let mut i = 0;
-    while i < o.waiting.len() {
-        let w = &mut o.waiting[i];
-        if at(&w.next).is_some_and(|t| t > now) {
-            i += 1;
-            continue;
-        }
-        // The registry refused one: the rest due wait as long.
-        if failed.is_some() {
-            w.next = retry.to_string();
-            i += 1;
-            continue;
-        }
-        let r = RingRequest { class: w.class, count: w.count, machine: machine.clone(), fingerprint: me.to_string(), nonce: w.nonce.clone(), digest: w.digest.clone() };
-        match to.ring(&r) {
-            Ok(()) => {
-                o.waiting.remove(i);
+    o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));
+    if let Some((nonce, _)) = &failed {
+        let tries = o.waiting.iter().find(|w| w.nonce == *nonce).map_or(1, |w| w.tries + 1);
+        let wait = BACKOFF.checked_mul(1 << tries.saturating_sub(1).min(16)).unwrap_or(BACKOFF_MOST).min(BACKOFF_MOST);
+        let retry = (now + wait).to_string();
+        for w in o.waiting.iter_mut().filter(|w| due.iter().any(|d| d.nonce == w.nonce)) {
+            if w.nonce == *nonce {
+                w.tries = tries;
             }
-            Err(e) => {
-                w.tries += 1;
-                let wait = BACKOFF.checked_mul(1 << w.tries.saturating_sub(1).min(16)).unwrap_or(BACKOFF_MOST).min(BACKOFF_MOST);
-                retry = now + wait;
-                w.next = retry.to_string();
-                failed = Some(e);
-                i += 1;
-            }
+            w.next = retry.clone();
         }
     }
     if o.waiting != before {
         save(dir, FILE, &o).map_err(|e| format!("{FILE} could not be written: {e}"))?;
     }
-    failed.map_or(Ok(()), Err)
+    said.map_or(Ok(()), Err)
 }
 
 /// Whether a rule of `record`'s could answer `d` on this machine `me`: the
@@ -281,6 +319,8 @@ fn decision_item(d: &Decision) -> Item {
 
 /// This machine's own events looked at, as the presence publisher sees
 /// them: its change log, its lists and its board's `tasks`.
+/// While the lists cannot be read the change log is left unread, so no
+/// decision's event is passed over.
 pub fn observe(dir: &Path, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, now: Timestamp) -> std::io::Result<()> {
     let store = Store::read(dir, now).ok();
     with(dir, |n, o| look(dir, n, o, store.as_ref(), tasks, record, me, now))
@@ -290,7 +330,7 @@ pub fn observe(dir: &Path, tasks: &[Task], record: Option<&AssistantRecord>, me:
 fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, now: Timestamp) {
     // The change log's list events since the last look.
     let mut since = o.since.clone().unwrap_or_else(|| now.to_string());
-    for _ in 0..PAGES {
+    for _ in 0..if store.is_some() { PAGES } else { 0 } {
         let page = changes::since_in(dir, &since);
         if page.changes.is_empty() {
             break;

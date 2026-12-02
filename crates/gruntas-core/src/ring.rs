@@ -12,7 +12,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 /// How long a ringing machine keeps a nonce (D7).
 pub const NONCE_KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
@@ -127,10 +127,17 @@ pub fn nonce_shaped(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The deduplication digest of the machine's own id for an event: SHA-256,
-/// hex.
-pub fn digest(event: &str) -> String {
-    crate::e2e::hex(&Sha256::digest(event.as_bytes()))
+/// The deduplication digest of the machine's own id for an event:
+/// HMAC-SHA-256 under `key`, a secret the machine keeps, hex. Keyed, so a
+/// registry that guesses an event's id (a project, a list key and a time)
+/// cannot confirm the guess; deduplication needs it stable on this machine
+/// only.
+pub fn digest(key: &[u8], event: &str) -> String {
+    use chacha20poly1305::aead::KeyInit as _;
+    use hmac::Mac as _;
+    let mut m = hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    m.update(event.as_bytes());
+    crate::e2e::hex(&m.finalize().into_bytes())
 }
 
 /// A machine's name as a ring carries it (D3): letters, digits, `.`, `_`
@@ -147,8 +154,8 @@ mod tests {
 
     #[test]
     fn a_machine_name_is_cut_to_what_the_relay_takes() {
-        assert_eq!(machine_name("primevise-arch"), "primevise-arch");
-        assert_eq!(machine_name("Elvinas’s MacBook Pro"), "Elvinas-s-MacBook-Pro");
+        assert_eq!(machine_name("build-box"), "build-box");
+        assert_eq!(machine_name("Ada’s MacBook Pro"), "Ada-s-MacBook-Pro");
         assert_eq!(machine_name(&"a".repeat(40)).len(), MAX_MACHINE_NAME);
         assert_eq!(machine_name("  "), "machine");
     }
@@ -159,6 +166,14 @@ mod tests {
         assert!(nonce_shaped(&a) && nonce_shaped(&b));
         assert_ne!(a, b);
         assert!(!nonce_shaped("ABCDEF0123456789abcdef0123456789"));
+    }
+
+    #[test]
+    fn a_digest_is_keyed_by_the_machine() {
+        let event = "list_failed:github.com/acme/app\0train\02026-12-02T10:00:00Z";
+        assert_eq!(digest(b"k1", event), digest(b"k1", event));
+        assert_ne!(digest(b"k1", event), digest(b"k2", event));
+        assert_eq!(digest(b"k1", event).len(), 64);
     }
 
     #[test]

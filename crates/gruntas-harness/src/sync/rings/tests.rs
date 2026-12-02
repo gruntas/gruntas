@@ -67,12 +67,22 @@ fn look_at(dir: &Path, watch: &mut changes::Watch, tasks: &[Task], record: Optio
 struct Rang {
     sent: RefCell<Vec<RingRequest>>,
     down: Cell<bool>,
+    malformed: RefCell<Vec<String>>,
+    during: RefCell<Option<std::path::PathBuf>>,
 }
 
 impl Ringer for Rang {
-    fn ring(&self, r: &RingRequest) -> Result<(), String> {
+    fn ring(&self, r: &RingRequest) -> Result<(), Unsent> {
         if self.down.get() {
-            return Err("the registry answered 503 (unavailable)".into());
+            return Err(Unsent::Later("the registry answered 503 (unavailable)".into()));
+        }
+        if self.malformed.borrow().contains(&r.nonce) {
+            return Err(Unsent::Final("the registry answered 422 (invalid)".into()));
+        }
+        // A send happens outside the files' lock: a ring is queued while it
+        // is in progress (holding the lock, this would never return).
+        if let Some(d) = self.during.borrow().as_deref() {
+            ring(d, Class::Brief, 1, Item::Brief { brief: r.nonce.clone() }, &format!("during:{}", r.nonce), t("2026-12-02T10:00:00Z")).unwrap();
         }
         self.sent.borrow_mut().push(r.clone());
         Ok(())
@@ -147,8 +157,8 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     look_at(d, &mut w, &[], None, plus(t3, 10));
 
     let (registry, client, device) = stand_in();
-    flush(d, &client, "Elvinas’s laptop", &device, plus(t3, 20)).unwrap();
-    flush(d, &client, "Elvinas’s laptop", &device, plus(t3, 30)).unwrap();
+    flush(d, &client, "Ada’s laptop", &device, plus(t3, 20)).unwrap();
+    flush(d, &client, "Ada’s laptop", &device, plus(t3, 30)).unwrap();
     let kept = kept_rings(&registry);
     let got: Vec<(String, u64)> = kept["rings"].as_array().unwrap().iter().map(|r| (r["class"].as_str().unwrap().to_string(), r["count"].as_u64().unwrap())).collect();
     let mut got = got;
@@ -156,7 +166,7 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     let want = [("decision", 2), ("decision", 2), ("holder_gone", 1), ("list_failed", 1), ("list_finished", 1), ("rule_answer", 1)];
     assert_eq!(got, want.map(|(c, n)| (c.to_string(), n)), "{kept}");
     for r in kept["rings"].as_array().unwrap() {
-        assert_eq!(r["machine"], "Elvinas-s-laptop");
+        assert_eq!(r["machine"], "Ada-s-laptop");
         assert_eq!(r["fingerprint"], device.to_string());
         assert!(ring::nonce_shaped(r["nonce"].as_str().unwrap()));
         assert_eq!(r["digest"].as_str().unwrap().len(), 64);
@@ -296,5 +306,32 @@ fn tg06_a_registry_down_delays_rings_and_loses_none_within_a_day() {
     rang.down.set(false);
     flush(d, &rang, "laptop", &me(), now + OUTBOX_KEPT + SignedDuration::from_secs(1)).unwrap();
     assert_eq!(classes(&rang).len(), 3, "a ring over a day old is dropped");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A ring the registry refuses as malformed is dropped at once and holds up
+/// none behind it; the digest is keyed by this machine's own secret.
+#[test]
+fn tg06_a_ring_refused_as_malformed_holds_up_none() {
+    let dir = scratch("malformed");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    for i in 0..3 {
+        ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: format!("l{i}") }, &format!("e{i}"), t0).unwrap();
+    }
+    let first: Outbox = load(d, FILE);
+    let rang = Rang::default();
+    rang.malformed.borrow_mut().push(first.waiting[0].nonce.clone());
+    assert!(flush(d, &rang, "laptop", &me(), t0).unwrap_err().contains("dropped"));
+    assert_eq!(classes(&rang).len(), 2, "the two behind it went");
+    assert!(load::<Outbox>(d, FILE).waiting.is_empty());
+    // Queued while a send is in progress, and kept.
+    ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "l3".into() }, "e3", t0).unwrap();
+    *rang.during.borrow_mut() = Some(d.to_path_buf());
+    flush(d, &rang, "laptop", &me(), t0).unwrap();
+    assert_eq!(load::<Outbox>(d, FILE).waiting.iter().map(|w| w.class).collect::<Vec<_>>(), [Class::Brief]);
+    let n: Nonces = load(d, NONCES);
+    assert_ne!(first.waiting[0].digest, ring::digest(b"", "e0"));
+    assert_eq!(first.waiting[0].digest, ring::digest(n.key.as_bytes(), "e0"));
     let _ = std::fs::remove_dir_all(d);
 }

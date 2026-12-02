@@ -341,7 +341,9 @@ impl Designated {
                     self.answered.insert((plan.id.clone(), s.index));
                 }
                 // A step refused has failed: rung (the Telegram spec, D7).
-                if outcome.starts_with("refused") {
+                // Not one refused as used: a step done before this daemon
+                // restarted, sent again since `answered` is not kept.
+                if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
                     let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
                     if let Err(e) = crate::sync::rings::ring(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now) {
                         self.say(format!("a failed plan step was not rung: {e}"));

@@ -3744,7 +3744,7 @@ mod as05b {
     struct Rang(Mutex<Vec<gruntas_client::ring::RingRequest>>);
 
     impl gruntas_harness::sync::rings::Ringer for Rang {
-        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), String> {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), gruntas_harness::sync::rings::Unsent> {
             self.0.lock().unwrap().push(r.clone());
             Ok(())
         }
