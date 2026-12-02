@@ -324,7 +324,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Refused { code, message } => eprintln!("gruntas: device {from} asked something of this machine, refused: {} ({})", message.escape_debug(), code.escape_debug()),
         HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) => {}
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -434,6 +434,9 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, from, request)),
+        // What a ring's nonce names (the Telegram spec, D7): a hint for the
+        // Mini App, never authority.
+        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now())),
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),

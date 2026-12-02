@@ -52,6 +52,7 @@ use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
 use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, MAX_NAME, MAX_NOTE};
+use gruntas_client::ring::Class;
 use gruntas_client::user_key::UserKeys;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -339,6 +340,15 @@ impl Designated {
                 if !outcome.starts_with("not answered") {
                     self.answered.insert((plan.id.clone(), s.index));
                 }
+                // A step refused has failed: rung (the Telegram spec, D7).
+                // Not one refused as used: a step done before this daemon
+                // restarted, sent again since `answered` is not kept.
+                if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
+                    let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
+                    if let Err(e) = crate::sync::rings::ring(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now) {
+                        self.say(format!("a failed plan step was not rung: {e}"));
+                    }
+                }
                 if let Err(e) = ledger.record(&plan.id, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
                     self.say(format!("a plan step's entry could not be written to the ledger: {e}"));
                 }
@@ -441,13 +451,21 @@ impl Designated {
         let head = ledger.head();
         let id = format!("b{}{nth}", now.as_millisecond());
         let at = now.to_string();
-        self.write(w, now, |n| {
+        let kept = self.write(w, now, |n| {
             if let Ok(end) = &ended {
                 keep(kind, &inputs, &end.output, &id, &at, n);
             }
             drop_follow_up(n);
             n.ledger_head = head.clone();
         });
+        // The scheduled brief, kept, rings (the Telegram spec, D7); one the
+        // person asked for is answered where they asked.
+        if kept && ended.is_ok() && by == caps::Started::Schedule && kind == RunKind::Brief {
+            let item = crate::sync::rings::Item::Brief { brief: id.clone() };
+            if let Err(e) = crate::sync::rings::ring(w.dir, Class::Brief, 1, item, &format!("brief:{}:{id}", self.me), now) {
+                self.say(format!("the brief was not rung: {e}"));
+            }
+        }
         Ran { trigger, kind, run, ended: ended.map(|e| e.output).map_err(|e| e.to_string()) }
     }
 
