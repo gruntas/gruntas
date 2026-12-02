@@ -1198,10 +1198,10 @@ mod tests {
         assert_eq!(admitted.directory, std::path::PathBuf::from("/home/ann/app"));
         assert_eq!(admitted.model.instance, "anthropic");
         assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "its one agent slot is held by the first");
-        // A task running as the machine goes on battery keeps its slot: only
-        // a new `run` is refused.
-        assert_eq!(refused(&task, &Admission { on_battery: true, ..here }), RunRefusal::OnBattery);
-        assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "the running task still holds it");
+        // On battery with the slot held, a new `run` is refused with
+        // `on_battery`, and the refusal leaves the held slot as it was.
+        assert_eq!(refused(&task, &Admission { on_battery: true, ..here }), RunRefusal::OnBattery, "a new run on battery is refused");
+        assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "the held slot is untouched by the refusal");
         drop(admitted);
         assert!(admit(&task, &here).is_ok(), "let go as the child's turn completes");
         let _ = std::fs::remove_dir_all(&runtime);
