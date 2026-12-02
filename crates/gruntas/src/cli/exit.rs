@@ -84,6 +84,12 @@ fn client(code: &str) -> Option<i32> {
         "server_in_use" => REFUSED,
         #[cfg(feature = "harness")]
         "no_log" => NOT_FOUND,
+        // `gruntas server start` against a daemon of an older release, or
+        // one that never answered its `stay`.
+        #[cfg(feature = "harness")]
+        "stale_daemon" => REFUSED,
+        #[cfg(feature = "harness")]
+        "host_unresponsive" => UNREACHABLE,
         "authorization_expired" => GONE,
         _ => return None,
     })
