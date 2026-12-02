@@ -76,11 +76,31 @@ breaking changes may affect it without notice.
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
-  gruntas's home, as the launchd agent does. `uninstall` stops the service,
+  gruntas's home, as the launchd agent does. The unit and the agent run
+  `gruntas server run`; one installed earlier, running `host serve`, keeps
+  working until `install` rewrites it. `uninstall` stops the service,
   removes its file, leaves linger alone, and records that you declined the
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
   work, as hidden names for these.
+
+- **`gruntas server start`, `stop`, `run` and `logs` run the server now.**
+  `gruntas server start` keeps this machine serving, with no idle exit, until
+  `gruntas server stop` or a restart, without installing anything: a daemon
+  started on demand is told to stay (its mode reads `started`), none running
+  is started so, and an installed service is started through systemd or
+  launchd, once an idle daemon started on demand is stopped (one in use is
+  left, with exit 4 naming what uses it). A daemon of an older release
+  cannot be told to stay: `start` says to stop it and start again. Run
+  again, it changes nothing; it ends by printing the server record.
+  `gruntas server stop` stops it as `gruntas host stop` did, and
+  `--if-idle` stops it only when no turn runs and no other client is
+  connected, else exits 4 naming the sessions and how many clients use it.
+  `gruntas server run` runs it in the foreground, for a supervisor of your
+  own. `gruntas server logs` prints the last 200 lines of `host.log` (`-n N`
+  for another number; `--json` as `lines`) and `--follow` keeps printing
+  it. `gruntas host stop` and `gruntas host serve` still work, as hidden
+  aliases.
 
 ### Changed
 

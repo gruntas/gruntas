@@ -437,9 +437,248 @@ fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) -> boo
     true
 }
 
+fn engine(e: gruntas_harness::engine::EngineError) -> Error {
+    super::prompt::engine_error(&e.code, &e.message, e.status)
+}
+
+/// `gruntas server start`: a daemon left running with no idle exit until
+/// `stop` or a restart (R-SRV-7). Installed, the service manager starts it,
+/// once an on-demand daemon that is idle is stopped (one in use is left, and
+/// that said); else the one running — or one started now — is told to drop
+/// its idle exit, and its mode reads `started`. Run again, it changes
+/// nothing. Ends by printing the record.
+pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
+    let platform = service::Platform::here();
+    let installed = service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
+    let said = match daemon::status(ctx.io.env, super::VERSION).map_err(engine)? {
+        // Started already, or the service's: there is no idle exit to drop.
+        // One on demand with no idle window (`GRUNTAS_HOST_IDLE` 0) is still
+        // told to stay, so its mode reads `started`, or handed over.
+        Some(d) if d.idle_exit_ms.is_none() && d.mode.as_deref() != Some("on_demand") => format!("The server already runs (pid {}), with no idle exit", d.pid),
+        // On demand, of this release or an older one: the service takes over.
+        Some(d) if installed => {
+            const LEFT: &str = "it was left running on demand, not handed to the service — `gruntas server start` again once it is idle";
+            if let Some(err) = in_use(&d, LEFT) {
+                return Err(err);
+            }
+            match daemon::stop(ctx.io.env, super::VERSION, false).map_err(engine) {
+                Err(e) if refused(&e) => return Err(in_use_now(ctx, e, LEFT)?),
+                r => r?,
+            };
+            start_service(ctx, platform)?;
+            format!("Stopped the daemon started on demand (pid {}) and started the server's service: it runs until `gruntas server stop`", d.pid)
+        }
+        None if installed => {
+            start_service(ctx, platform)?;
+            "Started the server's service: it runs until `gruntas server stop`".into()
+        }
+        running => {
+            let spawn = super::host::spawner(ctx)?;
+            let d = daemon::stay(ctx.io.env, super::VERSION, &spawn).map_err(engine)?;
+            let how = if running.is_some() { "Kept the server running" } else { "Started the server" };
+            format!("{how} (pid {}) with no idle exit: it runs until `gruntas server stop` or a restart", d.pid)
+        }
+    };
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{said}");
+    }
+    status(ctx)
+}
+
+/// The installed service started through its manager, then waited for:
+/// its daemon answers within five seconds, or the start failed.
+fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let c = service::start(platform, unsafe { libc::getuid() });
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
+    }
+    match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — `gruntas server install` repairs the service", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
+        Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while daemon::status(ctx.io.env, super::VERSION).map_err(engine)?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            let log = super::host::log_path(ctx).map(|p| p.display().to_string()).unwrap_or_default();
+            return Err(fail("service_failed", format!("the service started, but its daemon did not answer within 5 s — its log says why: gruntas server logs ({log})")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// `gruntas server stop`: as `host stop` (refused while a turn runs, and
+/// while another client is connected unless `--force`). `--if-idle`: only
+/// when nothing uses it, else exit 4 naming what does (R-SRV-7).
+pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
+    const NOT_STOPPED: &str = "it was not stopped";
+    if ctx.f.if_idle
+        && let Some(d) = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?
+        && let Some(err) = in_use(&d, NOT_STOPPED)
+    {
+        return Err(err);
+    }
+    match super::host::stop(ctx) {
+        // A turn or a client that came since: the daemon refused it, and its
+        // own message suggests `--force`, which `--if-idle` is not.
+        Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, e, NOT_STOPPED)?),
+        r => r,
+    }
+}
+
+/// The daemon refused to stop: a turn runs, or another client is connected.
+fn refused(e: &Error) -> bool {
+    matches!(e.code().as_str(), "host_busy" | "host_in_use")
+}
+
+/// `in_use` from a fresh status, for a refusal that came after the check:
+/// what uses it now; else the refusal as it came (a daemon that took the
+/// stop and did not exit says so, with its own fix).
+fn in_use_now(ctx: &Ctx, refusal: Error, so: &str) -> Result<Error, Error> {
+    let now = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?;
+    Ok(now.and_then(|d| in_use(&d, so)).unwrap_or(refusal))
+}
+
+/// What keeps `stop --if-idle` (or `start`'s handover) from stopping the
+/// daemon: the sessions a turn runs in, and the clients connected besides
+/// the one asking. `so` says what was not done.
+fn in_use(d: &HostStatus, so: &str) -> Option<Error> {
+    let turns: Vec<&str> = d.sessions.iter().filter(|s| s.running).map(|s| s.session_id.as_str()).collect();
+    // The status was asked on a connection of its own.
+    let others = d.clients.saturating_sub(1);
+    let mut what = Vec::new();
+    if !turns.is_empty() {
+        what.push(format!("a turn runs in {} {}", if turns.len() == 1 { "session" } else { "sessions" }, turns.join(", ")));
+    }
+    if others > 0 {
+        what.push(format!("{others} other {} connected (an open gruntas, say)", if others == 1 { "client is" } else { "clients are" }));
+    }
+    if what.is_empty() {
+        return None;
+    }
+    let mut err = fail("server_in_use", format!("the server is in use, so {so}: {}", what.join("; ")));
+    err.body.insert("details".into(), json!({ "sessions": turns, "clients": others }));
+    Some(err)
+}
+
+/// How many of the log's last lines `server logs` prints with no `-n`.
+const LOG_LINES: usize = 200;
+
+/// `gruntas server logs [--follow] [-n N]`: the last lines of `host.log`,
+/// which the service and an on-demand daemon both write, as they are,
+/// whatever their format; `--follow` then prints what is written after,
+/// until interrupted. `--json` prints them as `lines`, and takes no
+/// `--follow`.
+pub(super) fn logs(ctx: &mut Ctx) -> Result<(), Error> {
+    use std::io::{Read, Seek, SeekFrom};
+    // Asked for by name, as help is: piped, the log stays its own lines.
+    let json = ctx.f.json || ctx.filter.is_some() || ctx.f.format == "json";
+    if json && ctx.f.follow {
+        return Err(fail("bad_flag", "`--follow` prints the log as it is written, which is no JSON: drop `--json`, or `--follow`"));
+    }
+    let path = super::host::log_path(ctx)?;
+    let n = if ctx.f.given.contains("lines") { ctx.f.lines as usize } else { LOG_LINES };
+    let unreadable = |e: std::io::Error| fail("read_failed", format!("{} cannot be read: {e}", path.display()));
+    let mut file = loop {
+        match std::fs::File::open(&path) {
+            Ok(f) => break f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.f.follow => std::thread::sleep(FOLLOW_EVERY),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(fail("no_log", format!("{} is not there yet: the server writes it once it runs (`gruntas server start`)", path.display()))),
+            Err(e) => return Err(unreadable(e)),
+        }
+    };
+    let mut at = tail_start(&mut file, n).map_err(unreadable)?;
+    loop {
+        file.seek(SeekFrom::Start(at)).map_err(unreadable)?;
+        let mut new = Vec::new();
+        at += file.read_to_end(&mut new).map_err(unreadable)? as u64;
+        if json {
+            let text = String::from_utf8_lossy(&new);
+            let lines: Vec<&str> = text.lines().collect();
+            let summary = format!("the last {} lines of {}", lines.len(), path.display());
+            return super::sessions::emit_data(ctx, json!({ "lines": lines }), summary);
+        }
+        let _ = ctx.io.stdout.write_all(&new);
+        let _ = ctx.io.stdout.flush();
+        if !ctx.f.follow {
+            return Ok(());
+        }
+        std::thread::sleep(FOLLOW_EVERY);
+        // Emptied or replaced by something shorter: read it from its start.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() < at) {
+            file = std::fs::File::open(&path).map_err(unreadable)?;
+            at = 0;
+        }
+    }
+}
+
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Where the last `n` lines of `f` start, read from its end: `host.log` is
+/// never rotated, so it is not read whole. A last line's own newline ends
+/// it and starts no line after it.
+fn tail_start(f: &mut (impl std::io::Read + std::io::Seek), n: usize) -> std::io::Result<u64> {
+    use std::io::SeekFrom;
+    let len = f.seek(SeekFrom::End(0))?;
+    if n == 0 {
+        return Ok(len);
+    }
+    let (mut end, mut seen) = (len, 0);
+    let mut buf = vec![0u8; 64 * 1024];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let chunk = &mut buf[..(end - start) as usize];
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(chunk)?;
+        for (i, b) in chunk.iter().enumerate().rev() {
+            let at = start + i as u64;
+            if *b == b'\n' && at + 1 != len {
+                seen += 1;
+                if seen == n {
+                    return Ok(at + 1);
+                }
+            }
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gruntas_harness::protocol::HostSession;
+
+    #[test]
+    fn r_srv_7_logs_start_at_the_last_n_lines() {
+        let at = |text: &str, n| {
+            let start = tail_start(&mut std::io::Cursor::new(text.as_bytes()), n).unwrap() as usize;
+            text[start..].to_string()
+        };
+        assert_eq!(at("a\nb\nc\n", 2), "b\nc\n");
+        assert_eq!(at("a\nb\nc", 2), "b\nc", "a last line with no newline is a line");
+        assert_eq!(at("a\nb\nc\n", 5), "a\nb\nc\n");
+        assert_eq!((at("a\nb\n", 0), at("", 3)), (String::new(), String::new()));
+        // Across the read's 64 KiB blocks.
+        let long: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(at(&long, 3), "line 19997\nline 19998\nline 19999\n");
+        assert_eq!(at(&long, 20_000), long);
+    }
+
+    #[test]
+    fn r_srv_7_stop_if_idle_names_the_turns_and_the_other_clients() {
+        let idle = daemon("2026.12.2", None);
+        assert!(in_use(&idle, "it was not stopped").is_none(), "the one asking is no other client");
+        let mut busy = daemon("2026.12.2", None);
+        busy.clients = 3;
+        busy.sessions = vec![HostSession { session_id: "s-1".into(), running: true, clients: 1, answering: 0 }, HostSession { session_id: "s-2".into(), running: false, clients: 0, answering: 0 }];
+        let err = in_use(&busy, "it was not stopped").unwrap();
+        assert_eq!(super::super::exit::code_for(&err), 4);
+        assert_eq!(err.fix(), "the server is in use, so it was not stopped: a turn runs in session s-1; 2 other clients are connected (an open gruntas, say)");
+        assert_eq!(err.body["details"], json!({ "sessions": ["s-1"], "clients": 2 }));
+    }
 
     #[test]
     fn r_srv_2_check_exits_0_serving_4_limited_6_stopped_or_off() {

@@ -87,6 +87,10 @@ Work
   server install      Start the server at boot, and keep it running
   server uninstall    Stop the server and no longer start it on its own
   server accept       Take work from your other machines, or not
+  server start        Keep it running now, with no idle exit, until stopped
+  server stop         Stop it now, once no turn runs in it
+  server run          Run it in the foreground, for a supervisor of your own
+  server logs         The last lines of its log, host.log
   worktrees list      Each one: branch, commits ahead, changes, session, age
   worktrees add       Make one for an agent to work in; print its directory
   worktrees remove    Remove one, branch kept; not while its session runs
@@ -151,7 +155,8 @@ More
   devices remove      Take a device off your list and rotate your key
   host status         The same as gruntas server status
   host attach         Follow a session in the daemon, live, as stream-json
-  host stop           Stop the daemon, once no turn runs in it
+  host stop           The same as gruntas server stop
+  host serve          The same as gruntas server run
   host enable         The same as gruntas server install
   host disable        The same as gruntas server uninstall
   hosts               The same as gruntas machines

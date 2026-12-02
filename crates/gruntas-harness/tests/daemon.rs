@@ -312,6 +312,24 @@ fn r_host_1_the_daemon_exits_after_its_idle_window_and_not_while_a_client_is_on(
     assert!(!home.socket().exists(), "and took its socket with it: nothing stays resident");
 }
 
+/// R-SRV-7: told to stay, a daemon not the service's drops its idle exit and
+/// reads `started` — one started with no idle window too.
+#[test]
+fn r_srv_7_a_daemon_told_to_stay_reads_started_with_or_without_an_idle_window() {
+    for idle in [Some(Duration::from_millis(400)), None] {
+        let home = Home::new("stay", None);
+        let daemon = home.serve(idle);
+        rt().block_on(async {
+            let c = home.client().await;
+            c.stay(Duration::from_secs(5)).await.unwrap();
+            let status = c.status().await.unwrap();
+            assert_eq!((status.mode.as_deref(), status.idle_exit_ms), (Some("started"), None), "{idle:?}");
+            c.stop(false).await.unwrap();
+        });
+        daemon.join().unwrap().unwrap();
+    }
+}
+
 #[test]
 fn r_proto_1_a_client_of_another_protocol_version_is_refused_with_a_fix() {
     use std::io::{BufRead, Write};

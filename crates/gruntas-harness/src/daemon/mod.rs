@@ -404,6 +404,30 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
     })
 }
 
+/// How long `server start` waits for the daemon to answer its `Stay`.
+const STAY_WAIT: Duration = Duration::from_secs(5);
+
+/// `gruntas server start`: the daemon told to drop its idle exit, started
+/// with `spawn` first when none runs (R-SRV-7). Answers how it is now.
+pub fn stay(env: &dyn Fn(&str) -> String, version: &str, spawn: &Spawn<'_>) -> Result<crate::protocol::HostStatus, EngineError> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    runtime()?.block_on(async {
+        let c = ensure(env, &cwd, version, false, spawn).await?;
+        if let Some(e) = stay_refused(&c.gruntas_version, version) {
+            return Err(e);
+        }
+        c.stay(STAY_WAIT).await?;
+        c.status().await
+    })
+}
+
+/// Why the daemon of gruntas `daemon` cannot be told to stay by gruntas
+/// `mine`: one of an older release reads no `Stay`, and drops it
+/// unanswered — the usual state right after an upgrade.
+pub fn stay_refused(daemon: &str, mine: &str) -> Option<EngineError> {
+    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the host daemon runs gruntas {daemon}, older than this {mine}, and cannot be told to stay — `gruntas server stop`, then `gruntas server start`")))
+}
+
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
 /// log holds, the running turn so far, then live until that turn's result.
 /// A session with no turn running prints its log and ends.
@@ -625,5 +649,16 @@ mod tests {
         assert!(!older("0.0.0-golden", "0.13.0"));
         assert!(!older("0.12.1", "0.0.0-golden"));
         assert!(!older("", "0.13.0"));
+    }
+
+    /// R-SRV-7: `server start` never sends `Stay` to a daemon of an older
+    /// release, which would drop it unanswered; it says to restart it.
+    #[test]
+    fn r_srv_7_start_refuses_a_daemon_of_an_older_release() {
+        let e = stay_refused("2026.12.1", "2026.12.2").expect("refused");
+        assert_eq!(e.code, "stale_daemon");
+        assert!(e.message.contains("`gruntas server stop`, then `gruntas server start`"), "{}", e.message);
+        assert!(stay_refused("2026.12.2", "2026.12.2").is_none());
+        assert!(stay_refused("2026.12.3", "2026.12.2").is_none(), "a newer daemon knows the frame");
     }
 }
