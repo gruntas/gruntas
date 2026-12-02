@@ -1043,6 +1043,17 @@ impl Client {
         self.call::<Value>("PUT", &path, Some(body), ATTEMPTS, None).map(|_| ())
     }
 
+    /// Asks the registry to ring the person (the Telegram spec, D7, D15):
+    /// `ring` is `gruntas_client::ring::RingRequest`, content-free, and
+    /// nothing else is sent. The API key's alone, as the counts are; the
+    /// registry deduplicates by its digest. Tried once: the caller's outbox
+    /// tries again (`gruntas_harness::sync::rings::flush`).
+    pub fn ring<T: Serialize>(&self, ring: &T) -> Result<(), Error> {
+        let body = json!({ "ring": ring });
+        let path = format!("{}/rings", self.user_path()?);
+        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
     /// The counts last sent under `statistics_id`, as the registry holds
     /// them: the counts' fields, and `updated_at` by the registry's clock.
     /// `no_statistics` when none were sent.

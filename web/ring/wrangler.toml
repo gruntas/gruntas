@@ -1,0 +1,20 @@
+# The ring relay (D3, R-TG-1), as the release ships it: worker.js deployed as
+# it is (no_bundle), so the code that runs is the code the release hashed.
+# gruntas/cloud deploys it with Cloudflare credentials of its own, separate
+# from the registry's, adding its account and route; the three secrets
+# (BOT_TOKEN, RING_SECRET, WEBHOOK_SECRET) are set with `wrangler secret put`
+# (README.md).
+name = "gruntas-ring"
+main = "worker.js"
+no_bundle = true
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+# One Durable Object per chat holds its budget: a message a second, 30 an hour.
+[[durable_objects.bindings]]
+name = "LIMITER"
+class_name = "ChatLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatLimiter"]
