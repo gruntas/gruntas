@@ -83,6 +83,16 @@ breaking changes may affect it without notice.
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
   work, as hidden names for these.
+- **`gruntas server install` while an agent is working hands over when it
+  finishes.** A host daemon gruntas started on its own, with a turn running,
+  is no longer stopped or refused: install enables the service without
+  starting it and exits 0, the turn runs to its end, and the daemon then lets
+  go of its socket, starts the service and exits; a `gruntas` started
+  meanwhile waits and connects to the service. Until then `gruntas server
+  status` shows a `takeover_pending` blocker, and `gruntas server uninstall`
+  takes the handover back. If the daemon ends first, or is of an earlier
+  release that cannot hand over, the service starts at the next boot or
+  login, or now with `gruntas server install` again.
 
 - **`gruntas server start`, `stop`, `run` and `logs` run the server now.**
   `gruntas server start` keeps this machine serving, with no idle exit, until

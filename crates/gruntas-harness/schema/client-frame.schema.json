@@ -437,6 +437,28 @@
       ]
     },
     {
+      "description": "`gruntas server install` while a turn runs (R-SRV-6): the daemon\ngruntas started on demand keeps running, and once no turn runs it\nstops listening, starts the service through the service manager and\nexits. `cancel` (`gruntas server uninstall`) takes a pending handover\nback. Taken only on the unix socket; answered by `done`. A daemon\nthat does not know it skips the line and answers nothing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cancel": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "const": "handover"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
+    },
+    {
       "description": "Asks the daemon to drop its idle exit and stay up until it is\nstopped — `gruntas server start` (R-SRV-7). Its mode becomes\n`started`; a service's stays `service`. Answered by `done`.",
       "type": "object",
       "properties": {

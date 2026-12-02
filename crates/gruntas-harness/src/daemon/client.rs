@@ -535,6 +535,20 @@ impl Client {
         }
     }
 
+    /// Tells the daemon to hand over to the service once its turns finish,
+    /// or, `cancel`, not to (`ClientFrame::Handover`). A daemon older than
+    /// the handover answers nothing: after a few seconds, it is taken as one
+    /// that cannot.
+    pub async fn hand_over(&self, cancel: bool) -> Result<(), EngineError> {
+        let rx = self.ask(|id| ClientFrame::Handover { id, cancel }, None)?;
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            Ok(Ok(ServerFrame::Done { error: Some(e), .. })) => Err(engine_error(e)),
+            Ok(Ok(ServerFrame::Done { .. })) => Ok(()),
+            Ok(_) => Err(gone()),
+            Err(_) => Err(EngineError::new("host_stale", "the host daemon running here is too old to hand over to the service — once its turns finish, `gruntas server install` again starts the service")),
+        }
+    }
+
     /// Tells the daemon to drop its idle exit (`ClientFrame::Stay`), waiting
     /// at most `wait` for its answer: a daemon that does not know the frame
     /// drops it unanswered.

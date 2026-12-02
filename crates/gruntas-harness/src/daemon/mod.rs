@@ -136,7 +136,8 @@ pub fn websocket_addr(env: &dyn Fn(&str) -> String, config: Option<&serde_json::
 
 /// The lock a starting `gruntas` holds while it checks for a daemon and
 /// spawns one: `flock` on `host.lock`, let go when dropped (or when the
-/// process dies, so a crashed starter never wedges the next).
+/// process dies, so a crashed starter never wedges the next). A daemon
+/// handing over to the service holds it too (`server::Handover`).
 pub struct Lock {
     _held: std::fs::File,
 }
@@ -401,6 +402,27 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(Some(pid))
+    })
+}
+
+/// Tells the daemon that runs to hand over to the service once its turns
+/// finish (R-SRV-6): it then stops listening, starts the service and exits.
+/// Answers its pid, or none when none runs.
+pub fn hand_over(env: &dyn Fn(&str) -> String, version: &str) -> Result<Option<u32>, EngineError> {
+    runtime()?.block_on(async {
+        let Some(c) = running(env, version).await? else { return Ok(None) };
+        c.hand_over(false).await?;
+        Ok(Some(c.pid))
+    })
+}
+
+/// Takes back a handover the daemon that runs has pending, when it has
+/// one: `gruntas server uninstall`, whose service is gone. A daemon with
+/// none pending, or older than the handover, is not asked.
+pub fn cancel_handover(env: &dyn Fn(&str) -> String, version: &str) -> Result<(), EngineError> {
+    runtime()?.block_on(async {
+        let Some(c) = running(env, version).await? else { return Ok(()) };
+        if c.status().await?.takeover_pending { c.hand_over(true).await } else { Ok(()) }
     })
 }
 

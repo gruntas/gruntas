@@ -1512,6 +1512,17 @@ pub enum ClientFrame {
         #[serde(default)]
         force: bool,
     },
+    /// `gruntas server install` while a turn runs (R-SRV-6): the daemon
+    /// gruntas started on demand keeps running, and once no turn runs it
+    /// stops listening, starts the service through the service manager and
+    /// exits. `cancel` (`gruntas server uninstall`) takes a pending handover
+    /// back. Taken only on the unix socket; answered by `done`. A daemon
+    /// that does not know it skips the line and answers nothing.
+    Handover {
+        id: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancel: bool,
+    },
     /// Asks the daemon to drop its idle exit and stay up until it is
     /// stopped — `gruntas server start` (R-SRV-7). Its mode becomes
     /// `started`; a service's stays `service`. Answered by `done`.
@@ -1915,6 +1926,10 @@ pub struct HostStatus {
     /// took its announcement down, or is older than the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_announced_ms: Option<u64>,
+    /// It was told to hand over to the service once its turns finish
+    /// (`handover`), and has not yet (R-SRV-6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takeover_pending: bool,
     /// The sessions it has run since it started, newest first.
     pub sessions: Vec<HostSession>,
 }

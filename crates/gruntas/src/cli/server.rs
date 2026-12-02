@@ -128,6 +128,11 @@ impl Inputs {
         } else if !self.running() {
             out.push(Blocker::new("not_running", "reachable", "Installed, but not running", Some("gruntas server start")));
         }
+        // Installed while a turn ran in a daemon gruntas started: it hands
+        // over once its turns finish (R-SRV-6), and nothing hurries it.
+        if self.daemon.as_ref().is_some_and(|d| d.takeover_pending) {
+            out.push(Blocker::new("takeover_pending", "boot", "The server takes over when the running turns finish", None));
+        }
         if self.linger_off() {
             out.push(Blocker::new("linger_off", "boot", "Linger is off", Some(&format!("sudo loginctl enable-linger {}", self.user))));
         }
@@ -379,17 +384,28 @@ fn checked(state: &str, name: &str) -> Option<Error> {
 
 /// `gruntas server install [--login]` (R-SRV-3, R-SRV-4): the service
 /// written, enabled and started, linger on (not with `--login`), each
-/// command said before it runs; run again, only what is missing. A
+/// command said before it runs; run again, only what is missing. A daemon
+/// gruntas started that runs a turn keeps running, and starts the service
+/// once its turns finish: the record says `takeover_pending` (R-SRV-6). A
 /// declined server is no longer declined. It ends with the record, so a
 /// refused linger is its `linger_off`, and the exit 0.
 pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
     let login = ctx.f.login;
-    let (_, stopped) = super::host::apply_service(ctx, true, login, true)?;
+    let (_, handed) = super::host::apply_service(ctx, true, login, true)?;
     decline(false)?;
-    if let Some(pid) = stopped
-        && ctx.format == Format::Human
-    {
-        let _ = writeln!(ctx.io.stdout, "stopped the host daemon gruntas had started (pid {pid}); the service runs it from now on");
+    if ctx.format == Format::Human {
+        match handed {
+            Some(super::host::Handed::Stopped(pid)) => {
+                let _ = writeln!(ctx.io.stdout, "stopped the host daemon gruntas had started (pid {pid}); the service runs it from now on");
+            }
+            Some(super::host::Handed::Pending(pid)) => {
+                let _ = writeln!(ctx.io.stdout, "the host daemon gruntas had started (pid {pid}) is running a turn: it carries on, and hands over to the service once its turns finish");
+            }
+            Some(super::host::Handed::Stale) => {
+                let _ = writeln!(ctx.io.stdout, "the host daemon gruntas had started is running a turn, and is of an earlier release that cannot hand over: the service is enabled, and starts at the next boot or login, or with `gruntas server install` again once the turn ends");
+            }
+            Some(super::host::Handed::Gone) | None => {}
+        }
     }
     status(ctx)
 }
@@ -703,6 +719,7 @@ mod tests {
             bridged: None,
             mode: Some("service".into()),
             last_announced_ms: announced,
+            takeover_pending: false,
             sessions: Vec::new(),
         }
     }
@@ -809,6 +826,18 @@ mod tests {
         assert_eq!((codes(&declined), declined.accepting()), (vec!["accept_off"], false));
         assert_eq!(declined.blockers()[0].fix.as_deref(), Some("gruntas server accept on"));
         assert_eq!(declined.lines()[0], "! Server on — 'desk' is reachable, but not taking work");
+    }
+
+    /// R-SRV-6: installed while a turn runs in a daemon gruntas started,
+    /// the record says `takeover_pending`, blocking boot, with no fix.
+    #[test]
+    fn r_srv_6_a_pending_handover_blocks_boot_with_no_fix() {
+        let pending = Inputs { daemon: Some(HostStatus { mode: Some("on_demand".into()), takeover_pending: true, ..daemon("2026.12.2", Some(4_000)) }), ..serving() };
+        let b = pending.blockers();
+        assert_eq!(codes(&pending), ["takeover_pending"]);
+        assert_eq!((b[0].blocks, b[0].fix.as_deref(), pending.state(&b)), ("boot", None, "limited"));
+        assert_eq!(pending.record("")["blockers"][0], json!({ "code": "takeover_pending", "blocks": "boot", "message": "The server takes over when the running turns finish" }));
+        assert_eq!(pending.lines().last().unwrap(), "  ✗ The server takes over when the running turns finish");
     }
 
     #[test]
