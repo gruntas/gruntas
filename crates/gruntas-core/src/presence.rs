@@ -77,6 +77,10 @@ pub struct Announcement {
     /// so does not know the `run` command either.
     #[serde(default)]
     pub accepting: bool,
+    /// Why it is not accepting (R-SRV-8), None while it accepts. Read it
+    /// through `not_accepting`: a record without it reads as `AcceptOff`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub not_accepting_reason: Option<NotAccepting>,
     /// Its `steer` setting (the assistant's D13): `gruntas assistant on`
     /// leaves a machine set to `children` out of the assistant's reach
     /// unless the person names it. None from a host older than the
@@ -97,6 +101,38 @@ pub enum Form {
     Desktop,
     Laptop,
     Mini,
+}
+
+/// Why a machine takes no task another hands it
+/// (`Announcement::not_accepting_reason`, R-SRV-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotAccepting {
+    /// `sync.accept` is false: `gruntas machines accept on` turns it on.
+    AcceptOff,
+    /// It draws from its battery: it takes work again on mains power.
+    OnBattery,
+    /// A reason this device does not know.
+    #[serde(other)]
+    Other,
+}
+
+impl NotAccepting {
+    pub fn code(self) -> &'static str {
+        match self {
+            NotAccepting::AcceptOff => "accept_off",
+            NotAccepting::OnBattery => "on_battery",
+            NotAccepting::Other => "other",
+        }
+    }
+}
+
+impl Announcement {
+    /// Why it is not accepting; None when it accepts. A record that says
+    /// no reason (from a host older than R-SRV-8) reads as `AcceptOff`.
+    pub fn not_accepting(&self) -> Option<NotAccepting> {
+        (!self.accepting).then(|| self.not_accepting_reason.unwrap_or(NotAccepting::AcceptOff))
+    }
 }
 
 /// A machine's `steer` setting as it announces it (`Announcement::steer`).

@@ -172,6 +172,9 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
     use gruntas_harness::sync::{announce, auto};
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
+    // A test pins the power this daemon reads: `GRUNTAS_TEST_POWER=battery`
+    // or `ac`, in a debug build.
+    let pinned = Some(ctx.env("GRUNTAS_TEST_POWER")).filter(|p| !p.is_empty() && cfg!(debug_assertions));
     auto::Config {
         socket: socket.to_path_buf(),
         sessions,
@@ -210,6 +213,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             mode_for,
             take: take_up(ctx),
             introductions: Some(introductions),
+            on_battery: Box::new(move || pinned.as_deref().map_or_else(|| super::power::power() == super::power::Power::Battery, |p| p == "battery")),
         }),
     }
 }

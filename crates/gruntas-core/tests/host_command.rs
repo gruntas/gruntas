@@ -310,7 +310,7 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
 #[test]
 fn r_alloc_3_the_refusal_codes_are_the_specs() {
     let codes: Vec<&str> = RunRefusal::ALL.iter().map(|r| r.code()).collect();
-    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "machine_limit", "bad_job"]);
+    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job"]);
     for r in RunRefusal::ALL {
         assert_eq!(RunRefusal::of(r.code()), Some(r));
     }

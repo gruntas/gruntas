@@ -5,7 +5,7 @@
 
 use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_core::presence::{self, AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, Slots};
+use gruntas_core::presence::{self, AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, NotAccepting, Slots};
 use gruntas_core::protocol::{LimitState, LimitStatus};
 use gruntas_core::recovery::RecoveryKit;
 use gruntas_core::user_key::{UserKey, UserKeys};
@@ -112,6 +112,7 @@ fn record(me: &DeviceId) -> Announcement {
         capacity: Some(Capacity { cores: 16, load_1m: 3.25, free_memory: 9 << 30, build_slots: Slots { in_use: 3, total: 3 }, agent_slots: Slots { in_use: 1, total: 32 } }),
         repositories: vec![AnnouncedRepository { directory: "/home/someone/Repositories/secret-project".into(), origin: "github.com/someone/secret-project".into() }],
         accepting: true,
+        not_accepting_reason: None,
         steer: Some(gruntas_core::presence::Steer::Attended),
         form: Some(gruntas_core::presence::Form::Laptop),
     }
@@ -267,6 +268,30 @@ fn r_alloc_1_an_older_hosts_record_reads_as_not_accepting() {
     assert_eq!(wire["capacity"], serde_json::json!({"cores": 16, "load1m": 3.25, "freeMemory": 9u64 << 30, "buildSlots": {"inUse": 3, "total": 3}, "agentSlots": {"inUse": 1, "total": 32}}));
     assert_eq!(wire["repositories"][0]["origin"], "github.com/someone/secret-project");
     assert_eq!(wire["accepting"], true);
+}
+
+/// R-SRV-8: a record says why it is not accepting as `notAcceptingReason`;
+/// one from an older host, without the field, opens and reads as
+/// `accept_off`, and a reason this device does not know as `Other`.
+#[test]
+fn r_srv_8_a_record_without_a_reason_reads_as_accept_off() {
+    let w = world();
+    let me = w.laptop.id();
+    let opened = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let mut json = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!(json.get("notAcceptingReason"), None, "none while it accepts");
+    assert_eq!(opened(&json).not_accepting(), None);
+    json["accepting"] = false.into();
+    assert_eq!(opened(&json).not_accepting(), Some(NotAccepting::AcceptOff));
+    json["notAcceptingReason"] = "on_battery".into();
+    assert_eq!(opened(&json).not_accepting(), Some(NotAccepting::OnBattery));
+    json["notAcceptingReason"] = "on_holiday".into();
+    assert_eq!(opened(&json).not_accepting(), Some(NotAccepting::Other));
+    let a = Announcement { accepting: false, not_accepting_reason: Some(NotAccepting::OnBattery), ..record(&me) };
+    assert_eq!(serde_json::to_value(&a).unwrap()["notAcceptingReason"], "on_battery");
 }
 
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's

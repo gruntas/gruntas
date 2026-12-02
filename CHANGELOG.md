@@ -19,6 +19,20 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A machine on battery takes no work from your other machines.** While a
+  laptop draws from its battery, its announcement says it is not accepting,
+  with the reason `on_battery`, and a task another machine hands it anyway is
+  refused `on_battery` before anything starts; a task already running when it
+  goes on battery runs to its end, and it takes work again on mains power.
+  Your own sessions there, sync and its announcement carry on. `gruntas
+  machines`, its `--json` and the `gruntas_machines` MCP tool carry each
+  machine's `notAcceptingReason` (`accept_off` or `on_battery`); for a machine
+  on battery the fix and placement's reason say "on battery — it takes work
+  again on mains power", not `gruntas machines accept on`. A machine whose
+  power cannot be read is taken to be on mains.
+
 ## [2026.12.1] - 2026-12-01
 
 **Waiting on you ends when you answer; load is the processor's.** A session

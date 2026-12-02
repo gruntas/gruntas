@@ -66,7 +66,7 @@
 
 use super::announce::Announcer;
 use gruntas_client::host_command::{key_shaped, slug_shaped, HostAnswer, JobRef, ModelChoice, RunTask};
-use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity};
+use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity, NotAccepting};
 use gruntas_client::protocol::{BudgetLimits, Item, LimitState, LogBody, LogEvent, ModelRef, PermissionMode, TurnStatus, Usage};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -256,8 +256,12 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
         let Some(cap) = &a.capacity else {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
         };
-        if !a.accepting {
-            return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on"));
+        match a.not_accepting() {
+            None => {}
+            Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
+            Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on")),
+            // A reason from a newer gruntas: no fix this one can name.
+            Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
         }
         if !a.repositories.iter().any(|r| r.origin == ask.origin) {
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));
@@ -1098,6 +1102,7 @@ mod tests {
             capacity: Some(capacity),
             repositories: vec![AnnouncedRepository { directory: format!("/home/ann/{name}/app"), origin: ORIGIN.into() }],
             accepting: true,
+            not_accepting_reason: None,
             steer: None,
             form: None,
         };
@@ -1167,7 +1172,13 @@ mod tests {
         assert!(ruled_out(&m, &ask(&none, None)).is_some(), "offline");
         let mut m = machine("m", false);
         m.announcement.accepting = false;
-        assert!(ruled_out(&m, &ask(&none, None)).is_some(), "not accepting");
+        assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("accept on"), "not accepting");
+        m.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
+        let battery = ruled_out(&m, &ask(&none, None)).unwrap();
+        assert!(battery == "m is on battery — it takes work again on mains power", "R-SRV-9: {battery}");
+        m.announcement.not_accepting_reason = Some(NotAccepting::Other);
+        let other = ruled_out(&m, &ask(&none, None)).unwrap();
+        assert!(other == "m does not take work from your other machines now", "a newer host's reason names no fix: {other}");
         let mut m = machine("m", false);
         m.announcement.repositories.clear();
         assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("git clone https://github.com/acme/app.git"), "no clone, and the fix");
