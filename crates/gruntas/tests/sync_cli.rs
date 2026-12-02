@@ -208,6 +208,7 @@ impl World {
             ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "5".into()),
+            ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, name)),
             ("GRUNTAS_RELAY_URL".into(), self.relay.clone()),
@@ -237,6 +238,7 @@ impl World {
             ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "5".into()),
+            ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_API_URL".into(), api.into()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, name)),
             ("GRUNTAS_RELAY_URL".into(), relay.into()),
@@ -1676,6 +1678,33 @@ fn alloc_03_gruntas_machines_lists_each_machine_and_hosts_is_its_alias() {
     assert_eq!(shape(&["hosts", "--json"]), shape(&["machines", "--json"]), "gruntas machines is gruntas machines");
     let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     assert!(human.lines().any(|l| l.starts_with("a ") && l.contains("accepting")) && human.contains("ready"), "{human}");
+}
+
+/// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,
+/// `on_battery`; B's `gruntas machines`, its `--json` and gruntas_machines
+/// say so and that it takes work again on mains power, never `accept on`,
+/// and a task pinned to A is ruled out for it.
+#[test]
+fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
+    let w = World::new("battery");
+    let (mut a, b, serve) = allocating(&w);
+    drop(serve);
+    a.env.retain(|(k, _)| k != "GRUNTAS_TEST_POWER");
+    a.env.push(("GRUNTAS_TEST_POWER".into(), "battery".into()));
+    let _serve = Running::spawn(a.command(&["host", "serve"]));
+    let row = machines_row(&b, "a", |m| m["online"] == true && m["notAcceptingReason"] == "on_battery");
+    assert_eq!((&row["accepting"], &row["here"]), (&serde_json::json!(false), &serde_json::json!("on battery — it takes work again on mains power")), "{row}");
+    let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    assert!(human.contains("not accepting: on battery") && human.contains("a  on battery — it takes work again on mains power") && !human.contains("accept on"), "{human}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, machines) = mcp.call("gruntas_machines", serde_json::json!({}));
+    assert!(!err, "{said}");
+    let listed = machines["machines"].as_array().and_then(|l| l.iter().find(|r| r["name"] == "a")).cloned().unwrap_or_default();
+    assert_eq!(listed["notAcceptingReason"], "on_battery", "{machines}");
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "a"}));
+    assert!(!err, "{said}");
+    let (said, _, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(said.contains("a is on battery — it takes work again on mains power") && !said.contains("accept on"), "{said}");
 }
 
 /// Slice 08 (R-ALLOC-11, D18): from gruntas-mcp on B, a task pinned to A is

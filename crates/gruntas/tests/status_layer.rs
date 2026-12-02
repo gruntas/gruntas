@@ -89,7 +89,7 @@ impl Machine {
 
     fn command(&self, exe: &str) -> std::process::Command {
         let mut cmd = std::process::Command::new(exe);
-        cmd.env_clear()
+        cmd.env_clear().env("GRUNTAS_TEST_POWER", "ac")
             .env("HOME", self.0.join("home"))
             .env("XDG_RUNTIME_DIR", self.0.join("run"))
             .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -274,7 +274,7 @@ impl Scratch {
 
     fn command(&self, program: &std::path::Path) -> std::process::Command {
         let mut c = std::process::Command::new(program);
-        c.env_clear().env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default());
+        c.env_clear().env("GRUNTAS_TEST_POWER", "ac").env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default());
         c
     }
 
@@ -490,6 +490,7 @@ impl Person {
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "0".into()),
+            ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, name)),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
