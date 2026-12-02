@@ -134,7 +134,7 @@ fn main() {
             let _ = client.put_status_board(&status::seal_board(&board, &keys, generation, &host).unwrap());
             for c in put.map(|p| p.commands).unwrap_or_default() {
                 let Some(from) = DeviceId::parse(&c.from) else { continue };
-                if let Ok(Ok(HostCommand::Ping { .. })) = host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain) {
+                if let Ok(Ok(HostCommand::Ping { .. })) = host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain, gruntas_client::remote::Remote::Steer) {
                     let answer = host_command::seal_answer(&HostAnswer::Pong { session: None }, &c.id, &host, &from, &keys, generation).unwrap();
                     let _ = client.answer_host_command(&c.id, &answer);
                 }

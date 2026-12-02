@@ -375,6 +375,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),
         ["config", "unset", ..] => workspace::config_unset(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["remote"] => workspace::config_get(ctx, &["remote".to_string()]),
+        #[cfg(feature = "harness")]
+        ["remote", ..] => workspace::config_set_remote(ctx, rest(1).first().map(String::as_str)),
         ["workspaces"] | ["workspaces", "list", ..] => workspace::workspaces_list(ctx),
         ["workspaces", "use", ..] => workspace::workspaces_use(ctx, rest(2)),
         #[cfg(feature = "sessions")]

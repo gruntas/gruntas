@@ -8,6 +8,7 @@ use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
 use gruntas_core::protocol::{BudgetLimits, ModelRef, PermissionMode};
 use gruntas_core::recovery::RecoveryKit;
+use gruntas_core::remote::{Lowered, Remote};
 use gruntas_core::user_key::{UserKey, UserKeys};
 
 const T: u64 = 1_790_000_000;
@@ -101,10 +102,10 @@ fn r_host_4_a_command_and_its_answer_open_on_the_other_side() {
     let w = world();
     let c = chain(&w);
     let sealed = host_command::seal_command(&start(), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(start()));
+    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(start()));
     // The registry keeps ids lower case: an id sent upper case still opens.
     let upper = host_command::seal_command(&start(), &ID.to_uppercase(), &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    assert!(host_command::open_command(&upper, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap().is_ok());
+    assert!(host_command::open_command(&upper, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap().is_ok());
 
     for answer in [HostAnswer::Started { session_id: "0190f3c2-0000-7000-8000-000000000001".into() }, HostAnswer::refused("no_instance", "no instance nope — add one")] {
         let sealed = host_command::seal_answer(&answer, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
@@ -122,11 +123,11 @@ fn sl06_a_ping_and_its_pong_open_on_the_other_side() {
     let c = chain(&w);
     for ping in [HostCommand::Ping { session: None }, HostCommand::Ping { session: Some("0190f3c2-0000-7000-8000-000000000001".into()) }] {
         let sealed = host_command::seal_command(&ping, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(ping));
+        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(ping));
     }
     for bad in ["", "a\nb", &"x".repeat(host_command::MAX_SESSION_ID + 1)] {
         let sealed = host_command::seal_command(&HostCommand::Ping { session: Some(bad.into()) }, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-        assert!(matches!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{bad:?}");
+        assert!(matches!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{bad:?}");
     }
     let session = SessionPing { health: Health::Serving, last_activity: Some("2026-11-23T11:59:00Z".into()), at: "2026-11-23T12:00:30Z".into() };
     assert_eq!(session.quiet_for(), Some(jiff::SignedDuration::from_secs(90)), "by the host's clock alone");
@@ -159,12 +160,12 @@ fn r_e2e_1_a_command_moved_to_another_id_or_pair_of_devices_does_not_open() {
         (ID, w.host.id(), w.phone.id()),
     ];
     for (id, from, to) in moved {
-        let e = host_command::open_command(&sealed, id, &from, &to, &keys(1), &c).unwrap_err();
+        let e = host_command::open_command(&sealed, id, &from, &to, &keys(1), &c, Remote::Steer).unwrap_err();
         assert!(e.contains("does not open"), "{id} {from} {to}: {e}");
     }
     // An answer is no command, and a command no answer.
     let answer = host_command::seal_answer(&HostAnswer::refused("x", "y"), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    assert!(host_command::open_command(&answer, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).is_err());
+    assert!(host_command::open_command(&answer, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).is_err());
     assert!(host_command::open_answer(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).is_err());
     // Nor does an answer moved to another command.
     let answer = host_command::seal_answer(&HostAnswer::refused("x", "y"), ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
@@ -176,12 +177,12 @@ fn r_host_4_a_command_from_a_removed_device_is_refused() {
     let w = world();
     // The tablet seals before it learns it was removed.
     let sealed = host_command::seal_command(&start(), ID, &w.tablet.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let e = host_command::open_command(&sealed, ID, &w.tablet.id(), &w.host.id(), &keys(2), &chain_without(&w, &w.tablet)).unwrap_err();
+    let e = host_command::open_command(&sealed, ID, &w.tablet.id(), &w.host.id(), &keys(2), &chain_without(&w, &w.tablet), Remote::Steer).unwrap_err();
     assert!(e.contains("not on your device list"), "{e}");
     // And one the removed tablet writes as the phone's, under the
     // generation it still holds, is refused by generation.
     let forged = host_command::seal_command(&start(), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let e = host_command::open_command(&forged, ID, &w.phone.id(), &w.host.id(), &keys(2), &chain_without(&w, &w.tablet)).unwrap_err();
+    let e = host_command::open_command(&forged, ID, &w.phone.id(), &w.host.id(), &keys(2), &chain_without(&w, &w.tablet), Remote::Steer).unwrap_err();
     assert!(e.contains("generation 1, older than the generation 2"), "{e}");
 }
 
@@ -189,7 +190,7 @@ fn r_host_4_a_command_from_a_removed_device_is_refused() {
 fn r_host_4_a_command_from_the_recovery_kit_is_refused() {
     let w = world();
     let sealed = host_command::seal_command(&start(), ID, &w.kit.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let e = host_command::open_command(&sealed, ID, &w.kit.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap_err();
+    let e = host_command::open_command(&sealed, ID, &w.kit.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap_err();
     assert!(e.contains("recovery kit"), "{e}");
 }
 
@@ -200,7 +201,7 @@ fn r_host_4_a_commands_extra_fields_are_dropped_unread() {
     let w = world();
     let json = br#"{"type":"start","cwd":"/w","model":{"instance":"anthropic","model":"m"},"prompt":"hi","permissionMode":"unhinged","toolset":"grok","effort":"max","budget":{"maxUsd":1000}}"#;
     let sealed = e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), json).unwrap();
-    let opened = host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap().unwrap();
+    let opened = host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap().unwrap();
     assert_eq!(opened, HostCommand::Start { cwd: "/w".into(), model: ModelRef { instance: "anthropic".into(), model: "m".into() }, prompt: "hi".into(), sending_session: None });
 }
 
@@ -208,7 +209,7 @@ fn r_host_4_a_commands_extra_fields_are_dropped_unread() {
 fn r_host_4_an_unknown_command_is_answered_unknown_command() {
     let w = world();
     let seal = |json: &[u8]| e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), json).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
     let Err(HostAnswer::Refused { code, .. }) = open(&seal(br#"{"type":"takeUp","session":"s"}"#)) else { panic!("opened") };
     assert_eq!(code, "unknown_command");
     let Err(HostAnswer::Refused { code, .. }) = open(&seal(br#"{"type":"start","cwd":"/w"}"#)) else { panic!("opened") };
@@ -250,13 +251,13 @@ fn r_hand_4_a_take_and_its_answer_open_on_the_other_side() {
     let c = chain(&w);
     let take = HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/home/someone/clone".into(), origin: None };
     let sealed = host_command::seal_command(&take, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(take.clone()));
+    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(take.clone()));
     let taken = HostAnswer::Taken { session_id: "0190f3c2-0000-7000-8000-000000000001".into() };
     let sealed = host_command::seal_answer(&taken, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), taken);
 
     let seal = |json: &[u8]| e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), json).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap();
     let extra = br#"{"type":"take","sessionId":"0190f3c2-0000-7000-8000-000000000001","cwd":"/w","permissionMode":"unhinged"}"#;
     assert_eq!(open(&seal(extra)), Ok(HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/w".into(), origin: None }));
     for bad in [br#"{"type":"take","sessionId":"--help","cwd":"/w"}"#.as_slice(), br#"{"type":"take","cwd":"/w"}"#] {
@@ -286,7 +287,7 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
     let w = world();
     let c = chain(&w);
     let sealed = host_command::seal_command(&run(&w.phone.id()), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(run(&w.phone.id())));
+    assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(run(&w.phone.id())));
     assert!(sealed.len() <= host_command::MAX_SEALED, "a run is far within the 16 KB a command may seal to");
     for secret in ["secret-project", "claude:work", &"ab".repeat(32)] {
         assert!(!sealed.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} is in the sealed bytes");
@@ -323,7 +324,7 @@ fn r_alloc_3_the_refusal_codes_are_the_specs() {
 fn r_alloc_3_a_run_is_refused_for_a_bad_job_or_another_devices_name() {
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
     let HostCommand::Run(good) = run(&w.phone.id()) else { unreachable!() };
     for job in [JobRef { session: "--help".into(), ..good.job.clone() }, JobRef { transport: "../x".into(), ..good.job.clone() }, JobRef { key: "zz".repeat(32), ..good.job.clone() }] {
         let Err(HostAnswer::Refused { code, .. }) = open(&seal(&HostCommand::Run(RunTask { job, ..good.clone() }))) else { panic!("opened") };
@@ -364,7 +365,7 @@ fn r_sec_3_a_host_command_may_name_its_sending_session_and_origin() {
     let c = chain(&w);
     let opened = |json: &str| {
         let sealed = e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), json.as_bytes()).unwrap();
-        match host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c) {
+        match host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer) {
             Ok(Ok(c)) => c,
             other => panic!("{json}: {other:?}"),
         }
@@ -407,7 +408,7 @@ fn ga01_the_god_agents_commands_open_on_the_other_side() {
     ];
     for command in commands {
         let sealed = host_command::seal_command(&command, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(command));
+        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(command));
     }
     let wire = serde_json::to_value(HostCommand::Message { session: GOD_SESSION.into(), text: "t".into(), origin: agent() }).unwrap();
     assert_eq!(wire, serde_json::json!({"type": "message", "session": GOD_SESSION, "text": "t", "origin": {"kind": "agent", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "device": "laptop"}}));
@@ -421,7 +422,7 @@ fn ga01_the_god_agents_commands_are_held_to_their_shapes() {
     use gruntas_core::protocol::OriginKind;
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
     let person = gruntas_core::protocol::Origin { kind: OriginKind::Person, ..agent() };
     let bad = [
         HostCommand::Read { session: "../../etc/passwd".into(), page: None },
@@ -528,7 +529,7 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     ];
     for command in commands {
         let sealed = host_command::seal_command(&command, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(command));
+        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(command));
     }
     assert_eq!(serde_json::to_value(HostCommand::Lists(ListsQuery::default())).unwrap(), serde_json::json!({"type": "lists"}));
     let wire = serde_json::to_value(HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: via })).unwrap();
@@ -547,7 +548,7 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
     use gruntas_core::protocol::OriginKind;
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
     let decide = |decision: &str, choice: Choice, origin| HostCommand::Decide(DecideRequest { decision: decision.into(), choice, origin });
     let bad = [
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
@@ -698,34 +699,87 @@ fn ld01_untrusted_text_is_cleaned() {
     assert_eq!(Choice::Text("\u{7}".into()).cleaned(&options).unwrap_err().code(), "bad_arguments");
 }
 
-/// BC07 (browser-device spec, D9): a host takes only `ping`, `lists`,
-/// `decide`, `message` and `interrupt` from a browser, from the shared
-/// corpus; a command type the corpus does not classify fails here, so a
-/// command added later is decided on purpose.
+/// BC07, TG02 (browser-device spec, D9; Telegram spec, D10): a host takes
+/// from a browser what its `remote` level takes, from the shared corpus:
+/// each command at its level and every level above, refused
+/// `remote_too_low` below it naming the level and the command that raises
+/// it, and a command no level takes refused `not_for_browser` at every
+/// level. A command type the corpus does not classify fails here, so a
+/// command added later is decided on purpose. Machines are never refused
+/// for being a browser.
 #[test]
-fn bc07_a_host_takes_only_five_commands_from_a_browser() {
+fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!("fixtures/browser_host_commands.json")).unwrap();
     let from = K::device(2, "browser").id();
-    let may: Vec<&str> = corpus["may"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    assert_eq!(may, host_command::BROWSER_MAY, "the corpus and the host agree on the six");
     for case in corpus["cases"].as_array().unwrap() {
         let name = case["type"].as_str().unwrap();
         let wire = case["command"].clone();
-        match case["browser"].as_str() {
-            None => {
-                assert!(may.contains(&name), "{name}");
-                host_command::admit(wire.clone(), &from, true).unwrap_or_else(|a| panic!("{name} from a browser: {a:?}"));
-            }
-            Some(code) => {
-                assert!(!may.contains(&name), "{name}");
-                assert_eq!(host_command::admit(wire.clone(), &from, true), Err(HostAnswer::refused(code, format!("a browser may send only ping, lists, decide, message, interrupt, ring, not {name:?}"))));
+        let needed = case["remote"].as_str().map(|r| Remote::parse(r).unwrap());
+        assert_eq!(Remote::needed(name), needed, "{name}: the corpus and the host agree");
+        for level in Remote::ALL {
+            let at = Some(host_command::Browser { remote: level, machine: "studio" });
+            let got = host_command::admit(wire.clone(), &from, at);
+            match needed {
+                Some(n) if n <= level => {
+                    got.unwrap_or_else(|a| panic!("{name} from a browser at {}: {a:?}", level.name()));
+                }
+                Some(n) => assert_eq!(got, Err(HostAnswer::refused("remote_too_low", format!("studio doesn't take this from a phone. On studio, run gruntas remote {}.", n.name()))), "{name} at {}", level.name()),
+                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, message, interrupt, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
             }
         }
         // Never refused for being a browser's when it is not one.
-        if let Err(HostAnswer::Refused { code, .. }) = host_command::admit(wire, &from, false) {
-            assert_ne!(code, host_command::refusal::NOT_FOR_BROWSER, "{name}");
+        if let Err(HostAnswer::Refused { code, .. }) = host_command::admit(wire, &from, None) {
+            assert!(code != host_command::refusal::NOT_FOR_BROWSER && code != host_command::refusal::REMOTE_TOO_LOW, "{name}: {code}");
         }
     }
+}
+
+/// TG02 (D10): the default is steer, which takes what a browser took
+/// before the setting: ping, lists, decide, message and interrupt, and
+/// `lower`, taken at every level.
+#[test]
+fn tg02_the_default_is_steer_and_takes_what_a_browser_took_before() {
+    assert_eq!(Remote::default(), Remote::Steer);
+    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt"]);
+    assert_eq!(Remote::Off.commands(), ["ping", "lower"]);
+}
+
+/// TG02 (D10, D11): a `lower` names one of the four settings and one of
+/// its values; `narrows` takes a value no wider than the current one.
+#[test]
+fn tg02_lower_names_a_setting_and_one_of_its_values() {
+    let from = K::device(2, "browser").id();
+    let at = Some(host_command::Browser { remote: Remote::Off, machine: "studio" });
+    for (setting, value) in [("remote", "answer"), ("steer", "children"), ("decide", "attended"), ("permissions", "deny")] {
+        let c = host_command::admit(serde_json::json!({"type": "lower", "setting": setting, "value": value}), &from, at).unwrap();
+        assert!(matches!(c, HostCommand::Lower { value: ref v, .. } if v == value), "{c:?}");
+    }
+    for bad in [serde_json::json!({"type": "lower", "setting": "remote", "value": "any"}), serde_json::json!({"type": "lower", "setting": "rollover", "value": "off"}), serde_json::json!({"type": "lower", "setting": "steer"})] {
+        assert!(matches!(host_command::admit(bad.clone(), &from, at), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{bad}");
+    }
+    assert!(Lowered::Remote.narrows("off", "full") && Lowered::Remote.narrows("steer", "steer") && !Lowered::Remote.narrows("full", "steer"));
+    assert!(Lowered::Steer.narrows("children", "any") && !Lowered::Decide.narrows("any", "attended"));
+    assert!(Lowered::Permissions.narrows("deny", "allow") && !Lowered::Permissions.narrows("allow", "off"));
+    // A current value it does not know is taken as the narrowest.
+    assert!(Lowered::Remote.narrows("off", "everything") && !Lowered::Remote.narrows("answer", "everything"));
+    assert_eq!(Lowered::Permissions.key(), "permissionPrompts", "never Claude Code's permissions object");
+}
+
+/// TG02 (D10): whether a sender is a browser is its kind on the verified
+/// list, and a refusal names the host by its name there; a machine is
+/// never held to `remote`, whatever the command says of itself.
+#[test]
+fn tg02_open_command_judges_a_browser_by_its_kind_on_the_list() {
+    let w = World { tablet: K { kind: Kind::Browser, ..K::device(3, "Telegram on iPhone") }, ..world() };
+    let c = chain(&w);
+    let read = HostCommand::Read { session: GOD_SESSION.into(), page: None };
+    let open = |from: &K, remote: Remote| {
+        let sealed = host_command::seal_command(&read, ID, &from.id(), &w.host.id(), &keys(1), 1).unwrap();
+        host_command::open_command(&sealed, ID, &from.id(), &w.host.id(), &keys(1), &c, remote).unwrap()
+    };
+    assert_eq!(open(&w.tablet, Remote::Steer), Err(HostAnswer::refused("remote_too_low", "host doesn't take this from a phone. On host, run gruntas remote full.")));
+    assert_eq!(open(&w.tablet, Remote::Full), Ok(read.clone()));
+    assert_eq!(open(&w.phone, Remote::Off), Ok(read.clone()), "a machine is never held to remote");
 }
 
 /// BC07: every command type a host knows is classified in the corpus.
@@ -757,13 +811,13 @@ fn bc07_a_browsers_steers_carry_the_person_and_other_devices_the_agent() {
     let dec = |o: &serde_json::Value| serde_json::json!({"type": "decide", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "yes"}, "origin": o});
     let makes: [&dyn Fn(&serde_json::Value) -> serde_json::Value; 3] = [&msg, &int, &dec];
     for make in makes {
-        assert!(host_command::admit(make(&person), &from, true).is_ok());
-        assert!(host_command::admit(make(&agent), &from, true).is_err(), "an agent's origin from a browser");
-        assert!(host_command::admit(make(&agent), &from, false).is_ok());
-        assert!(host_command::admit(make(&person), &from, false).is_err(), "a person's origin from another device");
+        assert!(host_command::admit(make(&person), &from, Some(host_command::Browser { remote: Remote::Steer, machine: "studio" })).is_ok());
+        assert!(host_command::admit(make(&agent), &from, Some(host_command::Browser { remote: Remote::Steer, machine: "studio" })).is_err(), "an agent's origin from a browser");
+        assert!(host_command::admit(make(&agent), &from, None).is_ok());
+        assert!(host_command::admit(make(&person), &from, None).is_err(), "a person's origin from another device");
     }
     let named = serde_json::json!({"kind": "person", "sessionId": sess});
-    assert!(host_command::admit(dec(&named), &from, true).is_err(), "a browser's answer names no session");
+    assert!(host_command::admit(dec(&named), &from, Some(host_command::Browser { remote: Remote::Steer, machine: "studio" })).is_err(), "a browser's answer names no session");
 }
 
 fn the_assistant() -> gruntas_core::protocol::Origin {
@@ -796,7 +850,7 @@ fn as01_the_assistants_commands_open_and_older_hosts_refuse_them() {
     for command in assistant_commands() {
         types.insert(serde_json::to_value(&command).unwrap()["type"].as_str().unwrap().to_string());
         let sealed = host_command::seal_command(&command, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap(), Ok(command));
+        assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(command));
     }
     assert_eq!(types, host_command::ASSISTANT_COMMANDS.iter().map(|t| t.to_string()).collect());
     // The commands the host before them knew: each of the new ones is
@@ -805,7 +859,7 @@ fn as01_the_assistants_commands_open_and_older_hosts_refuse_them() {
     assert!(host_command::ASSISTANT_COMMANDS.iter().all(|t| !older.contains(t)));
     let unknown = {
         let sealed = e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), br#"{"type":"assistantMove"}"#).unwrap();
-        host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c).unwrap().unwrap_err()
+        host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap().unwrap_err()
     };
     assert!(unknown.needs_updating());
     assert!(unknown.refusal_line("studio").unwrap().starts_with("studio: that machine needs updating"));
@@ -823,7 +877,7 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     use gruntas_core::host_command::{RepoRead, RepoReadRequest};
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
-    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w)).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
     let all = assistant_commands();
     let (HostCommand::PlanStep(step), HostCommand::RuleAnswer(rule)) = (all[3].clone(), all[4].clone()) else { unreachable!() };
     let mut bad = Vec::new();
