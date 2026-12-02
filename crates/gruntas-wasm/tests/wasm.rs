@@ -93,10 +93,16 @@ impl Api for Wasm {
         self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
     }
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String> {
-        self.0.approve(seed, to_js(&act), epoch as f64).map(json).map_err(words)
+        let mut copy = seed.to_vec();
+        let r = self.0.approve(&mut copy, to_js(&act), epoch as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
     }
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
-        self.0.publish_approval_key(user, seed).map(json).map_err(words)
+        let mut copy = seed.to_vec();
+        let r = self.0.publish_approval_key(user, &mut copy).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
     }
     fn lock(&mut self) {
         self.0.lock()

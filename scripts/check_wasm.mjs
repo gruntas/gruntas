@@ -32,7 +32,9 @@ const INTERNAL = /^(memory|__wbindgen_\w+|__abort_handler|__instance_terminated|
 // What the module may import from JavaScript, by name with wasm-bindgen's hash
 // taken off: the language's own built-ins it reads and writes values with, an
 // error to throw, and the browser's random numbers. A new one is a new
-// capability, and fails here until it is read and added.
+// capability, and fails here until it is read and added. `copy_to_typed_array`
+// writes a `&mut [u8]` back into the caller's array: how `approve` and
+// `publishApprovalKey` wipe the approval seed there too.
 const IMPORT_STEMS = new Set([
   "__wbindgen_object_drop_ref", "__wbindgen_object_clone_ref", "__wbindgen_generic",
   "__wbg_getRandomValues", "__wbg_Error", "__wbg_Number", "__wbg_String", "__wbg_done", "__wbg_value", "__wbg_length", "__wbg_set", "__wbg_get",
@@ -41,6 +43,7 @@ const IMPORT_STEMS = new Set([
   "__wbg___wbindgen_number_get", "__wbg___wbindgen_in", "__wbg___wbindgen_throw", "__wbg___wbindgen_jsval_eq", "__wbg___wbindgen_is_bigint",
   "__wbg___wbindgen_is_object", "__wbg___wbindgen_is_string", "__wbg___wbindgen_string_get", "__wbg___wbindgen_boolean_get", "__wbg___wbindgen_is_function",
   "__wbg___wbindgen_is_undefined", "__wbg___wbindgen_jsval_loose_eq", "__wbg___wbindgen_bigint_get_as_i64", "__wbg___wbindgen_debug_string",
+  "__wbg___wbindgen_copy_to_typed_array",
 ]);
 const stem = (name) => (/^__wbindgen_generic_\d{16}$/.test(name) ? "__wbindgen_generic" : name.replace(/_[0-9a-f]{16}$/, ""));
 

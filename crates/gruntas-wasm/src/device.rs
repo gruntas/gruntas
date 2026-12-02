@@ -234,7 +234,6 @@ enum Pairing {
     Confirmed { r: AwaitReply, me: NewDevice, a: DeviceId },
 }
 
-/// The module's one state.
 /// An approval key published (`Browser::publish_approval_key`).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +242,7 @@ pub struct ApprovalPublication {
     pub fingerprint: String,
 }
 
+/// The module's one state.
 pub struct Browser {
     slots: Arc<Slots>,
     keystore: Keystore,

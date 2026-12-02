@@ -248,8 +248,9 @@ export class BrowserDevice {
     adoptKeyGeneration(wraps: KeyWraps): State;
     /**
      * A step-up act approved under `epoch` with the approval key its own
-     * unlock derived (`approvalSeed`, 32 bytes; the caller wipes its copy):
-     * the key and its signature, over the act's typed fields.
+     * unlock derived (`approvalSeed`, 32 bytes, wiped by the call, in the
+     * module and in the caller's array alike): the key and its signature,
+     * over the act's typed fields.
      */
     approve(approvalSeed: Uint8Array, act: Act, epoch: number): Approval;
     /**
@@ -305,6 +306,7 @@ export class BrowserDevice {
     /**
      * The approval key from `approvalSeed`, published: its public half
      * signed by this browser's device key for `userId`, and its fingerprint.
+     * The seed is wiped by the call, as `approve` wipes it.
      */
     publishApprovalKey(userId: string, approvalSeed: Uint8Array): ApprovalPublication;
     /**
@@ -334,7 +336,7 @@ export interface InitOutput {
     readonly __wbg_browserdevice_free: (a: number, b: number) => void;
     readonly browserdevice_adoptDeviceList: (a: number, b: number, c: number) => void;
     readonly browserdevice_adoptKeyGeneration: (a: number, b: number, c: number) => void;
-    readonly browserdevice_approve: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly browserdevice_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_loadSlot: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_lock: (a: number) => void;
     readonly browserdevice_new: (a: number, b: number, c: number) => void;
@@ -347,7 +349,7 @@ export interface InitOutput {
     readonly browserdevice_pairReceiveReply: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
-    readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;

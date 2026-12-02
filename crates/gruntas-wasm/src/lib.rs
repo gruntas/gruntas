@@ -165,22 +165,30 @@ impl BrowserDevice {
     }
 
     /// A step-up act approved under `epoch` with the approval key its own
-    /// unlock derived (`approvalSeed`, 32 bytes; the caller wipes its copy):
-    /// the key and its signature, over the act's typed fields.
+    /// unlock derived (`approvalSeed`, 32 bytes, wiped by the call, in the
+    /// module and in the caller's array alike): the key and its signature,
+    /// over the act's typed fields.
     #[wasm_bindgen(unchecked_return_type = "Approval")]
-    pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &[u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
-        let act: gruntas_core::approval::Act = from(act)?;
-        if epoch.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&epoch) {
-            return Err(JsError::new("the epoch is not a whole number"));
-        }
-        out(&self.0.approve(approval_seed, &act, epoch as u64).map_err(js)?)
+    pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
+        let approved = (|| {
+            let act: gruntas_core::approval::Act = from(act)?;
+            if epoch.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&epoch) {
+                return Err(JsError::new("the epoch is not a whole number"));
+            }
+            self.0.approve(approval_seed, &act, epoch as u64).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&approved?)
     }
 
     /// The approval key from `approvalSeed`, published: its public half
     /// signed by this browser's device key for `userId`, and its fingerprint.
+    /// The seed is wiped by the call, as `approve` wipes it.
     #[wasm_bindgen(js_name = publishApprovalKey, unchecked_return_type = "ApprovalPublication")]
-    pub fn publish_approval_key(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &[u8]) -> Result<JsValue, JsError> {
-        out(&self.0.publish_approval_key(user_id, approval_seed).map_err(js)?)
+    pub fn publish_approval_key(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8]) -> Result<JsValue, JsError> {
+        let published = self.0.publish_approval_key(user_id, approval_seed).map_err(js);
+        approval_seed.fill(0);
+        out(&published?)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.
