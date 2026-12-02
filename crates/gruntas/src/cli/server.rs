@@ -445,7 +445,7 @@ pub(super) fn logs(ctx: &mut Ctx) -> Result<(), Error> {
         match std::fs::File::open(&path) {
             Ok(f) => break f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.f.follow => std::thread::sleep(FOLLOW_EVERY),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(fail("no_log", format!("{} is not there yet: the server writes it once it runs — gruntas server start", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(fail("no_log", format!("{} is not there yet: the server writes it once it runs (`gruntas server start`)", path.display()))),
             Err(e) => return Err(unreadable(e)),
         }
     };
