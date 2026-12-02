@@ -27,8 +27,9 @@
 //! memory; a machine whose instance of the model reports it is near its
 //! usage limit comes after every one whose does not (how this reads D6's
 //! "less preferred"). The best of the others is the first so ranked: one
-//! further down is not weighed against this machine. A `HostPin` narrows it: a machine by name, `any` (the most
-//! room, this machine no more preferred than another), or `any:<os>`. The
+//! further down is not weighed against this machine. A `HostPin` narrows
+//! it: a machine by name, `any` (the most room, this machine no more
+//! preferred than another), or `any:<os>`. The
 //! picks are the first, at most one more machine to send to (D11), and
 //! last this machine, when it can take the task and is not already first:
 //! a task whose remote picks all refused runs here, busy or not. A pin to

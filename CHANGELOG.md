@@ -26,8 +26,10 @@ breaking changes may affect it without notice.
   to run on this machine unless it was busy, so your idle machines stayed idle.
   Now it also goes to another machine when that machine's headroom is at least
   0.25 more than this one's: headroom is 1 − the largest of load per core,
-  agent slots in use and build slots in use, each of its total. The margin
-  keeps two equally idle machines from trading tasks. The stream says so:
+  agent slots in use and build slots in use, each of its total. Only the
+  best-ranked other machine is weighed, and never one near its usage limit
+  for the model. The margin keeps two equally idle machines from trading
+  tasks. The stream says so:
   `Running on desk: it has more room (headroom 0.81, here 0.30).` How the other
   machines rank, a host pin, and the fallback to this machine when they all
   refuse are unchanged.
