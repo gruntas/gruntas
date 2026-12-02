@@ -19,8 +19,31 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Breaking change
+
+- **`gruntas host status` is now `gruntas server status`.** It still runs, and
+  prints the server record. Its `--json` keeps every field it had, where it
+  had it, except one: the service file's path is `service.file`, since
+  `service` is now `{platform, file, unit}`.
+
 ### Added
 
+- **`gruntas server` says whether this machine serves your other machines.**
+  `gruntas server` (or `gruntas server status`) prints one line on whether this
+  machine is on, reachable and taking work, and lists each thing in the way
+  with the one command that fixes it: not installed, not running, a daemon of
+  an older gruntas, not signed in, not registered for sync, no account ready,
+  or set not to take work. `--json` gives the same as a record an agent can
+  read (`state`, `blockers` with a stable `code` and a `fix` each, the daemon's
+  `mode` and when it last announced this machine). It checks each account's
+  readiness, as `gruntas providers list` does, so it can take as long as the
+  slowest provider's login check. With `--check` it exits 0 when the machine
+  serves, 4 when it runs with something in the way, and 6 when it is stopped
+  or off. A daemon a service installed by `gruntas machines always-on on`
+  started before this release reports its mode as `started` until the service
+  is installed again with `gruntas server install`, which rewrites the unit.
+  `gruntas server accept on|off` is the new name of `gruntas machines accept`,
+  which still works.
 - **A machine on battery takes no work from your other machines.** While a
   laptop draws from its battery, its announcement says it is not accepting,
   with the reason `on_battery`, and a task another machine hands it anyway is
@@ -30,7 +53,7 @@ breaking changes may affect it without notice.
   machines`, its `--json` and the `gruntas_machines` MCP tool carry each
   machine's `notAcceptingReason` (`accept_off` or `on_battery`); for a machine
   on battery the fix and placement's reason say "on battery — it takes work
-  again on mains power", not `gruntas machines accept on`. A machine whose
+  again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
 
 ### Changed

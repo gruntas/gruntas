@@ -98,6 +98,12 @@ pub struct Options {
     /// Continues an unattended session on the other harness (`roll`);
     /// none holds it instead.
     pub cross: Option<super::roll::Cross>,
+    /// How it was started, as `status` reports it (`HostStatus.mode`).
+    pub mode: Option<String>,
+    /// When its announcement of this machine was last put, in milliseconds
+    /// since the Unix epoch, 0 for none: set by the announcement's thread
+    /// (`announce::Options::announced`), read by `status`.
+    pub announced: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
 }
 
 /// Reads the person's accounts, with their ladder, as they are now.
@@ -130,7 +136,7 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None }
+        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None }
     }
 }
 
@@ -1214,6 +1220,8 @@ fn status(s: &State) -> HostStatus {
         background: Some(s.hosts.values().map(|h| h.background()).sum()),
         background_sessions: Some(s.hosts.values().flat_map(|h| h.background_sessions()).collect()),
         bridged: s.opts.bridged.as_ref().and_then(|b| b.lock().map(|s| s.iter().cloned().collect()).ok()),
+        mode: s.opts.mode.clone(),
+        last_announced_ms: s.opts.announced.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).filter(|at| *at > 0).map(|at| (jiff::Timestamp::now().as_millisecond() - at).max(0) as u64),
         // Running as a prompt to it is refused as busy: held by a turn on any
         // of the hosts, from its acceptance to its command's end, not just
         // between its `turn.started` and `turn.completed`.

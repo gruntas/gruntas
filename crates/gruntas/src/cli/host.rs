@@ -5,7 +5,7 @@
 //!
 //! - `serve` (not listed): the daemon. The first `gruntas` that needs it
 //!   (`gruntas -p --daemon`) starts it detached; a service runs it too.
-//! - `status`: whether it runs, and what it holds.
+//! - `status`: now `gruntas server status` (`server`), the server record.
 //! - `attach <session>`: follows a session in it as stream-json — the log,
 //!   the turn so far, then live — until the running turn ends.
 //! - `enable` / `disable`: the systemd user unit or launchd agent that
@@ -18,7 +18,6 @@ use gruntas_harness::daemon::{self, server, service};
 use gruntas_harness::engine::EngineError;
 use gruntas_harness::host::HostConfig;
 use gruntas_harness::instances::Registry;
-use gruntas_harness::protocol::HostStatus;
 use gruntas_harness::{log, trust};
 use serde_json::json;
 use std::sync::Arc;
@@ -115,7 +114,10 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // refresh's requests to this, and the daemon tells clients its offer.
     let introduce_flags = ctx.f.clone();
     let introductions = gruntas_harness::sync::introduce::Introductions::new(Box::new(move || own_ctx(&introduce_flags, |ctx| super::pairing::introducer(ctx)).map_err(|e| (e.code(), gruntas_harness::sync::announce::words(&e)))));
-    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone()), turns_rx);
+    // When this machine was last announced, shared by the announcement's
+    // thread and the daemon's status (R-SRV-1).
+    let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), announced.clone()), turns_rx);
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
     let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
     // The accounts and ladder an attended launched session moves on by (D5),
@@ -124,7 +126,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,
@@ -160,6 +162,17 @@ fn raise_open_files(want: libc::rlim_t) {
     }
 }
 
+/// How this daemon was started (R-SRV-1): by the service, whose file sets
+/// `service::SERVICE_MARK`; to stay up, with no idle window; else on
+/// demand, by the first gruntas that needed it.
+pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duration>) -> &'static str {
+    match (env(service::SERVICE_MARK).trim().is_empty(), idle) {
+        (false, _) => "service",
+        (true, None) => "started",
+        (true, Some(_)) => "on_demand",
+    }
+}
+
 /// The supervisor's config: the policy and whether sync is set up, read
 /// again for every session (an edit of config.json, a `gruntas sync init`
 /// since the daemon started, holds at the next turn), and each bridge's
@@ -168,7 +181,8 @@ fn raise_open_files(want: libc::rlim_t) {
 /// status` checks them, their models from the models.dev cache, and the
 /// repositories `trusted` lists. The sessions another device starts here
 /// (R-HOST-4) run in `mode_for`'s mode.
-fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>) -> gruntas_harness::sync::auto::Config {
+#[allow(clippy::too_many_arguments)]
+fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, announced: Arc<std::sync::atomic::AtomicI64>) -> gruntas_harness::sync::auto::Config {
     use gruntas_harness::sync::{announce, auto};
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
@@ -213,6 +227,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             mode_for,
             take: take_up(ctx),
             introductions: Some(introductions),
+            announced: Some(announced),
             on_battery: Box::new(move || pinned.as_deref().map_or_else(|| super::power::power() == super::power::Power::Battery, |p| p == "battery")),
         }),
     }
@@ -258,54 +273,13 @@ pub(super) fn own_ctx<R>(f: &super::flags::Flags, body: impl FnOnce(&mut Ctx) ->
     body(&mut ctx)
 }
 
-pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
-    let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
-    let service = service::path(service::Platform::here(), ctx.io.env).ok().filter(|p| p.is_file());
-    let status: Option<HostStatus> = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?;
-    let data = match &status {
-        Some(s) => json!({ "running": true, "socket": s.socket, "pid": s.pid, "version": s.gruntas_version, "stale": s.gruntas_version != super::VERSION, "uptimeMs": s.uptime_ms, "clients": s.clients.saturating_sub(1), "idleExitMs": s.idle_exit_ms, "websocket": s.websocket, "queuedBytes": s.queued_bytes, "caughtUp": s.caught_up, "sessions": s.sessions, "service": service }),
-        None => json!({ "running": false, "socket": socket, "service": service }),
-    };
-    if ctx.format != Format::Human {
-        let summary = if status.is_some() { "the host daemon is running" } else { "no host daemon is running" };
-        return super::sessions::emit_data(ctx, data, summary.into());
-    }
-    let out = &mut *ctx.io.stdout;
-    match &status {
-        None => {
-            let _ = writeln!(out, "not running — the next `gruntas -p --daemon` starts it");
-            let _ = writeln!(out, "socket   {}", socket.display());
-        }
-        Some(s) => {
-            let running = s.sessions.iter().filter(|x| x.running).count();
-            let _ = writeln!(out, "running  pid {}, gruntas {}, up {}", s.pid, s.gruntas_version, uptime(s.uptime_ms));
-            if s.gruntas_version != super::VERSION {
-                let _ = writeln!(out, "! It runs gruntas {}, and this is {} — `kill {}` once its sessions are done, and the next gruntas starts this one", s.gruntas_version, super::VERSION, s.pid);
-            }
-            let _ = writeln!(out, "socket   {}", s.socket);
-            if let Some(ws) = &s.websocket {
-                let _ = writeln!(out, "ws       ws://{ws} (loopback; token in host.token beside the socket)");
-            }
-            let _ = writeln!(out, "sessions {} ({running} running), {} other client{}", s.sessions.len(), s.clients.saturating_sub(1), if s.clients == 2 { "" } else { "s" });
-            let idle = s.idle_exit_ms.map_or("never — run as a service".into(), |ms| format!("after {} idle", uptime(ms)));
-            let _ = writeln!(out, "exits    {idle}");
-            for x in &s.sessions {
-                let _ = writeln!(out, "  {}{}", x.session_id, if x.running { "  running" } else { "" });
-            }
-        }
-    }
-    if let Some(p) = &service {
-        let _ = writeln!(out, "service  {}", p.display());
-    }
-    Ok(())
-}
-
-fn uptime(ms: u64) -> String {
+pub(super) fn uptime(ms: u64) -> String {
     let s = ms / 1000;
     match s {
         0..60 => format!("{s}s"),
         60..3600 => format!("{}m{:02}s", s / 60, s % 60),
-        _ => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        3600..86400 => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        _ => format!("{}d{:02}h", s / 86400, s / 3600 % 24),
     }
 }
 

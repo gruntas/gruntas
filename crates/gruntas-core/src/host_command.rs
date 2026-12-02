@@ -516,7 +516,7 @@ pub enum RunRefusal {
     NoModel,
     /// Every agent slot here is taken (D9).
     NoSlot,
-    /// This machine takes no handed-over tasks (`gruntas machines accept off`, D14).
+    /// This machine takes no handed-over tasks (`gruntas server accept off`, D14).
     NotAccepting,
     /// This machine draws from its battery (R-SRV-8): it takes work again on
     /// mains power.
