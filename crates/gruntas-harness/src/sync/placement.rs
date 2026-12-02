@@ -259,7 +259,9 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
         match a.not_accepting() {
             None => {}
             Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
-            Some(_) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on")),
+            Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on")),
+            // A reason from a newer gruntas: no fix this one can name.
+            Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
         }
         if !a.repositories.iter().any(|r| r.origin == ask.origin) {
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));
@@ -1174,6 +1176,9 @@ mod tests {
         m.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
         let battery = ruled_out(&m, &ask(&none, None)).unwrap();
         assert!(battery == "m is on battery — it takes work again on mains power", "R-SRV-9: {battery}");
+        m.announcement.not_accepting_reason = Some(NotAccepting::Other);
+        let other = ruled_out(&m, &ask(&none, None)).unwrap();
+        assert!(other == "m does not take work from your other machines now", "a newer host's reason names no fix: {other}");
         let mut m = machine("m", false);
         m.announcement.repositories.clear();
         assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("git clone https://github.com/acme/app.git"), "no clone, and the fix");
