@@ -54,7 +54,7 @@ export const PER_HOUR = 30;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 export const TEMPLATES = {
   decision: (n: number, m: string) => `${plural(n, "decision needs", "decisions need")} you · ${m}`,
-  failed: (n: number, m: string) => `${plural(n, "list failed", "lists failed")} · ${m}`,
+  list_failed: (n: number, m: string) => `${plural(n, "list failed", "lists failed")} · ${m}`,
   holder_gone: (n: number, m: string) => `${plural(n, "list lost its holder", "lists lost their holder")} · ${m}`,
   stalled: (n: number, m: string) => `${plural(n, "session is waiting on you", "sessions are waiting on you")} · ${m}`,
   permission: (n: number, m: string) => `${plural(n, "permission prompt needs", "permission prompts need")} you · ${m}`,
@@ -62,7 +62,7 @@ export const TEMPLATES = {
   brief: () => "Your brief is ready",
   wrap: () => "Your evening wrap is ready",
   rule_answer: (n: number, m: string) => `${plural(n, "decision answered", "decisions answered")} by your rules · ${m}`,
-  finished: (n: number, m: string) => `${plural(n, "list finished", "lists finished")} · ${m}`,
+  list_finished: (n: number, m: string) => `${plural(n, "list finished", "lists finished")} · ${m}`,
   digest: (n: number) => `${plural(n, "thing needs", "things need")} you`,
 } as const;
 export type RingClass = keyof typeof TEMPLATES;

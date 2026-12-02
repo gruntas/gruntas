@@ -15,7 +15,7 @@ most 1 KiB holding exactly these eight fields:
 | Field | Value |
 |---|---|
 | `chat` | the person's Telegram user id: an integer from 1 to 2^53−1 |
-| `class` | `decision`, `failed`, `holder_gone`, `stalled`, `permission`, `plan_failed`, `brief`, `wrap`, `rule_answer`, `finished` or `digest` |
+| `class` | `decision`, `list_failed`, `holder_gone`, `stalled`, `permission`, `plan_failed`, `brief`, `wrap`, `rule_answer`, `list_finished` or `digest` |
 | `count` | an integer from 1 to 999 |
 | `machine` | 1–32 of `A–Z a–z 0–9 . _ -` |
 | `fingerprint` | 16–64 lowercase hex digits |

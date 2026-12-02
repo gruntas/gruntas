@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import relay, { ChatLimiter, PER_HOUR, REPLY, TEMPLATES, type Env, type LimiterNamespace } from "./relay.ts";
 
 const SECRET = "r".repeat(40);
@@ -81,10 +82,20 @@ function update(body: unknown, secret: string | null = HOOK): Promise<Response> 
   return relay.fetch(new Request("https://ring.example/telegram", { method: "POST", body: JSON.stringify(body), headers }), env);
 }
 
+test("the relay takes every class a machine rings, by the machine's own name for it", () => {
+  // gruntas-core's ring::Class::as_str is the wire name machines send; the
+  // registry passes it on, so a class the relay doesn't know is a ring lost.
+  const core = readFileSync(new URL("../../../crates/gruntas-core/src/ring.rs", import.meta.url), "utf8");
+  const asStr = core.slice(core.indexOf("fn as_str"), core.indexOf("\n    }\n", core.indexOf("fn as_str")));
+  const names = [...asStr.matchAll(/=> "([a-z_]+)"/g)].map((m) => m[1]);
+  assert.ok(names.length >= 10, `read ${names.length} classes from ring.rs`);
+  for (const name of names) assert.ok(name in TEMPLATES, `machines ring "${name}", which the relay has no template for`);
+});
+
 test("each class renders its fixed template, with one Open button to the Mini App", async () => {
   const want: Record<string, [string, string]> = {
     decision: ["1 decision needs you · primevise-arch", "3 decisions need you · primevise-arch"],
-    failed: ["1 list failed · primevise-arch", "3 lists failed · primevise-arch"],
+    list_failed: ["1 list failed · primevise-arch", "3 lists failed · primevise-arch"],
     holder_gone: ["1 list lost its holder · primevise-arch", "3 lists lost their holder · primevise-arch"],
     stalled: ["1 session is waiting on you · primevise-arch", "3 sessions are waiting on you · primevise-arch"],
     permission: ["1 permission prompt needs you · primevise-arch", "3 permission prompts need you · primevise-arch"],
@@ -92,7 +103,7 @@ test("each class renders its fixed template, with one Open button to the Mini Ap
     brief: ["Your brief is ready", "Your brief is ready"],
     wrap: ["Your evening wrap is ready", "Your evening wrap is ready"],
     rule_answer: ["1 decision answered by your rules · primevise-arch", "3 decisions answered by your rules · primevise-arch"],
-    finished: ["1 list finished · primevise-arch", "3 lists finished · primevise-arch"],
+    list_finished: ["1 list finished · primevise-arch", "3 lists finished · primevise-arch"],
     digest: ["1 thing needs you", "3 things need you"],
   };
   assert.deepEqual(Object.keys(want).sort(), Object.keys(TEMPLATES).sort());

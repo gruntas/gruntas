@@ -281,6 +281,20 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "What a ring's nonce names (the Telegram spec, D7), on the machine\nthat rang. Answered `ring`, or refused `unknown_ring` for a nonce it\ndoes not hold or held for over 7 days.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ring"
+        }
+      },
+      "$ref": "#/$defs/RingQuery",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -895,6 +909,18 @@
       "required": [
         "text",
         "origin"
+      ]
+    },
+    "RingQuery": {
+      "description": "What a `ring` host command asks: the nonce a ring carried.",
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nonce"
       ]
     }
   }

@@ -150,6 +150,10 @@ pub enum HostCommand {
     /// The person's words to the assistant (D15), on the designated
     /// machine: answered `reply` when the run they start ends.
     AssistantRequest(AssistantAsk),
+    /// What a ring's nonce names (the Telegram spec, D7), on the machine
+    /// that rang. Answered `ring`, or refused `unknown_ring` for a nonce it
+    /// does not hold or held for over 7 days.
+    Ring(crate::ring::RingQuery),
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -550,7 +554,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 15] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
+const KNOWN: [&str; 16] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "ring"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -560,7 +564,8 @@ pub const ASSISTANT_COMMANDS: [&str; 5] = ["repoRead", "ledger", "planStep", "ru
 /// spec, D9): what the dashboard needs. A command not named here is refused
 /// from a browser, so one added later stays closed to it until it is added
 /// here on purpose.
-pub const BROWSER_MAY: [&str; 5] = ["ping", "lists", "decide", "message", "interrupt"];
+/// `ring` opens a ring's item in the Mini App (the Telegram spec, D7).
+pub const BROWSER_MAY: [&str; 6] = ["ping", "lists", "decide", "message", "interrupt", "ring"];
 
 /// The host's answer to a command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -601,6 +606,8 @@ pub enum HostAnswer {
     Ledger(Box<LedgerPage>),
     /// The answer to an `assistantRequest`.
     Reply(Box<AssistantReply>),
+    /// The answer to a `ring`: what the nonce names.
+    Ring(Box<crate::ring::Rang>),
 }
 
 impl HostAnswer {
