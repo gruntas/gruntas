@@ -24,9 +24,9 @@ breaking changes may affect it without notice.
 - **Each machine sets how much your phone may do there: `gruntas remote`.**
   A browser device (the dashboard's, and soon Telegram's) used to get a
   fixed set of commands everywhere. Now each machine has a `remote` setting:
-  `off` (only a ping), `answer` (adds reading lists and answering decisions),
-  `steer` (adds messaging and interrupting sessions; the default, exactly
-  what a browser could do before) or `full` (adds reading transcripts, what
+  `off` (only a ping), `answer` (adds reading lists, answering decisions and
+  opening a ring's item), `steer` (adds messaging and interrupting sessions;
+  the default, what a browser could do before, and rings' items) or `full` (adds reading transcripts, what
   changed, the assistant's ledger, and talking to Gruntas). Raise it with
   `gruntas remote <level>` (or `gruntas config set remote <level>`), which
   asks for a yes at a terminal and refuses without one; `gruntas remote`
@@ -35,6 +35,20 @@ breaking changes may affect it without notice.
   gruntas remote full."). Any device can lower `remote`, `steer`, `decide`
   or `permissions` at once, at every level, but never raise one. Machines
   are unaffected.
+
+- **Machines ring your phone when they need you.** The machine that has the
+  news now asks the registry to ring you: a decision your rules did not answer
+  (at once, or once the assistant's rule check had its time when a rule could
+  answer it), a list that failed, a list's holder session gone, and a session
+  waiting on you for over five minutes, once per wait. The assistant's machine
+  rings the scheduled brief and a plan step that failed. A rule answer and a
+  finished list are sent too, for the registry to drop unless you turned them
+  on. A ring carries only its kind, a count, the machine's name and
+  fingerprint, and a random nonce, never anything an agent wrote; the machine
+  keeps each nonce for 7 days, and the new `ring` host command, which a
+  browser device may send, answers what it opened on. A registry that is down
+  delays rings for up to a day and loses none. Telegram delivery comes with
+  the registry's side.
 
 ## [2026.12.1] - 2026-12-01
 

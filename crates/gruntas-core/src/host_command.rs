@@ -159,6 +159,10 @@ pub enum HostCommand {
     /// value now set, or refused `widen_on_terminal` for a value wider
     /// than the current one, which only a person at a terminal sets.
     Lower { setting: Lowered, value: String },
+    /// What a ring's nonce names (the Telegram spec, D7), on the machine
+    /// that rang. Answered `ring`, or refused `unknown_ring` for a nonce it
+    /// does not hold or held for over 7 days.
+    Ring(crate::ring::RingQuery),
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -564,7 +568,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 16] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower"];
+const KNOWN: [&str; 17] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -611,6 +615,8 @@ pub enum HostAnswer {
     Reply(Box<AssistantReply>),
     /// The answer to a `lower`: the setting and the value it has now.
     Lowered { setting: Lowered, value: String },
+    /// The answer to a `ring`: what the nonce names.
+    Ring(Box<crate::ring::Rang>),
 }
 
 impl HostAnswer {

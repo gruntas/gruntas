@@ -38,7 +38,7 @@ pub enum Remote {
 /// Each level and the commands it adds to the one below.
 const ADDS: [(Remote, &[&str]); 4] = [
     (Remote::Off, &["ping", "lower"]),
-    (Remote::Answer, &["lists", "decide"]),
+    (Remote::Answer, &["lists", "decide", "ring"]),
     (Remote::Steer, &["message", "interrupt"]),
     (Remote::Full, &["read", "changes", "ledger", "assistantRequest"]),
 ];

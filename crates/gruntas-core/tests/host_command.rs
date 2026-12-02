@@ -724,7 +724,7 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
                     got.unwrap_or_else(|a| panic!("{name} from a browser at {}: {a:?}", level.name()));
                 }
                 Some(n) => assert_eq!(got, Err(HostAnswer::refused("remote_too_low", format!("studio doesn't take this from a phone. On studio, run gruntas remote {}.", n.name()))), "{name} at {}", level.name()),
-                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, message, interrupt, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
+                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, message, interrupt, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
             }
         }
         // Never refused for being a browser's when it is not one.
@@ -740,7 +740,7 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
 #[test]
 fn tg02_the_default_is_steer_and_takes_what_a_browser_took_before() {
     assert_eq!(Remote::default(), Remote::Steer);
-    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "message", "interrupt"]);
+    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt"]);
     assert_eq!(Remote::Off.commands(), ["ping", "lower"]);
 }
 

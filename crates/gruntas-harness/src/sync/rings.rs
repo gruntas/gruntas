@@ -1,0 +1,409 @@
+//! Rings from the machine that has the news (the Telegram spec, D7,
+//! R-TG-5): what rings, when, with what, and what a ring's nonce opens.
+//!
+//! **What rings.** This machine rings for its own events, read from its
+//! change log (`god::changes`) and its board (`Watch::observe`):
+//!
+//! - a decision opened that no rule answered: at once when no rule of the
+//!   person's could answer it (the assistant off, this machine outside its
+//!   reach, the decision not reversible, no rule naming its project, kind,
+//!   list and labels); otherwise once the assistant's rule check had its
+//!   time (`RULE_CHECK`: a collection, its batch and a run), if it is
+//!   still open then;
+//! - a decision answered under a rule (`rule_answer`) and a list finished
+//!   (`list_finished`), always sent with their class: the registry drops
+//!   the classes the person left off (D8);
+//! - a list failed, and a holder gone (the list's machine is this one);
+//! - a session input-required for over `STALL`, once per stall: it rings
+//!   again only after it left input-required.
+//!
+//! The designated daemon rings the brief and a failed plan step through
+//! `ring` (`super::designated`); a held permission prompt (TG05) is to ring
+//! through it too, with class `permission`.
+//!
+//! **What a ring carries** is `ring::RingRequest`: the class, a count (the
+//! open decisions for `decision`, the stalled sessions for `stalled`, else
+//! 1), the machine's name and fingerprint, a fresh nonce and the digest of
+//! this machine's own id for the event; never a title, a question or any
+//! other text an agent wrote. The digest is keyed by a secret this
+//! machine keeps beside its nonces (`ring::digest`), so the registry cannot
+//! confirm a guess at a project or list behind it.
+//!
+//! **Kept.** Each nonce, with its class, what it rang for and when, is kept
+//! for `ring::NONCE_KEPT` in `NONCES`, a file of its own; an event whose
+//! digest is there already never rings again. The rings not yet taken by
+//! the registry wait in `FILE`'s outbox with the change log's cursor, the
+//! decisions waiting on the rule check and the stalls; `flush` sends them
+//! on the presence publisher's thread, outside the files' lock, a failure
+//! tried again after a backoff (`BACKOFF` doubling to `BACKOFF_MOST`) and
+//! never blocking the daemon, for `OUTBOX_KEPT`; one the registry refuses
+//! as malformed is dropped, so it holds up none behind it. `resolve`
+//! answers the `ring` host command.
+
+use super::god::changes;
+use crate::daemon::lists::Store;
+use crate::daemon::registry::write_private_synced;
+use gruntas_client::assistant::{label_set, AssistantRecord};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::host_command::{HostAnswer, ListEvent};
+use gruntas_client::lists::{Decision, DecisionState};
+use gruntas_client::protocol::OriginRole;
+pub use gruntas_client::ring::Item;
+use gruntas_client::ring::{self, Class, Rang, RingRequest};
+use gruntas_client::status::{Task, TaskState};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The nonces rung, beside the daemon's other state.
+pub const NONCES: &str = "ring-nonces.json";
+/// The outbox and what the watch has seen.
+pub const FILE: &str = "rings.json";
+/// How long a session is input-required before it rings (D7).
+pub const STALL: SignedDuration = SignedDuration::from_mins(5);
+/// How long a decision a rule could answer waits for the assistant's rule
+/// check: a collection and its batch (`triggers::BATCH_MOST`, after the
+/// 2-minute collection), and a run (`assistant::RUN_LIMIT`).
+pub const RULE_CHECK: SignedDuration = SignedDuration::from_mins(2 + 3 + 10);
+/// How long a ring the registry has not taken is tried (R-TG-5).
+pub const OUTBOX_KEPT: SignedDuration = SignedDuration::from_hours(24);
+/// The first wait after a failed send, doubled per failure.
+pub const BACKOFF: SignedDuration = SignedDuration::from_secs(15);
+pub const BACKOFF_MOST: SignedDuration = SignedDuration::from_mins(10);
+/// The most rings waiting; past it the oldest go.
+const MOST_WAITING: usize = 1000;
+/// The most pages of the change log one look reads.
+const PAGES: usize = 64;
+
+/// One thread at a time reads and writes both files: the presence
+/// publisher's, the designated daemon's and the command workers'.
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// A nonce kept: what it rang for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Kept {
+    nonce: String,
+    class: Class,
+    item: Item,
+    at: String,
+    digest: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Nonces {
+    /// The digests' key: 32 random bytes, hex, made on first use.
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    rung: Vec<Kept>,
+}
+
+impl Nonces {
+    fn key(&mut self) -> Vec<u8> {
+        if self.key.len() != 64 {
+            self.key = format!("{}{}", ring::nonce(), ring::nonce());
+        }
+        self.key.as_bytes().to_vec()
+    }
+}
+
+/// A ring the registry has not taken yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiting {
+    class: Class,
+    count: u32,
+    nonce: String,
+    digest: String,
+    queued: String,
+    #[serde(default)]
+    tries: u32,
+    next: String,
+}
+
+/// A decision a rule could answer, waiting for the rule check until `until`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Checking {
+    decision: String,
+    until: String,
+}
+
+/// A session seen input-required: since when, and whether it rang.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stall {
+    since: String,
+    #[serde(default)]
+    rung: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Outbox {
+    /// The change log's `at` read up to; none before the first look, which
+    /// rings none of what is already there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<String>,
+    #[serde(default)]
+    checking: Vec<Checking>,
+    #[serde(default)]
+    stalls: BTreeMap<String, Stall>,
+    #[serde(default)]
+    waiting: Vec<Waiting>,
+}
+
+/// `file` read: the default when there is none yet, and an error when it
+/// does not read, so it is never saved over.
+fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> std::io::Result<T> {
+    match std::fs::read(dir.join(file)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{file} does not read: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+fn save<T: Serialize>(dir: &Path, file: &str, v: &T) -> std::io::Result<()> {
+    write_private_synced(dir, file, &serde_json::to_vec(v).map_err(std::io::Error::other)?)
+}
+
+fn at(s: &str) -> Option<Timestamp> {
+    s.parse().ok()
+}
+
+/// Both files, loaded under `LOCK`, changed by `f` and saved when they
+/// changed: the outbox first, so a ring whose digest is kept is never one
+/// that was not queued.
+fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io::Result<T> {
+    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES)?, load(dir, FILE)?);
+    let before = (serde_json::to_vec(&nonces).ok(), serde_json::to_vec(&outbox).ok());
+    let out = f(&mut nonces, &mut outbox);
+    if serde_json::to_vec(&outbox).ok() != before.1 {
+        save(dir, FILE, &outbox)?;
+    }
+    if serde_json::to_vec(&nonces).ok() != before.0 {
+        save(dir, NONCES, &nonces)?;
+    }
+    Ok(out)
+}
+
+/// A ring for `event`, this machine's own id for it, queued at `now`: a
+/// fresh nonce kept beside `item`. Whether it was queued: an event that
+/// rang already does not ring again.
+pub fn ring(dir: &Path, class: Class, count: u32, item: Item, event: &str, now: Timestamp) -> std::io::Result<bool> {
+    with(dir, |n, o| queue(n, o, class, count, item, event, now))
+}
+
+fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, event: &str, now: Timestamp) -> bool {
+    let digest = ring::digest(&n.key(), event);
+    let oldest = now - ring::NONCE_KEPT;
+    n.rung.retain(|k| at(&k.at).is_some_and(|t| t > oldest));
+    if n.rung.iter().any(|k| k.digest == digest) {
+        return false;
+    }
+    let nonce = ring::nonce();
+    n.rung.push(Kept { nonce: nonce.clone(), class, item, at: now.to_string(), digest: digest.clone() });
+    o.waiting.push(Waiting { class, count: count.max(1), nonce, digest, queued: now.to_string(), tries: 0, next: now.to_string() });
+    let over = o.waiting.len().saturating_sub(MOST_WAITING);
+    o.waiting.drain(..over);
+    true
+}
+
+/// The answer to `ring { nonce }` at `now`: what it names, or
+/// `unknown_ring` for one this machine does not hold or held too long.
+pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
+    let refused = || HostAnswer::refused(ring::UNKNOWN_RING, "this machine rang nothing with that nonce in the last 7 days — open Needs you");
+    if !ring::nonce_shaped(nonce) {
+        return refused();
+    }
+    // Written whole and renamed into place: read without `LOCK`, so a send
+    // in progress never holds up the answer.
+    let Ok(nonces) = load::<Nonces>(dir, NONCES) else {
+        return HostAnswer::refused("unreadable", format!("this machine's {NONCES} could not be read"));
+    };
+    match nonces.rung.into_iter().find(|k| k.nonce == nonce) {
+        Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at })),
+        _ => refused(),
+    }
+}
+
+/// Why a ring did not go: `Later` is tried again after its backoff;
+/// `Final` (the registry refused the ring itself as malformed) never is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unsent {
+    Later(String),
+    Final(String),
+}
+
+/// Where a ring goes: the registry (`gruntas_api::Client::ring`), or a
+/// test's stand-in.
+pub trait Ringer {
+    fn ring(&self, r: &RingRequest) -> Result<(), Unsent>;
+}
+
+impl Ringer for gruntas_api::Client {
+    fn ring(&self, r: &RingRequest) -> Result<(), Unsent> {
+        gruntas_api::Client::ring(self, r).map_err(|e| {
+            let words = format!("{} ({})", super::announce::words(&e), e.code());
+            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+        })
+    }
+}
+
+/// The waiting rings due at `now` sent as the machine `name` with device
+/// `me`, outside `LOCK`; one refused waits its backoff and the rest due wait
+/// as long, one refused as malformed goes (said in host.log), one older
+/// than `OUTBOX_KEPT` goes. The failure to try again after, if any.
+pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
+    let oldest = now - OUTBOX_KEPT;
+    let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
+    let due: Vec<Waiting> = {
+        let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting.into_iter().filter(|w| fresh(w) && !at(&w.next).is_some_and(|t| t > now)).collect()
+    };
+    let machine = ring::machine_name(name);
+    let mut gone: Vec<String> = Vec::new();
+    let mut failed: Option<(String, String)> = None;
+
+    for w in &due {
+        let r = RingRequest { class: w.class, count: w.count, machine: machine.clone(), fingerprint: me.to_string(), nonce: w.nonce.clone(), digest: w.digest.clone() };
+        match to.ring(&r) {
+            Ok(()) => gone.push(w.nonce.clone()),
+            Err(Unsent::Final(e)) => {
+                gone.push(w.nonce.clone());
+                eprintln!("gruntas: the registry refused one of this machine's rings, which is dropped: {e}");
+            }
+            Err(Unsent::Later(e)) => {
+                failed = Some((w.nonce.clone(), e));
+                break;
+            }
+        }
+    }
+    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut o: Outbox = load(dir, FILE).map_err(|e| e.to_string())?;
+    let before = o.waiting.clone();
+    o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));
+    if let Some((nonce, _)) = &failed {
+        let tries = o.waiting.iter().find(|w| w.nonce == *nonce).map_or(1, |w| w.tries + 1);
+        let wait = BACKOFF.checked_mul(1 << tries.saturating_sub(1).min(16)).unwrap_or(BACKOFF_MOST).min(BACKOFF_MOST);
+        let retry = (now + wait).to_string();
+        for w in o.waiting.iter_mut().filter(|w| due.iter().any(|d| d.nonce == w.nonce)) {
+            if w.nonce == *nonce {
+                w.tries = tries;
+            }
+            w.next = retry.clone();
+        }
+    }
+    if o.waiting != before {
+        save(dir, FILE, &o).map_err(|e| format!("{FILE} could not be written: {e}"))?;
+    }
+    failed.map_or(Ok(()), |(_, e)| Err(e))
+}
+
+/// Whether a rule of `record`'s could answer `d` on this machine `me`: the
+/// assistant on with `me` in its reach, and a rule the basis check
+/// (`assistant::basis::rule_answer`) would take for it.
+fn ruled(record: Option<&AssistantRecord>, me: &DeviceId, d: &Decision) -> bool {
+    let Some(r) = record else { return false };
+    let Some(des) = r.current() else { return false };
+    let me = me.to_string();
+    d.reversible
+        && des.reach.iter().any(|m| m.eq_ignore_ascii_case(&me))
+        && r.rules.iter().any(|rule| rule.project == d.project && d.kind.as_deref() == Some(rule.kind.as_str()) && rule.list.as_ref().is_none_or(|l| *l == d.list) && label_set(&d.options).as_ref() == Some(&rule.labels))
+}
+
+fn open_count(store: &Store) -> u32 {
+    store.decisions().iter().filter(|d| d.state == DecisionState::Open).count() as u32
+}
+
+fn decision_item(d: &Decision) -> Item {
+    Item::Decision { decision: d.id.clone(), project: d.project.clone(), list: d.list.clone() }
+}
+
+/// This machine's own events looked at, as the presence publisher sees
+/// them: its change log, its lists and its board's `tasks`.
+/// While the lists cannot be read the change log is left unread, so no
+/// decision's event is passed over.
+pub fn observe(dir: &Path, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, now: Timestamp) -> std::io::Result<()> {
+    let store = Store::read(dir, now).ok();
+    with(dir, |n, o| look(dir, n, o, store.as_ref(), tasks, record, me, now))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, now: Timestamp) {
+    // The change log's list events since the last look.
+    let mut since = o.since.clone().unwrap_or_else(|| now.to_string());
+    for _ in 0..if store.is_some() { PAGES } else { 0 } {
+        let page = changes::since_in(dir, &since);
+        if page.changes.is_empty() {
+            break;
+        }
+        since = page.at.clone();
+        for c in page.changes {
+            let Some(l) = c.list else { continue };
+            let find = |id: &Option<String>| store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()));
+            let list = Item::List { project: l.project.clone(), list: l.key.clone() };
+            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, c.at);
+            match l.event {
+                ListEvent::DecisionOpened => match find(&l.decision) {
+                    Some(d) if d.state == DecisionState::Open && ruled(record, me, d) => {
+                        o.checking.push(Checking { decision: d.id.clone(), until: (now + RULE_CHECK).to_string() });
+                    }
+                    Some(d) if d.state == DecisionState::Open => {
+                        queue(n, o, Class::Decision, store.map_or(1, open_count), decision_item(d), &format!("decision:{}", d.id), now);
+                    }
+                    _ => {}
+                },
+                ListEvent::DecisionAnswered => {
+                    if let Some(d) = find(&l.decision).filter(|d| d.answer.as_ref().is_some_and(|a| a.by.role == Some(OriginRole::Assistant))) {
+                        queue(n, o, Class::RuleAnswer, 1, decision_item(d), &format!("rule_answer:{}", d.id), now);
+                    }
+                }
+                ListEvent::ListFinished => _ = queue(n, o, Class::ListFinished, 1, list, &event(Class::ListFinished), now),
+                ListEvent::ListFailed => _ = queue(n, o, Class::ListFailed, 1, list, &event(Class::ListFailed), now),
+                ListEvent::HolderGone => _ = queue(n, o, Class::HolderGone, 1, list, &event(Class::HolderGone), now),
+                ListEvent::Other => {}
+            }
+        }
+    }
+    o.since = Some(since);
+
+    // The decisions waiting on the rule check: gone once answered or
+    // withdrawn, rung once it had its time and they are still open. Lists
+    // that did not read keep them for the next look.
+    if let Some(store) = store {
+        let checking = std::mem::take(&mut o.checking);
+        for c in checking {
+            let Some(d) = store.decisions().iter().find(|d| d.id == c.decision && d.state == DecisionState::Open) else { continue };
+            if at(&c.until).is_some_and(|t| now < t) {
+                o.checking.push(c);
+            } else {
+                queue(n, o, Class::Decision, open_count(store), decision_item(d), &format!("decision:{}", d.id), now);
+            }
+        }
+    }
+
+    // The stalls. An empty board (`status.json` unread) changes none.
+    if !tasks.is_empty() {
+        o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
+        for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
+            o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), rung: false });
+        }
+        let stalled = |s: &Stall| at(&s.since).is_some_and(|t| now.duration_since(t) >= STALL);
+        let count = o.stalls.values().filter(|s| stalled(s)).count() as u32;
+        let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
+        for (id, since) in due {
+            queue(n, o, Class::Stalled, count, Item::Session { session: id.clone() }, &format!("stalled:{id}:{since}"), now);
+            if let Some(s) = o.stalls.get_mut(&id) {
+                s.rung = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

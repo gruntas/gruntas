@@ -554,6 +554,10 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
+    // Rings (the Telegram spec, D7) are looked for and sent every
+    // `Rings::EVERY`, whether this refresh was published or not: a registry
+    // that is down delays them, and loses none.
+    let mut rings = Rings::default();
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -573,6 +577,11 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             && let Some(a) = &last
         {
             board.tick(&c.socket, a, t.load.samples());
+        }
+        if !t.stopping()
+            && let Some(a) = &last
+        {
+            rings.tick(&c.socket, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -734,6 +743,49 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// This machine's rings (`rings`): looked for and sent on this thread.
+#[derive(Default)]
+struct Rings {
+    at: Option<Instant>,
+    /// The failure said since the last send that went.
+    said: Option<String>,
+    /// The failure to keep rings said since the last look that kept them.
+    unkept: Option<String>,
+}
+
+impl Rings {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    /// This machine's events looked at and its waiting rings sent, at most
+    /// once every `EVERY`; a failure said once in host.log.
+    fn tick(&mut self, socket: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+        if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        let dir = socket.parent().unwrap_or(Path::new("/"));
+        let now = jiff::Timestamp::now();
+        let tasks = boards::board(dir, &a.device).tasks;
+        match super::rings::observe(dir, &tasks, record, &a.device, now) {
+            Ok(()) => self.unkept = None,
+            Err(e) => {
+                if self.unkept.replace(e.to_string()).is_none() {
+                    eprintln!("gruntas: this machine's rings could not be kept: {e}");
+                }
+            }
+        }
+        let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        match super::rings::flush(dir, a.api.as_ref(), &name, &a.device, now) {
+            Ok(()) => self.said = None,
+            Err(e) => {
+                if self.said.replace(e.clone()).is_none() {
+                    eprintln!("gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day");
+                }
+            }
+        }
     }
 }
 
