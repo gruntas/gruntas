@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The ring relay, released with its hash.** @GruntasBot's token now has
+  one holder: a small Cloudflare Worker in this repository (`web/ring`) that
+  the registry asks to ring and that sends only a fixed message per kind of
+  news ("1 decision needs you · primevise-arch", "Your brief is ready") with
+  one Open button, never text an agent wrote. It refuses any other field,
+  checks Telegram's webhook secret, answers whatever is typed to the bot with
+  the same "Open Gruntas" button, and sends a chat at most one message a
+  second and 30 an hour. Every release attaches it as
+  `gruntas-ring_<version>.tar.gz` with its SHA-256 in a signed `.sha256`
+  file, which is the only hash it is deployed at; its README is the bot
+  custodian's runbook.
+
 - **Machines ring your phone when they need you.** The machine that has the
   news now asks the registry to ring you: a decision your rules did not answer
   (at once, or once the assistant's rule check had its time when a rule could
