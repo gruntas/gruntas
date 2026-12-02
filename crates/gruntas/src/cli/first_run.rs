@@ -49,6 +49,13 @@ fn save(ctx: &mut Ctx, s: &State) {
     }
 }
 
+/// Whether first run asked the server question here (`always_on_asked`):
+/// doctor reads a no given before it was recorded from it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) fn asked_server(ctx: &Ctx) -> bool {
+    load(ctx).always_on_asked
+}
+
 /// Whether the person chose to use gruntas locally, without an account.
 pub(super) fn chose_local(ctx: &Ctx) -> bool {
     load(ctx).local

@@ -332,6 +332,13 @@ impl Inputs {
     /// started), config.json, the account and this machine's keys, and the
     /// accounts' readiness.
     pub fn here(ctx: &Ctx) -> Result<Inputs, Error> {
+        let accounts_ready = super::status::reports(ctx).ok().map(|(_, _, reports)| reports.iter().any(|r| r.readiness.is_ready()));
+        Self::with_accounts(ctx, accounts_ready)
+    }
+
+    /// As `here`, with the accounts' readiness already read (doctor's, so
+    /// no vendor CLI is asked twice).
+    pub fn with_accounts(ctx: &Ctx, accounts_ready: Option<bool>) -> Result<Inputs, Error> {
         let platform = service::Platform::here();
         let service_file = service::path(platform, ctx.io.env).ok().filter(|p| p.is_file());
         let login = service_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| service::for_login(&t));
@@ -349,7 +356,6 @@ impl Inputs {
         let accept_setting = !config_unreadable && gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, Some(&config)).is_ok_and(|p| p.accepting);
         let signed_in = super::agent::new_client(ctx).is_ok_and(|c| c.authenticated());
         let machine = Machine::here(ctx, signed_in);
-        let accounts_ready = super::status::reports(ctx).ok().map(|(_, _, reports)| reports.iter().any(|r| r.readiness.is_ready()));
         let name = match &machine {
             Machine::Registered { name, .. } => name.clone(),
             _ => super::machine::name(ctx),
