@@ -104,6 +104,9 @@ pub struct Options {
     /// since the Unix epoch, 0 for none: set by the announcement's thread
     /// (`announce::Options::announced`), read by `status`.
     pub announced: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    /// The command a handover runs to start the service (R-SRV-6); none for
+    /// the service manager's own (`service::start`). A test's stand-in.
+    pub service_start: Option<Vec<String>>,
 }
 
 /// Reads the person's accounts, with their ladder, as they are now.
@@ -136,7 +139,7 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None }
+        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None }
     }
 }
 
@@ -175,7 +178,71 @@ pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
     // once.
     drop(local);
     rt.shutdown_background();
-    r
+    if let Some(h) = r? {
+        h.start();
+    }
+    Ok(())
+}
+
+/// How long a daemon that handed over waits for the service it started
+/// to answer on the socket, holding `host.lock`.
+const HANDOVER_WAIT: Duration = Duration::from_secs(15);
+
+/// A daemon handing over to the service (R-SRV-6), its listener closed and
+/// `host.lock` held: a `gruntas` started meanwhile (`ensure`) finds nothing
+/// listening and waits on the lock, rather than starting a daemon of its
+/// own that the service would then fail to bind beside.
+pub struct Handover {
+    start: Vec<String>,
+    socket: PathBuf,
+    ours: Option<u64>,
+    _lock: Option<super::Lock>,
+}
+
+impl Handover {
+    /// Its socket removed, the service started, and the lock let go once
+    /// the service's daemon answers — or once `HANDOVER_WAIT` has passed
+    /// without it, when whoever waits starts a daemon on demand as ever.
+    // blocking: after the runtime is gone, with nobody left to serve.
+    fn start(self) {
+        remove_ours(&self.socket, self.ours);
+        let Some((program, args)) = self.start.split_first() else { return };
+        let said = self.start.join(" ");
+        eprintln!("handing over to the service: {said}");
+        match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => return eprintln!("`{said}` failed ({s}): the service starts at the next boot or login, or with `gruntas server install`"),
+            Err(e) => return eprintln!("`{said}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`"),
+        }
+        let deadline = Instant::now() + HANDOVER_WAIT;
+        while std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
+            if Instant::now() >= deadline {
+                return eprintln!("the service did not answer on {} within {HANDOVER_WAIT:?}: letting go", self.socket.display());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Handing over (R-SRV-6): `host.lock` taken before the listener closes,
+/// so a `gruntas` started from here finds nothing listening and waits on
+/// the lock until the service's daemon answers, then connects to that one.
+/// The socket stays until the service is started (`Handover::start`).
+async fn handing_over(start: Vec<String>, socket: &Path, ours: Option<u64>, accepting: tokio::task::JoinHandle<()>) -> Handover {
+    let dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let lock = tokio::task::spawn_blocking(move || super::Lock::take(&dir)).await.map_err(|e| e.to_string()).and_then(|l| l);
+    let lock = lock.inspect_err(|e| eprintln!("handing over without the lock: {e}")).ok();
+    accepting.abort();
+    let _ = accepting.await;
+    Handover { start, socket: socket.to_path_buf(), ours, _lock: lock }
+}
+
+/// The command that starts the service here, through its manager.
+fn service_start() -> Result<Vec<String>, String> {
+    let platform = super::service::Platform::here();
+    let file = super::service::path(platform, &|k| std::env::var(k).unwrap_or_default())?;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    Ok(super::service::handover_start(platform, &file, unsafe { libc::getuid() }))
 }
 
 pub(super) struct State {
@@ -196,6 +263,10 @@ pub(super) struct State {
     wake: Rc<Notify>,
     /// A client asked it to exit (`stop`), or a signal did.
     stopping: bool,
+    /// Told to hand over to the service (`handover`): the command that
+    /// starts it, run once no turn runs and the daemon has stopped
+    /// listening (R-SRV-6).
+    handover: Option<Vec<String>>,
     /// Moved by every `reload`: a new directory's configuration read
     /// across one is read again, so no host is made with the instances
     /// the reload replaced.
@@ -368,11 +439,12 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
-pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
+/// Serves until idle, stopped or handed over; a handover answers what
+/// `run` needs to start the service once the daemon is down.
+pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     let wake = Rc::new(Notify::new());
-    let idle = opts.idle;
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
         Some(addr) => Some(super::ws::bind(addr, opts.socket.parent().unwrap_or(Path::new("/"))).await?),
@@ -410,6 +482,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         next_client: 0,
         next_hub: 0,
         stopping: false,
+        handover: None,
         generation: 0,
         reloaded: tokio::sync::watch::Sender::new(0),
         reloads: Vec::new(),
@@ -434,7 +507,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         opts,
         wake: wake.clone(),
     }));
-    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), idle.map_or("never".into(), |d| format!("{d:?}")));
+    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
     // The TLS configuration every engine shares, built off the thread
     // before any turn needs it, and never on it: an engine made here takes
     // what `warm` built, or fails with why there is none.
@@ -470,7 +543,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         eprintln!("gruntas host WebSocket listening on ws://{}", listener.local_addr().map_err(|e| e.to_string())?);
         tokio::task::spawn_local(super::ws::accept(listener, state.clone()));
     }
-    {
+    let accepting = {
         let state = state.clone();
         tokio::task::spawn_local(async move {
             loop {
@@ -484,18 +557,19 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
                     }
                 }
             }
-        });
-    }
+        })
+    };
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
     loop {
-        let (quiet, stopping) = {
+        // The window is read afresh: `server start` drops it (`Stay`).
+        let (quiet, ending, idle) = {
             let s = state.borrow();
-            (s.clients.values().all(|c| c.background) && s.working == 0, s.stopping)
+            (s.clients.values().all(|c| c.background) && s.working == 0, s.ending(), s.opts.idle)
         };
-        if stopping {
-            eprintln!("asked to stop: exiting");
+        if let Some(why) = ending {
+            eprintln!("{why}");
             break;
         }
         // The window starts again at every change: it is time with nothing
@@ -527,6 +601,13 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
     // Every way out takes no new turn from here, an idle exit's included:
     // a prompt that arrives while the engines are let go is refused.
     state.borrow_mut().stopping = true;
+    // A signal is no handover: it ends the daemon, and the service,
+    // enabled, starts at the next boot or login.
+    let handing = (!signalled).then(|| state.borrow_mut().handover.take()).flatten();
+    let handover = match handing {
+        Some(start) => Some(handing_over(start, &socket, ours, accepting).await),
+        None => None,
+    };
     // The registry as it stands, when a write of it may still be queued:
     // the runtime is dropped without waiting for one, and a deregistration
     // lost here would come back with the next daemon.
@@ -534,29 +615,12 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
     // The lock is held across the write: one under way finishes first, and
     // one still queued finds it written and does nothing. `stopping` takes
     // no activity from here, so nothing changes it after.
-    {
-        let s = state.borrow();
-        let mut last = s.registry_written.lock().unwrap_or_else(|e| e.into_inner());
-        if s.registry_seq > *last {
-            match s.registry.save(socket.parent().unwrap_or(Path::new("/"))) {
-                Ok(()) => *last = s.registry_seq,
-                Err(e) => eprintln!("the registrations cannot be written: {e}"),
-            }
-        }
-        // And the status, likewise.
-        let mut last = s.tasks_written.lock().unwrap_or_else(|e| e.into_inner());
-        if s.tasks_changed || s.tasks_seq > *last {
-            if let Err(e) = s.tasks.save(socket.parent().unwrap_or(Path::new("/"))) {
-                eprintln!("the status cannot be written: {e}");
-            }
-            *last = s.tasks_seq;
-        }
-    }
+    state.borrow().save_on_exit(socket.parent().unwrap_or(Path::new("/")));
     // Only the socket this daemon bound: one a newer daemon put in its
-    // place is that one's.
-    // blocking: on the way out, with nobody left to serve.
-    if inode(&socket).is_some() && inode(&socket) == ours {
-        let _ = std::fs::remove_file(&socket);
+    // place is that one's. A handover removes it just before it starts the
+    // service.
+    if handover.is_none() {
+        remove_ours(&socket, ours);
     }
     // The way out waits on turns, engines and syncs — up to
     // `SHUTDOWN_GRACE` for each — and a second signal cuts it short: a
@@ -583,7 +647,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         _ = term.recv() => eprintln!("terminated again: exiting now"),
         _ = int.recv() => eprintln!("interrupted again: exiting now"),
     }
-    Ok(())
+    Ok(handover)
 }
 
 /// An account out of usage (`config_home`, a window at 100%): each
@@ -749,6 +813,15 @@ fn run_queue_wait() -> Duration {
 fn inode(p: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(p).ok().map(|m| m.ino())
+}
+
+/// Removes the socket at `path` when it is still the one this daemon bound
+/// (inode `ours`): one a newer daemon put in its place is that one's.
+// blocking: on the way out, with nobody left to serve.
+fn remove_ours(path: &Path, ours: Option<u64>) {
+    if inode(path).is_some() && inode(path) == ours {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn error_info(e: &EngineError) -> ErrorInfo {
@@ -1090,8 +1163,50 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             }
             s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
         }
+        ClientFrame::Handover { id: cmd_id, cancel } => hand_over(state, id, cmd_id, cancel),
+        ClientFrame::Stay { id: cmd_id } => stay(state, id, cmd_id),
         ClientFrame::Hello { .. } => {}
     }
+}
+
+/// `handover` (R-SRV-6): the command that starts the service, made here
+/// (`Options::service_start` in tests), kept to be run once no turn runs
+/// and the daemon has stopped listening; `cancel` drops it. From the unix
+/// socket only: it runs a command.
+fn hand_over(state: &Shared, id: u64, cmd_id: u64, cancel: bool) {
+    let mut s = state.borrow_mut();
+    let local = s.clients.get(&id).is_some_and(|c| c.local);
+    let start = if !local {
+        Err(EngineError::new("local_only", "a handover is taken on the daemon's unix socket only"))
+    } else if cancel {
+        Ok(None)
+    } else {
+        s.opts.service_start.clone().map_or_else(service_start, Ok).map(Some).map_err(|e| EngineError::new("no_home", e))
+    };
+    let error = match start {
+        Ok(start) => {
+            s.handover = start;
+            s.wake.notify_one();
+            None
+        }
+        Err(e) => Some(error_info(&e)),
+    };
+    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+}
+
+/// `gruntas server start` (R-SRV-7): no idle exit from now on, and the
+/// mode `started` — one started with no idle window too (`GRUNTAS_HOST_IDLE`
+/// 0). A service's daemon keeps its mode; asked again, nothing changes.
+fn stay(state: &Shared, id: u64, cmd_id: u64) {
+    let mut s = state.borrow_mut();
+    if s.opts.idle.take().is_some() {
+        eprintln!("asked to stay up: no idle exit from now on");
+        s.wake.notify_one();
+    }
+    if s.opts.mode.as_deref() != Some("service") {
+        s.opts.mode = Some("started".into());
+    }
+    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: None }));
 }
 
 /// Client `id` is gone; what it started runs on — but a request only it
@@ -1221,6 +1336,7 @@ fn status(s: &State) -> HostStatus {
         background_sessions: Some(s.hosts.values().flat_map(|h| h.background_sessions()).collect()),
         bridged: s.opts.bridged.as_ref().and_then(|b| b.lock().map(|s| s.iter().cloned().collect()).ok()),
         mode: s.opts.mode.clone(),
+        takeover_pending: s.handover.is_some(),
         last_announced_ms: s.opts.announced.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).filter(|at| *at > 0).map(|at| (jiff::Timestamp::now().as_millisecond() - at).max(0) as u64),
         // Running as a prompt to it is refused as busy: held by a turn on any
         // of the hosts, from its acceptance to its command's end, not just
@@ -1380,6 +1496,39 @@ fn named(cmd: &Command) -> Option<&str> {
 }
 
 impl State {
+    /// The registry and the status written on the way out, when a write of
+    /// either may still be queued, under their locks (`serve`).
+    fn save_on_exit(&self, dir: &Path) {
+        let mut last = self.registry_written.lock().unwrap_or_else(|e| e.into_inner());
+        if self.registry_seq > *last {
+            match self.registry.save(dir) {
+                Ok(()) => *last = self.registry_seq,
+                Err(e) => eprintln!("the registrations cannot be written: {e}"),
+            }
+        }
+        // And the status, likewise.
+        let mut last = self.tasks_written.lock().unwrap_or_else(|e| e.into_inner());
+        if self.tasks_changed || self.tasks_seq > *last {
+            if let Err(e) = self.tasks.save(dir) {
+                eprintln!("the status cannot be written: {e}");
+            }
+            *last = self.tasks_seq;
+        }
+    }
+
+    /// Why it exits now, when it does: asked to stop, or told to hand over
+    /// and no turn runs — an open client then reconnects to the service's
+    /// daemon, as after a forced `stop`.
+    fn ending(&self) -> Option<&'static str> {
+        if self.stopping {
+            Some("asked to stop: exiting")
+        } else if self.handover.is_some() && self.working == 0 {
+            Some("no turn running: handing over to the service")
+        } else {
+            None
+        }
+    }
+
     /// A prompt's first line named its session: whoever lost it on the way
     /// follows it by its `clientRef` now. Answers the attaches waiting.
     fn name_ref(&mut self, client_ref: Option<&str>, session: &str) -> Vec<(u64, u64)> {

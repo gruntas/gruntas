@@ -147,8 +147,8 @@ fn r_srv_13_the_old_install_names_run_server_install_and_uninstall() {
 /// R-SRV-5, R-SRV-3: `install` clears a decline; run again with nothing
 /// declined and everything in place, it leaves config.json byte for byte as
 /// it was and restarts nothing. The service manager and `loginctl` here only
-/// log (as in `first_run.rs`): the unit is running once told to be, and the
-/// user has no linger.
+/// log (as in `first_run.rs`): the unit is running once told to be, and
+/// linger is on once turned on.
 #[cfg(target_os = "linux")]
 #[test]
 fn r_srv_5_install_clears_the_decline_and_then_leaves_config_alone() {
@@ -158,7 +158,8 @@ fn r_srv_5_install_clears_the_decline_and_then_leaves_config_alone() {
     std::fs::create_dir_all(&bin).unwrap();
     let log = home.join("systemctl.log");
     let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled|is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
-    let loginctl = "#!/bin/sh\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n".to_string();
+    let linger = home.join("loginctl.log");
+    let loginctl = format!("#!/bin/sh\necho \"$@\" >> {0}\nif [ \"$1\" = show-user ]; then grep -q enable-linger {0} && echo Linger=yes || echo Linger=no; fi\nexit 0\n", linger.display());
     for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
         std::fs::write(bin.join(name), text).unwrap();
         std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -185,12 +186,16 @@ fn r_srv_5_install_clears_the_decline_and_then_leaves_config_alone() {
     let before = br#"{"sync":{"accept":false}}"#.to_vec();
     std::fs::write(home.join(".gruntas/config.json"), &before).unwrap();
     let ran = std::fs::read_to_string(&log).unwrap().len();
+    let lingered = std::fs::read_to_string(&linger).unwrap();
+    assert!(lingered.contains("enable-linger"), "{lingered}");
     let again = install();
     assert_eq!(again.status.code(), Some(0), "{}", said(&again));
     assert_eq!(std::fs::read(home.join(".gruntas/config.json")).unwrap(), before, "nothing declined: config.json is not rewritten");
     // Only asked, never told: everything was in place.
     let second = std::fs::read_to_string(&log).unwrap()[ran..].to_string();
     assert!(second.lines().all(|l| l.contains("is-enabled") || l.contains("is-active")), "{second}");
+    let linger_again = std::fs::read_to_string(&linger).unwrap()[lingered.len()..].to_string();
+    assert!(!linger_again.contains("enable-linger"), "linger was on: {linger_again}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

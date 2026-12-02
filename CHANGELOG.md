@@ -19,6 +19,29 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Breaking change
+
+- **`gruntas host status` is now `gruntas server status`.** It still runs, and
+  prints the server record. Its `--json` keeps every field it had, where it
+  had it, except one: the service file's path is `service.file`, since
+  `service` is now `{platform, file, unit}`.
+
+- **On Linux, run `gruntas server install` once to start at boot.** A server
+  installed before this release (`gruntas machines always-on on`) still
+  starts only when you log in and stops when you log out. Running
+  `gruntas server install` once turns on linger, so it starts at boot and keeps
+  running while you are logged out; until then `gruntas server status`
+  reports `linger_off`. A server running then is not restarted: its new unit
+  applies at its next start. gruntas never changes linger by itself.
+
+- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
+  this machine serves, or is held back only by its battery; otherwise it fails
+  with the first blocker's fix from `gruntas server status` (`gruntas server
+  install` when it is not installed). It is skipped when you declined the
+  server — a no at an earlier gruntas's first run counts — when this machine
+  is not registered for sync, and where there is no service. A script that
+  read `always_on` from `doctor --json` reads `server`.
+
 ### Added
 
 - **`gruntas server` says whether this machine serves your other machines.**
@@ -37,6 +60,7 @@ breaking changes may affect it without notice.
   is installed again with `gruntas server install`, which rewrites the unit.
   `gruntas server accept on|off` is the new name of `gruntas machines accept`,
   which still works.
+
 - **A machine on battery takes no work from your other machines.** While a
   laptop draws from its battery, its announcement says it is not accepting,
   with the reason `on_battery`, and a task another machine hands it anyway is
@@ -48,28 +72,76 @@ breaking changes may affect it without notice.
   on battery the fix and placement's reason say "on battery — it takes work
   again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
+
 - **`gruntas server install` starts the server at boot; `gruntas server
   uninstall` takes it away.** Install writes the systemd user unit or launchd
   agent, enables and starts it, and on Linux turns on linger for you
   (`loginctl enable-linger`, no sudo), printing each command before it runs
   it; it ends with the server record. Run again, it repairs only what is
-  missing: the file, its enablement, linger, or a binary that moved. It never
-  restarts a server that is running, so no turn is cut short: a rewritten
-  unit applies at its next start. Where linger needs root, the server still runs and the record names the fix,
+  missing: the file, its enablement, linger, or a binary that moved. On
+  Linux it never restarts a server that is running, so no turn is cut short:
+  a rewritten unit applies at its next start; on macOS a changed agent is
+  reloaded, as `always-on on` did on every run. Where linger needs root, the
+  server still runs and the record names the fix,
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
-  gruntas's home, as the launchd agent does. `uninstall` stops the service,
+  gruntas's home, as the launchd agent does. The unit and the agent run
+  `gruntas server run`; one installed earlier, running `host serve`, keeps
+  working until `install` rewrites it. `uninstall` stops the service,
   removes its file, leaves linger alone, and records that you declined the
   server (`server.declined` in config.json), which `install` clears.
   `gruntas machines always-on on|off` and `gruntas host enable|disable` still
   work, as hidden names for these.
+
+- **`gruntas server install` while an agent is working hands over when it
+  finishes.** A host daemon gruntas started on its own, with a turn running,
+  is no longer stopped or refused: install enables the service without
+  starting it and exits 0, the turn runs to its end, and the daemon then lets
+  go of its socket, starts the service and exits; a `gruntas` started
+  meanwhile waits and connects to the service. Until then `gruntas server
+  status` shows a `takeover_pending` blocker, and `gruntas server uninstall`
+  takes the handover back. If the daemon ends first, or is of an earlier
+  release that cannot hand over, the service starts at the next boot or
+  login, or now with `gruntas server install` again.
+
+- **`gruntas server start`, `stop`, `run` and `logs` run the server now.**
+  `gruntas server start` keeps this machine serving, with no idle exit, until
+  `gruntas server stop` or a restart, without installing anything: a daemon
+  started on demand is told to stay (its mode reads `started`), none running
+  is started so, and an installed service is started through systemd or
+  launchd, once an idle daemon started on demand is stopped (one in use is
+  left, with exit 4 naming what uses it). A daemon of an older release
+  cannot be told to stay: `start` says to stop it and start again. Run
+  again, it changes nothing; it ends by printing the server record.
+  `gruntas server stop` stops it as `gruntas host stop` did, and
+  `--if-idle` stops it only when no turn runs and no other client is
+  connected, else exits 4 naming the sessions and how many clients use it.
+  `gruntas server run` runs it in the foreground, for a supervisor of your
+  own. `gruntas server logs` prints the last 200 lines of `host.log` (`-n N`
+  for another number; `--json` as `lines`) and `--follow` keeps printing
+  it. `gruntas host stop` and `gruntas host serve` still work, as hidden
+  aliases.
+
 - **`gruntas server status` says when a laptop is on battery.** Its `power`
   is `ac`, `battery` or `unknown`, and on battery the record has an
   `on_battery` blocker with no fix: "'laptop' is reachable, but not taking
   work: on battery", and that it takes work again on mains power.
 
 ### Changed
+
+- **A delegated task goes to a machine with clearly more room.** A task
+  handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
+  to run on this machine unless it was busy, so your idle machines stayed idle.
+  Now it also goes to another machine when that machine's headroom is at least
+  0.25 more than this one's: headroom is 1 − the largest of load per core,
+  agent slots in use and build slots in use, each of its total. Only the
+  best-ranked other machine is weighed, and never one near its usage limit
+  for the model. The margin keeps two equally idle machines from trading
+  tasks. The stream says so:
+  `Running on desk: it has more room (headroom 0.81, here 0.30).` How the other
+  machines rank, a host pin, and the fallback to this machine when they all
+  refuse are unchanged.
 
 - **First run offers the server with a default of yes on every machine,
   laptops too.** A laptop on battery takes no one else's work, so pressing
@@ -78,34 +150,13 @@ breaking changes may affect it without notice.
   it, and so is a no at the end of `gruntas sync join` (Esc, Ctrl-C or a
   closed input is no answer, and nothing is recorded); a machine whose server
   is installed, or that declined it, is not asked again.
+
 - **Every message and help text names `gruntas server`.** An offline or
   UNKNOWN machine in `gruntas machines`, `gruntas sync new --host`, `gruntas
   status` and `gruntas ping`, a server that failed to start, and the daemon's
   own errors now name `gruntas server install`, `status`, `stop` or `logs`
   instead of `gruntas machines always-on on` or `gruntas host …`, which still
   work.
-
-### Breaking change
-
-- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
-  this machine serves, or is held back only by its battery; otherwise it fails
-  with the first blocker's fix from `gruntas server status` (`gruntas server
-  install` when it is not installed). It is skipped when you declined the
-  server — a no at an earlier gruntas's first run counts — when this machine
-  is not registered for sync, and where there is no service. A script that read `always_on` from `doctor --json` reads `server`.
-
-- **On Linux, run `gruntas server install` once to start at boot.** A server
-  installed before this release (`gruntas machines always-on on`) still
-  starts only when you log in and stops when you log out. Running
-  `gruntas server install` once turns on linger, so it starts at boot and keeps
-  running while you are logged out; until then `gruntas server status`
-  reports `linger_off`. A server running then is not restarted: its new unit
-  applies at its next start. gruntas never changes linger by itself.
-
-- **`gruntas host status` is now `gruntas server status`.** It still runs, and
-  prints the server record. Its `--json` keeps every field it had, where it
-  had it, except one: the service file's path is `service.file`, since
-  `service` is now `{platform, file, unit}`.
 
 ## [2026.12.1] - 2026-12-01
 

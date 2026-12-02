@@ -996,6 +996,19 @@ fn server_command() -> Command {
             },
             cmd("uninstall", "gruntas server uninstall", "Stop the server and no longer start it on its own"),
             Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
+            cmd("start", "gruntas server start", "Keep it running now, with no idle exit, until stopped"),
+            Command {
+                flags: vec![
+                    flag("if-idle", BOOL, "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"),
+                    flag("force", BOOL, "Stop it though other clients are connected; each reconnects to the next daemon"),
+                ],
+                ..cmd("stop", "gruntas server stop [--if-idle] [--force]", "Stop it now, once no turn runs in it")
+            },
+            cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
+            Command {
+                flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
+                ..cmd("logs", "gruntas server logs [--follow] [-n N]", "The last lines of its log, host.log")
+            },
         ],
         ..cmd("server", "", "This machine as a server for your other machines")
     }
@@ -1003,7 +1016,8 @@ fn server_command() -> Command {
 
 /// `gruntas host`: the per-user daemon sessions run in (R-HOST-1, R-HOST-2).
 /// `serve` is what the first `gruntas` that needs the daemon starts, and what
-/// the service runs; it is not listed.
+/// the service runs. Its verbs are `gruntas server`'s now (D10): `status`,
+/// `stop` and `serve` are hidden aliases.
 #[cfg(all(feature = "harness", unix))]
 fn host_command() -> Command {
     Command {
@@ -1014,9 +1028,11 @@ fn host_command() -> Command {
                 ..cmd("attach", "gruntas host attach <session>", "Follow a session in the daemon, live, as stream-json")
             },
             Command {
+                hidden: true,
                 flags: vec![flag("force", BOOL, "Stop it though other clients are connected; each reconnects to the next daemon")],
-                ..cmd("stop", "gruntas host stop [--force]", "Stop the daemon, once no turn runs in it")
+                ..cmd("stop", "gruntas host stop [--force]", "The same as gruntas server stop")
             },
+            Command { hidden: true, ..cmd("serve", "gruntas host serve", "The same as gruntas server run") },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
@@ -1760,9 +1776,8 @@ mod tests {
     }
 
     /// The old names of the server's commands (D10), as a message or a
-    /// help text would teach them. `host stop` is left to `server stop`'s
-    /// own change.
-    const OLD_SERVER_NAMES: [&str; 4] = ["gruntas machines always-on", "gruntas host enable", "gruntas host disable", "gruntas host status"];
+    /// help text would teach them.
+    const OLD_SERVER_NAMES: [&str; 6] = ["gruntas machines always-on", "gruntas host enable", "gruntas host disable", "gruntas host status", "gruntas host stop", "gruntas host serve"];
 
     fn says_an_old_server_name(text: &str) -> Option<&'static str> {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

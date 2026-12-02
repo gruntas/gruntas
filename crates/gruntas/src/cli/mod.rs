@@ -477,6 +477,14 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "uninstall", ..] | ["host", "disable", ..] => server::uninstall(ctx),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "start", ..] => server::start(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "stop", ..] => server::stop(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "run", ..] => host::serve(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "logs", ..] => server::logs(ctx),
+        #[cfg(all(feature = "harness", unix))]
         ["host"] => server::status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "serve", ..] => host::serve(ctx),
@@ -485,7 +493,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["host", "attach", ..] => host::attach(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
-        ["host", "stop", ..] => host::stop(ctx),
+        ["host", "stop", ..] => server::stop(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
@@ -862,8 +870,20 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             return Err(fail("bad_flag", "`--start-over` is only a flag of `gruntas sync init`"));
         }
         let mcp_add = words.starts_with(&["mcp", "add"]);
-        if f.given.contains("force") && !words.starts_with(&["host", "stop"]) && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
-            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas host stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
+        let stop = words.starts_with(&["server", "stop"]) || words.starts_with(&["host", "stop"]);
+        if f.given.contains("force") && !stop && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
+            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
+        }
+        if f.given.contains("if-idle") && !words.starts_with(&["server", "stop"]) {
+            return Err(fail("bad_flag", "`--if-idle` is only a flag of `gruntas server stop`"));
+        }
+        if f.given.contains("if-idle") && f.given.contains("force") {
+            return Err(fail("bad_flag", "`--if-idle` stops it only when nothing uses it, and `--force` though something does: give one"));
+        }
+        for name in ["follow", "lines"] {
+            if f.given.contains(name) && !words.starts_with(&["server", "logs"]) {
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas server logs`")));
+            }
         }
         for name in ["env", "header"] {
             if f.given.contains(name) && !mcp_add {
