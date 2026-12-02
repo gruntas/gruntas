@@ -32,6 +32,9 @@ pub(super) struct Inputs {
     pub version: String,
     /// `sync.accept` in config.json.
     pub accept_setting: bool,
+    /// config.json could not be read: the daemon then takes its
+    /// announcement down and refuses every run, so nothing is accepted.
+    pub config_unreadable: bool,
     pub signed_in: bool,
     pub machine: Machine,
     /// Whether any account here can run a task; None when it was not read.
@@ -132,10 +135,19 @@ impl Inputs {
         if self.accounts_ready == Some(false) {
             out.push(Blocker::new("no_account_ready", "accepting", "No account here can run a task", Some("gruntas connect")));
         }
-        if !self.accept_setting {
+        if self.config_unreadable {
+            out.push(Blocker::new("accept_off", "accepting", "config.json cannot be read, so it takes no work: fix or remove ~/.gruntas/config.json", None));
+        } else if !self.accept_setting {
             out.push(Blocker::new("accept_off", "accepting", "Set not to take work from your other machines", Some("gruntas server accept on")));
         }
         out
+    }
+
+    /// Running, signed in and registered, but not seen: it has not
+    /// announced yet, or its announcements stopped. The stable blocker
+    /// codes have none for it, so only the human output says so.
+    fn reachability_unexplained(&self, blockers: &[Blocker]) -> bool {
+        self.running() && !self.reachable() && !blockers.iter().any(|b| b.blocks == "reachable")
     }
 
     /// `serving`, `limited`, `stopped` or `off` (R-SRV-2).
@@ -232,15 +244,14 @@ impl Inputs {
             // announcements: nothing is said of what it cannot tell.
             let announced = match (d.last_announced_ms, &d.mode) {
                 (Some(ms), _) => format!(", announced {} ago", super::host::uptime(ms)),
+                // The line below says it, unless a blocker says why.
+                (None, Some(_)) if self.reachability_unexplained(&blockers) => String::new(),
                 (None, Some(_)) => ", not announced yet".into(),
                 (None, None) => String::new(),
             };
             out.push(format!("  up {}, gruntas {}{announced}", super::host::uptime(d.uptime_ms), d.gruntas_version));
         }
-        // Running, signed in and registered, but not seen: it has not
-        // announced yet, or its announcements stopped. The stable blocker
-        // codes have none for it, so only the human output says so.
-        if self.running() && !self.reachable() && !blockers.iter().any(|b| b.blocks == "reachable") {
+        if self.reachability_unexplained(&blockers) {
             let every = gruntas_harness::sync::announce::EVERY.as_secs();
             let said = match self.daemon.as_ref().and_then(|d| d.last_announced_ms) {
                 None => format!("  It has not announced itself to your other machines yet; it does every {every}s"),
@@ -267,11 +278,13 @@ impl Inputs {
         let platform = service::Platform::here();
         let service_file = service::path(platform, ctx.io.env).ok().filter(|p| p.is_file());
         let daemon = daemon::status(ctx.io.env, super::VERSION).map_err(|e| super::prompt::engine_error(&e.code, &e.message, e.status))?;
-        // A config.json that cannot be read is read as empty, every setting
-        // its default, as the daemon does: the record is still printed
-        // (`host status` never read it).
-        let config = super::prompt::config_json().unwrap_or_else(|_| json!({}));
-        let accept_setting = gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, Some(&config)).is_ok_and(|p| p.accepting);
+        // A config.json that cannot be read still prints the record (`host
+        // status` never read it), as not accepting: the daemon refuses every
+        // run then. The other settings take their defaults.
+        let config = super::prompt::config_json();
+        let config_unreadable = config.is_err();
+        let config = config.unwrap_or_else(|_| json!({}));
+        let accept_setting = !config_unreadable && gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, Some(&config)).is_ok_and(|p| p.accepting);
         let signed_in = super::agent::new_client(ctx).is_ok_and(|c| c.authenticated());
         let machine = Machine::here(ctx, signed_in);
         let accounts_ready = super::status::reports(ctx).ok().map(|(_, _, reports)| reports.iter().any(|r| r.readiness.is_ready()));
@@ -280,7 +293,7 @@ impl Inputs {
             _ => super::machine::name(ctx),
         };
         let idle_minutes = daemon::idle_window(ctx.io.env, Some(&config)).ok().flatten().unwrap_or(daemon::DEFAULT_IDLE).as_secs() / 60;
-        Ok(Inputs { platform, service_file, daemon, version: super::VERSION.into(), accept_setting, signed_in, machine, accounts_ready, name, idle_minutes })
+        Ok(Inputs { platform, service_file, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes })
     }
 }
 
@@ -362,6 +375,7 @@ mod tests {
             daemon: Some(daemon("2026.12.2", Some(4_000))),
             version: "2026.12.2".into(),
             accept_setting: true,
+            config_unreadable: false,
             signed_in: true,
             machine: Machine::Registered { name: "desk".into(), machines: 2, kit: true },
             accounts_ready: Some(true),
@@ -459,7 +473,19 @@ mod tests {
         assert_eq!((lapsed.reachable(), lapsed.state(&lapsed.blockers())), (false, "limited"));
         let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
         assert_eq!((never.reachable(), never.accepting()), (false, false));
-        assert!(never.lines()[1].ends_with("not announced yet"), "{:?}", never.lines());
+        // Said once: the line after says it, so the daemon's line doesn't.
+        assert_eq!(never.lines()[1], "  up 3d02h, gruntas 2026.12.2", "{:?}", never.lines());
+    }
+
+    /// A config.json that cannot be read: not accepting, as the daemon
+    /// refuses every run then, and no command to fix it.
+    #[test]
+    fn r_srv_1_an_unreadable_config_takes_no_work() {
+        let broken = Inputs { accept_setting: false, config_unreadable: true, ..serving() };
+        let blocker = broken.blockers().into_iter().find(|b| b.code == "accept_off").unwrap();
+        assert_eq!((blocker.blocks, blocker.fix.as_deref()), ("accepting", None));
+        assert!(blocker.message.contains("config.json"), "{}", blocker.message);
+        assert_eq!((broken.accepting(), broken.state(&broken.blockers())), (false, "limited"));
     }
 
     /// Running, signed in and registered, but not announced yet or no
@@ -477,6 +503,7 @@ mod tests {
         // A blocker in the way of being reachable says it instead.
         let out = Inputs { signed_in: false, ..never };
         assert!(!out.lines().iter().any(|l| l.contains("it does every")), "{:?}", out.lines());
+        assert!(out.lines()[1].ends_with(", not announced yet"), "{:?}", out.lines());
     }
 
     #[test]
