@@ -21,11 +21,13 @@
 //! placements on it of the last `RECENT` as slots in use, D9, added
 //! saturating; this machine only for the model). Then this machine unless
 //! it is `busy` (D5) or the best of the others has `ROOMIER_BY` more
-//! `headroom` (the server's D5, in place of D4's "unless it is busy");
-//! else the others ranked by free agent slots, then free build slots, then lowest load per core, then most free memory; a
-//! machine whose instance of the model reports it is near its usage limit
-//! comes after every one whose does not (how this reads D6's "less
-//! preferred"). A `HostPin` narrows it: a machine by name, `any` (the most
+//! `headroom` and is not near its usage limit (the server's D5, in place
+//! of D4's "unless it is busy"); else the others ranked by free agent
+//! slots, then free build slots, then lowest load per core, then most free
+//! memory; a machine whose instance of the model reports it is near its
+//! usage limit comes after every one whose does not (how this reads D6's
+//! "less preferred"). The best of the others is the first so ranked: one
+//! further down is not weighed against this machine. A `HostPin` narrows it: a machine by name, `any` (the most
 //! room, this machine no more preferred than another), or `any:<os>`. The
 //! picks are the first, at most one more machine to send to (D11), and
 //! last this machine, when it can take the task and is not already first:
@@ -298,10 +300,16 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     }
 }
 
+/// Whether a machine's instance of the model reports it is near its usage
+/// limit (D6).
+fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
+    instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed)
+}
+
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> (bool, std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>) {
     let cap = c.announcement.capacity.unwrap_or_default();
-    let near = instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed);
+    let near = near_limit(c, ask);
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
     (near, std::cmp::Reverse(agents), std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
@@ -376,12 +384,15 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
             let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
             let order = ranked(&others, candidates, ask);
-            // Here unless busy, or the best of the others is clearly roomier.
-            let mut roomier_by = None;
-            if let (Some(h), None) = (here, &here_busy) {
-                let (mine, best) = (headroom(&candidates[h]), order.first().map(|&i| headroom(&candidates[i])));
-                match best {
-                    Some(theirs) if roomier(theirs, mine) => roomier_by = Some((theirs, mine)),
+            let mut why = here_busy.map(|b| format!("this machine is busy ({b})"));
+            // Here unless busy, or the best of the others is clearly roomier
+            // and not near its usage limit, as this machine never is.
+            if let (Some(h), None) = (here, &why) {
+                let mine = headroom(&candidates[h]);
+                match order.first().map(|&i| (&candidates[i], headroom(&candidates[i]))) {
+                    Some((best, theirs)) if !near_limit(best, ask) && roomier(theirs, mine) => {
+                        why = Some(format!("it has more room (headroom {theirs:.2}, here {mine:.2})"));
+                    }
                     _ => return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() }),
                 }
             }
@@ -389,15 +400,10 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
             if here.is_some() {
                 picks.push(Pick::Here);
             }
-            let why = match (here_busy, candidates.iter().find(|c| c.here)) {
-                (Some(b), _) => format!("this machine is busy ({b})"),
-                _ if roomier_by.is_some() => {
-                    let (theirs, mine) = roomier_by.unwrap_or_default();
-                    format!("it has more room (headroom {theirs:.2}, here {mine:.2})")
-                }
-                (None, Some(h)) => format!("this machine cannot take it ({})", ruled_out(h, ask).unwrap_or_default()),
-                (None, None) => "the most room".into(),
-            };
+            let why = why.unwrap_or_else(|| match candidates.iter().find(|c| c.here) {
+                Some(h) => format!("this machine cannot take it ({})", ruled_out(h, ask).unwrap_or_default()),
+                None => "the most room".into(),
+            });
             Ok(Choice { picks, why })
         }
     }
@@ -1302,6 +1308,18 @@ mod tests {
         let got = choose(&[here.clone(), limited, roomier.clone()], &ask(&none, None)).unwrap();
         assert_eq!(got.picks, [Pick::There(2), Pick::There(1), Pick::Here], "a machine near its limit ranks after one that is not, though roomier");
         assert_eq!(got.why, "it has more room (headroom 0.75, here 0.50)");
+
+        let mut near = roomier.clone();
+        near.announcement.instances[0].limit = Some(LimitStatus { status: LimitState::Warning, window: None, used_percent: Some(90.0), resets_at_ms: None });
+        assert_eq!(choose(&[here.clone(), near], &ask(&none, None)).unwrap(), Choice { picks: vec![Pick::Here], why: "this machine has room".into() }, "roomier, but near its limit: here, which never is");
+
+        let mut first = machine("b", false);
+        cap(&mut first).load_1m = 5.0;
+        let mut second = machine("c", false);
+        cap(&mut second).agent_slots.in_use = 1;
+        assert!(headroom(&first) - headroom(&here) < ROOMIER_BY && headroom(&second) - headroom(&here) >= ROOMIER_BY);
+        let got = choose(&[here.clone(), first, second], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::Here], "the first ranked by free agent slots is not clearly roomier, the second is: here");
 
         let mut loaded = machine("here", true);
         cap(&mut loaded).load_1m = 6.0;
