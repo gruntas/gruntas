@@ -104,6 +104,9 @@ impl Api for Wasm {
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
+    fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
+        self.0.permission_input_hash(session, tool, to_js(&input)).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -130,5 +133,6 @@ scenarios!(
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
     approves_as_the_shared_vectors_say,
+    hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
 );
