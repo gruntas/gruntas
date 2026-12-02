@@ -1856,11 +1856,12 @@ fn json_of(c: &mut Command) -> (Option<i32>, serde_json::Value) {
 /// drops its idle exit and its mode reads `started`; run again it changes
 /// nothing; with nothing running it starts one so. `server stop --if-idle`
 /// with a turn running exits 4 naming the session and the client, and
-/// stops an idle one.
+/// stops an idle one. Installed, `start` hands no daemon in use to the
+/// service.
 #[test]
 fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_one() {
     let w = World::new("srv7");
-    let (command, _, run) = server_machine(&w, "a");
+    let (command, home, run) = server_machine(&w, "a");
     let status = || json_of(&mut command(&["server", "status", "--json"])).1["data"].clone();
     // On demand, with the bare machine's five idle seconds.
     let made = command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).output().unwrap();
@@ -1882,14 +1883,7 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
 
     // A turn that runs until it is interrupted, its client connected.
     let mut turn = command(&["-p", "--daemon", "a long answer", "--model", "claude/sonnet"]).stdout(Stdio::piped()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let session = loop {
-        if let Some(s) = status()["daemon"]["sessions"].as_array().and_then(|s| s.iter().find(|s| s["running"] == true).cloned()) {
-            break s["sessionId"].as_str().unwrap().to_string();
-        }
-        assert!(Instant::now() < deadline, "no turn ran: {}", status());
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let session = running(&status);
     let (code, v) = json_of(&mut command(&["server", "stop", "--if-idle", "--json"]));
     assert_eq!((code, v["error"]["error"].as_str()), (Some(4), Some("server_in_use")), "{v}");
     assert_eq!((v["error"]["details"]["sessions"].clone(), v["error"]["details"]["clients"].as_u64()), (serde_json::json!([session]), Some(1)), "{v}");
@@ -1898,12 +1892,32 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
     let _ = turn.kill();
     let _ = turn.wait();
     // The turn runs on with nobody following it: a signal ends it.
-    let _ = Command::new("kill").arg(pid.unwrap().to_string()).status();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while status()["running"] == true {
-        assert!(Instant::now() < deadline, "the daemon did not exit");
-        std::thread::sleep(Duration::from_millis(50));
+    killed(&status, pid);
+
+    // Installed, the service takes over from a daemon started on demand,
+    // but not from one in use. No service manager on its PATH: none is
+    // ever run.
+    let mut turn = command(&["-p", "--daemon", "a long answer", "--model", "claude/sonnet"]).stdout(Stdio::piped()).spawn().unwrap();
+    let session = running(&status);
+    let (on_demand, pid) = (status()["daemon"]["mode"].clone(), status()["daemon"]["pid"].as_u64());
+    assert_eq!(on_demand, "on_demand");
+    let unit = home.join(".config/systemd/user/gruntas-host.service");
+    let agent = home.join("Library/LaunchAgents/com.gruntas.host.plist");
+    for f in [&unit, &agent] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "").unwrap();
     }
+    let (code, v) = json_of(command(&["server", "start", "--json"]).env("PATH", &run));
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(4), Some("server_in_use")), "{v}");
+    let fix = v["error"]["fix"].as_str().unwrap();
+    assert!(fix.contains(&session) && fix.contains("not handed to the service"), "{v}");
+    assert_eq!(status()["daemon"]["pid"].as_u64(), pid, "it was stopped");
+    for f in [&unit, &agent] {
+        std::fs::remove_file(f).unwrap();
+    }
+    let _ = turn.kill();
+    let _ = turn.wait();
+    killed(&status, pid);
 
     // Nothing runs: one is started, with no idle exit; idle, it stops.
     let (code, v) = json_of(&mut command(&["server", "start", "--json"]));
@@ -1913,6 +1927,28 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
     assert_eq!((code, v["data"]["stopped"].as_u64().is_some()), (Some(0), true), "{v}");
     assert_eq!(status()["running"], false);
     let _ = std::fs::remove_dir_all(&run);
+}
+
+/// The session a turn runs in, once one does.
+fn running(status: &dyn Fn() -> serde_json::Value) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(s) = status()["daemon"]["sessions"].as_array().and_then(|s| s.iter().find(|s| s["running"] == true).cloned()) {
+            return s["sessionId"].as_str().unwrap().to_string();
+        }
+        assert!(Instant::now() < deadline, "no turn ran: {}", status());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Daemon `pid` signalled, and waited for until it is gone.
+fn killed(status: &dyn Fn() -> serde_json::Value, pid: Option<u64>) {
+    let _ = Command::new("kill").arg(pid.unwrap().to_string()).status();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while status()["running"] == true {
+        assert!(Instant::now() < deadline, "the daemon did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// R-SRV-7: `server logs` prints host.log's last lines, 200 or `-n N`, and
@@ -1930,6 +1966,10 @@ fn r_srv_7_server_logs_prints_the_last_lines_and_follows() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "line 245\nline 246\nline 247\nline 248\nline 249\n");
     let out = command(&["server", "logs"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 200);
+    let (code, v) = json_of(&mut command(&["server", "logs", "-n", "2", "--json"]));
+    assert_eq!((code, v["data"]["lines"].clone()), (Some(0), serde_json::json!(["line 248", "line 249"])), "{v}");
+    let (code, v) = json_of(&mut command(&["server", "logs", "--follow", "--json"]));
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(1), Some("bad_flag")), "{v}");
     let follow = Running::spawn(command(&["server", "logs", "--follow", "-n", "1"]));
     assert_eq!(follow.out.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("line 249"));
     std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"appended later\n").unwrap();

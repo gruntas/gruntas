@@ -340,16 +340,32 @@ fn engine(e: gruntas_harness::engine::EngineError) -> Error {
 }
 
 /// `gruntas server start`: a daemon left running with no idle exit until
-/// `stop` or a restart (R-SRV-7). Installed with none running, the service
-/// manager starts it; else the one running — or one started now — is told
-/// to drop its idle exit, and its mode reads `started`. Run again, it
-/// changes nothing. Ends by printing the record.
+/// `stop` or a restart (R-SRV-7). Installed, the service manager starts it,
+/// once an on-demand daemon that is idle is stopped (one in use is left, and
+/// that said); else the one running — or one started now — is told to drop
+/// its idle exit, and its mode reads `started`. Run again, it changes
+/// nothing. Ends by printing the record.
 pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
     let platform = service::Platform::here();
     let installed = service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
     let said = match daemon::status(ctx.io.env, super::VERSION).map_err(engine)? {
         // Started already, or the service's: there is no idle exit to drop.
-        Some(d) if d.idle_exit_ms.is_none() => format!("The server already runs (pid {}), with no idle exit", d.pid),
+        // One on demand with no idle window (`GRUNTAS_HOST_IDLE` 0) is still
+        // told to stay, so its mode reads `started`, or handed over.
+        Some(d) if d.idle_exit_ms.is_none() && d.mode.as_deref() != Some("on_demand") => format!("The server already runs (pid {}), with no idle exit", d.pid),
+        // On demand, of this release or an older one: the service takes over.
+        Some(d) if installed => {
+            const LEFT: &str = "it was left running on demand, not handed to the service — `gruntas server start` again once it is idle";
+            if let Some(err) = in_use(&d, LEFT) {
+                return Err(err);
+            }
+            match daemon::stop(ctx.io.env, super::VERSION, false).map_err(engine) {
+                Err(e) if refused(&e) => return Err(in_use_now(ctx, LEFT)?),
+                r => r?,
+            };
+            start_service(ctx, platform)?;
+            format!("Stopped the daemon started on demand (pid {}) and started the server's service: it runs until `gruntas server stop`", d.pid)
+        }
         None if installed => {
             start_service(ctx, platform)?;
             "Started the server's service: it runs until `gruntas server stop`".into()
@@ -395,22 +411,37 @@ fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error
 /// while another client is connected unless `--force`). `--if-idle`: only
 /// when nothing uses it, else exit 4 naming what does (R-SRV-7).
 pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
+    const NOT_STOPPED: &str = "it was not stopped";
     if ctx.f.if_idle
         && let Some(d) = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?
-        && let Some(err) = in_use(&d)
+        && let Some(err) = in_use(&d, NOT_STOPPED)
     {
         return Err(err);
     }
-    // What started since is refused by the daemon itself: no `--force`.
-    super::host::stop(ctx).map_err(|e| match e.code().as_str() {
-        "host_busy" | "host_in_use" if ctx.f.if_idle => fail("server_in_use", e.fix()),
-        _ => e,
-    })
+    match super::host::stop(ctx) {
+        // A turn or a client that came since: the daemon refused it, and its
+        // own message suggests `--force`, which `--if-idle` is not.
+        Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, NOT_STOPPED)?),
+        r => r,
+    }
 }
 
-/// What keeps `stop --if-idle` from stopping the daemon: the sessions a
-/// turn runs in, and the clients connected besides the one asking.
-fn in_use(d: &HostStatus) -> Option<Error> {
+/// The daemon refused to stop: a turn runs, or another client is connected.
+fn refused(e: &Error) -> bool {
+    matches!(e.code().as_str(), "host_busy" | "host_in_use")
+}
+
+/// `in_use` from a fresh status, for a refusal that came after the check:
+/// what uses it now, or, gone again since, that it was in use.
+fn in_use_now(ctx: &Ctx, so: &str) -> Result<Error, Error> {
+    let now = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?;
+    Ok(now.and_then(|d| in_use(&d, so)).unwrap_or_else(|| fail("server_in_use", format!("the server was in use, so {so}"))))
+}
+
+/// What keeps `stop --if-idle` (or `start`'s handover) from stopping the
+/// daemon: the sessions a turn runs in, and the clients connected besides
+/// the one asking. `so` says what was not done.
+fn in_use(d: &HostStatus, so: &str) -> Option<Error> {
     let turns: Vec<&str> = d.sessions.iter().filter(|s| s.running).map(|s| s.session_id.as_str()).collect();
     // The status was asked on a connection of its own.
     let others = d.clients.saturating_sub(1);
@@ -424,7 +455,7 @@ fn in_use(d: &HostStatus) -> Option<Error> {
     if what.is_empty() {
         return None;
     }
-    let mut err = fail("server_in_use", format!("the server is in use, so it was not stopped: {}", what.join("; ")));
+    let mut err = fail("server_in_use", format!("the server is in use, so {so}: {}", what.join("; ")));
     err.body.insert("details".into(), json!({ "sessions": turns, "clients": others }));
     Some(err)
 }
@@ -434,10 +465,16 @@ const LOG_LINES: usize = 200;
 
 /// `gruntas server logs [--follow] [-n N]`: the last lines of `host.log`,
 /// which the service and an on-demand daemon both write, as they are,
-/// whatever the format; `--follow` then prints what is written after,
-/// until interrupted.
+/// whatever their format; `--follow` then prints what is written after,
+/// until interrupted. `--json` prints them as `lines`, and takes no
+/// `--follow`.
 pub(super) fn logs(ctx: &mut Ctx) -> Result<(), Error> {
     use std::io::{Read, Seek, SeekFrom};
+    // Asked for by name, as help is: piped, the log stays its own lines.
+    let json = ctx.f.json || ctx.filter.is_some() || ctx.f.format == "json";
+    if json && ctx.f.follow {
+        return Err(fail("bad_flag", "`--follow` prints the log as it is written, which is no JSON: drop `--json`, or `--follow`"));
+    }
     let path = super::host::log_path(ctx)?;
     let n = if ctx.f.given.contains("lines") { ctx.f.lines as usize } else { LOG_LINES };
     let unreadable = |e: std::io::Error| fail("read_failed", format!("{} cannot be read: {e}", path.display()));
@@ -454,6 +491,12 @@ pub(super) fn logs(ctx: &mut Ctx) -> Result<(), Error> {
         file.seek(SeekFrom::Start(at)).map_err(unreadable)?;
         let mut new = Vec::new();
         at += file.read_to_end(&mut new).map_err(unreadable)? as u64;
+        if json {
+            let text = String::from_utf8_lossy(&new);
+            let lines: Vec<&str> = text.lines().collect();
+            let summary = format!("the last {} lines of {}", lines.len(), path.display());
+            return super::sessions::emit_data(ctx, json!({ "lines": lines }), summary);
+        }
         let _ = ctx.io.stdout.write_all(&new);
         let _ = ctx.io.stdout.flush();
         if !ctx.f.follow {
@@ -524,11 +567,11 @@ mod tests {
     #[test]
     fn r_srv_7_stop_if_idle_names_the_turns_and_the_other_clients() {
         let idle = daemon("2026.12.2", None);
-        assert!(in_use(&idle).is_none(), "the one asking is no other client");
+        assert!(in_use(&idle, "it was not stopped").is_none(), "the one asking is no other client");
         let mut busy = daemon("2026.12.2", None);
         busy.clients = 3;
         busy.sessions = vec![HostSession { session_id: "s-1".into(), running: true, clients: 1, answering: 0 }, HostSession { session_id: "s-2".into(), running: false, clients: 0, answering: 0 }];
-        let err = in_use(&busy).unwrap();
+        let err = in_use(&busy, "it was not stopped").unwrap();
         assert_eq!(super::super::exit::code_for(&err), 4);
         assert_eq!(err.fix(), "the server is in use, so it was not stopped: a turn runs in session s-1; 2 other clients are connected (an open gruntas, say)");
         assert_eq!(err.body["details"], json!({ "sessions": ["s-1"], "clients": 2 }));
