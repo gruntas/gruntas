@@ -347,8 +347,8 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         active: ran(&service::active(platform, uid)),
         linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
     };
-    let (write, steps) = service::install(platform, &file, uid, &user, login, &text, &found);
-    if write {
+    let plan = service::install(platform, &file, uid, &user, login, &text, &found);
+    if plan.write {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| fail("write_failed", format!("{} could not be made: {e}", dir.display())))?;
         }
@@ -360,8 +360,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     // service's own. Forced: an open client reconnects to the service's
     // daemon.
     let stopped = if found.active { None } else { daemon::stop(ctx.io.env, super::VERSION, true).map_err(engine)? };
-    let starts = steps.iter().any(|s| s.argv.iter().any(|w| ["start", "restart", "bootstrap"].contains(&w.as_str())));
-    for step in steps {
+    for step in plan.steps {
         let c = &step.argv;
         said(ctx, c);
         let ran = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
@@ -372,7 +371,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }
-    if starts {
+    if plan.starts {
         up(platform, uid, &file)?;
     }
     Ok((file, stopped))

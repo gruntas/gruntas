@@ -193,25 +193,42 @@ pub struct Step {
     pub needed: bool,
 }
 
+/// What `install` does: whether it writes the file, the commands it runs in
+/// order, and whether one of them starts the service, which the caller then
+/// waits to see up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub write: bool,
+    pub steps: Vec<Step>,
+    pub starts: bool,
+}
+
+/// A service file without its comments: what the service manager reads.
+/// Only the marker line moved (`--login`, or a file an older gruntas
+/// wrote), the service has not changed.
+fn body(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("<!--")).collect()
+}
+
 /// What `install` does, from what it found: write the file when its text
 /// differs (a moved binary, a new gruntas, `--login` or not), then each
 /// command still missing, in order. Everything in place, it does nothing.
-pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: bool, text: &str, found: &Found) -> (bool, Vec<Step>) {
+///
+/// A running systemd service is never restarted: `daemon-reload` reads the
+/// new unit and `enable --now` starts it only when it is not running, so a
+/// running daemon's turns go on and the new unit applies at its next start.
+pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: bool, text: &str, found: &Found) -> Plan {
     let write = found.text.as_deref() != Some(text);
+    let changed = found.text.as_deref().is_none_or(|t| body(t) != body(text));
     let step = |v: &[&str], needed| Step { argv: words(v), needed };
     let mut steps = Vec::new();
-    match platform {
+    let starts = match platform {
         Platform::Systemd => {
-            if write {
+            if changed {
                 steps.push(step(&["systemctl", "--user", "daemon-reload"], true));
             }
-            if !found.enabled {
-                steps.push(step(&["systemctl", "--user", "enable", UNIT], true));
-            }
-            if !found.active {
-                steps.push(step(&["systemctl", "--user", "start", UNIT], true));
-            } else if write {
-                steps.push(step(&["systemctl", "--user", "restart", UNIT], true));
+            if !found.enabled || !found.active {
+                steps.push(step(&["systemctl", "--user", "enable", "--now", UNIT], true));
             }
             // `--no-ask-password`: where linger needs root, it is refused at
             // once rather than asking for a password nobody may be there to
@@ -219,20 +236,23 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
             if !login && found.linger != Some(true) {
                 steps.push(step(&["loginctl", "--no-ask-password", "enable-linger", user], false));
             }
+            !found.active
         }
         Platform::Launchd => {
             let (domain, file) = (format!("gui/{uid}"), file.display().to_string());
             // A loaded agent is booted out before it is bootstrapped again,
             // since a second `bootstrap` of a loaded agent fails.
-            if found.active && write {
+            if found.active && changed {
                 steps.push(step(&["launchctl", "bootout", &domain, &file], false));
             }
-            if !found.active || write {
+            let starts = !found.active || changed;
+            if starts {
                 steps.push(step(&["launchctl", "bootstrap", &domain, &file], true));
             }
+            starts
         }
-    }
-    (write, steps)
+    };
+    Plan { write, steps, starts }
 }
 
 /// The command that succeeds when the service is set to start on its own.
@@ -339,39 +359,60 @@ mod tests {
     #[test]
     fn r_srv_3_install_runs_what_is_missing_in_order() {
         let file = Path::new("/home/ada/.config/systemd/user/gruntas-host.service");
-        let unit = "the unit";
-        let (write, steps) = install(Platform::Systemd, file, 1000, "ada", false, unit, &NOTHING);
-        assert!(write);
-        assert_eq!(argv(&steps), ["systemctl --user daemon-reload", "systemctl --user enable gruntas-host.service", "systemctl --user start gruntas-host.service", "loginctl --no-ask-password enable-linger ada"]);
+        let unit = "# Written at boot\nthe unit";
+        let plan = install(Platform::Systemd, file, 1000, "ada", false, unit, &NOTHING);
+        assert!(plan.write && plan.starts);
+        assert_eq!(argv(&plan.steps), ["systemctl --user daemon-reload", "systemctl --user enable --now gruntas-host.service", "loginctl --no-ask-password enable-linger ada"]);
         // Linger refused is the record's to say, not a failure.
-        assert_eq!(steps.iter().map(|s| s.needed).collect::<Vec<_>>(), [true, true, true, false]);
+        assert_eq!(plan.steps.iter().map(|s| s.needed).collect::<Vec<_>>(), [true, true, false]);
         let in_place = Found { text: Some(unit.into()), enabled: true, active: true, linger: Some(true) };
-        assert_eq!(install(Platform::Systemd, file, 1000, "ada", false, unit, &in_place), (false, vec![]));
+        let nothing = Plan { write: false, steps: vec![], starts: false };
+        assert_eq!(install(Platform::Systemd, file, 1000, "ada", false, unit, &in_place), nothing);
         // `--login` leaves linger alone, off or on.
-        assert_eq!(install(Platform::Systemd, file, 1000, "ada", true, unit, &Found { linger: Some(false), ..in_place.clone() }), (false, vec![]));
-        let (_, login) = install(Platform::Systemd, file, 1000, "ada", true, unit, &NOTHING);
-        assert!(!argv(&login).iter().any(|c| c.starts_with("loginctl")), "{login:?}");
-        let only = |found: Found| argv(&install(Platform::Systemd, file, 1000, "ada", false, unit, &found).1);
-        assert_eq!(only(Found { linger: Some(false), ..in_place.clone() }), ["loginctl --no-ask-password enable-linger ada"]);
-        assert_eq!(only(Found { enabled: false, ..in_place.clone() }), ["systemctl --user enable gruntas-host.service"]);
-        assert_eq!(only(Found { active: false, ..in_place.clone() }), ["systemctl --user start gruntas-host.service"]);
-        // A moved binary rewrites the unit, and the running service restarts
-        // on it.
-        assert_eq!(only(Found { text: Some("the old unit".into()), ..in_place.clone() }), ["systemctl --user daemon-reload", "systemctl --user restart gruntas-host.service"]);
+        assert_eq!(install(Platform::Systemd, file, 1000, "ada", true, unit, &Found { linger: Some(false), ..in_place.clone() }), nothing);
+        let login = install(Platform::Systemd, file, 1000, "ada", true, unit, &NOTHING);
+        assert!(!argv(&login.steps).iter().any(|c| c.starts_with("loginctl")), "{login:?}");
+        let only = |found: Found| install(Platform::Systemd, file, 1000, "ada", false, unit, &found);
+        assert_eq!(argv(&only(Found { linger: Some(false), ..in_place.clone() }).steps), ["loginctl --no-ask-password enable-linger ada"]);
+        let disabled = only(Found { enabled: false, ..in_place.clone() });
+        assert_eq!((argv(&disabled.steps), disabled.starts), (vec!["systemctl --user enable --now gruntas-host.service".to_string()], false));
+        let stopped = only(Found { active: false, ..in_place.clone() });
+        assert_eq!((argv(&stopped.steps), stopped.starts), (vec!["systemctl --user enable --now gruntas-host.service".to_string()], true));
+    }
+
+    /// A running service is never restarted by `install`: a restart would
+    /// interrupt its turns. A changed unit is written and read, and applies
+    /// at the service's next start; a changed marker line alone is written,
+    /// and nothing is run.
+    #[test]
+    fn r_srv_3_install_never_restarts_a_running_unit() {
+        let file = Path::new("/home/ada/.config/systemd/user/gruntas-host.service");
+        let unit = "# Written at boot\nExecStart=/usr/bin/gruntas host serve";
+        let running = Found { text: Some("# Written by an older gruntas\nExecStart=/opt/gruntas host serve".into()), enabled: true, active: true, linger: Some(true) };
+        let moved = install(Platform::Systemd, file, 1000, "ada", false, unit, &running);
+        assert_eq!((moved.write, argv(&moved.steps), moved.starts), (true, vec!["systemctl --user daemon-reload".to_string()], false));
+        assert!(!argv(&moved.steps).iter().any(|c| c.contains("restart") || c.contains(" start ") || c.contains("stop")), "{moved:?}");
+        // Off, the new unit is read, then started.
+        let off = install(Platform::Systemd, file, 1000, "ada", false, unit, &Found { active: false, ..running.clone() });
+        assert_eq!((argv(&off.steps), off.starts), (vec!["systemctl --user daemon-reload".to_string(), "systemctl --user enable --now gruntas-host.service".to_string()], true));
+        let marker = Found { text: Some("# Written by `gruntas machines always-on on`\nExecStart=/usr/bin/gruntas host serve".into()), ..running };
+        assert_eq!(install(Platform::Systemd, file, 1000, "ada", false, unit, &marker), Plan { write: true, steps: vec![], starts: false });
     }
 
     #[test]
     fn r_srv_3_install_bootstraps_a_launchd_agent_once() {
         let file = Path::new("/Users/ada/Library/LaunchAgents/com.gruntas.host.plist");
         let none = Found { linger: None, ..NOTHING };
-        let (write, steps) = install(Platform::Launchd, file, 501, "ada", false, "the plist", &none);
-        assert!(write);
-        assert_eq!(argv(&steps), ["launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
-        let loaded = Found { text: Some("the plist".into()), enabled: true, active: true, linger: None };
-        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, "the plist", &loaded), (false, vec![]));
-        let moved = install(Platform::Launchd, file, 501, "ada", false, "the new plist", &loaded).1;
-        assert_eq!(argv(&moved), ["launchctl bootout gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist", "launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
-        assert!(!moved[0].needed);
+        let plan = install(Platform::Launchd, file, 501, "ada", false, "the plist", &none);
+        assert!(plan.write && plan.starts);
+        assert_eq!(argv(&plan.steps), ["launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
+        let loaded = Found { text: Some("<!-- old -->\nthe plist".into()), enabled: true, active: true, linger: None };
+        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, "<!-- old -->\nthe plist", &loaded), Plan { write: false, steps: vec![], starts: false });
+        // Its comment alone moved: written, not reloaded.
+        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, "<!-- new -->\nthe plist", &loaded), Plan { write: true, steps: vec![], starts: false });
+        let moved = install(Platform::Launchd, file, 501, "ada", false, "<!-- old -->\nthe new plist", &loaded);
+        assert_eq!(argv(&moved.steps), ["launchctl bootout gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist", "launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
+        assert!(!moved.steps[0].needed && moved.starts);
     }
 
     #[test]
