@@ -81,9 +81,11 @@ Work
   machines accept     The same as gruntas server accept
   machines add        Show a code that adds another machine
   machines remove     Take a machine off your list and rotate your key
-  machines always-on  Keep this machine available while you're away
+  machines always-on  The same as gruntas server install, or uninstall
   machines recovery   Your recovery kit: see it, make a new one, test it
   server status       Whether this machine serves, and what is in the way
+  server install      Start the server at boot, and keep it running
+  server uninstall    Stop the server and no longer start it on its own
   server accept       Take work from your other machines, or not
   server start        Keep it running now, with no idle exit, until stopped
   server stop         Stop it now, once no turn runs in it
@@ -155,8 +157,8 @@ More
   host attach         Follow a session in the daemon, live, as stream-json
   host stop           The same as gruntas server stop
   host serve          The same as gruntas server run
-  host enable         Run the daemon as a systemd or launchd user service
-  host disable        Stop the service and remove it
+  host enable         The same as gruntas server install
+  host disable        The same as gruntas server uninstall
   hosts               The same as gruntas machines
   run                 Start Claude Code, Codex or pi on one of your accounts
   t3                  Write T3 Code a launcher per Claude Code and Codex account

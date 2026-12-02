@@ -1300,6 +1300,26 @@ stdout:
           "hidden": false
         },
         {
+          "name": "install",
+          "usage": "gruntas server install [--login]",
+          "summary": "Start the server at boot, and keep it running",
+          "flags": [
+            {
+              "name": "login",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start at login instead of at boot, and leave linger alone"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "uninstall",
+          "usage": "gruntas server uninstall",
+          "summary": "Stop the server and no longer start it on its own",
+          "hidden": false
+        },
+        {
           "name": "accept",
           "usage": "gruntas server accept on|off",
           "summary": "Take work from your other machines, or not",
@@ -1416,13 +1436,13 @@ stdout:
         {
           "name": "enable",
           "usage": "gruntas host enable",
-          "summary": "Run the daemon as a systemd or launchd user service",
+          "summary": "The same as gruntas server install",
           "hidden": true
         },
         {
           "name": "disable",
           "usage": "gruntas host disable",
-          "summary": "Stop the service and remove it",
+          "summary": "The same as gruntas server uninstall",
           "hidden": true
         }
       ],
@@ -1525,7 +1545,7 @@ stdout:
         {
           "name": "always-on",
           "usage": "gruntas machines always-on on|off",
-          "summary": "Keep this machine available while you're away",
+          "summary": "The same as gruntas server install, or uninstall",
           "args": [
             {
               "name": "state",
@@ -1533,7 +1553,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "recovery",
@@ -3838,6 +3858,26 @@ tty:
           "hidden": false
         },
         {
+          "name": "install",
+          "usage": "gruntas server install [--login]",
+          "summary": "Start the server at boot, and keep it running",
+          "flags": [
+            {
+              "name": "login",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start at login instead of at boot, and leave linger alone"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "uninstall",
+          "usage": "gruntas server uninstall",
+          "summary": "Stop the server and no longer start it on its own",
+          "hidden": false
+        },
+        {
           "name": "accept",
           "usage": "gruntas server accept on|off",
           "summary": "Take work from your other machines, or not",
@@ -3954,13 +3994,13 @@ tty:
         {
           "name": "enable",
           "usage": "gruntas host enable",
-          "summary": "Run the daemon as a systemd or launchd user service",
+          "summary": "The same as gruntas server install",
           "hidden": true
         },
         {
           "name": "disable",
           "usage": "gruntas host disable",
-          "summary": "Stop the service and remove it",
+          "summary": "The same as gruntas server uninstall",
           "hidden": true
         }
       ],
@@ -4063,7 +4103,7 @@ tty:
         {
           "name": "always-on",
           "usage": "gruntas machines always-on on|off",
-          "summary": "Keep this machine available while you're away",
+          "summary": "The same as gruntas server install, or uninstall",
           "args": [
             {
               "name": "state",
@@ -4071,7 +4111,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "recovery",

@@ -126,15 +126,31 @@ pub fn edit(path: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(
     rewrite(path, edit)
 }
 
+/// As `edit`, but written back only when the edit says it changed
+/// something: a file it left alone is not touched, nor made.
+#[cfg(feature = "harness")]
+pub fn edit_if(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
+    rewrite_if(path, edit)
+}
+
 /// Read, edit, write back by rename, keeping every key this build does not
 /// know about as it was.
 fn rewrite(path: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+    rewrite_if(path, |raw| {
+        edit(raw);
+        true
+    })
+}
+
+fn rewrite_if(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
     let mut raw = match std::fs::read(path) {
         Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
         Err(e) => return Err(format!("reading {}: {e}", path.display())),
     };
-    edit(&mut raw);
+    if !edit(&mut raw) {
+        return Ok(());
+    }
     let data = serde_json::to_string_pretty(&raw).expect("config serializes") + "\n";
     write_atomic(path, data.as_bytes()).map_err(|e| e.to_string())
 }

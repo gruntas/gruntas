@@ -97,6 +97,9 @@ pub struct Flags {
     /// `providers list --check`: the readiness check, exit 3 when none is ready.
     #[cfg(feature = "harness")]
     pub check: bool,
+    /// `server install --login`: start at login, linger left alone.
+    #[cfg(feature = "harness")]
+    pub login: bool,
     /// `brief --refresh`: ask the assistant for a new brief.
     #[cfg(feature = "harness")]
     pub refresh: bool,
@@ -451,6 +454,8 @@ impl Flags {
                     "follow" => &mut self.follow,
                     #[cfg(feature = "harness")]
                     "check" => &mut self.check,
+                    #[cfg(feature = "harness")]
+                    "login" => &mut self.login,
                     #[cfg(feature = "harness")]
                     "refresh" => &mut self.refresh,
                     #[cfg(feature = "harness")]

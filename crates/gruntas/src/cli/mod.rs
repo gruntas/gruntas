@@ -473,6 +473,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "uninstall", ..] | ["host", "disable", ..] => server::uninstall(ctx),
+        #[cfg(all(feature = "harness", unix))]
         ["server", "start", ..] => server::start(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["server", "stop", ..] => server::stop(ctx),
@@ -491,10 +495,6 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["host", "stop", ..] => server::stop(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["host", "enable", ..] => host::enable(ctx, true),
-        #[cfg(all(feature = "harness", unix))]
-        ["host", "disable", ..] => host::enable(ctx, false),
-        #[cfg(all(feature = "harness", unix))]
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines"] | ["machines", "list", ..] | ["hosts", ..] => synced::machines(ctx),
@@ -504,9 +504,9 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "always-on", ..] => match rest(2).first().map(String::as_str) {
-            Some("on") => host::enable(ctx, true),
-            Some("off") => host::enable(ctx, false),
-            _ => Err(fail("missing_argument", "say on or off: `gruntas machines always-on on` keeps this machine available while you're away, `off` stops that")),
+            Some("on") => server::install(ctx),
+            Some("off") => server::uninstall(ctx),
+            _ => Err(fail("missing_argument", "say on or off: `gruntas server install` keeps this machine serving while you're away, `gruntas server uninstall` stops that")),
         },
         #[cfg(all(feature = "harness", unix))]
         ["machines", "recovery"] => recovery::status(ctx),
