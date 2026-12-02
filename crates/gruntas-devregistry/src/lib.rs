@@ -34,6 +34,7 @@ mod page;
 mod pairing_requests;
 mod pairings;
 mod records;
+mod rings;
 mod runs;
 mod status;
 mod store;
@@ -284,7 +285,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -302,6 +303,8 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_host_commands"]) if get => commands::commands_seen(a),
         // The status boards and counts as stored (R-STA-6).
         (_, ["_status_layer"]) if get => status::seen(a),
+        // The rings kept (the Telegram spec, D7).
+        (_, ["_rings"]) if get => rings::seen(a),
         _ => no_such_endpoint(),
     }
 }
@@ -331,6 +334,8 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         // random statistics id (R-STA-5, R-STA-6).
         (_, ["devices", id, "status_board"]) if get => status::show_board(a, req, id),
         ("PUT", ["statistics", id]) => status::put_statistics(a, req, id),
+        // A machine's ring, on its key alone (the Telegram spec, D7, D15).
+        ("POST", ["rings"]) => rings::create(a, req),
         // The person's sealed records, the assistant's and its notebook
         // (the assistant's spec, D3), signed by one of their devices.
         ("PUT", ["records", _]) if records::oversized(req) => records::too_large(),

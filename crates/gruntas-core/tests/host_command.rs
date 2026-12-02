@@ -707,7 +707,7 @@ fn bc07_a_host_takes_only_five_commands_from_a_browser() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!("fixtures/browser_host_commands.json")).unwrap();
     let from = K::device(2, "browser").id();
     let may: Vec<&str> = corpus["may"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    assert_eq!(may, host_command::BROWSER_MAY, "the corpus and the host agree on the five");
+    assert_eq!(may, host_command::BROWSER_MAY, "the corpus and the host agree on the six");
     for case in corpus["cases"].as_array().unwrap() {
         let name = case["type"].as_str().unwrap();
         let wire = case["command"].clone();
@@ -718,7 +718,7 @@ fn bc07_a_host_takes_only_five_commands_from_a_browser() {
             }
             Some(code) => {
                 assert!(!may.contains(&name), "{name}");
-                assert_eq!(host_command::admit(wire.clone(), &from, true), Err(HostAnswer::refused(code, format!("a browser may send only ping, lists, decide, message, interrupt, not {name:?}"))));
+                assert_eq!(host_command::admit(wire.clone(), &from, true), Err(HostAnswer::refused(code, format!("a browser may send only ping, lists, decide, message, interrupt, ring, not {name:?}"))));
             }
         }
         // Never refused for being a browser's when it is not one.

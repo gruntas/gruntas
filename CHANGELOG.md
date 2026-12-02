@@ -19,6 +19,22 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Machines ring your phone when they need you.** The machine that has the
+  news now asks the registry to ring you: a decision your rules did not answer
+  (at once, or once the assistant's rule check had its time when a rule could
+  answer it), a list that failed, a list's holder session gone, and a session
+  waiting on you for over five minutes, once per wait. The assistant's machine
+  rings the scheduled brief and a plan step that failed. A rule answer and a
+  finished list are sent too, for the registry to drop unless you turned them
+  on. A ring carries only its kind, a count, the machine's name and
+  fingerprint, and a random nonce, never anything an agent wrote; the machine
+  keeps each nonce for 7 days, and the new `ring` host command, which a
+  browser device may send, answers what it opened on. A registry that is down
+  delays rings for up to a day and loses none. Telegram delivery comes with
+  the registry's side.
+
 ## [2026.12.1] - 2026-12-01
 
 **Waiting on you ends when you answer; load is the processor's.** A session
