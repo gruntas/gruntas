@@ -68,10 +68,12 @@ breaking changes may affect it without notice.
   finishes.** A host daemon gruntas started on its own, with a turn running,
   is no longer stopped or refused: install enables the service without
   starting it and exits 0, the turn runs to its end, and the daemon then lets
-  go of its socket, starts the service and exits. Until then `gruntas server
-  status` shows a `takeover_pending` blocker. If the daemon ends first, the
-  service starts at the next boot or login, or now with `gruntas server
-  install` again.
+  go of its socket, starts the service and exits; a `gruntas` started
+  meanwhile waits and connects to the service. Until then `gruntas server
+  status` shows a `takeover_pending` blocker, and `gruntas server uninstall`
+  takes the handover back. If the daemon ends first, or is of an earlier
+  release that cannot hand over, the service starts at the next boot or
+  login, or now with `gruntas server install` again.
 
 ### Breaking change
 
