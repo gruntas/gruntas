@@ -40,9 +40,16 @@ impl Sandbox {
             std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures").join(dir).join(bin), &at).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let stub = root.join("bin/systemctl");
-        std::fs::write(&stub, format!("#!/bin/sh\necho \"$@\" >> {}\n", root.join("systemctl.log").display())).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // It says the unit is enabled, or running, only once it was told
+        // to be; and a `loginctl` that only logs, whose user has no linger.
+        let log = root.join("systemctl.log");
+        let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled) grep -q -- '--user enable ' {0} ;;\n  is-active) grep -q -e '--user start ' -e '--user restart ' {0} ;;\nesac\n", log.display());
+        let loginctl = format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n", root.join("loginctl.log").display());
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
+            let stub = root.join("bin").join(name);
+            std::fs::write(&stub, text).unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Sandbox { root: root.canonicalize().unwrap() }
     }
 
@@ -232,7 +239,9 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     let unit = std::fs::read_to_string(b.root.join("home/.config/systemd/user/gruntas-host.service")).unwrap_or_default();
     assert!(unit.contains("GRUNTAS_HOST_IDLE=0"), "a yes installs the service: {unit}");
     let log = std::fs::read_to_string(b.root.join("systemctl.log")).unwrap_or_default();
-    assert!(log.contains("--user enable --now gruntas-host.service"), "{log}");
+    assert!(log.contains("--user enable gruntas-host.service\n--user start gruntas-host.service\n"), "{log}");
+    let linger = std::fs::read_to_string(b.root.join("loginctl.log")).unwrap_or_default();
+    assert!(linger.contains("--no-ask-password enable-linger "), "a yes turns linger on: {linger}");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "later: no kit");
 
     // The next run: reminded again, never offered the kit again; piped too.

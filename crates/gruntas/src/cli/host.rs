@@ -8,8 +8,8 @@
 //! - `status`: now `gruntas server status` (`server`), the server record.
 //! - `attach <session>`: follows a session in it as stream-json — the log,
 //!   the turn so far, then live — until the running turn ends.
-//! - `enable` / `disable`: the systemd user unit or launchd agent that
-//!   keeps it running on an always-on machine (R-HOST-2).
+//! - `enable` / `disable`: now `gruntas server install` and `uninstall`;
+//!   the systemd user unit or launchd agent is written here (R-HOST-2).
 
 use super::{prompt, Ctx};
 use crate::output::Format;
@@ -305,32 +305,50 @@ pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }
 
-/// `enable`: the service file written, then the service manager told to
-/// start it now and at every login. `disable`: stopped, then removed.
-pub(super) fn enable(ctx: &mut Ctx, on: bool) -> Result<(), Error> {
-    let (file, stopped) = set_service(ctx, on)?;
-    let data = json!({ "enabled": on, "service": file, "stopped": stopped });
-    let summary = if on { format!("the host daemon runs as a service: {}", file.display()) } else { format!("the host service is stopped and {} removed", file.display()) };
-    if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, data, summary);
-    }
-    if let Some(pid) = stopped {
-        let _ = writeln!(ctx.io.stdout, "stopped the host daemon gruntas had started (pid {pid}); the service runs it from now on");
-    }
-    let _ = writeln!(ctx.io.stdout, "{summary}");
-    Ok(())
+/// What `gruntas server install` does, without saying so: the service
+/// file, and the pid of a daemon it let go. The join's and first run's
+/// offers run it inside their own answer.
+pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
+    apply_service(ctx, on, false, false)
 }
 
-/// What `enable` does, without saying so: the service file, and the pid of
-/// a daemon it let go. The join's offer runs it inside its own answer.
-pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
+/// `install` (`on`): the service file written when it differs, then each
+/// command still missing (`service::install`), each said first when `say`.
+/// `uninstall`: stopped, then its file removed; linger is left alone.
+pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
     let platform = service::Platform::here();
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
-    if on {
-        let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
-        let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env);
+    let said = |ctx: &mut Ctx, c: &[String]| {
+        if say {
+            let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
+            let _ = writeln!(out, "$ {}", c.join(" "));
+        }
+    };
+    if !on {
+        for c in service::uninstall(platform, &file, uid) {
+            said(ctx, &c);
+            // Stopping one that is not loaded is no failure: it is stopped.
+            let _ = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+        }
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail("write_failed", format!("{} could not be removed: {e}", file.display()))),
+            _ => {}
+        }
+        return Ok((file, None));
+    }
+    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
+    let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env, login);
+    let user = user_name(ctx);
+    let found = service::Found {
+        text: std::fs::read_to_string(&file).ok(),
+        enabled: ran(&service::enabled(platform, uid)),
+        active: ran(&service::active(platform, uid)),
+        linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
+    };
+    let (write, steps) = service::install(platform, &file, uid, &user, login, &text, &found);
+    if write {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| fail("write_failed", format!("{} could not be made: {e}", dir.display())))?;
         }
@@ -338,36 +356,45 @@ pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf
     }
     // A daemon started on demand holds the socket the service would bind,
     // and a service that cannot bind fails its restarts: it is let go
-    // first, once no turn runs in it.
-    // Enabled again: the daemon up is the service's own, which the service
-    // manager restarts — launchd only once it is booted out, since a second
-    // `bootstrap` of a loaded agent fails.
-    let active = on && ran(&service::active(platform, uid));
-    if active && platform == service::Platform::Launchd {
-        let _ = ran(&service::commands(platform, false, &file, uid)[0]);
-    }
-    // Forced: an open client reconnects to the service's daemon.
-    let stopped = if on && !active { daemon::stop(ctx.io.env, super::VERSION, true).map_err(engine)? } else { None };
-    for c in service::commands(platform, on, &file, uid) {
+    // first, once no turn runs in it. One the service runs is the
+    // service's own. Forced: an open client reconnects to the service's
+    // daemon.
+    let stopped = if found.active { None } else { daemon::stop(ctx.io.env, super::VERSION, true).map_err(engine)? };
+    let starts = steps.iter().any(|s| s.argv.iter().any(|w| ["start", "restart", "bootstrap"].contains(&w.as_str())));
+    for step in steps {
+        let c = &step.argv;
+        said(ctx, c);
         let ran = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
         match ran {
             Ok(o) if o.status.success() => {}
-            // Stopping one that is not loaded is no failure: it is stopped.
-            Ok(_) | Err(_) if !on => {}
-            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — {} is written; fix that and run `gruntas machines always-on on` again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
+            Ok(_) | Err(_) if !step.needed => {}
+            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — {} is written; fix that and run `gruntas server install` again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }
-    if on {
+    if starts {
         up(platform, uid, &file)?;
     }
-    if !on {
-        match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail("write_failed", format!("{} could not be removed: {e}", file.display()))),
-            _ => {}
-        }
-    }
     Ok((file, stopped))
+}
+
+/// This user's login name, as `loginctl` takes it: the password database's,
+/// else `$USER`.
+pub(super) fn user_name(ctx: &Ctx) -> String {
+    // SAFETY: getpwuid returns null or a record valid until the next call,
+    // read at once and copied.
+    let name = unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        (!pw.is_null()).then(|| std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+    };
+    name.filter(|n| !n.is_empty()).unwrap_or_else(|| ctx.env("USER"))
+}
+
+/// Whether `user` lingers, as `loginctl` says; None when it does not say.
+pub(super) fn lingers(user: &str) -> Option<bool> {
+    let c = service::linger_query(user);
+    let o = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    service::linger(&String::from_utf8_lossy(&o.stdout))
 }
 
 /// Whether a service manager's command succeeds.

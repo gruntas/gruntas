@@ -75,20 +75,72 @@ fn ease_07_each_machines_subcommand_answers_as_its_old_command() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// `always-on` takes on or off, and `host enable` and `host disable` still
-/// route; none of them is left to guess what was meant.
+/// `always-on` takes on or off; it is not left to guess what was meant.
 #[test]
 fn ease_07_always_on_needs_on_or_off_and_the_host_forms_still_route() {
     let home = home("always-on");
     for args in [&["machines", "always-on"][..], &["machines", "always-on", "maybe"]] {
         let out = gruntas(&home, args);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("always-on on"), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("gruntas server install"), "{}", String::from_utf8_lossy(&out.stderr));
     }
-    for args in [&["host", "enable"][..], &["host", "disable"], &["hosts"], &["machines", "accept", "on"]] {
+    for args in [&["hosts"][..], &["machines", "accept", "on"]] {
         let out = gruntas(&home, args);
         assert!(!String::from_utf8_lossy(&out.stderr).contains("unknown_command"), "{args:?} still routes");
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The built binary with no service manager and no `loginctl` on its PATH,
+/// so a test never runs either.
+fn gruntas_without_tools(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gruntas"))
+        .args(args)
+        .env_clear()
+        .env("PATH", home)
+        .env("HOME", home)
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// R-SRV-13, R-SRV-5: `machines always-on on|off` and `host enable|disable`
+/// run `server install` and `uninstall`, word for word, and are not in
+/// their group's help. `uninstall` records that the person declined the
+/// server, keeping the rest of config.json.
+#[test]
+fn r_srv_13_the_old_install_names_run_server_install_and_uninstall() {
+    let home = home("server-install");
+    let said = |o: &Output| (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string());
+    // Each from nothing in place: one the last left written needs no reload.
+    let fresh = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(home.join(".config"));
+        let _ = std::fs::remove_dir_all(home.join("Library"));
+        said(&gruntas_without_tools(&home, args))
+    };
+    let install = fresh(&["server", "install"]);
+    // No service manager here: install says each command before it runs
+    // it (on stderr, off a terminal), and the first it could not run.
+    assert!(install.2.starts_with("$ ") && install.2.contains("could not run"), "{install:?}");
+    for old in [&["machines", "always-on", "on"][..], &["host", "enable"]] {
+        assert_eq!(fresh(old), install, "{old:?}");
+    }
+    std::fs::write(home.join(".gruntas/config.json"), json!({"sync": {"accept": false}}).to_string()).unwrap();
+    let uninstall = said(&gruntas_without_tools(&home, &["server", "uninstall"]));
+    assert_eq!(uninstall.0, Some(0), "{uninstall:?}");
+    assert_eq!(config(&home), json!({"sync": {"accept": false}, "server": {"declined": true}}));
+    for old in [&["machines", "always-on", "off"][..], &["host", "disable"]] {
+        assert_eq!(said(&gruntas_without_tools(&home, old)), uninstall, "{old:?}");
+    }
+    // Each group's list of commands; its prose may name the old forms.
+    let help = |group: &str| String::from_utf8_lossy(&gruntas(&home, &["help", group]).stdout).split("Commands (").nth(1).unwrap_or_default().to_string();
+    let (machines, host, server) = (help("machines"), help("host"), help("server"));
+    assert!(!machines.contains("always-on"), "{machines}");
+    assert!(!host.contains("enable") && !host.contains("disable"), "{host}");
+    assert!(server.contains("install") && server.contains("uninstall"), "{server}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

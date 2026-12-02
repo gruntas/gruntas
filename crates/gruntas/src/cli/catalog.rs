@@ -276,13 +276,12 @@ Managing them:
                                      asks you to confirm the new one by name
                                      before anything is added
   gruntas machines remove NAME       take one off and rotate your key
-  gruntas machines always-on on|off  keep this machine available while you're
-                                     away
   gruntas machines recovery          whether you have a recovery kit; `new`,
                                      `check` or `discard-old` act on it
 
-`gruntas devices`, `gruntas host enable|disable` and `gruntas sync recovery` are
-older names for these and still work.
+`gruntas server install` keeps this machine serving the others while you're
+away. `gruntas devices`, `gruntas machines always-on on|off` and
+`gruntas sync recovery` are older names and still work.
 
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
@@ -963,7 +962,7 @@ fn machines_subcommands() -> Vec<Command> {
         machines_accept(),
         cmd("add", "gruntas machines add", "Show a code that adds another machine"),
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
-        Command { args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "Keep this machine available while you're away") },
+        Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
             subcommands: vec![
                 Command { flags: vec![flag("save", STRING, "Write the new kit to this file (0600) instead of showing it")], ..cmd("new", "gruntas machines recovery new [--save FILE]", "Make a new recovery kit") },
@@ -990,6 +989,11 @@ fn server_command() -> Command {
                 flags: vec![flag("check", BOOL, "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off")],
                 ..cmd("status", "gruntas server [status] [--check]", "Whether this machine serves, and what is in the way")
             },
+            Command {
+                flags: vec![flag("login", BOOL, "Start at login instead of at boot, and leave linger alone")],
+                ..cmd("install", "gruntas server install [--login]", "Start the server at boot, and keep it running")
+            },
+            cmd("uninstall", "gruntas server uninstall", "Stop the server and no longer start it on its own"),
             Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
         ],
         ..cmd("server", "", "This machine as a server for your other machines")
@@ -1012,8 +1016,8 @@ fn host_command() -> Command {
                 flags: vec![flag("force", BOOL, "Stop it though other clients are connected; each reconnects to the next daemon")],
                 ..cmd("stop", "gruntas host stop [--force]", "Stop the daemon, once no turn runs in it")
             },
-            Command { hidden: true, ..cmd("enable", "gruntas host enable", "Run the daemon as a systemd or launchd user service") },
-            Command { hidden: true, ..cmd("disable", "gruntas host disable", "Stop the service and remove it") },
+            Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
+            Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
         ..cmd("host", "", "The daemon sessions run in, which outlives the terminal")
     }
@@ -1501,12 +1505,19 @@ does not apply cleanly nothing changes, both are kept, and the files are
 named. A worktree that changed submodules is not applied. The checkout must
 be one of the same repository. Files in .git, .claude, .codex and .gruntas
 directories, which an agent's changes leave to you, are applied.",
+        #[cfg(all(feature = "harness", unix))]
+        "server install" => "\
+Each command is printed before it runs. On Linux the server is a systemd user
+unit, and `loginctl enable-linger` makes it start at boot and keep running
+while you are logged out; where linger needs root the server still runs, and
+the record names the sudo command. `--login` starts it at login instead and
+leaves linger alone. On macOS it is a launchd agent, which starts at login.
+Run again, it repairs what is missing and changes nothing else.",
         #[cfg(feature = "harness")]
         "host" => "\
 The first gruntas that needs it starts the daemon, and it exits after ten idle
 minutes (host.idleMinutes in config.json, or GRUNTAS_HOST_IDLE seconds).
-`gruntas machines always-on on` keeps it running instead, for an
-always-on machine.",
+`gruntas server install` keeps it running instead, from boot.",
         _ => "",
     }
 }
