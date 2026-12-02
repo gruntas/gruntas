@@ -1096,14 +1096,16 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
 }
 
 /// `gruntas server start` (R-SRV-7): no idle exit from now on, and the
-/// mode `started`. A service's daemon has no idle window, so it keeps its
-/// mode; asked again, nothing changes.
+/// mode `started` — one started with no idle window too (`GRUNTAS_HOST_IDLE`
+/// 0). A service's daemon keeps its mode; asked again, nothing changes.
 fn stay(state: &Shared, id: u64, cmd_id: u64) {
     let mut s = state.borrow_mut();
     if s.opts.idle.take().is_some() {
         eprintln!("asked to stay up: no idle exit from now on");
-        s.opts.mode = Some("started".into());
         s.wake.notify_one();
+    }
+    if s.opts.mode.as_deref() != Some("service") {
+        s.opts.mode = Some("started".into());
     }
     s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: None }));
 }
