@@ -588,7 +588,7 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
 /// The first-run flow's hand-off for an account that already has machines
 /// (`first_run::add_a_machine`): the same join, as the machine just signed
-/// in, ending at "Joined as …". The always-on offer is not made here — the
+/// in, ending at "Joined as …". The server is not offered here — the
 /// setup flow asks it after the model step.
 pub(super) fn join_new_machine(ctx: &mut Ctx, client: Client) -> Result<(), Error> {
     terminal(ctx, JOIN_OFF_TERMINAL)?;
@@ -755,13 +755,14 @@ fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
 /// What a join ends saying (R-ALLOC-13): acceptance is the default.
 const TAKES_WORK: &str = "This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off.";
 
-/// The always-on host service a machine needs to take work, offered at the
-/// end of a join, yes by default: a laptop joined only to follow declines.
-/// The join is done whatever happens here, so a service that will not start
-/// is said, never an error. Whether it was enabled.
+/// The server a machine needs to take work, offered at the end of a join,
+/// yes by default: a laptop joined only to follow declines, and that no
+/// is recorded as `gruntas server uninstall` records it (R-SRV-11). The
+/// join is done whatever happens here, so a server that will not start is
+/// said, never an error. Whether it was installed.
 #[cfg(unix)]
 fn offer_service(ctx: &mut Ctx) -> bool {
-    let question = "Run the always-on host service, so this machine can take work from your other machines?";
+    let question = "Install the server, so this machine takes work from your other machines while you're away (never on battery)?";
     let yes = if unattended(ctx) {
         let mut line = String::new();
         // No line at all (stdin closed) is no: a test stand-in never
@@ -774,16 +775,19 @@ fn offer_service(ctx: &mut Ctx) -> bool {
         inquire::Confirm::new(question).with_default(true).prompt().unwrap_or(false)
     };
     if !yes {
-        let _ = writeln!(ctx.io.stderr, "Not enabled. `gruntas machines always-on on` does it later.");
+        if let Err(e) = super::server::decline(true) {
+            let _ = writeln!(ctx.io.stderr, "Your answer was not kept: {}", e.fix());
+        }
+        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
         return false;
     }
     match super::host::set_service(ctx, true) {
         Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "The host daemon runs as a service: {}", file.display());
+            let _ = writeln!(ctx.io.stderr, "The server starts on its own: {}", file.display());
             true
         }
         Err(e) => {
-            let _ = writeln!(ctx.io.stderr, "The host service did not start: {e} Run `gruntas machines always-on on` to try again.");
+            let _ = writeln!(ctx.io.stderr, "The server did not start: {e} Run `gruntas server install` to try again.");
             false
         }
     }

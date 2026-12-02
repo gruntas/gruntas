@@ -699,10 +699,10 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
     let _ = std::fs::remove_dir_all(&r);
 }
 
-/// Slice 09 (R-ALLOC-13, D17): a join ends offering the always-on host
-/// service, yes by default, and saying the machine takes work from the
-/// person's other machines; declined here, so nothing is installed, and
-/// still said.
+/// Slice 09 (R-ALLOC-13, D17): a join ends offering the server, yes by
+/// default, and saying the machine takes work from the person's other
+/// machines; declined here, so nothing is installed and the decline is
+/// recorded (R-SRV-11), and still said.
 #[test]
 fn alloc_09_a_join_ends_offering_the_host_service_and_saying_it_takes_work() {
     let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
@@ -717,8 +717,11 @@ fn alloc_09_a_join_ends_offering_the_host_service_and_saying_it_takes_work() {
     let b = wait(b, Duration::from_secs(60));
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
     assert!(b.status.success(), "{said}");
-    assert!(said.contains("[Y/n]") && said.to_lowercase().contains("host service"), "the offer, yes by default: {said}");
+    assert!(said.contains("[Y/n]") && said.contains("Install the server"), "the offer, yes by default: {said}");
     assert!(said.contains("This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off."), "{said}");
+    assert!(said.contains("Not installed. `gruntas server install` does it later."), "{said}");
+    let config = std::fs::read_to_string(desktop.join(".gruntas/config.json")).unwrap_or_default();
+    assert!(config.contains("\"declined\": true"), "{config}");
     let _ = wait(a, Duration::from_secs(30));
     let _ = std::fs::remove_dir_all(&r);
 }

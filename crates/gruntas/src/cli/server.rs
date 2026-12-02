@@ -13,6 +13,7 @@
 //! which never starts a daemon.
 
 use super::health::Machine;
+use super::power::Power;
 use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
@@ -53,6 +54,9 @@ pub(super) struct Inputs {
     pub name: String,
     /// How long an on-demand daemon stays up idle.
     pub idle_minutes: u64,
+    /// What this machine draws from now: on battery it takes no one
+    /// else's work (R-SRV-8).
+    pub power: Power,
 }
 
 /// One thing keeping this machine from serving.
@@ -105,7 +109,7 @@ impl Inputs {
     /// Whether it takes tasks other machines hand it, as they see it: none
     /// when no account here can run one, whatever `sync.accept` says.
     pub fn accepting(&self) -> bool {
-        self.reachable() && self.accept_setting && self.accounts_ready != Some(false)
+        self.reachable() && self.accept_setting && self.accounts_ready != Some(false) && self.power != Power::Battery
     }
 
     /// A systemd user unit starts at boot when the user lingers, unless it
@@ -158,6 +162,10 @@ impl Inputs {
             out.push(Blocker::new("accept_off", "accepting", "gruntas's config.json cannot be read, so it takes no work until it is fixed", None));
         } else if !self.accept_setting {
             out.push(Blocker::new("accept_off", "accepting", "Set not to take work from your other machines", Some("gruntas server accept on")));
+        } else if self.power == Power::Battery {
+            // `accept_off` wins, as the announcement's reason does: set not
+            // to take work, the battery is not what is in the way.
+            out.push(Blocker::new("on_battery", "accepting", "On battery: it takes work again on mains power", None));
         }
         out
     }
@@ -207,7 +215,11 @@ impl Inputs {
             "reachable": self.reachable(),
             "accepting": self.accepting(),
             "acceptSetting": self.accept_setting,
-            "power": "unknown",
+            "power": match self.power {
+                Power::Ac => "ac",
+                Power::Battery => "battery",
+                Power::Unknown => "unknown",
+            },
             "machine": self.name,
             "blockers": blockers.iter().map(Blocker::json).collect::<Vec<_>>(),
             "service": { "platform": file, "file": self.service_file, "unit": unit },
@@ -253,6 +265,7 @@ impl Inputs {
             }
             _ => {
                 let linger_off = blockers.iter().any(|b| b.code == "linger_off");
+                let on_battery = blockers.iter().any(|b| b.code == "on_battery");
                 let reach = match (self.reachable(), linger_off) {
                     (true, true) => "is reachable now, but stops when you log out and does not start at boot",
                     (true, false) => "is reachable",
@@ -263,6 +276,8 @@ impl Inputs {
                     ""
                 } else if self.accepting() {
                     "taking work"
+                } else if self.reachable() && on_battery {
+                    "but not taking work: on battery"
                 } else if self.reachable() {
                     "but not taking work"
                 } else {
@@ -296,8 +311,13 @@ impl Inputs {
             out.push("  For a Mac that should serve after a restart, turn on automatic login.".into());
         }
         // `off` already said its one fix.
+        // On battery is no fault: it says when it takes work again, and how
+        // never to.
         if self.state(&blockers) != "off" {
-            out.extend(blockers.iter().map(|b| format!("  ✗ {}", b.said())));
+            out.extend(blockers.iter().map(|b| match b.code {
+                "on_battery" => "  It takes work again on mains power. Never take work: gruntas server accept off".to_string(),
+                _ => format!("  ✗ {}", b.said()),
+            }));
         }
         // With linger on, `install` makes it start at boot again.
         if blockers.iter().any(|b| b.code == "linger_off") {
@@ -335,7 +355,8 @@ impl Inputs {
             _ => super::machine::name(ctx),
         };
         let idle_minutes = daemon::idle_window(ctx.io.env, Some(&config)).ok().flatten().unwrap_or(daemon::DEFAULT_IDLE).as_secs() / 60;
-        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes })
+        let power = super::power::power_unless_pinned(&ctx.env("GRUNTAS_TEST_POWER"));
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power })
     }
 }
 
@@ -410,10 +431,17 @@ pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
 /// Records that the person declined the server, or clears it:
 /// `server.declined` in config.json, absent unless true. config.json is
 /// written only when that changes it, so `install` with nothing declined
-/// leaves it as it was, or absent.
-fn decline(declined: bool) -> Result<(), Error> {
+/// leaves it as it was, or absent. First run's "no" records it too.
+pub(super) fn decline(declined: bool) -> Result<(), Error> {
     let path = super::providers::config_path()?;
     crate::config::edit_if(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
+}
+
+/// Whether the person declined the server: `doctor` then does not ask for
+/// it, and first run does not ask again. A config.json that cannot be read
+/// declined nothing.
+pub(super) fn declined() -> bool {
+    super::prompt::config_json().is_ok_and(|c| c["server"]["declined"] == true)
 }
 
 /// Sets or clears `server.declined`; whether that changed anything.
@@ -486,6 +514,7 @@ mod tests {
             accounts_ready: Some(true),
             name: "desk".into(),
             idle_minutes: 10,
+            power: Power::Ac,
         }
     }
 
@@ -643,6 +672,29 @@ mod tests {
         // A Mac never lingers: it starts at login, which is no blocker.
         let mac = Inputs { platform: service::Platform::Launchd, linger: None, ..serving() };
         assert_eq!((codes(&mac), mac.starts_at_boot()), (vec![], false));
+    }
+
+    /// R-SRV-1, R-SRV-8: on battery the machine is reachable and takes no
+    /// work, with a blocker that has no fix; set not to take work, that is
+    /// what is in the way instead.
+    #[test]
+    fn r_srv_8_on_battery_blocks_accepting_with_no_fix() {
+        let laptop = Inputs { power: Power::Battery, name: "laptop".into(), ..serving() };
+        let b = laptop.blockers();
+        assert_eq!(codes(&laptop), ["on_battery"]);
+        assert_eq!((b[0].blocks, b[0].fix.as_deref()), ("accepting", None));
+        assert_eq!((laptop.state(&b), laptop.reachable(), laptop.accepting()), ("limited", true, false));
+        let r = laptop.record("");
+        assert_eq!((r["power"].as_str(), r["accepting"].as_bool(), r["acceptSetting"].as_bool()), (Some("battery"), Some(false), Some(true)));
+        assert_eq!(r["blockers"][0], json!({ "code": "on_battery", "blocks": "accepting", "message": "On battery: it takes work again on mains power" }));
+        let lines = laptop.lines();
+        assert_eq!(lines[0], "! Server on — 'laptop' is reachable, but not taking work: on battery");
+        assert_eq!(lines[2..], ["  It takes work again on mains power. Never take work: gruntas server accept off"]);
+        let off = Inputs { accept_setting: false, ..laptop };
+        assert_eq!(codes(&off), ["accept_off"]);
+        assert_eq!(off.record("")["power"], "battery");
+        assert_eq!(Inputs { power: Power::Unknown, ..serving() }.record("")["power"], "unknown");
+        assert_eq!(serving().record("")["power"], "ac");
     }
 
     /// R-SRV-5: `uninstall` records the decline, `install` clears it, and
