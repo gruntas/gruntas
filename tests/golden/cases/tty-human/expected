@@ -124,7 +124,7 @@ Config          global <scratch>/home/.gruntas/config.json (absent)
 
 \e[31m✗\e[0m Not signed in to gruntas — gruntas login
 \e[2m-\e[0m This machine is not registered for sync: there is no account
-\e[2m-\e[0m The always-on service is not available on this platform
+\e[2m-\e[0m There is no service to run the server on this platform
 \e[2m-\e[0m Providers     This build runs no model
 \e[2m-\e[0m This directory is not in a repository
 \e[2m-\e[0m No device list here to hold a recovery kit

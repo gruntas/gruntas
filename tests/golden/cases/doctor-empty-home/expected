@@ -78,9 +78,9 @@ stdout:
       "message": "This machine is not registered for sync: there is no account"
     },
     {
-      "name": "always_on",
+      "name": "server",
       "status": "skip",
-      "message": "The always-on service is not available on this platform"
+      "message": "There is no service to run the server on this platform"
     },
     {
       "name": "providers",
@@ -180,7 +180,7 @@ Config          global <scratch>/home/.gruntas/config.json (absent)
 
 ✗ Not signed in to gruntas — gruntas login
 - This machine is not registered for sync: there is no account
-- The always-on service is not available on this platform
+- There is no service to run the server on this platform
 - Providers     This build runs no model
 - This directory is not in a repository
 - No device list here to hold a recovery kit

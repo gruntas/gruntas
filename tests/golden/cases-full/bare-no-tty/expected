@@ -1337,7 +1337,7 @@ stdout:
     },
     {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
@@ -3834,7 +3834,7 @@ tty:
     },
     {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
