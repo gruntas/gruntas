@@ -5,6 +5,7 @@
 # A scratch GRUNTAS_HOME for every test (scripts/test_home.sh), so no test
 # makes the developer's own ~/.gruntas. Setup scripts are the one way nextest
 # sets a variable for every test process; the Makefile does the doctests.
+# It also pins GRUNTAS_TEST_POWER=ac (mains); no doctest starts a daemon.
 experimental = ["setup-scripts"]
 
 [scripts.setup.test-home]
