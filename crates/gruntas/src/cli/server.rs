@@ -252,12 +252,13 @@ impl Inputs {
                 out.push("  Turn it on: gruntas server install".into());
             }
             _ => {
-                let reach = match (self.reachable(), blockers.iter().any(|b| b.code == "linger_off")) {
+                let linger_off = blockers.iter().any(|b| b.code == "linger_off");
+                let reach = match (self.reachable(), linger_off) {
                     (true, true) => "is reachable now, but stops when you log out and does not start at boot",
                     (true, false) => "is reachable",
                     (false, _) => "is not reachable from your other machines",
                 };
-                let work = if reach.contains(", but") {
+                let work = if linger_off {
                     // The blockers below say what else is in the way.
                     ""
                 } else if self.accepting() {
