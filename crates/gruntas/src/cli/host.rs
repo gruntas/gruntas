@@ -428,7 +428,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     let hand = held.then(|| daemon::hand_over(ctx.io.env, super::VERSION));
     let handed = takeover(active, stop, hand).map_err(engine)?;
     if handed == Some(Handed::Gone) {
-        let start = service::start(platform, &file, uid);
+        let start = service::handover_start(platform, &file, uid);
         said(ctx, &start);
         let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
     }

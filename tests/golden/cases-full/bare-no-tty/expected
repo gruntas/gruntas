@@ -1331,6 +1331,61 @@ stdout:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "start",
+          "usage": "gruntas server start",
+          "summary": "Keep it running now, with no idle exit, until stopped",
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas server stop [--if-idle] [--force]",
+          "summary": "Stop it now, once no turn runs in it",
+          "flags": [
+            {
+              "name": "if-idle",
+              "type": "bool",
+              "default": "false",
+              "usage": "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"
+            },
+            {
+              "name": "force",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas server run",
+          "summary": "Run it in the foreground, for a supervisor of your own",
+          "hidden": false
+        },
+        {
+          "name": "logs",
+          "usage": "gruntas server logs [--follow] [-n N]",
+          "summary": "The last lines of its log, host.log",
+          "flags": [
+            {
+              "name": "follow",
+              "type": "bool",
+              "default": "false",
+              "usage": "Keep printing what it writes, until interrupted"
+            },
+            {
+              "name": "lines",
+              "aliases": [
+                "n"
+              ],
+              "type": "int",
+              "default": "200",
+              "usage": "How many of its last lines"
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": false
@@ -1361,7 +1416,7 @@ stdout:
         {
           "name": "stop",
           "usage": "gruntas host stop [--force]",
-          "summary": "Stop the daemon, once no turn runs in it",
+          "summary": "The same as gruntas server stop",
           "flags": [
             {
               "name": "force",
@@ -1370,7 +1425,13 @@ stdout:
               "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
             }
           ],
-          "hidden": false
+          "hidden": true
+        },
+        {
+          "name": "serve",
+          "usage": "gruntas host serve",
+          "summary": "The same as gruntas server run",
+          "hidden": true
         },
         {
           "name": "enable",
@@ -3828,6 +3889,61 @@ tty:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "start",
+          "usage": "gruntas server start",
+          "summary": "Keep it running now, with no idle exit, until stopped",
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas server stop [--if-idle] [--force]",
+          "summary": "Stop it now, once no turn runs in it",
+          "flags": [
+            {
+              "name": "if-idle",
+              "type": "bool",
+              "default": "false",
+              "usage": "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"
+            },
+            {
+              "name": "force",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas server run",
+          "summary": "Run it in the foreground, for a supervisor of your own",
+          "hidden": false
+        },
+        {
+          "name": "logs",
+          "usage": "gruntas server logs [--follow] [-n N]",
+          "summary": "The last lines of its log, host.log",
+          "flags": [
+            {
+              "name": "follow",
+              "type": "bool",
+              "default": "false",
+              "usage": "Keep printing what it writes, until interrupted"
+            },
+            {
+              "name": "lines",
+              "aliases": [
+                "n"
+              ],
+              "type": "int",
+              "default": "200",
+              "usage": "How many of its last lines"
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": false
@@ -3858,7 +3974,7 @@ tty:
         {
           "name": "stop",
           "usage": "gruntas host stop [--force]",
-          "summary": "Stop the daemon, once no turn runs in it",
+          "summary": "The same as gruntas server stop",
           "flags": [
             {
               "name": "force",
@@ -3867,7 +3983,13 @@ tty:
               "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
             }
           ],
-          "hidden": false
+          "hidden": true
+        },
+        {
+          "name": "serve",
+          "usage": "gruntas host serve",
+          "summary": "The same as gruntas server run",
+          "hidden": true
         },
         {
           "name": "enable",

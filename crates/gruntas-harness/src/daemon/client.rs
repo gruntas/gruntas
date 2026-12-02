@@ -549,6 +549,19 @@ impl Client {
         }
     }
 
+    /// Tells the daemon to drop its idle exit (`ClientFrame::Stay`), waiting
+    /// at most `wait` for its answer: a daemon that does not know the frame
+    /// drops it unanswered.
+    pub async fn stay(&self, wait: std::time::Duration) -> Result<(), EngineError> {
+        let rx = self.ask(|id| ClientFrame::Stay { id }, None)?;
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(ServerFrame::Done { error: Some(e), .. })) => Err(engine_error(e)),
+            Ok(Ok(ServerFrame::Done { .. })) => Ok(()),
+            Ok(_) => Err(gone()),
+            Err(_) => Err(EngineError::new("host_unresponsive", format!("the host daemon (pid {}) did not answer within {} s, so it may still exit when idle — `gruntas server stop`, then `gruntas server start`", self.pid, wait.as_secs()))),
+        }
+    }
+
     pub async fn status(&self) -> Result<HostStatus, EngineError> {
         let rx = self.ask(|id| ClientFrame::Status { id }, None)?;
         match rx.await {
@@ -736,6 +749,33 @@ mod tests {
         assert_eq!(frames[0]["type"], "execute");
         assert_eq!(frames[0]["clientRef"], frames[1]["clientRef"]);
         assert_eq!((frames[1]["type"].as_str(), frames[1]["sessionId"].as_str()), (Some("attach"), Some("")), "asked after, never sent again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-SRV-7: a daemon that does not know `stay` drops it unanswered, as
+    /// one of an older release does; `server start` is not left waiting.
+    #[tokio::test]
+    async fn r_srv_7_stay_unanswered_fails_within_its_wait() {
+        let dir = std::env::temp_dir().join(format!("gruntas-client-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("host.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let daemon = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut lines = BufReader::new(r).lines();
+            lines.next_line().await.unwrap();
+            w.write_all(format!("{}\n", json!({"type": "welcome", "protocolVersion": PROTOCOL_VERSION, "krowkVersion": "old", "pid": 9, "epoch": 7})).as_bytes()).await.unwrap();
+            // Read, and never answered.
+            while let Ok(Some(_)) = lines.next_line().await {}
+        });
+        let c = Client::connect(&sock, &dir, "test", false).await.ok().expect("connected");
+        let e = c.stay(std::time::Duration::from_millis(200)).await.unwrap_err();
+        assert_eq!(e.code, "host_unresponsive");
+        assert!(e.message.contains("pid 9") && e.message.contains("`gruntas server stop`, then `gruntas server start`"), "{}", e.message);
+        drop(c);
+        daemon.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

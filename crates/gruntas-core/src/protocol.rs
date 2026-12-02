@@ -1523,6 +1523,10 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cancel: bool,
     },
+    /// Asks the daemon to drop its idle exit and stay up until it is
+    /// stopped — `gruntas server start` (R-SRV-7). Its mode becomes
+    /// `started`; a service's stays `service`. Answered by `done`.
+    Stay { id: u64 },
     /// Stops following a session: the client moved to another
     /// session. Its frames no longer come, and a request only this
     /// client could have answered is denied.

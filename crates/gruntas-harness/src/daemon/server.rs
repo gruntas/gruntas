@@ -242,7 +242,7 @@ fn service_start() -> Result<Vec<String>, String> {
     let platform = super::service::Platform::here();
     let file = super::service::path(platform, &|k| std::env::var(k).unwrap_or_default())?;
     // SAFETY: getuid has no preconditions and cannot fail.
-    Ok(super::service::start(platform, &file, unsafe { libc::getuid() }))
+    Ok(super::service::handover_start(platform, &file, unsafe { libc::getuid() }))
 }
 
 pub(super) struct State {
@@ -445,7 +445,6 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     let wake = Rc::new(Notify::new());
-    let idle = opts.idle;
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
         Some(addr) => Some(super::ws::bind(addr, opts.socket.parent().unwrap_or(Path::new("/"))).await?),
@@ -508,7 +507,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         opts,
         wake: wake.clone(),
     }));
-    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), idle.map_or("never".into(), |d| format!("{d:?}")));
+    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
     // The TLS configuration every engine shares, built off the thread
     // before any turn needs it, and never on it: an engine made here takes
     // what `warm` built, or fails with why there is none.
@@ -564,9 +563,10 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
     loop {
-        let (quiet, ending) = {
+        // The window is read afresh: `server start` drops it (`Stay`).
+        let (quiet, ending, idle) = {
             let s = state.borrow();
-            (s.clients.values().all(|c| c.background) && s.working == 0, s.ending())
+            (s.clients.values().all(|c| c.background) && s.working == 0, s.ending(), s.opts.idle)
         };
         if let Some(why) = ending {
             eprintln!("{why}");
@@ -1143,14 +1143,14 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             let error = if s.working > 0 {
                 Some(ErrorInfo {
                     code: "host_busy".into(),
-                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas host status` lists them), then try again", s.working),
+                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas server status` lists them), then try again", s.working),
                     http_status: None,
                     resets_at_ms: None,
                 })
             } else if others > 0 && !force {
                 Some(ErrorInfo {
                     code: "host_in_use".into(),
-                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas host stop --force`: each reconnects to the next daemon"),
+                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas server stop --force`: each reconnects to the next daemon"),
                     http_status: None,
                     resets_at_ms: None,
                 })
@@ -1164,6 +1164,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
         }
         ClientFrame::Handover { id: cmd_id, cancel } => hand_over(state, id, cmd_id, cancel),
+        ClientFrame::Stay { id: cmd_id } => stay(state, id, cmd_id),
         ClientFrame::Hello { .. } => {}
     }
 }
@@ -1191,6 +1192,21 @@ fn hand_over(state: &Shared, id: u64, cmd_id: u64, cancel: bool) {
         Err(e) => Some(error_info(&e)),
     };
     s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+}
+
+/// `gruntas server start` (R-SRV-7): no idle exit from now on, and the
+/// mode `started` — one started with no idle window too (`GRUNTAS_HOST_IDLE`
+/// 0). A service's daemon keeps its mode; asked again, nothing changes.
+fn stay(state: &Shared, id: u64, cmd_id: u64) {
+    let mut s = state.borrow_mut();
+    if s.opts.idle.take().is_some() {
+        eprintln!("asked to stay up: no idle exit from now on");
+        s.wake.notify_one();
+    }
+    if s.opts.mode.as_deref() != Some("service") {
+        s.opts.mode = Some("started".into());
+    }
+    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: None }));
 }
 
 /// Client `id` is gone; what it started runs on — but a request only it
