@@ -35,8 +35,8 @@
 //! same rules (`Triggers::wrap`), and never while it is off.
 //!
 //! Kept in `FILE` beside the daemon's other state: each machine's `since`
-//! and last answer, the open batch, the gaps, the last brief's day and the
-//! follow-ups started, so a restarted daemon resumes from the last change
+//! and last answer, the open batch, the gaps, the last brief's and wrap's
+//! days and the follow-ups started, so a restarted daemon resumes from the last change
 //! it handled. A run is started before that is written: a daemon stopped
 //! in between starts it again rather than never. The run itself is the
 //! `Starter`'s, one at a time, queued, timed out and on the right model
@@ -305,8 +305,10 @@ impl Triggers {
 
     /// The evening wrap at `wrap` (`HH:MM`, local; none while it is off,
     /// the record's `wrap_at` as read at `now`), by the brief's rules
-    /// (`daily`). Off forgets the last wrap's day, so turning it on later
-    /// starts none for a time already passed that day.
+    /// (`daily`). Off, once a look sees it, forgets the last wrap's day, so
+    /// turning it on later starts none for a time already passed that day;
+    /// as with the brief, one off and on again between looks (or while the
+    /// assistant was off) keeps the day, and may start the day's wrap late.
     pub fn wrap(&mut self, now: Timestamp, wrap: Option<&str>, starter: &mut dyn Starter) {
         let moved = match wrap.and_then(|w| w.parse::<jiff::civil::Time>().ok()) {
             None => self.state.wrapped.take().is_some(),

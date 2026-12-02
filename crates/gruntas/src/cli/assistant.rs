@@ -287,7 +287,7 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // None: the wrap left as it is; Some(None): turned off.
     let wrap = match ctx.f.wrap.trim() {
         "" => None,
-        "off" => Some(None),
+        t if t.eq_ignore_ascii_case("off") => Some(None),
         t => {
             designation::brief_time(t).map_err(|_| fail("bad_wrap_time", format!("{:?} is not a wrap time: give it as HH:MM, 24-hour, or off", super::sync::printable(t))))?;
             Some(Some(t.to_string()))
@@ -373,7 +373,7 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let reach = designation::reach(&w.machines, &named);
     show_reach(ctx, &w, &reach, &to, &account, harness.as_deref());
     yes(ctx, &format!("Move the assistant from {} to {}? Plans in flight are cancelled.", w.name(&d.device), w.name(&to)))?;
-    let want = Designate { device: to, account, harness, reach: reach.devices(), brief: d.brief.clone() };
+    let want = Designate { device: to, account, harness, reach: reach.devices(), brief: record.brief_time().unwrap_or(&d.brief).to_string() };
     let now = jiff::Timestamp::now();
     let (written, turned) = w.write(|r| designation::move_to(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)
