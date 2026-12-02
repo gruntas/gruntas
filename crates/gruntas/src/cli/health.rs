@@ -289,7 +289,8 @@ fn chose_local(_: &Ctx) -> bool {
 fn served(ctx: &Ctx, machine: &Machine, accounts_ready: Option<bool>) -> Served {
     use gruntas_harness::daemon::service;
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
-    if declined_before(super::server::declined(), super::first_run::asked_server(ctx), installed) {
+    let (asked, server_asked) = super::first_run::asked_server(ctx);
+    if declined_before(super::server::declined(), asked, server_asked, installed) {
         return Served::Declined;
     }
     if !matches!(machine, Machine::Registered { .. }) {
@@ -310,12 +311,15 @@ fn served(_: &Ctx, _: &Machine, _: Option<bool>) -> Served {
     Served::NoService
 }
 
-/// Whether the person declined the server: `server.declined`, or — said
-/// before first run recorded a no — asked at first run with no service
-/// installed since. Read so, never written: the older answer stays theirs.
+/// Whether the person declined the server: `server.declined`, or — a no
+/// to an older gruntas, which did not record it — asked at that older first
+/// run (`always_on_asked` without `server_asked`) with no service installed
+/// since. This release's first run records its no, so its question left
+/// unanswered, or a yes whose install failed, is no decline. Read so, never
+/// written: the older answer stays theirs.
 #[cfg_attr(not(all(feature = "harness", unix)), allow(dead_code))]
-fn declined_before(declined: bool, asked: bool, installed: bool) -> bool {
-    declined || (asked && !installed)
+fn declined_before(declined: bool, always_on_asked: bool, server_asked: bool, installed: bool) -> bool {
+    declined || (always_on_asked && !server_asked && !installed)
 }
 
 impl Machine {
@@ -476,15 +480,21 @@ mod tests {
         assert_eq!(server(&Machine::NotRegistered, &Served::Declined).status, Status::Skip);
     }
 
-    /// R-SRV-12, D6: a no said at first run before it was recorded
-    /// (`always_on_asked`, no service, no `server.declined`) reads as
-    /// declined; a service installed since, or never asked, does not.
+    /// R-SRV-12, D6: a no said to an older gruntas's first run, which did
+    /// not record it (`always_on_asked` alone, no service, no
+    /// `server.declined`), reads as declined; a service installed since, or
+    /// never asked, does not. This release's step (`server_asked`) records
+    /// its no, so its question left unanswered, or a yes whose install
+    /// failed, is no decline.
     #[test]
-    fn r_srv_12_a_no_said_before_it_was_recorded_reads_as_declined() {
-        assert!(declined_before(false, true, false), "asked, nothing installed");
-        assert!(declined_before(true, false, false), "server.declined");
-        assert!(!declined_before(false, true, true), "asked, and installed since");
-        assert!(!declined_before(false, false, false), "never asked");
+    fn r_srv_12_only_a_recorded_no_or_an_older_no_reads_as_declined() {
+        assert!(declined_before(false, true, false, false), "older first run asked, nothing installed");
+        assert!(declined_before(true, false, false, false), "server.declined");
+        assert!(declined_before(true, true, true, false), "no at this release's first run");
+        assert!(!declined_before(false, true, false, true), "older first run asked, and installed since");
+        assert!(!declined_before(false, false, false, false), "never asked");
+        assert!(!declined_before(false, true, true, false), "asked by this release, left unanswered");
+        assert!(!declined_before(false, true, true, false), "said yes, and the install failed");
     }
 
     #[test]

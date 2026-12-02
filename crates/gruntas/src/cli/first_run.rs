@@ -30,6 +30,10 @@ pub(super) struct State {
     /// The server question was asked, and answered or left unanswered at
     /// the end of input: not asked again. (Its older name, kept on disk.)
     always_on_asked: bool,
+    /// Set with `always_on_asked` by this release's server step, whatever
+    /// the answer: its no is in `server.declined`, so only an
+    /// `always_on_asked` without it is an older gruntas's question.
+    server_asked: bool,
     /// The recovery kit was offered once, made or put off: not offered again
     /// (`gruntas machines recovery` makes one, and the reminder stays).
     kit_offered: bool,
@@ -49,11 +53,13 @@ fn save(ctx: &mut Ctx, s: &State) {
     }
 }
 
-/// Whether first run asked the server question here (`always_on_asked`):
-/// doctor reads a no given before it was recorded from it.
+/// Whether first run asked the server question here: `always_on_asked`,
+/// and `server_asked` when it was this release's step. Doctor reads an older
+/// gruntas's no, which it did not record, from the two.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(super) fn asked_server(ctx: &Ctx) -> bool {
-    load(ctx).always_on_asked
+pub(super) fn asked_server(ctx: &Ctx) -> (bool, bool) {
+    let state = load(ctx);
+    (state.always_on_asked, state.server_asked)
 }
 
 /// Whether the person chose to use gruntas locally, without an account.
@@ -244,6 +250,7 @@ fn after_model_step(ctx: &mut Ctx) {
     if !state.always_on_asked {
         server(ctx);
         state.always_on_asked = true;
+        state.server_asked = true;
         save(ctx, &state);
     }
     // Only a machine that is on a device list has a kit to offer on it: one

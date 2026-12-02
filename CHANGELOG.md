@@ -91,7 +91,7 @@ breaking changes may affect it without notice.
   this machine serves, or is held back only by its battery; otherwise it fails
   with the first blocker's fix from `gruntas server status` (`gruntas server
   install` when it is not installed). It is skipped when you declined the
-  server — a no at first run before this release counts — when this machine
+  server — a no at an earlier gruntas's first run counts — when this machine
   is not registered for sync, and where there is no service. A script that read `always_on` from `doctor --json` reads `server`.
 
 - **On Linux, run `gruntas server install` once to start at boot.** A server

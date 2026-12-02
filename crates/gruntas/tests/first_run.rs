@@ -201,7 +201,7 @@ fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
     ends(&mut t);
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_some()), "the kit is on the list");
     let state = b.state();
-    assert!(state["always_on_asked"] == true && state["kit_offered"] == true, "{state}");
+    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["kit_offered"] == true, "{state}");
     assert!(!b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "declined: nothing installed");
     let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
     assert!(config.contains("\"declined\": true"), "the no is recorded as `server uninstall` records it: {config}");
