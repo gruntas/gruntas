@@ -53,8 +53,9 @@ breaking changes may affect it without notice.
   agent, enables and starts it, and on Linux turns on linger for you
   (`loginctl enable-linger`, no sudo), printing each command before it runs
   it; it ends with the server record. Run again, it repairs only what is
-  missing: the file, its enablement, linger, or a binary that moved. Where
-  linger needs root, the server still runs and the record names the fix,
+  missing: the file, its enablement, linger, or a binary that moved. It never
+  restarts a server that is running, so no turn is cut short: a rewritten
+  unit applies at its next start. Where linger needs root, the server still runs and the record names the fix,
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
@@ -71,7 +72,8 @@ breaking changes may affect it without notice.
   starts only when you log in and stops when you log out. Running
   `gruntas server install` once turns on linger, so it starts at boot and keeps
   running while you are logged out; until then `gruntas server status`
-  reports `linger_off`. gruntas never changes linger by itself.
+  reports `linger_off`. A server running then is not restarted: its new unit
+  applies at its next start. gruntas never changes linger by itself.
 
 - **`gruntas host status` is now `gruntas server status`.** It still runs, and
   prints the server record. Its `--json` keeps every field it had, where it
