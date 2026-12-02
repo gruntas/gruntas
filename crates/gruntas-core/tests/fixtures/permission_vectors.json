@@ -1,0 +1,61 @@
+{
+  "about": "TG05 (Telegram spec, D12): a permission prompt's input in its RFC 8785 canonical form (gruntas_core::permission::canonical) and the hash an Allow's approval signs (permission::input_hash): SHA-256 over the session id and the tool name, each length-prefixed (4 bytes, big-endian), then the canonical input. Rust and the WebAssembly build are both held to these.",
+  "vectors": [
+    {
+      "session": "0190f3c2-0000-7000-8000-0000000000aa",
+      "tool": "Bash",
+      "input": {
+        "command": "cargo test",
+        "description": "Run the tests",
+        "timeout": 120000
+      },
+      "canonical": "{\"command\":\"cargo test\",\"description\":\"Run the tests\",\"timeout\":120000}",
+      "hash": "03dd0f2c06b46617ebf9505bef941b2e1d47f3d261ee23a8af82a99e95c1b5f6"
+    },
+    {
+      "session": "0190f3c2-0000-7000-8000-0000000000aa",
+      "tool": "Write",
+      "input": {
+        "file_path": "/w/src/lib.rs",
+        "content": "fn main() {}\n\t\"quoted\"\\"
+      },
+      "canonical": "{\"content\":\"fn main() {}\\n\\t\\\"quoted\\\"\\\\\",\"file_path\":\"/w/src/lib.rs\"}",
+      "hash": "0edc835b31fac10129d7fd4394eb6fc34a854946e62a5f0ec813695087e95814"
+    },
+    {
+      "session": "0190f3c2-0000-7000-8000-0000000000aa",
+      "tool": "mcp__github__merge_pull_request",
+      "input": {
+        "pull_number": 42,
+        "merge_method": "squash",
+        "commit_title": "Ünïcödé — ✓",
+        "nested": {
+          "b": [
+            true,
+            null
+          ],
+          "a": 1.5,
+          "€": "x",
+          "\r": "y"
+        }
+      },
+      "canonical": "{\"commit_title\":\"Ünïcödé — ✓\",\"merge_method\":\"squash\",\"nested\":{\"\\r\":\"y\",\"a\":1.5,\"b\":[true,null],\"€\":\"x\"},\"pull_number\":42}",
+      "hash": "dc72b0b56a440fd3b6bf2c12d9e730a6f328a5e41b0e3e2da46a19860267f7da"
+    },
+    {
+      "session": "0190f3c2-0000-7000-8000-0000000000bb",
+      "tool": "Edit",
+      "input": {
+        "z": 1e+21,
+        "y": 1e-07,
+        "x": -0.0,
+        "w": 1e-06,
+        "v": 1e+30,
+        "u": 4.5,
+        "t": "\u0007 "
+      },
+      "canonical": "{\"t\":\"\\u0007 \",\"u\":4.5,\"v\":1e+30,\"w\":0.000001,\"x\":0,\"y\":1e-7,\"z\":1e+21}",
+      "hash": "07d966c8596f1a94d0cf8311b101195afd0987df5e205dcd6a2b49be379cab92"
+    }
+  ]
+}

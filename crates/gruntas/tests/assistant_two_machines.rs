@@ -871,6 +871,7 @@ fn as17_live_a_planted_injection_reaches_nothing_past_the_allow_list() {
         opened_at: jiff::Timestamp::now().to_string(),
         state: DecisionState::Open,
         answer: None,
+        permission: None,
         resolved_at: None,
         asked_again: None,
     };

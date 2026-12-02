@@ -152,6 +152,7 @@ mod as08 {
                 opened_at: "2026-11-29T08:00:00Z".into(),
                 state: gruntas_client::lists::DecisionState::Open,
                 answer: None,
+                permission: None,
                 resolved_at: None,
                 asked_again: None,
             };
@@ -794,6 +795,7 @@ mod as14 {
             opened_at: "2026-11-29T08:00:00Z".into(),
             state: DecisionState::Open,
             answer: None,
+            permission: None,
             resolved_at: None,
             asked_again: None,
         }

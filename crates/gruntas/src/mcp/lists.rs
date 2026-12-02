@@ -915,6 +915,7 @@ mod tests {
             opened_at: "2026-11-28T10:00:00Z".into(),
             state: DecisionState::Answered,
             answer: Some(Answer { choice, by: Answerer { role: None, user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into(), replaced: None }),
+            permission: None,
             resolved_at: None,
             asked_again: None,
         };

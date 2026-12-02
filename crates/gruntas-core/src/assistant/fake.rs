@@ -118,6 +118,7 @@ pub fn decision(id: &str, project: &str, list: &str, kind: Option<&str>, labels:
         opened_at: "2026-11-29T08:00:00Z".into(),
         state: DecisionState::Open,
         answer: None,
+        permission: None,
         resolved_at: None,
         asked_again: None,
     }
