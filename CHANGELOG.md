@@ -19,6 +19,13 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Breaking change
+
+- **`gruntas host status` is now `gruntas server status`.** It still runs, and
+  prints the server record. Its `--json` keeps every field it had, where it
+  had it, except one: the service file's path is `service.file`, since
+  `service` is now `{platform, file, unit}`.
+
 ### Added
 
 - **`gruntas server` says whether this machine serves your other machines.**
@@ -49,12 +56,20 @@ breaking changes may affect it without notice.
   again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
 
-### Breaking change
+### Changed
 
-- **`gruntas host status` is now `gruntas server status`.** It still runs, and
-  prints the server record. Its `--json` keeps every field it had, where it
-  had it, except one: the service file's path is `service.file`, since
-  `service` is now `{platform, file, unit}`.
+- **A delegated task goes to a machine with clearly more room.** A task
+  handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
+  to run on this machine unless it was busy, so your idle machines stayed idle.
+  Now it also goes to another machine when that machine's headroom is at least
+  0.25 more than this one's: headroom is 1 − the largest of load per core,
+  agent slots in use and build slots in use, each of its total. Only the
+  best-ranked other machine is weighed, and never one near its usage limit
+  for the model. The margin keeps two equally idle machines from trading
+  tasks. The stream says so:
+  `Running on desk: it has more room (headroom 0.81, here 0.30).` How the other
+  machines rank, a host pin, and the fallback to this machine when they all
+  refuse are unchanged.
 
 ## [2026.12.1] - 2026-12-01
 
