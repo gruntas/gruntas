@@ -3,7 +3,10 @@
 //! record (R-SRV-1): whether this machine serves the person's other
 //! machines, and for each thing in the way one blocker with the command
 //! that fixes it. `--check` turns the state into the exit status (R-SRV-2).
-//! `accept on|off` is `accept::accept`.
+//! `accept on|off` is `accept::accept`. `install [--login]` sets the
+//! service to start at boot (R-SRV-3, R-SRV-4) and `uninstall` takes it
+//! away, recording that the person declined the server (R-SRV-5); the
+//! service file and the commands are `service::install`'s.
 //!
 //! The record is a pure function of what was read (`Inputs`), so each state
 //! and each blocker is tested from its inputs; reading is `Inputs::here`,
@@ -27,6 +30,13 @@ pub(super) struct Inputs {
     pub platform: service::Platform,
     /// The service file, when it is installed.
     pub service_file: Option<std::path::PathBuf>,
+    /// The service was installed with `--login`: linger is none of its
+    /// business.
+    pub login: bool,
+    /// The user's linger, on Linux; None when it was not read.
+    pub linger: Option<bool>,
+    /// The login name `sudo loginctl enable-linger` takes.
+    pub user: String,
     pub daemon: Option<HostStatus>,
     /// This gruntas's version: a daemon of another is stale.
     pub version: String,
@@ -98,10 +108,16 @@ impl Inputs {
         self.reachable() && self.accept_setting && self.accounts_ready != Some(false)
     }
 
-    /// A systemd user unit starts at boot (linger is SV02's to check); a
-    /// launchd agent at login.
+    /// A systemd user unit starts at boot when the user lingers, unless it
+    /// was installed with `--login`; a launchd agent at login.
     pub fn starts_at_boot(&self) -> bool {
-        self.installed() && self.platform == service::Platform::Systemd
+        self.installed() && self.platform == service::Platform::Systemd && !self.login && self.linger == Some(true)
+    }
+
+    /// Installed to start at boot, but linger is off: it starts at login
+    /// and stops at logout (R-SRV-4).
+    fn linger_off(&self) -> bool {
+        self.installed() && self.platform == service::Platform::Systemd && !self.login && self.linger == Some(false)
     }
 
     /// Everything in the way, most fundamental first.
@@ -111,6 +127,9 @@ impl Inputs {
             out.push(Blocker::new("not_installed", "boot", format!("Not installed: it runs only while gruntas runs here, and for {} idle minutes after", self.idle_minutes), Some("gruntas server install")));
         } else if !self.running() {
             out.push(Blocker::new("not_running", "reachable", "Installed, but not running", Some("gruntas server start")));
+        }
+        if self.linger_off() {
+            out.push(Blocker::new("linger_off", "boot", "Linger is off", Some(&format!("sudo loginctl enable-linger {}", self.user))));
         }
         if let Some(d) = &self.daemon
             && d.gruntas_version != self.version
@@ -233,8 +252,22 @@ impl Inputs {
                 out.push("  Turn it on: gruntas server install".into());
             }
             _ => {
-                let reach = if self.reachable() { "is reachable" } else { "is not reachable from your other machines" };
-                let work = if self.accepting() { "taking work" } else if self.reachable() { "but not taking work" } else { "" };
+                let linger_off = blockers.iter().any(|b| b.code == "linger_off");
+                let reach = match (self.reachable(), linger_off) {
+                    (true, true) => "is reachable now, but stops when you log out and does not start at boot",
+                    (true, false) => "is reachable",
+                    (false, _) => "is not reachable from your other machines",
+                };
+                let work = if linger_off {
+                    // The blockers below say what else is in the way.
+                    ""
+                } else if self.accepting() {
+                    "taking work"
+                } else if self.reachable() {
+                    "but not taking work"
+                } else {
+                    ""
+                };
                 let head = [reach, work].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
                 out.push(format!("! Server on — '{name}' {head}"));
             }
@@ -266,6 +299,10 @@ impl Inputs {
         if self.state(&blockers) != "off" {
             out.extend(blockers.iter().map(|b| format!("  ✗ {}", b.said())));
         }
+        // With linger on, `install` makes it start at boot again.
+        if blockers.iter().any(|b| b.code == "linger_off") {
+            out.push("  then: gruntas server install".into());
+        }
         out
     }
 }
@@ -277,6 +314,11 @@ impl Inputs {
     pub fn here(ctx: &Ctx) -> Result<Inputs, Error> {
         let platform = service::Platform::here();
         let service_file = service::path(platform, ctx.io.env).ok().filter(|p| p.is_file());
+        let login = service_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| service::for_login(&t));
+        let user = super::host::user_name(ctx);
+        // Asked only of a unit it is a question for, so status runs
+        // `loginctl` nowhere else.
+        let linger = (service_file.is_some() && platform == service::Platform::Systemd && !login).then(|| super::host::lingers(&user)).flatten();
         let daemon = daemon::status(ctx.io.env, super::VERSION).map_err(|e| super::prompt::engine_error(&e.code, &e.message, e.status))?;
         // A config.json that cannot be read still prints the record (`host
         // status` never read it), as not accepting: the daemon refuses every
@@ -293,7 +335,7 @@ impl Inputs {
             _ => super::machine::name(ctx),
         };
         let idle_minutes = daemon::idle_window(ctx.io.env, Some(&config)).ok().flatten().unwrap_or(daemon::DEFAULT_IDLE).as_secs() / 60;
-        Ok(Inputs { platform, service_file, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes })
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes })
     }
 }
 
@@ -335,6 +377,66 @@ fn checked(state: &str, name: &str) -> Option<Error> {
     }
 }
 
+/// `gruntas server install [--login]` (R-SRV-3, R-SRV-4): the service
+/// written, enabled and started, linger on (not with `--login`), each
+/// command said before it runs; run again, only what is missing. A
+/// declined server is no longer declined. It ends with the record, so a
+/// refused linger is its `linger_off`, and the exit 0.
+pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
+    let login = ctx.f.login;
+    let (_, stopped) = super::host::apply_service(ctx, true, login, true)?;
+    decline(false)?;
+    if let Some(pid) = stopped
+        && ctx.format == Format::Human
+    {
+        let _ = writeln!(ctx.io.stdout, "stopped the host daemon gruntas had started (pid {pid}); the service runs it from now on");
+    }
+    status(ctx)
+}
+
+/// `gruntas server uninstall` (R-SRV-5): the service stopped and its file
+/// removed, linger left alone, and the person's no recorded.
+pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
+    let (file, _) = super::host::apply_service(ctx, false, false, true)?;
+    decline(true)?;
+    let summary = format!("the server is stopped and {} removed; it runs again while gruntas runs here, and `gruntas server install` sets it to start on its own", file.display());
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, json!({ "installed": false, "service": file, "declined": true }), summary);
+    }
+    let _ = writeln!(ctx.io.stdout, "{summary}");
+    Ok(())
+}
+
+/// Records that the person declined the server, or clears it:
+/// `server.declined` in config.json, absent unless true. config.json is
+/// written only when that changes it, so `install` with nothing declined
+/// leaves it as it was, or absent.
+fn decline(declined: bool) -> Result<(), Error> {
+    let path = super::providers::config_path()?;
+    crate::config::edit_if(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
+}
+
+/// Sets or clears `server.declined`; whether that changed anything.
+fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) -> bool {
+    let was = raw.get("server").and_then(|s| s.get("declined")).cloned();
+    if was == declined.then_some(Value::Bool(true)) {
+        return false;
+    }
+    let mut server = match raw.remove("server") {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    if declined {
+        server.insert("declined".into(), Value::Bool(true));
+    } else {
+        server.remove("declined");
+    }
+    if !server.is_empty() {
+        raw.insert("server".into(), Value::Object(server));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +474,9 @@ mod tests {
         Inputs {
             platform: service::Platform::Systemd,
             service_file: Some("/home/ada/.config/systemd/user/gruntas-host.service".into()),
+            login: false,
+            linger: Some(true),
+            user: "ada".into(),
             daemon: Some(daemon("2026.12.2", Some(4_000))),
             version: "2026.12.2".into(),
             accept_setting: true,
@@ -513,5 +618,45 @@ mod tests {
         assert!(mac.lines()[0].contains("'desk' starts at login, reachable"), "{:?}", mac.lines());
         assert!(mac.lines().iter().any(|l| l.contains("turn on automatic login")));
         assert_eq!(mac.record("")["service"]["unit"], "com.gruntas.host");
+    }
+
+    /// R-SRV-4: linger refused leaves the service running with a
+    /// `linger_off` blocker and its one fix; linger on, or `--login`, none.
+    #[test]
+    fn r_srv_4_linger_off_blocks_boot_with_its_fix() {
+        let off = Inputs { linger: Some(false), name: "box".into(), ..serving() };
+        let b = off.blockers();
+        assert_eq!(codes(&off), ["linger_off"]);
+        assert_eq!((b[0].blocks, b[0].fix.as_deref()), ("boot", Some("sudo loginctl enable-linger ada")));
+        assert_eq!((off.state(&b), off.starts_at_boot(), off.reachable()), ("limited", false, true));
+        let lines = off.lines();
+        assert_eq!(lines[0], "! Server on — 'box' is reachable now, but stops when you log out and does not start at boot");
+        assert_eq!(lines[2..], ["  ✗ Linger is off — sudo loginctl enable-linger ada", "  then: gruntas server install"]);
+        assert_eq!(off.record("")["blockers"][0], json!({ "code": "linger_off", "blocks": "boot", "message": "Linger is off", "fix": "sudo loginctl enable-linger ada" }));
+        let on = serving();
+        assert_eq!((codes(&on), on.starts_at_boot()), (vec![], true));
+        let login = Inputs { login: true, linger: Some(false), ..serving() };
+        assert_eq!((codes(&login), login.starts_at_boot(), login.state(&login.blockers())), (vec![], false, "serving"));
+        // Not installed, linger is not what is in the way.
+        let bare = Inputs { service_file: None, linger: Some(false), ..serving() };
+        assert_eq!(codes(&bare), ["not_installed"]);
+        // A Mac never lingers: it starts at login, which is no blocker.
+        let mac = Inputs { platform: service::Platform::Launchd, linger: None, ..serving() };
+        assert_eq!((codes(&mac), mac.starts_at_boot()), (vec![], false));
+    }
+
+    /// R-SRV-5: `uninstall` records the decline, `install` clears it, and
+    /// nothing else in config.json moves.
+    #[test]
+    fn r_srv_5_uninstall_records_the_decline_and_install_clears_it() {
+        let mut raw = serde_json::from_value::<serde_json::Map<String, Value>>(json!({ "sync": { "accept": false } })).unwrap();
+        assert!(declined_set(&mut raw, true));
+        assert_eq!(Value::Object(raw.clone()), json!({ "sync": { "accept": false }, "server": { "declined": true } }));
+        assert!(!declined_set(&mut raw, true));
+        assert!(declined_set(&mut raw, false));
+        assert_eq!(Value::Object(raw.clone()), json!({ "sync": { "accept": false } }));
+        // Nothing declined, nothing changed: config.json is not written.
+        assert!(!declined_set(&mut raw, false));
+        assert_eq!(Value::Object(raw), json!({ "sync": { "accept": false } }));
     }
 }
