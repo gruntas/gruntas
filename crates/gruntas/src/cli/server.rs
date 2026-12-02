@@ -408,13 +408,20 @@ pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 /// Records that the person declined the server, or clears it:
-/// `server.declined` in config.json, absent unless true.
+/// `server.declined` in config.json, absent unless true. config.json is
+/// written only when that changes it, so `install` with nothing declined
+/// leaves it as it was, or absent.
 fn decline(declined: bool) -> Result<(), Error> {
     let path = super::providers::config_path()?;
-    crate::config::edit(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
+    crate::config::edit_if(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
 }
 
-fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) {
+/// Sets or clears `server.declined`; whether that changed anything.
+fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) -> bool {
+    let was = raw.get("server").and_then(|s| s.get("declined")).cloned();
+    if was == declined.then_some(Value::Bool(true)) {
+        return false;
+    }
     let mut server = match raw.remove("server") {
         Some(Value::Object(m)) => m,
         _ => serde_json::Map::new(),
@@ -427,6 +434,7 @@ fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) {
     if !server.is_empty() {
         raw.insert("server".into(), Value::Object(server));
     }
+    true
 }
 
 #[cfg(test)]
@@ -642,11 +650,13 @@ mod tests {
     #[test]
     fn r_srv_5_uninstall_records_the_decline_and_install_clears_it() {
         let mut raw = serde_json::from_value::<serde_json::Map<String, Value>>(json!({ "sync": { "accept": false } })).unwrap();
-        declined_set(&mut raw, true);
+        assert!(declined_set(&mut raw, true));
         assert_eq!(Value::Object(raw.clone()), json!({ "sync": { "accept": false }, "server": { "declined": true } }));
-        declined_set(&mut raw, false);
+        assert!(!declined_set(&mut raw, true));
+        assert!(declined_set(&mut raw, false));
         assert_eq!(Value::Object(raw.clone()), json!({ "sync": { "accept": false } }));
-        declined_set(&mut raw, false);
+        // Nothing declined, nothing changed: config.json is not written.
+        assert!(!declined_set(&mut raw, false));
         assert_eq!(Value::Object(raw), json!({ "sync": { "accept": false } }));
     }
 }

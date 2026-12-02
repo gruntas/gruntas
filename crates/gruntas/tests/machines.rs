@@ -144,6 +144,56 @@ fn r_srv_13_the_old_install_names_run_server_install_and_uninstall() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// R-SRV-5, R-SRV-3: `install` clears a decline; run again with nothing
+/// declined and everything in place, it leaves config.json byte for byte as
+/// it was and restarts nothing. The service manager and `loginctl` here only
+/// log (as in `first_run.rs`): the unit is running once told to be, and the
+/// user has no linger.
+#[cfg(target_os = "linux")]
+#[test]
+fn r_srv_5_install_clears_the_decline_and_then_leaves_config_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("server-install-stubbed");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = home.join("systemctl.log");
+    let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled|is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
+    let loginctl = "#!/bin/sh\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n".to_string();
+    for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
+        std::fs::write(bin.join(name), text).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let install = || {
+        Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(["server", "install"])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &home)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let said = |o: &Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    std::fs::write(home.join(".gruntas/config.json"), json!({"sync": {"accept": false}, "server": {"declined": true}}).to_string()).unwrap();
+    let first = install();
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(config(&home), json!({"sync": {"accept": false}}));
+    // Written as no gruntas writes it, so a rewrite would show.
+    let before = br#"{"sync":{"accept":false}}"#.to_vec();
+    std::fs::write(home.join(".gruntas/config.json"), &before).unwrap();
+    let ran = std::fs::read_to_string(&log).unwrap().len();
+    let again = install();
+    assert_eq!(again.status.code(), Some(0), "{}", said(&again));
+    assert_eq!(std::fs::read(home.join(".gruntas/config.json")).unwrap(), before, "nothing declined: config.json is not rewritten");
+    // Only asked, never told: everything was in place.
+    let second = std::fs::read_to_string(&log).unwrap()[ran..].to_string();
+    assert!(second.lines().all(|l| l.contains("is-enabled") || l.contains("is-active")), "{second}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The old names leave `gruntas help`, stay in `help --all`, and no hint any
 /// command prints sends a person to one of them.
 #[test]
