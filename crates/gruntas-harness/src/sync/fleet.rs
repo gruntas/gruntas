@@ -162,6 +162,7 @@ impl Fleet for Registry {
             capacity: Some(announce::capacity(&self.builds, &self.agents)),
             repositories: Vec::new(),
             accepting: true,
+            not_accepting_reason: None,
             steer: None,
             form: None,
         };

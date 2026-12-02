@@ -2431,7 +2431,7 @@
       ]
     },
     "HostStatus": {
-      "description": "How the host daemon is: `gruntas host status`.",
+      "description": "How the host daemon is: `gruntas server status`.",
       "type": "object",
       "properties": {
         "pid": {
@@ -2519,6 +2519,26 @@
           "items": {
             "type": "string"
           }
+        },
+        "mode": {
+          "description": "How it was started (R-SRV-1): `on_demand` (by the first gruntas that\nneeded it, exiting when idle), `started` (to stay up with no idle\nexit), or `service` (by the service `gruntas server install` wrote).\nNone from a daemon older than the server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastAnnouncedMs": {
+          "description": "How long ago, in milliseconds, it last announced this machine to\nthe person's other machines (R-SRV-1). None when it has not, or\ntook its announcement down, or is older than the server.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "takeoverPending": {
+          "description": "It was told to hand over to the service once its turns finish\n(`handover`), and has not yet (R-SRV-6).",
+          "type": "boolean"
         },
         "sessions": {
           "description": "The sessions it has run since it started, newest first.",

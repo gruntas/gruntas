@@ -102,7 +102,7 @@ impl Home {
                     session: Default::default(),
                 })
             });
-            server::run(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, ..Default::default() }, factory)
+            server::run(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, ..Default::default() }, factory)
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(self.socket()).is_err() {
@@ -143,6 +143,8 @@ struct Hooks {
     turns: Option<tokio::sync::mpsc::UnboundedSender<server::TurnEvent>>,
     bridged: Option<Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>>,
     introductions: Option<Arc<gruntas_harness::sync::introduce::Introductions>>,
+    /// The command a handover runs in place of the service manager's.
+    service_start: Option<Vec<String>>,
 }
 
 impl Drop for Home {
@@ -312,6 +314,24 @@ fn r_host_1_the_daemon_exits_after_its_idle_window_and_not_while_a_client_is_on(
     assert!(!home.socket().exists(), "and took its socket with it: nothing stays resident");
 }
 
+/// R-SRV-7: told to stay, a daemon not the service's drops its idle exit and
+/// reads `started` — one started with no idle window too.
+#[test]
+fn r_srv_7_a_daemon_told_to_stay_reads_started_with_or_without_an_idle_window() {
+    for idle in [Some(Duration::from_millis(400)), None] {
+        let home = Home::new("stay", None);
+        let daemon = home.serve(idle);
+        rt().block_on(async {
+            let c = home.client().await;
+            c.stay(Duration::from_secs(5)).await.unwrap();
+            let status = c.status().await.unwrap();
+            assert_eq!((status.mode.as_deref(), status.idle_exit_ms), (Some("started"), None), "{idle:?}");
+            c.stop(false).await.unwrap();
+        });
+        daemon.join().unwrap().unwrap();
+    }
+}
+
 #[test]
 fn r_proto_1_a_client_of_another_protocol_version_is_refused_with_a_fix() {
     use std::io::{BufRead, Write};
@@ -463,6 +483,168 @@ fn r_host_2_a_daemon_stops_when_asked_unless_a_turn_runs() {
     // With no idle window at all, only the stop ends it.
     daemon.join().unwrap().unwrap();
     assert!(!home.socket().exists());
+}
+
+/// The command a handover runs, recorded: whether the socket was still
+/// there when it ran, into `record`.
+fn recorded_start(home: &Home, record: &Path) -> Vec<String> {
+    let script = "if [ -e \"$1\" ]; then echo listening; else echo gone; fi >> \"$2\"";
+    ["sh", "-c", script, "sh", &home.socket().display().to_string(), &record.display().to_string()].map(String::from).to_vec()
+}
+
+/// The service's daemon — of gruntas `service` — started once the handover
+/// has run its start (`record` written), as the service manager would.
+fn service_once_started(home: &Home, record: &Path) -> std::thread::JoinHandle<Result<(), String>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !record.exists() {
+        assert!(std::time::Instant::now() < deadline, "the service was never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    home.serve_as("service", Some(Duration::from_millis(300)), None)
+}
+
+/// `serve`, a handover running `start` in place of the service manager's.
+fn serve_handing(home: &Home, idle: Option<Duration>, start: Vec<String>) -> std::thread::JoinHandle<Result<(), String>> {
+    home.serve_hooked("test", idle, None, Hooks { service_start: Some(start), ..Hooks::default() })
+}
+
+/// R-SRV-6: `gruntas server install` while a turn runs tells the daemon to
+/// hand over. The turn runs to its end, status says the handover is
+/// pending, and once the turn ends the daemon stops listening, runs the
+/// service's start, and exits — with no idle window, nothing else ends it.
+#[test]
+fn r_srv_6_a_daemon_running_a_turn_hands_over_once_it_ends() {
+    let home = Home::new("handover", Some(&slow()));
+    let record = home.root.join("started");
+    let daemon = serve_handing(&home, None, recorded_start(&home, &record));
+    let rt = rt();
+    let lines = rt.block_on(async {
+        let a = home.client().await;
+        let (tx, mut rx) = mpsc::channel(1024);
+        let mut exec = Box::pin(a.execute(home.prompt("count"), tx));
+        let mut lines = Vec::new();
+        loop {
+            tokio::select! {
+                Some(line) = rx.recv() => {
+                    let typing = matches!(line, StreamLine::Live(LiveEvent::ItemDelta { .. }));
+                    lines.push(line);
+                    if typing { break }
+                }
+                _ = &mut exec => panic!("ended early"),
+            }
+        }
+        let b = home.client().await;
+        assert_eq!(b.stop(true).await.unwrap_err().code, "host_busy", "install's stop is refused while the turn runs");
+        b.hand_over(false).await.unwrap();
+        assert!(b.status().await.unwrap().takeover_pending);
+        assert!(!record.exists(), "not started while the turn runs");
+        let r = exec.await.unwrap().unwrap();
+        assert_eq!(r.status, TurnStatus::Completed, "the turn was not interrupted");
+        while let Ok(l) = rx.try_recv() {
+            lines.push(l);
+        }
+        lines
+    });
+    assert_eq!(typed(&lines), ANSWER, "every word of the turn");
+    drop(rt);
+    let service = service_once_started(&home, &record);
+    daemon.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "gone\n", "started once, after the daemon stopped listening");
+    service.join().unwrap().unwrap();
+}
+
+/// R-SRV-6: a handover with no turn running — the turn ended between
+/// install's check and its handover — goes at once.
+#[test]
+fn r_srv_6_a_handover_with_no_turn_running_goes_at_once() {
+    let home = Home::new("handover-idle", None);
+    let record = home.root.join("started");
+    let daemon = serve_handing(&home, None, recorded_start(&home, &record));
+    let rt = rt();
+    rt.block_on(async {
+        let c = home.client().await;
+        c.hand_over(false).await.unwrap();
+    });
+    drop(rt);
+    let service = service_once_started(&home, &record);
+    daemon.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "gone\n");
+    service.join().unwrap().unwrap();
+}
+
+/// R-SRV-6: a `gruntas` started while the daemon hands over starts no
+/// daemon of its own — which the service would then fail to bind beside —
+/// but waits, and connects to the service's daemon once it answers.
+#[test]
+fn r_srv_6_a_client_starting_during_a_handover_connects_to_the_services_daemon() {
+    let home = Arc::new(Home::new("handover-ensure", None));
+    let record = home.root.join("started");
+    // The service's start: it says so, and the test starts the service's
+    // daemon — of gruntas `service` — on that word.
+    let start = ["sh", "-c", "echo > \"$1\"", "sh", &record.display().to_string()].map(String::from).to_vec();
+    let daemon = serve_handing(&home, None, start);
+    rt().block_on(async { home.client().await.hand_over(false).await.unwrap() });
+    // Handing over: nothing listens, though the socket is still there.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::os::unix::net::UnixStream::connect(home.socket()).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "the daemon never stopped listening");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let starter = {
+        let (home, spawned) = (home.clone(), spawned.clone());
+        std::thread::spawn(move || {
+            let env = home.env();
+            let spawn = || {
+                spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("a daemon on demand, beside the service's".to_string())
+            };
+            rt().block_on(async {
+                let c = daemon::ensure(&env, &home.repo(), "test", false, &spawn).await.unwrap();
+                c.status().await.unwrap().gruntas_version
+            })
+        })
+    };
+    let service = service_once_started(&home, &record);
+    assert_eq!(starter.join().unwrap(), "service", "connected to the service's daemon");
+    assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 0, "no daemon started on demand");
+    daemon.join().unwrap().unwrap();
+    service.join().unwrap().unwrap();
+}
+
+/// R-SRV-5, R-SRV-6: `gruntas server uninstall` takes a pending handover
+/// back: the turn ends and the daemon goes on as it was, starting nothing.
+#[test]
+fn r_srv_6_uninstall_takes_a_pending_handover_back() {
+    let home = Home::new("handover-cancel", Some(&slow()));
+    let record = home.root.join("started");
+    let daemon = serve_handing(&home, Some(Duration::from_millis(300)), recorded_start(&home, &record));
+    let rt = rt();
+    rt.block_on(async {
+        let a = home.client().await;
+        let (tx, mut rx) = mpsc::channel(1024);
+        let mut exec = Box::pin(a.execute(home.prompt("count"), tx));
+        let mut lines = Vec::new();
+        loop {
+            tokio::select! {
+                Some(line) = rx.recv() => {
+                    let typing = matches!(line, StreamLine::Live(LiveEvent::ItemDelta { .. }));
+                    lines.push(line);
+                    if typing { break }
+                }
+                _ = &mut exec => panic!("ended early"),
+            }
+        }
+        let b = home.client().await;
+        b.hand_over(false).await.unwrap();
+        b.hand_over(true).await.unwrap();
+        assert!(!b.status().await.unwrap().takeover_pending);
+        assert_eq!(exec.await.unwrap().unwrap().status, TurnStatus::Completed);
+        drop(lines);
+    });
+    drop(rt);
+    daemon.join().unwrap().unwrap();
+    assert!(!record.exists(), "no service started");
 }
 
 /// R-HOST-1: what an interactive client reattaches with — a client following a running
@@ -1074,7 +1256,7 @@ fn r_lag_9_the_turn_hook_is_told_each_sessions_own_turns_and_never_a_subagents()
     }
     let home = Home::new("turns", Some(&scenario));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let daemon = home.serve_hooked("test", Some(Duration::from_millis(300)), None, Hooks { turns: Some(tx), bridged: None, introductions: None });
+    let daemon = home.serve_hooked("test", Some(Duration::from_millis(300)), None, Hooks { turns: Some(tx), ..Hooks::default() });
     let rt = rt();
     rt.block_on(async {
         let c = home.client().await;
@@ -1112,7 +1294,7 @@ fn r_host_1_status_reports_the_bridged_sessions_only_with_a_supervisor() {
     daemon.join().unwrap().unwrap();
 
     let set = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-    let daemon = home.serve_hooked("test", Some(Duration::from_millis(200)), None, Hooks { turns: None, bridged: Some(set.clone()), introductions: None });
+    let daemon = home.serve_hooked("test", Some(Duration::from_millis(200)), None, Hooks { bridged: Some(set.clone()), ..Hooks::default() });
     rt().block_on(async {
         let c = home.client().await;
         assert_eq!(c.status().await.unwrap().bridged, Some(Vec::new()));

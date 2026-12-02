@@ -261,8 +261,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         .map(|(h, online)| {
             let (origin, url) = here.as_ref().filter(|_| !h.this_machine)?;
             Some(match &h.announced {
-                None => "no announcement yet: run gruntas machines always-on on there".to_string(),
-                Some(_) if !online => "offline: start gruntas's host service there".to_string(),
+                None => "no announcement yet: run gruntas server install there".to_string(),
+                Some(_) if !online => "offline: start the server there: gruntas server install".to_string(),
                 Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url).unwrap_or_else(|| "ready".into()),
             })
         })
@@ -277,7 +277,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 let instances: Vec<_> = a.map(|a| &a.announcement.instances[..]).unwrap_or_default().iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "fix": i.fix, "models": i.models, "limit": i.limit})).collect();
                 json!({"device": h.device, "name": h.name, "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
-                    "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting), "here": ready})
+                    "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready})
             })
             .collect();
         return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
@@ -330,7 +331,11 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
 /// memory, build and agent slots in use of total. What it did not announce
 /// is not guessed.
 fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
-    let accepting = if a.accepting { "accepting" } else { "not accepting" };
+    let accepting = match a.not_accepting() {
+        None => "accepting",
+        Some(gruntas_client::presence::NotAccepting::OnBattery) => "not accepting: on battery",
+        Some(_) => "not accepting",
+    };
     match &a.capacity {
         Some(c) => format!("load {:.2}/core  {} free  builds {}/{}  agents {}/{}  {accepting}", c.load_1m / f64::from(c.cores.max(1)), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX)), c.build_slots.in_use, c.build_slots.total, c.agent_slots.in_use, c.agent_slots.total),
         None => format!("capacity not announced  {accepting}"),
@@ -974,7 +979,7 @@ fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announ
 
 /// The refusal of a host that is offline, `seen` saying since when.
 fn offline(name: &str, seen: &str) -> Error {
-    fail("host_offline", format!("{} is offline ({seen}): start gruntas there, or gruntas machines always-on on", super::sync::printable(name)))
+    fail("host_offline", format!("{} is offline ({seen}): start gruntas there, or gruntas server install", super::sync::printable(name)))
 }
 
 /// `dir` as the host is asked for it: `~` expanded to `home`, made absolute
@@ -1037,7 +1042,7 @@ mod tests {
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         assert_eq!(super::announced_lines(&a, now), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
@@ -1056,7 +1061,7 @@ mod tests {
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {
@@ -1073,8 +1078,8 @@ mod tests {
         a.announcement.instances.retain(|i| !i.ready);
         assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai — set the key of openai".into()));
         a.online = false;
-        assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas machines always-on on".into()));
-        assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas machines always-on on");
+        assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas server install".into()));
+        assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas server install");
     }
 
     /// R-HOST-4: `--host` names a machine on the list by its name in any

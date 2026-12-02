@@ -1,4 +1,5 @@
-//! `gruntas machines accept on|off` (R-ALLOC-12): whether this machine takes
+//! `gruntas server accept on|off` (R-ALLOC-12; `gruntas machines accept` is
+//! its older name): whether this machine takes
 //! tasks another of the person's machines hands over. Stored as
 //! `sync.accept` in config.json; on is the default, so `on` removes the key
 //! and `off` writes `false`. The announcement and the `run` command's
@@ -14,7 +15,7 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let on = match args {
         [a] if a == "on" => true,
         [a] if a == "off" => false,
-        _ => return Err(fail("bad_argument", "`gruntas machines accept` takes `on` or `off`")),
+        _ => return Err(fail("bad_argument", "`gruntas server accept` takes `on` or `off`")),
     };
     let path = super::providers::config_path()?;
     crate::config::edit(&path, |raw| {
@@ -35,7 +36,7 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let summary = if on {
         "This machine takes work from your other machines in trusted repositories."
     } else {
-        "This machine no longer takes work from your other machines. Sessions you start here are not affected; turn it on again with gruntas machines accept on."
+        "This machine no longer takes work from your other machines. Sessions you start here are not affected; turn it on again with gruntas server accept on."
     };
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");

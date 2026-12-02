@@ -1,7 +1,7 @@
 //! The first machine's setup from bare `gruntas` (D4, D5, R-EASE-1..6), the
 //! built binary on a pseudo-terminal against the in-process stand-in
 //! registry and the fake `claude`: sign in or use gruntas locally, connect a
-//! model with `gruntas connect`'s pickers, the always-on question and the
+//! model with `gruntas connect`'s pickers, the server question and the
 //! recovery kit, each as plain prompts; resumed by running `gruntas` again;
 //! an account that already has machines joining them with a code; and the
 //! lines the overview adds (D9, D5).
@@ -40,9 +40,16 @@ impl Sandbox {
             std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures").join(dir).join(bin), &at).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let stub = root.join("bin/systemctl");
-        std::fs::write(&stub, format!("#!/bin/sh\necho \"$@\" >> {}\n", root.join("systemctl.log").display())).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // It says the unit is enabled, or running, only once it was told
+        // to be; and a `loginctl` that only logs, whose user has no linger.
+        let log = root.join("systemctl.log");
+        let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled) grep -q -- '--user enable ' {0} ;;\n  is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
+        let loginctl = format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n", root.join("loginctl.log").display());
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
+            let stub = root.join("bin").join(name);
+            std::fs::write(&stub, text).unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Sandbox { root: root.canonicalize().unwrap() }
     }
 
@@ -153,8 +160,8 @@ fn wide(c: Command) -> pty::Pty {
 
 /// A fresh home goes sign-in, registered for sync with a workspace key, then
 /// the model, with no other prompt. Cancelled at the model step, the next
-/// `gruntas` goes straight back to it; then the always-on question, declined,
-/// and the recovery kit, saved.
+/// `gruntas` goes straight back to it; then the server question, declined
+/// and recorded, and the recovery kit, saved; an earlier answer is kept.
 #[test]
 fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
     let (r, api) = registry(Default::default());
@@ -180,11 +187,10 @@ fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
     connects_claude(&mut t);
     assert!(!t.text().contains("Sign in to gruntas"), "{:?}", t.text());
     says(&t, "Keep this machine available while you're away?");
-    // `[Y/n]` on a desktop, `[y/N]` on a machine with a battery: answered
-    // either way.
-    says(&t, "It syncs your sessions and takes work from your other machines. [");
+    // `[Y/n]` on every machine, with a battery or without (R-SRV-11).
+    says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
     types(&mut t, b"n\r");
-    says(&t, "Not enabled. `gruntas machines always-on on` does it later.");
+    says(&t, "Not installed. `gruntas server install` does it later.");
     says(&t, "12 words that stand in for a device of yours");
     says(&t, "Nobody else can do this for you, gruntas included.");
     says(&t, "[Enter] saved   [s] later");
@@ -195,9 +201,20 @@ fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
     ends(&mut t);
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_some()), "the kit is on the list");
     let state = b.state();
-    assert!(state["always_on_asked"] == true && state["kit_offered"] == true, "{state}");
+    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["kit_offered"] == true, "{state}");
     assert!(!b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "declined: nothing installed");
+    let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
+    assert!(config.contains("\"declined\": true"), "the no is recorded as `server uninstall` records it: {config}");
     assert!(!t.text().contains(REMINDER), "a kit: no reminder");
+
+    // The answer is kept where `server uninstall` keeps it: a setup that
+    // forgot it asked does not ask again.
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"kit_offered\": true}\n").unwrap();
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "gruntas help agents");
+    ends(&mut t);
+    assert!(!t.text().contains("Keep this machine"), "{:?}", t.text());
+    assert_eq!(b.state()["always_on_asked"], true);
 
     // Set up: the overview alone.
     let mut t = wide(b.command(&api, &[]));
@@ -208,7 +225,7 @@ fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
 
 /// "Later" at the kit leaves the list without one, and the overview reminds
 /// the person while it is their only machine, as `gruntas machines` does; the
-/// kit is not offered again. A yes at the always-on question installs the
+/// kit is not offered again. A yes at the server question installs the
 /// service (the service manager here only logs): on Linux only, where that
 /// stand-in is `systemctl`.
 #[cfg(target_os = "linux")]
@@ -221,8 +238,9 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     types(&mut t, b"\r");
     signs_in(&r, &t);
     connects_claude(&mut t);
-    says(&t, "It syncs your sessions and takes work from your other machines. [");
-    types(&mut t, b"y\r");
+    // Enter alone is yes, on this machine whether it has a battery or not.
+    says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
+    types(&mut t, b"\r");
     says(&t, "This machine stays available");
     says(&t, "[Enter] saved   [s] later");
     types(&mut t, b"s\r");
@@ -232,14 +250,24 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     let unit = std::fs::read_to_string(b.root.join("home/.config/systemd/user/gruntas-host.service")).unwrap_or_default();
     assert!(unit.contains("GRUNTAS_HOST_IDLE=0"), "a yes installs the service: {unit}");
     let log = std::fs::read_to_string(b.root.join("systemctl.log")).unwrap_or_default();
-    assert!(log.contains("--user enable --now gruntas-host.service"), "{log}");
+    assert!(log.contains("--user daemon-reload\n--user enable --now gruntas-host.service\n"), "{log}");
+    let linger = std::fs::read_to_string(b.root.join("loginctl.log")).unwrap_or_default();
+    assert!(linger.contains("--no-ask-password enable-linger "), "a yes turns linger on: {linger}");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "later: no kit");
 
     // The next run: reminded again, never offered the kit again; piped too.
+    // A setup that forgot it asked does not ask again either: the service
+    // installed is the answer (R-SRV-11).
+    let path = b.root.join("home/.gruntas/first-run.json");
+    let mut state = b.state();
+    state["always_on_asked"] = false.into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     let mut t = wide(b.command(&api, &[]));
     says(&t, REMINDER);
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
+    assert!(!t.text().contains("Keep this machine"), "installed: not asked again: {:?}", t.text());
+    assert_eq!(b.state()["always_on_asked"], true);
     let out = b.command(&api, &[]).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
     let out = b.command(&api, &["machines", "--format", "human"]).output().unwrap();

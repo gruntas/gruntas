@@ -136,7 +136,8 @@ pub fn websocket_addr(env: &dyn Fn(&str) -> String, config: Option<&serde_json::
 
 /// The lock a starting `gruntas` holds while it checks for a daemon and
 /// spawns one: `flock` on `host.lock`, let go when dropped (or when the
-/// process dies, so a crashed starter never wedges the next).
+/// process dies, so a crashed starter never wedges the next). A daemon
+/// handing over to the service holds it too (`server::Handover`).
 pub struct Lock {
     _held: std::fs::File,
 }
@@ -207,7 +208,7 @@ pub async fn ensure(env: &dyn Fn(&str) -> String, cwd: &Path, version: &str, ans
             Err(client::ConnectError::Absent) if tokio::time::Instant::now() >= deadline => {
                 return Err(EngineError::new(
                     "host_unavailable",
-                    format!("the host daemon did not open {} within {} s — its log says why: `gruntas host status`", path.display(), SPAWN_WAIT.as_secs()),
+                    format!("the host daemon did not open {} within {} s — its log says why: `gruntas server logs`", path.display(), SPAWN_WAIT.as_secs()),
                 ));
             }
             Err(client::ConnectError::Absent) => {
@@ -404,6 +405,51 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
     })
 }
 
+/// Tells the daemon that runs to hand over to the service once its turns
+/// finish (R-SRV-6): it then stops listening, starts the service and exits.
+/// Answers its pid, or none when none runs.
+pub fn hand_over(env: &dyn Fn(&str) -> String, version: &str) -> Result<Option<u32>, EngineError> {
+    runtime()?.block_on(async {
+        let Some(c) = running(env, version).await? else { return Ok(None) };
+        c.hand_over(false).await?;
+        Ok(Some(c.pid))
+    })
+}
+
+/// Takes back a handover the daemon that runs has pending, when it has
+/// one: `gruntas server uninstall`, whose service is gone. A daemon with
+/// none pending, or older than the handover, is not asked.
+pub fn cancel_handover(env: &dyn Fn(&str) -> String, version: &str) -> Result<(), EngineError> {
+    runtime()?.block_on(async {
+        let Some(c) = running(env, version).await? else { return Ok(()) };
+        if c.status().await?.takeover_pending { c.hand_over(true).await } else { Ok(()) }
+    })
+}
+
+/// How long `server start` waits for the daemon to answer its `Stay`.
+const STAY_WAIT: Duration = Duration::from_secs(5);
+
+/// `gruntas server start`: the daemon told to drop its idle exit, started
+/// with `spawn` first when none runs (R-SRV-7). Answers how it is now.
+pub fn stay(env: &dyn Fn(&str) -> String, version: &str, spawn: &Spawn<'_>) -> Result<crate::protocol::HostStatus, EngineError> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    runtime()?.block_on(async {
+        let c = ensure(env, &cwd, version, false, spawn).await?;
+        if let Some(e) = stay_refused(&c.gruntas_version, version) {
+            return Err(e);
+        }
+        c.stay(STAY_WAIT).await?;
+        c.status().await
+    })
+}
+
+/// Why the daemon of gruntas `daemon` cannot be told to stay by gruntas
+/// `mine`: one of an older release reads no `Stay`, and drops it
+/// unanswered — the usual state right after an upgrade.
+pub fn stay_refused(daemon: &str, mine: &str) -> Option<EngineError> {
+    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the host daemon runs gruntas {daemon}, older than this {mine}, and cannot be told to stay — `gruntas server stop`, then `gruntas server start`")))
+}
+
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
 /// log holds, the running turn so far, then live until that turn's result.
 /// A session with no turn running prints its log and ends.
@@ -443,7 +489,7 @@ pub fn attach(env: &dyn Fn(&str) -> String, version: &str, session: &str, out: &
                     }
                     live = true;
                 }
-                else => return Err(EngineError::new("host_gone", "the host daemon closed the connection before the turn ended — `gruntas host status` says whether it is up")),
+                else => return Err(EngineError::new("host_gone", "the host daemon closed the connection before the turn ended — `gruntas server status` says whether it is up")),
             }
         }
     })
@@ -625,5 +671,16 @@ mod tests {
         assert!(!older("0.0.0-golden", "0.13.0"));
         assert!(!older("0.12.1", "0.0.0-golden"));
         assert!(!older("", "0.13.0"));
+    }
+
+    /// R-SRV-7: `server start` never sends `Stay` to a daemon of an older
+    /// release, which would drop it unanswered; it says to restart it.
+    #[test]
+    fn r_srv_7_start_refuses_a_daemon_of_an_older_release() {
+        let e = stay_refused("2026.12.1", "2026.12.2").expect("refused");
+        assert_eq!(e.code, "stale_daemon");
+        assert!(e.message.contains("`gruntas server stop`, then `gruntas server start`"), "{}", e.message);
+        assert!(stay_refused("2026.12.2", "2026.12.2").is_none());
+        assert!(stay_refused("2026.12.3", "2026.12.2").is_none(), "a newer daemon knows the frame");
     }
 }

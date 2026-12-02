@@ -253,7 +253,7 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     // No account, and not chosen to go without: it fails, and says how to sign in.
     let out = b.gruntas(&["doctor", "--json"], &[]);
     let d = stdout_json(&out);
-    assert_eq!(names(&d), ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox"], "{d}");
+    assert_eq!(names(&d), ["account", "machine", "server", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox"], "{d}");
     assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "account")["fix"].as_str()), (Some("fail"), Some("gruntas login")), "{d}");
     assert!(!out.status.success(), "a failed check is a non-zero exit");
     let human = b.gruntas(&["doctor", "--format", "human"], &[]);
@@ -273,7 +273,7 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     // person's, so nothing about registration or the service is asked.
     let out = b.gruntas(&["doctor", "--json"], &[("GRUNTAS_TOKEN", "krowk_sk_ci#a")]);
     let d = stdout_json(&out);
-    assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "machine")["status"].as_str(), check(&d, "always_on")["status"].as_str()), (Some("pass"), Some("skip"), Some("skip")), "{d}");
+    assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "machine")["status"].as_str(), check(&d, "server")["status"].as_str()), (Some("pass"), Some("skip"), Some("skip")), "{d}");
     assert!(out.status.success(), "{d}");
 
     // Signed in with a key, on a machine never registered: that fails with
@@ -283,7 +283,7 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     let d = stdout_json(&out);
     assert_eq!(check(&d, "account")["status"], "pass", "{d}");
     assert_eq!((check(&d, "machine")["status"].as_str(), check(&d, "machine")["fix"].as_str()), (Some("fail"), Some("gruntas login")), "{d}");
-    assert_eq!(check(&d, "always_on")["status"], "skip", "{d}");
+    assert_eq!(check(&d, "server")["status"], "skip", "{d}");
     assert!(!out.status.success());
 }
 

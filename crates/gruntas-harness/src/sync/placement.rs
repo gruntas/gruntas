@@ -19,13 +19,17 @@
 //! ready instance of the model's, no capacity announced (a host older than
 //! allocation), no free agent slot counting this supervisor's own
 //! placements on it of the last `RECENT` as slots in use, D9, added
-//! saturating; this machine only for the model). Then this machine unless it is
-//! `busy` (D4, D5); else the others ranked by free agent slots, then free
-//! build slots, then lowest load per core, then most free memory; a
-//! machine whose instance of the model reports it is near its usage limit
-//! comes after every one whose does not (how this reads D6's "less
-//! preferred"). A `HostPin` narrows it: a machine by name, `any` (the most
-//! room, this machine no more preferred than another), or `any:<os>`. The
+//! saturating; this machine only for the model). Then this machine unless
+//! it is `busy` (D5) or the best of the others has `ROOMIER_BY` more
+//! `headroom` and is not near its usage limit (the server's D5, in place
+//! of D4's "unless it is busy"); else the others ranked by free agent
+//! slots, then free build slots, then lowest load per core, then most free
+//! memory; a machine whose instance of the model reports it is near its
+//! usage limit comes after every one whose does not (how this reads D6's
+//! "less preferred"). The best of the others is the first so ranked: one
+//! further down is not weighed against this machine. A `HostPin` narrows
+//! it: a machine by name, `any` (the most room, this machine no more
+//! preferred than another), or `any:<os>`. The
 //! picks are the first, at most one more machine to send to (D11), and
 //! last this machine, when it can take the task and is not already first:
 //! a task whose remote picks all refused runs here, busy or not. A pin to
@@ -66,7 +70,7 @@
 
 use super::announce::Announcer;
 use gruntas_client::host_command::{key_shaped, slug_shaped, HostAnswer, JobRef, ModelChoice, RunTask};
-use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity};
+use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity, NotAccepting};
 use gruntas_client::protocol::{BudgetLimits, Item, LimitState, LogBody, LogEvent, ModelRef, PermissionMode, TurnStatus, Usage};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -90,9 +94,14 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
 /// Under this much free memory a machine is busy (D5).
 pub const MIN_FREE_MEMORY: u64 = 2 << 30;
+/// How much more `headroom` a remote needs than this machine to go first
+/// with no host pin (the server's D5): two equally idle machines do not
+/// trade tasks on noise.
+pub const ROOMIER_BY: f64 = 0.25;
 
 /// Where a call asks its task to run (R-ALLOC-10). No pin is the default
-/// rule: here, unless here is busy (D4).
+/// rule: here, unless here is busy or another machine is clearly roomier
+/// (the server's D5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostPin {
     /// That machine, by its name on the device list.
@@ -223,6 +232,24 @@ pub fn busy(c: &Capacity) -> Option<String> {
     None
 }
 
+/// How much room a machine has, 0 to 1 (the server's D5): 1 − the largest
+/// of load per core, agent slots in use (this supervisor's recent
+/// placements on it counted, D9) and build slots in use, each of its total.
+/// A total of none counts as nothing in use.
+pub fn headroom(c: &Candidate) -> f64 {
+    let Some(cap) = &c.announcement.capacity else { return 0.0 };
+    let share = |used: u32, total: u32| if total == 0 { 0.0 } else { f64::from(used) / f64::from(total) };
+    let load = if cap.cores == 0 { 0.0 } else { cap.load_1m / f64::from(cap.cores) };
+    let agents = share(cap.agent_slots.in_use.saturating_add(c.placed_recently), cap.agent_slots.total);
+    (1.0 - load.max(agents).max(share(cap.build_slots.in_use, cap.build_slots.total))).clamp(0.0, 1.0)
+}
+
+/// Whether `there` has clearly more room than `here`: `ROOMIER_BY` more
+/// headroom, to within rounding.
+fn roomier(there: f64, here: f64) -> bool {
+    there - here >= ROOMIER_BY - 1e-9
+}
+
 /// `url` as a `git clone` is told it: a password or token never, and for
 /// `http` and `https` no user either. An `ssh` or scp-style user stays, as
 /// `git clone` needs it, since it is no secret.
@@ -256,8 +283,12 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
         let Some(cap) = &a.capacity else {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
         };
-        if !a.accepting {
-            return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on"));
+        match a.not_accepting() {
+            None => {}
+            Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
+            Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas server accept on")),
+            // A reason from a newer gruntas: no fix this one can name.
+            Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
         }
         if !a.repositories.iter().any(|r| r.origin == ask.origin) {
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));
@@ -274,10 +305,16 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     }
 }
 
+/// Whether a machine's instance of the model reports it is near its usage
+/// limit (D6).
+fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
+    instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed)
+}
+
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> (bool, std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>) {
     let cap = c.announcement.capacity.unwrap_or_default();
-    let near = instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed);
+    let near = near_limit(c, ask);
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
     (near, std::cmp::Reverse(agents), std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
@@ -350,19 +387,28 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
         }
         None => {
             let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
-            if here.is_some() && here_busy.is_none() {
-                return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() });
-            }
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
-            let mut picks: Vec<Pick> = ranked(&others, candidates, ask).into_iter().take(2).map(Pick::There).collect();
+            let order = ranked(&others, candidates, ask);
+            let mut why = here_busy.map(|b| format!("this machine is busy ({b})"));
+            // Here unless busy, or the best of the others is clearly roomier
+            // and not near its usage limit, as this machine never is.
+            if let (Some(h), None) = (here, &why) {
+                let mine = headroom(&candidates[h]);
+                match order.first().map(|&i| (&candidates[i], headroom(&candidates[i]))) {
+                    Some((best, theirs)) if !near_limit(best, ask) && roomier(theirs, mine) => {
+                        why = Some(format!("it has more room (headroom {theirs:.2}, here {mine:.2})"));
+                    }
+                    _ => return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() }),
+                }
+            }
+            let mut picks: Vec<Pick> = order.into_iter().take(2).map(Pick::There).collect();
             if here.is_some() {
                 picks.push(Pick::Here);
             }
-            let why = match (here_busy, candidates.iter().find(|c| c.here)) {
-                (Some(b), _) => format!("this machine is busy ({b})"),
-                (None, Some(h)) => format!("this machine cannot take it ({})", ruled_out(h, ask).unwrap_or_default()),
-                (None, None) => "the most room".into(),
-            };
+            let why = why.unwrap_or_else(|| match candidates.iter().find(|c| c.here) {
+                Some(h) => format!("this machine cannot take it ({})", ruled_out(h, ask).unwrap_or_default()),
+                None => "the most room".into(),
+            });
             Ok(Choice { picks, why })
         }
     }
@@ -785,7 +831,9 @@ impl Placer {
         let (origin, clone_url) = repository.clone().unwrap_or_default();
         let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref() };
         let room = ruled_out(&here, &ask).is_none() && here.announcement.capacity.as_ref().and_then(busy).is_none();
-        // The usual case reads nothing from the registry (D4).
+        // The usual case reads nothing from the registry: here has room, and
+        // more headroom than any other machine could beat (the server's D5).
+        let room = room && headroom(&here) > 1.0 - ROOMIER_BY;
         if spec.host.is_none() && room {
             return self.at_home(task, &spec, here_mode, &model, &here_name, "this machine has room".into());
         }
@@ -1098,6 +1146,7 @@ mod tests {
             capacity: Some(capacity),
             repositories: vec![AnnouncedRepository { directory: format!("/home/ann/{name}/app"), origin: ORIGIN.into() }],
             accepting: true,
+            not_accepting_reason: None,
             steer: None,
             form: None,
         };
@@ -1167,7 +1216,13 @@ mod tests {
         assert!(ruled_out(&m, &ask(&none, None)).is_some(), "offline");
         let mut m = machine("m", false);
         m.announcement.accepting = false;
-        assert!(ruled_out(&m, &ask(&none, None)).is_some(), "not accepting");
+        assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("accept on"), "not accepting");
+        m.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
+        let battery = ruled_out(&m, &ask(&none, None)).unwrap();
+        assert!(battery == "m is on battery — it takes work again on mains power", "R-SRV-9: {battery}");
+        m.announcement.not_accepting_reason = Some(NotAccepting::Other);
+        let other = ruled_out(&m, &ask(&none, None)).unwrap();
+        assert!(other == "m does not take work from your other machines now", "a newer host's reason names no fix: {other}");
         let mut m = machine("m", false);
         m.announcement.repositories.clear();
         assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("git clone https://github.com/acme/app.git"), "no clone, and the fix");
@@ -1226,6 +1281,69 @@ mod tests {
 
         assert_eq!(choose(&[busy_here.clone(), b.clone()], &ask(&none, None)).unwrap().picks, [Pick::There(1), Pick::Here], "the only other machine refusing: here");
         assert_eq!(choose(&[busy_here], &ask(&none, None)).unwrap().picks, [Pick::Here], "busy, but no other machine can take it: here");
+    }
+
+    /// The server's D5 (R-SRV-10): with no pin a remote goes first only
+    /// with `ROOMIER_BY` more headroom than here, or when here is busy; the
+    /// ranking among remotes, the near-limit penalty and pins are as before.
+    #[test]
+    fn r_srv_10_a_clearly_roomier_machine_takes_the_task() {
+        let none = anthropic();
+        let mut here = machine("here", true);
+        cap(&mut here).build_slots.in_use = 2;
+        assert_eq!(headroom(&here), 0.5, "half its build slots in use");
+        let mut placed = machine("p", false);
+        cap(&mut placed).agent_slots.in_use = 5;
+        placed.placed_recently = 1;
+        assert_eq!(headroom(&placed), 0.25, "this supervisor's recent placements count");
+
+        let mut close = machine("b", false);
+        cap(&mut close).load_1m = 2.08;
+        assert!((headroom(&close) - 0.74).abs() < 1e-9);
+        assert_eq!(choose(&[here.clone(), close], &ask(&none, None)).unwrap(), Choice { picks: vec![Pick::Here], why: "this machine has room".into() }, "+0.24: here");
+
+        let mut roomier = machine("b", false);
+        cap(&mut roomier).build_slots.in_use = 1;
+        assert_eq!(headroom(&roomier), 0.75);
+        let got = choose(&[here.clone(), roomier.clone()], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(1), Pick::Here], "+0.25: the other machine, here the fallback");
+        assert_eq!(got.why, "it has more room (headroom 0.75, here 0.50)");
+
+        let mut short = machine("here", true);
+        cap(&mut short).free_memory = MIN_FREE_MEMORY - 1;
+        let got = choose(&[short, machine("b", false)], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(1), Pick::Here], "busy here: the other machine, though no roomier");
+        assert!(got.why.starts_with("this machine is busy ("), "{}", got.why);
+
+        let mut limited = machine("c", false);
+        limited.announcement.instances[0].limit = Some(LimitStatus { status: LimitState::Warning, window: None, used_percent: Some(90.0), resets_at_ms: None });
+        let got = choose(&[here.clone(), limited, roomier.clone()], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(2), Pick::There(1), Pick::Here], "a machine near its limit ranks after one that is not, though roomier");
+        assert_eq!(got.why, "it has more room (headroom 0.75, here 0.50)");
+
+        let mut near = roomier.clone();
+        near.announcement.instances[0].limit = Some(LimitStatus { status: LimitState::Warning, window: None, used_percent: Some(90.0), resets_at_ms: None });
+        assert_eq!(choose(&[here.clone(), near], &ask(&none, None)).unwrap(), Choice { picks: vec![Pick::Here], why: "this machine has room".into() }, "roomier, but near its limit: here, which never is");
+
+        let mut first = machine("b", false);
+        cap(&mut first).load_1m = 5.0;
+        let mut second = machine("c", false);
+        cap(&mut second).agent_slots.in_use = 1;
+        assert!(headroom(&first) - headroom(&here) < ROOMIER_BY && headroom(&second) - headroom(&here) >= ROOMIER_BY);
+        let got = choose(&[here.clone(), first, second], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::Here], "the first ranked by free agent slots is not clearly roomier, the second is: here");
+
+        let mut loaded = machine("here", true);
+        cap(&mut loaded).load_1m = 6.0;
+        let mut b = machine("b", false);
+        cap(&mut b).agent_slots.in_use = 1;
+        assert!(headroom(&b) - headroom(&loaded) >= ROOMIER_BY);
+        assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, None)).unwrap().picks[0], Pick::There(1), "no pin: the roomier one");
+        let named = HostPin::Machine("here".into());
+        assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, Some(&named))).unwrap(), Choice { picks: vec![Pick::Here], why: "you asked for this machine".into() }, "a pin by name as before");
+        for pin in [HostPin::Any, HostPin::Os("linux".into())] {
+            assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, Some(&pin))).unwrap().picks, [Pick::Here], "{pin:?} ranks by free agent slots first, as before");
+        }
     }
 
     /// Slice 07 (D11): a `started` counts by `notAfterMs` and the grace;
@@ -1460,6 +1578,24 @@ mod tests {
         assert_eq!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Here { why: "this machine has room".into() }));
         assert_eq!(f.others_read.load(Ordering::SeqCst), 0);
         assert_eq!(stream_line(&Progress::Here { why: "this machine has room".into() }).unwrap(), "Running here: this machine has room.");
+    }
+
+    /// R-SRV-10: with a clearly roomier machine the task goes there, and
+    /// the parent's stream says why; here with less room than that reads
+    /// the other machines.
+    #[test]
+    fn a_clearly_roomier_machine_takes_the_task_and_the_stream_says_so() {
+        let mut f = Arc::try_unwrap(fleet(false, &["b"], &[("b", vec![started()])])).ok().unwrap();
+        cap(f.here.as_mut().unwrap()).agent_slots.in_use = 4;
+        let f = Arc::new(f);
+        *f.events.lock().unwrap() = completed_child();
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let running = p.placed(&h, Duration::from_secs(5)).unwrap();
+        assert_eq!(stream_line(&running).unwrap(), "Running on b: it has more room (headroom 0.88, here 0.50).");
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.why.as_str()), ("b", "it has more room (headroom 0.88, here 0.50)"));
+        assert_eq!(f.others_read.load(Ordering::SeqCst), 1);
     }
 
     /// R-ALLOC-7, 8, 14: with here busy the job goes to the other machine,

@@ -305,7 +305,7 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
         let (_, machines, _) = read(ctx, &k, "the god agent")?;
         let (m, s, device) = holder(&machines, session, "no session")?;
         if m.health != Health::Serving {
-            return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start gruntas's host service there", m.name)));
+            return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.name)));
         }
         let a = super::synced::announcer(ctx, false)?;
         let answer = god::ask(&a, &device, &m.name, &command(s.clone()), god::ASK_WAIT).map_err(|(code, why)| fail(&code, why))?;
@@ -339,7 +339,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let presence = presences.iter().find(|p| p.device.eq_ignore_ascii_case(&device.to_string()));
     if !presence.is_some_and(|p| p.online) {
         let seen = presence.map_or_else(|| "not announced now".to_string(), |p| format!("last seen {}", super::synced::ago(&p.updated_at, jiff::Timestamp::now())));
-        let mut e = fail("machine_unknown", format!("{name} is UNKNOWN: its presence lapsed ({seen}), so it was not pinged — start gruntas's host service there, or gruntas machines always-on on"));
+        let mut e = fail("machine_unknown", format!("{name} is UNKNOWN: its presence lapsed ({seen}), so it was not pinged — start the server there: gruntas server install"));
         let mut details = json!({"machine": name, "device": device.to_string(), "health": Health::Unknown});
         if let Some(s) = &session {
             details["session"] = json!(s);

@@ -75,20 +75,127 @@ fn ease_07_each_machines_subcommand_answers_as_its_old_command() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// `always-on` takes on or off, and `host enable` and `host disable` still
-/// route; none of them is left to guess what was meant.
+/// `always-on` takes on or off; it is not left to guess what was meant.
 #[test]
 fn ease_07_always_on_needs_on_or_off_and_the_host_forms_still_route() {
     let home = home("always-on");
     for args in [&["machines", "always-on"][..], &["machines", "always-on", "maybe"]] {
         let out = gruntas(&home, args);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("always-on on"), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("gruntas server install"), "{}", String::from_utf8_lossy(&out.stderr));
     }
-    for args in [&["host", "enable"][..], &["host", "disable"], &["hosts"], &["machines", "accept", "on"]] {
+    for args in [&["hosts"][..], &["machines", "accept", "on"]] {
         let out = gruntas(&home, args);
         assert!(!String::from_utf8_lossy(&out.stderr).contains("unknown_command"), "{args:?} still routes");
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The built binary with no service manager and no `loginctl` on its PATH,
+/// so a test never runs either.
+fn gruntas_without_tools(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gruntas"))
+        .args(args)
+        .env_clear()
+        .env("PATH", home)
+        .env("HOME", home)
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// R-SRV-13, R-SRV-5: `machines always-on on|off` and `host enable|disable`
+/// run `server install` and `uninstall`, word for word, and are not in
+/// their group's help. `uninstall` records that the person declined the
+/// server, keeping the rest of config.json.
+#[test]
+fn r_srv_13_the_old_install_names_run_server_install_and_uninstall() {
+    let home = home("server-install");
+    let said = |o: &Output| (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string());
+    // Each from nothing in place: one the last left written needs no reload.
+    let fresh = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(home.join(".config"));
+        let _ = std::fs::remove_dir_all(home.join("Library"));
+        said(&gruntas_without_tools(&home, args))
+    };
+    let install = fresh(&["server", "install"]);
+    // No service manager here: install says each command before it runs
+    // it (on stderr, off a terminal), and the first it could not run.
+    assert!(install.2.starts_with("$ ") && install.2.contains("could not run"), "{install:?}");
+    for old in [&["machines", "always-on", "on"][..], &["host", "enable"]] {
+        assert_eq!(fresh(old), install, "{old:?}");
+    }
+    std::fs::write(home.join(".gruntas/config.json"), json!({"sync": {"accept": false}}).to_string()).unwrap();
+    let uninstall = said(&gruntas_without_tools(&home, &["server", "uninstall"]));
+    assert_eq!(uninstall.0, Some(0), "{uninstall:?}");
+    assert_eq!(config(&home), json!({"sync": {"accept": false}, "server": {"declined": true}}));
+    for old in [&["machines", "always-on", "off"][..], &["host", "disable"]] {
+        assert_eq!(said(&gruntas_without_tools(&home, old)), uninstall, "{old:?}");
+    }
+    // Each group's list of commands; its prose may name the old forms.
+    let help = |group: &str| String::from_utf8_lossy(&gruntas(&home, &["help", group]).stdout).split("Commands (").nth(1).unwrap_or_default().to_string();
+    let (machines, host, server) = (help("machines"), help("host"), help("server"));
+    assert!(!machines.contains("always-on"), "{machines}");
+    assert!(!host.contains("enable") && !host.contains("disable"), "{host}");
+    assert!(server.contains("install") && server.contains("uninstall"), "{server}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// R-SRV-5, R-SRV-3: `install` clears a decline; run again with nothing
+/// declined and everything in place, it leaves config.json byte for byte as
+/// it was and restarts nothing. The service manager and `loginctl` here only
+/// log (as in `first_run.rs`): the unit is running once told to be, and
+/// linger is on once turned on.
+#[cfg(target_os = "linux")]
+#[test]
+fn r_srv_5_install_clears_the_decline_and_then_leaves_config_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("server-install-stubbed");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = home.join("systemctl.log");
+    let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled|is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
+    let linger = home.join("loginctl.log");
+    let loginctl = format!("#!/bin/sh\necho \"$@\" >> {0}\nif [ \"$1\" = show-user ]; then grep -q enable-linger {0} && echo Linger=yes || echo Linger=no; fi\nexit 0\n", linger.display());
+    for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
+        std::fs::write(bin.join(name), text).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let install = || {
+        Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(["server", "install"])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &home)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let said = |o: &Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    std::fs::write(home.join(".gruntas/config.json"), json!({"sync": {"accept": false}, "server": {"declined": true}}).to_string()).unwrap();
+    let first = install();
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(config(&home), json!({"sync": {"accept": false}}));
+    // Written as no gruntas writes it, so a rewrite would show.
+    let before = br#"{"sync":{"accept":false}}"#.to_vec();
+    std::fs::write(home.join(".gruntas/config.json"), &before).unwrap();
+    let ran = std::fs::read_to_string(&log).unwrap().len();
+    let lingered = std::fs::read_to_string(&linger).unwrap();
+    assert!(lingered.contains("enable-linger"), "{lingered}");
+    let again = install();
+    assert_eq!(again.status.code(), Some(0), "{}", said(&again));
+    assert_eq!(std::fs::read(home.join(".gruntas/config.json")).unwrap(), before, "nothing declined: config.json is not rewritten");
+    // Only asked, never told: everything was in place.
+    let second = std::fs::read_to_string(&log).unwrap()[ran..].to_string();
+    assert!(second.lines().all(|l| l.contains("is-enabled") || l.contains("is-active")), "{second}");
+    let linger_again = std::fs::read_to_string(&linger).unwrap()[lingered.len()..].to_string();
+    assert!(!linger_again.contains("enable-linger"), "linger was on: {linger_again}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

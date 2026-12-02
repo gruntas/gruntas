@@ -89,7 +89,7 @@ impl Machine {
 
     fn command(&self, exe: &str) -> std::process::Command {
         let mut cmd = std::process::Command::new(exe);
-        cmd.env_clear()
+        cmd.env_clear().env("GRUNTAS_TEST_POWER", "ac")
             .env("HOME", self.0.join("home"))
             .env("XDG_RUNTIME_DIR", self.0.join("run"))
             .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -274,7 +274,7 @@ impl Scratch {
 
     fn command(&self, program: &std::path::Path) -> std::process::Command {
         let mut c = std::process::Command::new(program);
-        c.env_clear().env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default());
+        c.env_clear().env("GRUNTAS_TEST_POWER", "ac").env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default());
         c
     }
 
@@ -490,6 +490,7 @@ impl Person {
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "0".into()),
+            ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, name)),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
@@ -1176,4 +1177,68 @@ fn ld08_refused_under_children(p: &Person, decision: &str) {
     let s = gruntas_harness::daemon::lists::Store::load(&p.homes[a].dir(), jiff::Timestamp::now()).unwrap();
     assert!(s.decision(&second).unwrap().answer.is_none(), "nothing was recorded");
     assert_eq!(s.decision(decision).unwrap().state, gruntas_client::lists::DecisionState::Applied);
+}
+
+/// R-SRV-1, R-SRV-2: `gruntas server status --json` reads a live daemon
+/// started on demand without starting one of its own: its mode, and how
+/// long ago it announced this machine, which makes it reachable. With no
+/// service installed it is limited, and `--check` exits 4 with the record
+/// on the failure.
+#[test]
+fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
+    let mut p = Person::new("srv01");
+    let a = p.machine("a");
+    // On demand: with an idle window, as the first gruntas that needs it
+    // starts one.
+    for (k, v) in p.homes[a].env.iter_mut() {
+        if k == "GRUNTAS_HOST_IDLE" {
+            *v = "600".into();
+        }
+    }
+    let read = |h: &Home, args: &[&str]| {
+        let out = h.command(args).output().unwrap();
+        // A failure's envelope is on stderr.
+        let body = if out.stdout.is_empty() { &out.stderr } else { &out.stdout };
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_else(|e| panic!("{e}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+        (out.status.code(), v)
+    };
+    // Nothing runs, and asking starts nothing.
+    let (code, v) = read(&p.homes[a], &["server", "status", "--json"]);
+    assert_eq!((code, v["data"]["state"].as_str(), v["data"]["running"].as_bool()), (Some(0), Some("off"), Some(false)), "{v}");
+    let (code, _) = read(&p.homes[a], &["server", "--json"]);
+    assert_eq!(code, Some(0));
+    let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
+    assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(6), Some("server_down"), Some("off")), "{v}");
+    assert!(!walk(&p.homes[a].run).iter().any(|f| f.ends_with("host.sock")), "server status started a daemon");
+    // A config.json that is not JSON: the record is still printed, by both
+    // names (`host status` never read it), as not accepting.
+    let config = p.homes[a].home.join(".gruntas/config.json");
+    std::fs::write(&config, "{not json").unwrap();
+    for args in [&["server", "status", "--json"][..], &["host", "status", "--json"]] {
+        let (code, v) = read(&p.homes[a], args);
+        assert_eq!((code, v["data"]["state"].as_str(), v["data"]["acceptSetting"].as_bool()), (Some(0), Some("off"), Some(false)), "{args:?}: {v}");
+    }
+    std::fs::write(&config, "{}").unwrap();
+    p.homes[a].serve();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let data = loop {
+        let (_, v) = read(&p.homes[a], &["server", "status", "--json"]);
+        if v["data"]["daemon"]["lastAnnouncedMs"].is_u64() {
+            break v["data"].clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "never announced: {v}\n{}", p.homes[a].logs());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    assert_eq!((data["daemon"]["mode"].as_str(), data["daemon"]["idleWindow"].as_u64()), (Some("on_demand"), Some(600_000)), "{data}");
+    assert!(data["daemon"]["lastAnnouncedMs"].as_u64().unwrap() < 30_000, "{data}");
+    assert_eq!((data["running"].as_bool(), data["reachable"].as_bool(), data["installed"].as_bool()), (Some(true), Some(true), Some(false)), "{data}");
+    assert_eq!(data["state"], "limited", "{data}");
+    assert!(data["blockers"].as_array().unwrap().iter().any(|b| b["code"] == "not_installed" && b["fix"] == "gruntas server install"), "{data}");
+    // `host status`, its older name, prints the same record.
+    let (_, v) = read(&p.homes[a], &["host", "status", "--json"]);
+    assert_eq!(v["data"]["daemon"]["mode"], "on_demand", "{v}");
+    // And what it printed before, where it printed it (R-SRV-13).
+    assert_eq!((v["data"]["pid"].as_u64(), v["data"]["idleExitMs"].as_u64()), (data["daemon"]["pid"].as_u64(), Some(600_000)), "{v}");
+    let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
+    assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(4), Some("server_limited"), Some("limited")), "{v}");
 }

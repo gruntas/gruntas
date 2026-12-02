@@ -35,6 +35,8 @@ mod host;
 #[cfg(all(feature = "harness", unix))]
 mod accept;
 #[cfg(all(feature = "harness", unix))]
+mod server;
+#[cfg(all(feature = "harness", unix))]
 mod power;
 mod machine;
 #[cfg(feature = "harness")]
@@ -467,19 +469,31 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(feature = "harness")]
         ["mcp", "logout", ..] => mcp::logout(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
-        ["host"] => host::status(ctx),
+        ["server"] | ["server", "status", ..] => server::status(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "accept", ..] => accept::accept(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "uninstall", ..] | ["host", "disable", ..] => server::uninstall(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "start", ..] => server::start(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "stop", ..] => server::stop(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "run", ..] => host::serve(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "logs", ..] => server::logs(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["host"] => server::status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "serve", ..] => host::serve(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["host", "status", ..] => host::status(ctx),
+        ["host", "status", ..] => server::status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "attach", ..] => host::attach(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
-        ["host", "stop", ..] => host::stop(ctx),
-        #[cfg(all(feature = "harness", unix))]
-        ["host", "enable", ..] => host::enable(ctx, true),
-        #[cfg(all(feature = "harness", unix))]
-        ["host", "disable", ..] => host::enable(ctx, false),
+        ["host", "stop", ..] => server::stop(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
@@ -490,9 +504,9 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "always-on", ..] => match rest(2).first().map(String::as_str) {
-            Some("on") => host::enable(ctx, true),
-            Some("off") => host::enable(ctx, false),
-            _ => Err(fail("missing_argument", "say on or off: `gruntas machines always-on on` keeps this machine available while you're away, `off` stops that")),
+            Some("on") => server::install(ctx),
+            Some("off") => server::uninstall(ctx),
+            _ => Err(fail("missing_argument", "say on or off: `gruntas server install` keeps this machine serving while you're away, `gruntas server uninstall` stops that")),
         },
         #[cfg(all(feature = "harness", unix))]
         ["machines", "recovery"] => recovery::status(ctx),
@@ -856,8 +870,20 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             return Err(fail("bad_flag", "`--start-over` is only a flag of `gruntas sync init`"));
         }
         let mcp_add = words.starts_with(&["mcp", "add"]);
-        if f.given.contains("force") && !words.starts_with(&["host", "stop"]) && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
-            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas host stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
+        let stop = words.starts_with(&["server", "stop"]) || words.starts_with(&["host", "stop"]);
+        if f.given.contains("force") && !stop && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
+            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
+        }
+        if f.given.contains("if-idle") && !words.starts_with(&["server", "stop"]) {
+            return Err(fail("bad_flag", "`--if-idle` is only a flag of `gruntas server stop`"));
+        }
+        if f.given.contains("if-idle") && f.given.contains("force") {
+            return Err(fail("bad_flag", "`--if-idle` stops it only when nothing uses it, and `--force` though something does: give one"));
+        }
+        for name in ["follow", "lines"] {
+            if f.given.contains(name) && !words.starts_with(&["server", "logs"]) {
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas server logs`")));
+            }
         }
         for name in ["env", "header"] {
             if f.given.contains(name) && !mcp_add {
@@ -878,7 +904,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
+        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));

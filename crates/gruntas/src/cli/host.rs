@@ -5,11 +5,11 @@
 //!
 //! - `serve` (not listed): the daemon. The first `gruntas` that needs it
 //!   (`gruntas -p --daemon`) starts it detached; a service runs it too.
-//! - `status`: whether it runs, and what it holds.
+//! - `status`: now `gruntas server status` (`server`), the server record.
 //! - `attach <session>`: follows a session in it as stream-json — the log,
 //!   the turn so far, then live — until the running turn ends.
-//! - `enable` / `disable`: the systemd user unit or launchd agent that
-//!   keeps it running on an always-on machine (R-HOST-2).
+//! - `enable` / `disable`: now `gruntas server install` and `uninstall`;
+//!   the systemd user unit or launchd agent is written here (R-HOST-2).
 
 use super::{prompt, Ctx};
 use crate::output::Format;
@@ -18,7 +18,6 @@ use gruntas_harness::daemon::{self, server, service};
 use gruntas_harness::engine::EngineError;
 use gruntas_harness::host::HostConfig;
 use gruntas_harness::instances::Registry;
-use gruntas_harness::protocol::HostStatus;
 use gruntas_harness::{log, trust};
 use serde_json::json;
 use std::sync::Arc;
@@ -115,7 +114,10 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // refresh's requests to this, and the daemon tells clients its offer.
     let introduce_flags = ctx.f.clone();
     let introductions = gruntas_harness::sync::introduce::Introductions::new(Box::new(move || own_ctx(&introduce_flags, |ctx| super::pairing::introducer(ctx)).map_err(|e| (e.code(), gruntas_harness::sync::announce::words(&e)))));
-    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone()), turns_rx);
+    // When this machine was last announced, shared by the announcement's
+    // thread and the daemon's status (R-SRV-1).
+    let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), announced.clone()), turns_rx);
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
     let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
     // The accounts and ladder an attended launched session moves on by (D5),
@@ -124,7 +126,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,
@@ -160,6 +162,17 @@ fn raise_open_files(want: libc::rlim_t) {
     }
 }
 
+/// How this daemon was started (R-SRV-1): by the service, whose file sets
+/// `service::SERVICE_MARK`; to stay up, with no idle window; else on
+/// demand, by the first gruntas that needed it.
+pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duration>) -> &'static str {
+    match (env(service::SERVICE_MARK).trim().is_empty(), idle) {
+        (false, _) => "service",
+        (true, None) => "started",
+        (true, Some(_)) => "on_demand",
+    }
+}
+
 /// The supervisor's config: the policy and whether sync is set up, read
 /// again for every session (an edit of config.json, a `gruntas sync init`
 /// since the daemon started, holds at the next turn), and each bridge's
@@ -168,10 +181,12 @@ fn raise_open_files(want: libc::rlim_t) {
 /// status` checks them, their models from the models.dev cache, and the
 /// repositories `trusted` lists. The sessions another device starts here
 /// (R-HOST-4) run in `mode_for`'s mode.
-fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>) -> gruntas_harness::sync::auto::Config {
+#[allow(clippy::too_many_arguments)]
+fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, announced: Arc<std::sync::atomic::AtomicI64>) -> gruntas_harness::sync::auto::Config {
     use gruntas_harness::sync::{announce, auto};
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
+    let pin = ctx.env("GRUNTAS_TEST_POWER");
     auto::Config {
         socket: socket.to_path_buf(),
         sessions,
@@ -210,6 +225,8 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             mode_for,
             take: take_up(ctx),
             introductions: Some(introductions),
+            announced: Some(announced),
+            on_battery: Box::new(move || super::power::power_unless_pinned(&pin) == super::power::Power::Battery),
         }),
     }
 }
@@ -254,54 +271,13 @@ pub(super) fn own_ctx<R>(f: &super::flags::Flags, body: impl FnOnce(&mut Ctx) ->
     body(&mut ctx)
 }
 
-pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
-    let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
-    let service = service::path(service::Platform::here(), ctx.io.env).ok().filter(|p| p.is_file());
-    let status: Option<HostStatus> = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?;
-    let data = match &status {
-        Some(s) => json!({ "running": true, "socket": s.socket, "pid": s.pid, "version": s.gruntas_version, "stale": s.gruntas_version != super::VERSION, "uptimeMs": s.uptime_ms, "clients": s.clients.saturating_sub(1), "idleExitMs": s.idle_exit_ms, "websocket": s.websocket, "queuedBytes": s.queued_bytes, "caughtUp": s.caught_up, "sessions": s.sessions, "service": service }),
-        None => json!({ "running": false, "socket": socket, "service": service }),
-    };
-    if ctx.format != Format::Human {
-        let summary = if status.is_some() { "the host daemon is running" } else { "no host daemon is running" };
-        return super::sessions::emit_data(ctx, data, summary.into());
-    }
-    let out = &mut *ctx.io.stdout;
-    match &status {
-        None => {
-            let _ = writeln!(out, "not running — the next `gruntas -p --daemon` starts it");
-            let _ = writeln!(out, "socket   {}", socket.display());
-        }
-        Some(s) => {
-            let running = s.sessions.iter().filter(|x| x.running).count();
-            let _ = writeln!(out, "running  pid {}, gruntas {}, up {}", s.pid, s.gruntas_version, uptime(s.uptime_ms));
-            if s.gruntas_version != super::VERSION {
-                let _ = writeln!(out, "! It runs gruntas {}, and this is {} — `kill {}` once its sessions are done, and the next gruntas starts this one", s.gruntas_version, super::VERSION, s.pid);
-            }
-            let _ = writeln!(out, "socket   {}", s.socket);
-            if let Some(ws) = &s.websocket {
-                let _ = writeln!(out, "ws       ws://{ws} (loopback; token in host.token beside the socket)");
-            }
-            let _ = writeln!(out, "sessions {} ({running} running), {} other client{}", s.sessions.len(), s.clients.saturating_sub(1), if s.clients == 2 { "" } else { "s" });
-            let idle = s.idle_exit_ms.map_or("never — run as a service".into(), |ms| format!("after {} idle", uptime(ms)));
-            let _ = writeln!(out, "exits    {idle}");
-            for x in &s.sessions {
-                let _ = writeln!(out, "  {}{}", x.session_id, if x.running { "  running" } else { "" });
-            }
-        }
-    }
-    if let Some(p) = &service {
-        let _ = writeln!(out, "service  {}", p.display());
-    }
-    Ok(())
-}
-
-fn uptime(ms: u64) -> String {
+pub(super) fn uptime(ms: u64) -> String {
     let s = ms / 1000;
     match s {
         0..60 => format!("{s}s"),
         60..3600 => format!("{}m{:02}s", s / 60, s % 60),
-        _ => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        3600..86400 => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        _ => format!("{}d{:02}h", s / 86400, s / 3600 % 24),
     }
 }
 
@@ -327,69 +303,156 @@ pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }
 
-/// `enable`: the service file written, then the service manager told to
-/// start it now and at every login. `disable`: stopped, then removed.
-pub(super) fn enable(ctx: &mut Ctx, on: bool) -> Result<(), Error> {
-    let (file, stopped) = set_service(ctx, on)?;
-    let data = json!({ "enabled": on, "service": file, "stopped": stopped });
-    let summary = if on { format!("the host daemon runs as a service: {}", file.display()) } else { format!("the host service is stopped and {} removed", file.display()) };
-    if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, data, summary);
-    }
-    if let Some(pid) = stopped {
-        let _ = writeln!(ctx.io.stdout, "stopped the host daemon gruntas had started (pid {pid}); the service runs it from now on");
-    }
-    let _ = writeln!(ctx.io.stdout, "{summary}");
-    Ok(())
+/// What became of a daemon gruntas started on demand when the service was
+/// installed (R-SRV-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handed {
+    /// Stopped, for the service to start at once: its pid.
+    Stopped(u32),
+    /// Running a turn: told to start the service once its turns finish.
+    Pending(u32),
+    /// Running a turn, and of a release that cannot hand over: the service
+    /// starts at the next boot or login, or with `install` once it ends.
+    Stale,
+    /// Gone before it could be told: nothing holds the socket, so the
+    /// service starts now.
+    Gone,
 }
 
-/// What `enable` does, without saying so: the service file, and the pid of
-/// a daemon it let go. The join's offer runs it inside its own answer.
-pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
+/// What `install` made of a daemon gruntas started, from whether the
+/// service was already active, what the forced stop answered and what the
+/// handover answered — each none when it was not tried. None: no daemon
+/// of gruntas's ran, or the one that runs is the service's.
+pub(super) fn takeover(active: bool, stop: Option<Result<Option<u32>, EngineError>>, hand: Option<Result<Option<u32>, EngineError>>) -> Result<Option<Handed>, EngineError> {
+    if active {
+        return Ok(None);
+    }
+    match (stop, hand) {
+        (_, Some(Ok(Some(pid)))) => Ok(Some(Handed::Pending(pid))),
+        (_, Some(Ok(None))) => Ok(Some(Handed::Gone)),
+        // D9: install never refuses because the person is working.
+        (_, Some(Err(e))) if e.code == "host_stale" => Ok(Some(Handed::Stale)),
+        (_, Some(Err(e))) | (Some(Err(e)), None) => Err(e),
+        (Some(Ok(pid)), None) => Ok(pid.map(Handed::Stopped)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// A forced stop refused because a turn runs: the daemon is told to hand
+/// over instead.
+fn busy(stop: &Option<Result<Option<u32>, EngineError>>) -> bool {
+    matches!(stop, Some(Err(e)) if e.code == "host_busy")
+}
+
+/// What `gruntas server install` does, without saying so: the service
+/// file, and what became of a daemon gruntas started. The join's and first
+/// run's offers run it inside their own answer.
+pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<Handed>), Error> {
+    apply_service(ctx, on, false, false)
+}
+
+/// `install` (`on`): the service file written when it differs, then each
+/// command still missing (`service::install`), each said first when `say`.
+/// `uninstall`: stopped, then its file removed; linger is left alone.
+pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> Result<(std::path::PathBuf, Option<Handed>), Error> {
     let platform = service::Platform::here();
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
-    if on {
-        let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
-        let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env);
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| fail("write_failed", format!("{} could not be made: {e}", dir.display())))?;
+    let said = |ctx: &mut Ctx, c: &[String]| {
+        if say {
+            let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
+            let _ = writeln!(out, "$ {}", c.join(" "));
         }
-        std::fs::write(&file, text).map_err(|e| fail("write_failed", format!("{} could not be written: {e}", file.display())))?;
-    }
-    // A daemon started on demand holds the socket the service would bind,
-    // and a service that cannot bind fails its restarts: it is let go
-    // first, once no turn runs in it.
-    // Enabled again: the daemon up is the service's own, which the service
-    // manager restarts — launchd only once it is booted out, since a second
-    // `bootstrap` of a loaded agent fails.
-    let active = on && ran(&service::active(platform, uid));
-    if active && platform == service::Platform::Launchd {
-        let _ = ran(&service::commands(platform, false, &file, uid)[0]);
-    }
-    // Forced: an open client reconnects to the service's daemon.
-    let stopped = if on && !active { daemon::stop(ctx.io.env, super::VERSION, true).map_err(engine)? } else { None };
-    for c in service::commands(platform, on, &file, uid) {
-        let ran = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
-        match ran {
-            Ok(o) if o.status.success() => {}
-            // Stopping one that is not loaded is no failure: it is stopped.
-            Ok(_) | Err(_) if !on => {}
-            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — {} is written; fix that and run `gruntas machines always-on on` again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
-            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
-        }
-    }
-    if on {
-        up(platform, uid, &file)?;
-    }
+    };
     if !on {
+        // A daemon told to hand over would start a service that is gone.
+        let _ = daemon::cancel_handover(ctx.io.env, super::VERSION);
+        for c in service::uninstall(platform, &file, uid) {
+            said(ctx, &c);
+            // Stopping one that is not loaded is no failure: it is stopped.
+            let _ = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+        }
         match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail("write_failed", format!("{} could not be removed: {e}", file.display()))),
             _ => {}
         }
+        return Ok((file, None));
     }
-    Ok((file, stopped))
+    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
+    let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env, login);
+    let user = user_name(ctx);
+    let active = ran(&service::active(platform, uid));
+    // A daemon started on demand holds the socket the service would bind,
+    // and a service that cannot bind fails its restarts. One running a turn
+    // is never interrupted: the service is only enabled, and the daemon
+    // starts it once its turns finish (R-SRV-6). One the service runs is
+    // the service's own.
+    let mut held = !active && daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|s| s.sessions.iter().any(|x| x.running));
+    let mut found = service::Found {
+        text: std::fs::read_to_string(&file).ok(),
+        enabled: ran(&service::enabled(platform, uid)),
+        active,
+        linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
+        held,
+    };
+    let mut plan = service::install(platform, &file, uid, &user, login, &text, &found);
+    if plan.write {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| fail("write_failed", format!("{} could not be made: {e}", dir.display())))?;
+        }
+        std::fs::write(&file, text.as_str()).map_err(|e| fail("write_failed", format!("{} could not be written: {e}", file.display())))?;
+    }
+    // An idle one is let go once the file is written. Forced: an open
+    // client reconnects to the service's daemon. A turn that started since
+    // the check refuses it, and the daemon hands over instead.
+    let stop = (!active && !held).then(|| daemon::stop(ctx.io.env, super::VERSION, true));
+    if busy(&stop) {
+        held = true;
+        found.held = true;
+        plan = service::install(platform, &file, uid, &user, login, &text, &found);
+    }
+    for step in plan.steps {
+        let c = &step.argv;
+        said(ctx, c);
+        let ran = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+        match ran {
+            Ok(o) if o.status.success() => {}
+            Ok(_) | Err(_) if !step.needed => {}
+            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — {} is written; fix that and run `gruntas server install` again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
+            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
+        }
+    }
+    let hand = held.then(|| daemon::hand_over(ctx.io.env, super::VERSION));
+    let handed = takeover(active, stop, hand).map_err(engine)?;
+    if handed == Some(Handed::Gone) {
+        let start = service::handover_start(platform, &file, uid);
+        said(ctx, &start);
+        let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
+    }
+    if plan.starts || handed == Some(Handed::Gone) {
+        up(platform, uid, &file)?;
+    }
+    Ok((file, handed))
+}
+
+/// This user's login name, as `loginctl` takes it: the password database's,
+/// else `$USER`.
+pub(super) fn user_name(ctx: &Ctx) -> String {
+    // SAFETY: getpwuid returns null or a record valid until the next call,
+    // read at once and copied.
+    let name = unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        (!pw.is_null()).then(|| std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+    };
+    name.filter(|n| !n.is_empty()).unwrap_or_else(|| ctx.env("USER"))
+}
+
+/// Whether `user` lingers, as `loginctl` says; None when it does not say.
+pub(super) fn lingers(user: &str) -> Option<bool> {
+    let c = service::linger_query(user);
+    let o = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    service::linger(&String::from_utf8_lossy(&o.stdout))
 }
 
 /// Whether a service manager's command succeeds.
@@ -412,4 +475,37 @@ fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(
         }
     }
     Err(fail("service_failed", format!("the service did not stay up (`{}`: {last}) — {} is written; its log is ~/.gruntas/host.log, or `journalctl --user -u {}`", c.join(" "), file.display(), service::UNIT)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str) -> EngineError {
+        EngineError::new(code, "the daemon said no")
+    }
+
+    /// R-SRV-6, D9: what install makes of a daemon gruntas started — an
+    /// idle one stopped at once (SV02), one running a turn told to hand
+    /// over, and one too old to be told left to the next boot, never a
+    /// refusal.
+    #[test]
+    fn r_srv_6_install_hands_over_a_busy_daemon_and_never_refuses_for_a_turn() {
+        // The service's own daemon, or none: nothing to do.
+        assert_eq!(takeover(true, None, None).unwrap(), None);
+        assert_eq!(takeover(false, Some(Ok(None)), None).unwrap(), None);
+        // Idle: stopped, for the service to start at once.
+        assert_eq!(takeover(false, Some(Ok(Some(41))), None).unwrap(), Some(Handed::Stopped(41)));
+        // Running a turn, found by the check or by the stop it refused.
+        assert_eq!(takeover(false, None, Some(Ok(Some(41)))).unwrap(), Some(Handed::Pending(41)));
+        assert!(busy(&Some(Err(refused("host_busy")))) && !busy(&Some(Ok(Some(41)))) && !busy(&None));
+        assert_eq!(takeover(false, Some(Err(refused("host_busy"))), Some(Ok(Some(41)))).unwrap(), Some(Handed::Pending(41)));
+        // Gone before it was told: the service starts now.
+        assert_eq!(takeover(false, None, Some(Ok(None))).unwrap(), Some(Handed::Gone));
+        // Of an earlier release: enabled, and it exits 0.
+        assert_eq!(takeover(false, None, Some(Err(refused("host_stale")))).unwrap(), Some(Handed::Stale));
+        // Anything else fails as it says.
+        assert_eq!(takeover(false, None, Some(Err(refused("host_unavailable")))).unwrap_err().code, "host_unavailable");
+        assert_eq!(takeover(false, Some(Err(refused("host_unavailable"))), None).unwrap_err().code, "host_unavailable");
+    }
 }

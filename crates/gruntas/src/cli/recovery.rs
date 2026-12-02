@@ -450,7 +450,7 @@ impl AutoSync {
         // environment it was started with, and keeps a bridge it started
         // until it exits.
         if let (Err(_), Some(n @ 1..)) = (&self.on, self.bridged) {
-            lines.push(format!("! the running host daemon still syncs {n} session(s): it reads the environment it was started with, and keeps what it started until it exits — `gruntas host stop` ends them"));
+            lines.push(format!("! the running host daemon still syncs {n} session(s): it reads the environment it was started with, and keeps what it started until it exits — `gruntas server stop` ends them"));
         }
         lines.join("\n")
     }
