@@ -404,6 +404,17 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
     })
 }
 
+/// `gruntas server start`: the daemon told to drop its idle exit, started
+/// with `spawn` first when none runs (R-SRV-7). Answers how it is now.
+pub fn stay(env: &dyn Fn(&str) -> String, version: &str, spawn: &Spawn<'_>) -> Result<crate::protocol::HostStatus, EngineError> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    runtime()?.block_on(async {
+        let c = ensure(env, &cwd, version, false, spawn).await?;
+        c.stay().await?;
+        c.status().await
+    })
+}
+
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
 /// log holds, the running turn so far, then live until that turn's result.
 /// A session with no turn running prints its log and ends.

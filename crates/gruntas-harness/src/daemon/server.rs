@@ -372,7 +372,6 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     let wake = Rc::new(Notify::new());
-    let idle = opts.idle;
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
         Some(addr) => Some(super::ws::bind(addr, opts.socket.parent().unwrap_or(Path::new("/"))).await?),
@@ -434,7 +433,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         opts,
         wake: wake.clone(),
     }));
-    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), idle.map_or("never".into(), |d| format!("{d:?}")));
+    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
     // The TLS configuration every engine shares, built off the thread
     // before any turn needs it, and never on it: an engine made here takes
     // what `warm` built, or fails with why there is none.
@@ -490,9 +489,10 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
     loop {
-        let (quiet, stopping) = {
+        // The window is read afresh: `server start` drops it (`Stay`).
+        let (quiet, stopping, idle) = {
             let s = state.borrow();
-            (s.clients.values().all(|c| c.background) && s.working == 0, s.stopping)
+            (s.clients.values().all(|c| c.background) && s.working == 0, s.stopping, s.opts.idle)
         };
         if stopping {
             eprintln!("asked to stop: exiting");
@@ -1089,6 +1089,16 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 s.wake.notify_one();
             }
             s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+        }
+        ClientFrame::Stay { id: cmd_id } => {
+            let mut s = state.borrow_mut();
+            if s.opts.idle.take().is_some() {
+                eprintln!("asked to stay up: no idle exit from now on");
+                // A service's daemon has no idle window, so it is never here.
+                s.opts.mode = Some("started".into());
+                s.wake.notify_one();
+            }
+            s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: None }));
         }
         ClientFrame::Hello { .. } => {}
     }

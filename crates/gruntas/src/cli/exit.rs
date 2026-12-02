@@ -78,6 +78,12 @@ fn client(code: &str) -> Option<i32> {
         "server_limited" => REFUSED,
         #[cfg(feature = "harness")]
         "server_down" => UNREACHABLE,
+        // `gruntas server stop --if-idle` with a turn running or another
+        // client connected (R-SRV-7); `server logs` with no log yet.
+        #[cfg(feature = "harness")]
+        "server_in_use" => REFUSED,
+        #[cfg(feature = "harness")]
+        "no_log" => NOT_FOUND,
         "authorization_expired" => GONE,
         _ => return None,
     })

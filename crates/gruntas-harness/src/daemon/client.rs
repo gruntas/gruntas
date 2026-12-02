@@ -535,6 +535,16 @@ impl Client {
         }
     }
 
+    /// Tells the daemon to drop its idle exit (`ClientFrame::Stay`).
+    pub async fn stay(&self) -> Result<(), EngineError> {
+        let rx = self.ask(|id| ClientFrame::Stay { id }, None)?;
+        match rx.await {
+            Ok(ServerFrame::Done { error: Some(e), .. }) => Err(engine_error(e)),
+            Ok(ServerFrame::Done { .. }) => Ok(()),
+            _ => Err(gone()),
+        }
+    }
+
     pub async fn status(&self) -> Result<HostStatus, EngineError> {
         let rx = self.ask(|id| ClientFrame::Status { id }, None)?;
         match rx.await {

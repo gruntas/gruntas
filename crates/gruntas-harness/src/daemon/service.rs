@@ -66,7 +66,7 @@ fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
 /// The service file's text.
 pub fn render(platform: Platform, exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
     match platform {
-        Platform::Systemd => systemd(exe, env),
+        Platform::Systemd => systemd(exe, log, env),
         Platform::Launchd => launchd(exe, log, env),
     }
 }
@@ -77,7 +77,10 @@ fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"))
 }
 
-fn systemd(exe: &Path, env: &dyn Fn(&str) -> String) -> String {
+fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
+    // Its output to the same `host.log` the launchd agent and a daemon
+    // started on demand write (R-SRV-7), so `gruntas server logs` reads it.
+    let log = log.display().to_string().replace('%', "%%");
     let vars: String = environment(env).iter().map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}")))).collect();
     format!(
         "# Written by `gruntas machines always-on on`; `gruntas machines always-on off` removes it.\n\
@@ -88,6 +91,8 @@ fn systemd(exe: &Path, env: &dyn Fn(&str) -> String) -> String {
          Type=simple\n\
          ExecStart={} host serve\n\
          {vars}\
+         StandardOutput=append:{log}\n\
+         StandardError=append:{log}\n\
          Restart=on-failure\n\
          RestartSec=2\n\
          \n\
@@ -152,6 +157,16 @@ pub fn commands(platform: Platform, enable: bool, file: &Path, uid: u32) -> Vec<
     }
 }
 
+/// The command that starts the installed service now, as `gruntas server
+/// start` does when no daemon runs (R-SRV-7). A daemon that exited cleanly
+/// is not restarted by either manager, so it is started by name.
+pub fn start(platform: Platform, uid: u32) -> Vec<String> {
+    match platform {
+        Platform::Systemd => vec!["systemctl".into(), "--user".into(), "start".into(), UNIT.into()],
+        Platform::Launchd => vec!["launchctl".into(), "kickstart".into(), format!("gui/{uid}/{LABEL}")],
+    }
+}
+
 /// The command that succeeds only once the service is up: `enable` asks
 /// it before saying so, since `systemctl enable --now` succeeds for a unit
 /// that fails a moment later.
@@ -184,6 +199,8 @@ mod tests {
         // A `%` is a specifier to systemd: doubled, it is a `%`.
         assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOME=/srv/gruntas 100%%\"\n"), "{unit}");
         assert!(unit.contains("\nWantedBy=default.target\n"), "{unit}");
+        assert!(unit.contains("\nStandardOutput=append:/x.log\nStandardError=append:/x.log\n"), "{unit}");
+        assert_eq!(start(Platform::Systemd, 501), ["systemctl", "--user", "start", "gruntas-host.service"]);
         assert_eq!(commands(Platform::Systemd, true, Path::new("/f"), 501)[1], ["systemctl", "--user", "enable", "--now", "gruntas-host.service"]);
         let xdg = |k: &str| if k == "XDG_CONFIG_HOME" { "/cfg".into() } else { env(k) };
         assert_eq!(path(Platform::Systemd, &xdg).unwrap(), Path::new("/cfg/systemd/user/gruntas-host.service"));
@@ -202,6 +219,7 @@ mod tests {
         assert_eq!(commands(Platform::Launchd, true, &file, 501), [["launchctl", "bootstrap", "gui/501", file.to_str().unwrap()]]);
         assert_eq!(commands(Platform::Launchd, false, &file, 501)[0][1], "bootout");
         assert_eq!(active(Platform::Launchd, 501), ["launchctl", "print", "gui/501/com.gruntas.host"]);
+        assert_eq!(start(Platform::Launchd, 501), ["launchctl", "kickstart", "gui/501/com.gruntas.host"]);
         assert_eq!(active(Platform::Systemd, 501), ["systemctl", "--user", "is-active", "gruntas-host.service"]);
     }
 }

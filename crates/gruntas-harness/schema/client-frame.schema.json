@@ -437,6 +437,25 @@
       ]
     },
     {
+      "description": "Asks the daemon to drop its idle exit and stay up until it is\nstopped — `gruntas server start` (R-SRV-7). Its mode becomes\n`started`; a service's stays `service`. Answered by `done`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "stay"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
+    },
+    {
       "description": "Stops following a session: the client moved to another\nsession. Its frames no longer come, and a request only this\nclient could have answered is denied.",
       "type": "object",
       "properties": {

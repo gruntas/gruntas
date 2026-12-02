@@ -86,6 +86,14 @@ pub struct Flags {
     /// `host stop`: even with clients connected.
     #[cfg(feature = "harness")]
     pub force: bool,
+    /// `server stop --if-idle`: only when nothing uses it.
+    #[cfg(feature = "harness")]
+    pub if_idle: bool,
+    /// `server logs`: follow the log, and how many lines (`-n`).
+    #[cfg(feature = "harness")]
+    pub follow: bool,
+    #[cfg(feature = "harness")]
+    pub lines: i64,
     /// `providers list --check`: the readiness check, exit 3 when none is ready.
     #[cfg(feature = "harness")]
     pub check: bool,
@@ -402,6 +410,10 @@ impl Flags {
             "unattended" => text(&mut self.unattended),
             #[cfg(feature = "harness")]
             "tried" => text(&mut self.tried),
+            #[cfg(feature = "harness")]
+            "lines" => {
+                self.lines = parse_int(v).filter(|n| *n >= 0).ok_or_else(|| format!("-n takes a number of lines, not {v:?}"))?;
+            }
             _ => {
                 let b = parse_bool(name, v)?;
                 *match name {
@@ -433,6 +445,10 @@ impl Flags {
                     "revoke" => &mut self.revoke,
                     #[cfg(feature = "harness")]
                     "force" => &mut self.force,
+                    #[cfg(feature = "harness")]
+                    "if-idle" => &mut self.if_idle,
+                    #[cfg(feature = "harness")]
+                    "follow" => &mut self.follow,
                     #[cfg(feature = "harness")]
                     "check" => &mut self.check,
                     #[cfg(feature = "harness")]
