@@ -1411,7 +1411,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",
@@ -3969,7 +3969,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",

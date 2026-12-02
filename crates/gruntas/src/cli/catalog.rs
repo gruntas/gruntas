@@ -1024,6 +1024,7 @@ fn host_command() -> Command {
         subcommands: vec![
             Command { hidden: true, ..cmd("status", "gruntas host status", "The same as gruntas server status") },
             Command {
+                hidden: true,
                 args: vec![arg("session", "The session id a result names", true)],
                 ..cmd("attach", "gruntas host attach <session>", "Follow a session in the daemon, live, as stream-json")
             },
@@ -1036,6 +1037,8 @@ fn host_command() -> Command {
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
+        // Every name under it is the server's now, or kept hidden (D10).
+        hidden: true,
         ..cmd("host", "", "The daemon sessions run in: gruntas server is its name now")
     }
 }

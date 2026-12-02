@@ -156,7 +156,8 @@ breaking changes may affect it without notice.
   status` and `gruntas ping`, a server that failed to start, and the daemon's
   own errors now name `gruntas server install`, `status`, `stop` or `logs`
   instead of `gruntas machines always-on on` or `gruntas host …`, which still
-  work.
+  work. `gruntas host` leaves `gruntas help` (`help --all` still lists it):
+  every command under it is the server's now, and `host attach` stays, hidden.
 
 ## [2026.12.1] - 2026-12-01
 
