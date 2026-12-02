@@ -19,9 +19,10 @@
 //! ready instance of the model's, no capacity announced (a host older than
 //! allocation), no free agent slot counting this supervisor's own
 //! placements on it of the last `RECENT` as slots in use, D9, added
-//! saturating; this machine only for the model). Then this machine unless it is
-//! `busy` (D4, D5); else the others ranked by free agent slots, then free
-//! build slots, then lowest load per core, then most free memory; a
+//! saturating; this machine only for the model). Then this machine unless
+//! it is `busy` (D5) or the best of the others has `ROOMIER_BY` more
+//! `headroom` (the server's D5, in place of D4's "unless it is busy");
+//! else the others ranked by free agent slots, then free build slots, then lowest load per core, then most free memory; a
 //! machine whose instance of the model reports it is near its usage limit
 //! comes after every one whose does not (how this reads D6's "less
 //! preferred"). A `HostPin` narrows it: a machine by name, `any` (the most
@@ -90,9 +91,14 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
 /// Under this much free memory a machine is busy (D5).
 pub const MIN_FREE_MEMORY: u64 = 2 << 30;
+/// How much more `headroom` a remote needs than this machine to go first
+/// with no host pin (the server's D5): two equally idle machines do not
+/// trade tasks on noise.
+pub const ROOMIER_BY: f64 = 0.25;
 
 /// Where a call asks its task to run (R-ALLOC-10). No pin is the default
-/// rule: here, unless here is busy (D4).
+/// rule: here, unless here is busy or another machine is clearly roomier
+/// (the server's D5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostPin {
     /// That machine, by its name on the device list.
@@ -223,6 +229,24 @@ pub fn busy(c: &Capacity) -> Option<String> {
     None
 }
 
+/// How much room a machine has, 0 to 1 (the server's D5): 1 − the largest
+/// of load per core, agent slots in use (this supervisor's recent
+/// placements on it counted, D9) and build slots in use, each of its total.
+/// A total of none counts as nothing in use.
+pub fn headroom(c: &Candidate) -> f64 {
+    let Some(cap) = &c.announcement.capacity else { return 0.0 };
+    let share = |used: u32, total: u32| if total == 0 { 0.0 } else { f64::from(used) / f64::from(total) };
+    let load = if cap.cores == 0 { 0.0 } else { cap.load_1m / f64::from(cap.cores) };
+    let agents = share(cap.agent_slots.in_use.saturating_add(c.placed_recently), cap.agent_slots.total);
+    (1.0 - load.max(agents).max(share(cap.build_slots.in_use, cap.build_slots.total))).clamp(0.0, 1.0)
+}
+
+/// Whether `there` has clearly more room than `here`: `ROOMIER_BY` more
+/// headroom, to within rounding.
+fn roomier(there: f64, here: f64) -> bool {
+    there - here >= ROOMIER_BY - 1e-9
+}
+
 /// `url` as a `git clone` is told it: a password or token never, and for
 /// `http` and `https` no user either. An `ssh` or scp-style user stays, as
 /// `git clone` needs it, since it is no secret.
@@ -350,16 +374,27 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
         }
         None => {
             let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
-            if here.is_some() && here_busy.is_none() {
-                return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() });
-            }
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
-            let mut picks: Vec<Pick> = ranked(&others, candidates, ask).into_iter().take(2).map(Pick::There).collect();
+            let order = ranked(&others, candidates, ask);
+            // Here unless busy, or the best of the others is clearly roomier.
+            let mut roomier_by = None;
+            if let (Some(h), None) = (here, &here_busy) {
+                let (mine, best) = (headroom(&candidates[h]), order.first().map(|&i| headroom(&candidates[i])));
+                match best {
+                    Some(theirs) if roomier(theirs, mine) => roomier_by = Some((theirs, mine)),
+                    _ => return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() }),
+                }
+            }
+            let mut picks: Vec<Pick> = order.into_iter().take(2).map(Pick::There).collect();
             if here.is_some() {
                 picks.push(Pick::Here);
             }
             let why = match (here_busy, candidates.iter().find(|c| c.here)) {
                 (Some(b), _) => format!("this machine is busy ({b})"),
+                _ if roomier_by.is_some() => {
+                    let (theirs, mine) = roomier_by.unwrap_or_default();
+                    format!("it has more room (headroom {theirs:.2}, here {mine:.2})")
+                }
                 (None, Some(h)) => format!("this machine cannot take it ({})", ruled_out(h, ask).unwrap_or_default()),
                 (None, None) => "the most room".into(),
             };
@@ -785,7 +820,9 @@ impl Placer {
         let (origin, clone_url) = repository.clone().unwrap_or_default();
         let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref() };
         let room = ruled_out(&here, &ask).is_none() && here.announcement.capacity.as_ref().and_then(busy).is_none();
-        // The usual case reads nothing from the registry (D4).
+        // The usual case reads nothing from the registry: here has room, and
+        // more headroom than any other machine could beat (the server's D5).
+        let room = room && headroom(&here) > 1.0 - ROOMIER_BY;
         if spec.host.is_none() && room {
             return self.at_home(task, &spec, here_mode, &model, &here_name, "this machine has room".into());
         }
@@ -1228,6 +1265,57 @@ mod tests {
         assert_eq!(choose(&[busy_here], &ask(&none, None)).unwrap().picks, [Pick::Here], "busy, but no other machine can take it: here");
     }
 
+    /// The server's D5 (R-SRV-10): with no pin a remote goes first only
+    /// with `ROOMIER_BY` more headroom than here, or when here is busy; the
+    /// ranking among remotes, the near-limit penalty and pins are as before.
+    #[test]
+    fn r_srv_10_a_clearly_roomier_machine_takes_the_task() {
+        let none = anthropic();
+        let mut here = machine("here", true);
+        cap(&mut here).build_slots.in_use = 2;
+        assert_eq!(headroom(&here), 0.5, "half its build slots in use");
+        let mut placed = machine("p", false);
+        cap(&mut placed).agent_slots.in_use = 5;
+        placed.placed_recently = 1;
+        assert_eq!(headroom(&placed), 0.25, "this supervisor's recent placements count");
+
+        let mut close = machine("b", false);
+        cap(&mut close).load_1m = 2.08;
+        assert!((headroom(&close) - 0.74).abs() < 1e-9);
+        assert_eq!(choose(&[here.clone(), close], &ask(&none, None)).unwrap(), Choice { picks: vec![Pick::Here], why: "this machine has room".into() }, "+0.24: here");
+
+        let mut roomier = machine("b", false);
+        cap(&mut roomier).build_slots.in_use = 1;
+        assert_eq!(headroom(&roomier), 0.75);
+        let got = choose(&[here.clone(), roomier.clone()], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(1), Pick::Here], "+0.25: the other machine, here the fallback");
+        assert_eq!(got.why, "it has more room (headroom 0.75, here 0.50)");
+
+        let mut short = machine("here", true);
+        cap(&mut short).free_memory = MIN_FREE_MEMORY - 1;
+        let got = choose(&[short, machine("b", false)], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(1), Pick::Here], "busy here: the other machine, though no roomier");
+        assert!(got.why.starts_with("this machine is busy ("), "{}", got.why);
+
+        let mut limited = machine("c", false);
+        limited.announcement.instances[0].limit = Some(LimitStatus { status: LimitState::Warning, window: None, used_percent: Some(90.0), resets_at_ms: None });
+        let got = choose(&[here.clone(), limited, roomier.clone()], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(2), Pick::There(1), Pick::Here], "a machine near its limit ranks after one that is not, though roomier");
+        assert_eq!(got.why, "it has more room (headroom 0.75, here 0.50)");
+
+        let mut loaded = machine("here", true);
+        cap(&mut loaded).load_1m = 6.0;
+        let mut b = machine("b", false);
+        cap(&mut b).agent_slots.in_use = 1;
+        assert!(headroom(&b) - headroom(&loaded) >= ROOMIER_BY);
+        assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, None)).unwrap().picks[0], Pick::There(1), "no pin: the roomier one");
+        let named = HostPin::Machine("here".into());
+        assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, Some(&named))).unwrap(), Choice { picks: vec![Pick::Here], why: "you asked for this machine".into() }, "a pin by name as before");
+        for pin in [HostPin::Any, HostPin::Os("linux".into())] {
+            assert_eq!(choose(&[loaded.clone(), b.clone()], &ask(&none, Some(&pin))).unwrap().picks, [Pick::Here], "{pin:?} ranks by free agent slots first, as before");
+        }
+    }
+
     /// Slice 07 (D11): a `started` counts by `notAfterMs` and the grace;
     /// one later has its child stopped.
     #[test]
@@ -1460,6 +1548,24 @@ mod tests {
         assert_eq!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Here { why: "this machine has room".into() }));
         assert_eq!(f.others_read.load(Ordering::SeqCst), 0);
         assert_eq!(stream_line(&Progress::Here { why: "this machine has room".into() }).unwrap(), "Running here: this machine has room.");
+    }
+
+    /// R-SRV-10: with a clearly roomier machine the task goes there, and
+    /// the parent's stream says why; here with less room than that reads
+    /// the other machines.
+    #[test]
+    fn a_clearly_roomier_machine_takes_the_task_and_the_stream_says_so() {
+        let mut f = Arc::try_unwrap(fleet(false, &["b"], &[("b", vec![started()])])).ok().unwrap();
+        cap(f.here.as_mut().unwrap()).agent_slots.in_use = 4;
+        let f = Arc::new(f);
+        *f.events.lock().unwrap() = completed_child();
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let running = p.placed(&h, Duration::from_secs(5)).unwrap();
+        assert_eq!(stream_line(&running).unwrap(), "Running on b: it has more room (headroom 0.88, here 0.50).");
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.why.as_str()), ("b", "it has more room (headroom 0.88, here 0.50)"));
+        assert_eq!(f.others_read.load(Ordering::SeqCst), 1);
     }
 
     /// R-ALLOC-7, 8, 14: with here busy the job goes to the other machine,

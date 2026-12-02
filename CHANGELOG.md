@@ -19,6 +19,19 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Changed
+
+- **A delegated task goes to a machine with clearly more room.** A task
+  handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
+  to run on this machine unless it was busy, so your idle machines stayed idle.
+  Now it also goes to another machine when that machine's headroom is at least
+  0.25 more than this one's: headroom is 1 − the largest of load per core,
+  agent slots in use and build slots in use, each of its total. The margin
+  keeps two equally idle machines from trading tasks. The stream says so:
+  `Running on desk: it has more room (headroom 0.81, here 0.30).` How the other
+  machines rank, a host pin, and the fallback to this machine when they all
+  refuse are unchanged.
+
 ## [2026.12.1] - 2026-12-01
 
 **Waiting on you ends when you answer; load is the processor's.** A session
