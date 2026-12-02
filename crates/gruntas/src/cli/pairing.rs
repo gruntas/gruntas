@@ -762,20 +762,33 @@ const TAKES_WORK: &str = "This machine now takes work from your other machines i
 /// said, never an error. Whether it was installed.
 #[cfg(unix)]
 fn offer_service(ctx: &mut Ctx) -> bool {
+    use gruntas_harness::daemon::service;
+    // Asked once: a person who declined it keeps their answer, and a server
+    // already installed has nothing to ask.
+    if super::server::declined() {
+        return false;
+    }
+    if service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+        return true;
+    }
     let question = "Install the server, so this machine takes work from your other machines while you're away (never on battery)?";
-    let yes = if unattended(ctx) {
+    // `None` is no answer: stdin closed, Esc or Ctrl-C.
+    let answer = if unattended(ctx) {
         let mut line = String::new();
-        // No line at all (stdin closed) is no: a test stand-in never
+        // No line at all (stdin closed) is no answer: a test stand-in never
         // installs a service it was not asked to.
         let read = std::io::stdin().read_line(&mut line).unwrap_or(0);
-        let yes = read > 0 && !matches!(line.trim().to_lowercase().as_str(), "n" | "no");
-        let _ = writeln!(ctx.io.stderr, "{question} [Y/n] {}", if yes { "y" } else { "n" });
-        yes
+        let answer = (read > 0).then(|| !matches!(line.trim().to_lowercase().as_str(), "n" | "no"));
+        let _ = writeln!(ctx.io.stderr, "{question} [Y/n] {}", if answer == Some(true) { "y" } else { "n" });
+        answer
     } else {
-        inquire::Confirm::new(question).with_default(true).prompt().unwrap_or(false)
+        inquire::Confirm::new(question).with_default(true).prompt().ok()
     };
-    if !yes {
-        if let Err(e) = super::server::decline(true) {
+    if answer != Some(true) {
+        // Only a real no is kept as declined, as first run keeps it.
+        if answer == Some(false)
+            && let Err(e) = super::server::decline(true)
+        {
             let _ = writeln!(ctx.io.stderr, "Your answer was not kept: {}", e.fix());
         }
         let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
