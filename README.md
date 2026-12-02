@@ -70,7 +70,7 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 ## Pricing
 
-The CLI is free and MIT. Sync and publishing have a Free plan, Pro at $150/year and Business at $490/year per workspace, monthly too: [gruntas.com/pricing](https://gruntas.com/pricing).
+The CLI is free and MIT. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
 
 ## Versions
 
