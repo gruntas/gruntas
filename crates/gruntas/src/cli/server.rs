@@ -401,7 +401,10 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
             Some(super::host::Handed::Pending(pid)) => {
                 let _ = writeln!(ctx.io.stdout, "the host daemon gruntas had started (pid {pid}) is running a turn: it carries on, and hands over to the service once its turns finish");
             }
-            None => {}
+            Some(super::host::Handed::Stale) => {
+                let _ = writeln!(ctx.io.stdout, "the host daemon gruntas had started is running a turn, and is of an earlier release that cannot hand over: the service is enabled, and starts at the next boot or login, or with `gruntas server install` again once the turn ends");
+            }
+            Some(super::host::Handed::Gone) | None => {}
         }
     }
     status(ctx)

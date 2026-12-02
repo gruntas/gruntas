@@ -536,11 +536,11 @@ impl Client {
     }
 
     /// Tells the daemon to hand over to the service once its turns finish,
-    /// by running `start` (`ClientFrame::Handover`). A daemon older than the
-    /// handover answers nothing: after a few seconds, it is taken as one
+    /// or, `cancel`, not to (`ClientFrame::Handover`). A daemon older than
+    /// the handover answers nothing: after a few seconds, it is taken as one
     /// that cannot.
-    pub async fn hand_over(&self, start: Vec<String>) -> Result<(), EngineError> {
-        let rx = self.ask(|id| ClientFrame::Handover { id, start }, None)?;
+    pub async fn hand_over(&self, cancel: bool) -> Result<(), EngineError> {
+        let rx = self.ask(|id| ClientFrame::Handover { id, cancel }, None)?;
         match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
             Ok(Ok(ServerFrame::Done { error: Some(e), .. })) => Err(engine_error(e)),
             Ok(Ok(ServerFrame::Done { .. })) => Ok(()),

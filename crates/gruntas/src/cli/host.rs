@@ -306,12 +306,44 @@ pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 /// What became of a daemon gruntas started on demand when the service was
-/// installed: stopped for the service to start at once, or, running a
-/// turn, told to start it once its turns finish (R-SRV-6). Its pid.
+/// installed (R-SRV-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Handed {
+    /// Stopped, for the service to start at once: its pid.
     Stopped(u32),
+    /// Running a turn: told to start the service once its turns finish.
     Pending(u32),
+    /// Running a turn, and of a release that cannot hand over: the service
+    /// starts at the next boot or login, or with `install` once it ends.
+    Stale,
+    /// Gone before it could be told: nothing holds the socket, so the
+    /// service starts now.
+    Gone,
+}
+
+/// What `install` made of a daemon gruntas started, from whether the
+/// service was already active, what the forced stop answered and what the
+/// handover answered — each none when it was not tried. None: no daemon
+/// of gruntas's ran, or the one that runs is the service's.
+pub(super) fn takeover(active: bool, stop: Option<Result<Option<u32>, EngineError>>, hand: Option<Result<Option<u32>, EngineError>>) -> Result<Option<Handed>, EngineError> {
+    if active {
+        return Ok(None);
+    }
+    match (stop, hand) {
+        (_, Some(Ok(Some(pid)))) => Ok(Some(Handed::Pending(pid))),
+        (_, Some(Ok(None))) => Ok(Some(Handed::Gone)),
+        // D9: install never refuses because the person is working.
+        (_, Some(Err(e))) if e.code == "host_stale" => Ok(Some(Handed::Stale)),
+        (_, Some(Err(e))) | (Some(Err(e)), None) => Err(e),
+        (Some(Ok(pid)), None) => Ok(pid.map(Handed::Stopped)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// A forced stop refused because a turn runs: the daemon is told to hand
+/// over instead.
+fn busy(stop: &Option<Result<Option<u32>, EngineError>>) -> bool {
+    matches!(stop, Some(Err(e)) if e.code == "host_busy")
 }
 
 /// What `gruntas server install` does, without saying so: the service
@@ -336,6 +368,8 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         }
     };
     if !on {
+        // A daemon told to hand over would start a service that is gone.
+        let _ = daemon::cancel_handover(ctx.io.env, super::VERSION);
         for c in service::uninstall(platform, &file, uid) {
             said(ctx, &c);
             // Stopping one that is not loaded is no failure: it is stopped.
@@ -352,29 +386,33 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     let user = user_name(ctx);
     let active = ran(&service::active(platform, uid));
     // A daemon started on demand holds the socket the service would bind,
-    // and a service that cannot bind fails its restarts: it is let go
-    // first, once no turn runs in it. One the service runs is the
-    // service's own. Forced: an open client reconnects to the service's
-    // daemon. One running a turn is never interrupted: it starts the
-    // service itself once its turns finish (R-SRV-6).
-    let (stopped, held) = match if active { Ok(None) } else { daemon::stop(ctx.io.env, super::VERSION, true) } {
-        Ok(pid) => (pid, false),
-        Err(e) if e.code == "host_busy" => (None, true),
-        Err(e) => return Err(engine(e)),
-    };
-    let found = service::Found {
+    // and a service that cannot bind fails its restarts. One running a turn
+    // is never interrupted: the service is only enabled, and the daemon
+    // starts it once its turns finish (R-SRV-6). One the service runs is
+    // the service's own.
+    let mut held = !active && daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|s| s.sessions.iter().any(|x| x.running));
+    let mut found = service::Found {
         text: std::fs::read_to_string(&file).ok(),
         enabled: ran(&service::enabled(platform, uid)),
         active,
         linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
         held,
     };
-    let plan = service::install(platform, &file, uid, &user, login, &text, &found);
+    let mut plan = service::install(platform, &file, uid, &user, login, &text, &found);
     if plan.write {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| fail("write_failed", format!("{} could not be made: {e}", dir.display())))?;
         }
-        std::fs::write(&file, text).map_err(|e| fail("write_failed", format!("{} could not be written: {e}", file.display())))?;
+        std::fs::write(&file, text.as_str()).map_err(|e| fail("write_failed", format!("{} could not be written: {e}", file.display())))?;
+    }
+    // An idle one is let go once the file is written. Forced: an open
+    // client reconnects to the service's daemon. A turn that started since
+    // the check refuses it, and the daemon hands over instead.
+    let stop = (!active && !held).then(|| daemon::stop(ctx.io.env, super::VERSION, true));
+    if busy(&stop) {
+        held = true;
+        found.held = true;
+        plan = service::install(platform, &file, uid, &user, login, &text, &found);
     }
     for step in plan.steps {
         let c = &step.argv;
@@ -387,21 +425,14 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }
-    let mut starts = plan.starts;
-    let mut handed = stopped.map(Handed::Stopped);
-    if held {
+    let hand = held.then(|| daemon::hand_over(ctx.io.env, super::VERSION));
+    let handed = takeover(active, stop, hand).map_err(engine)?;
+    if handed == Some(Handed::Gone) {
         let start = service::start(platform, &file, uid);
-        match daemon::hand_over(ctx.io.env, super::VERSION, start.clone()).map_err(engine)? {
-            Some(pid) => handed = Some(Handed::Pending(pid)),
-            // Gone meanwhile: nothing holds the socket, so it starts now.
-            None => {
-                said(ctx, &start);
-                let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
-                starts = true;
-            }
-        }
+        said(ctx, &start);
+        let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
     }
-    if starts {
+    if plan.starts || handed == Some(Handed::Gone) {
         up(platform, uid, &file)?;
     }
     Ok((file, handed))
@@ -446,4 +477,37 @@ fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(
         }
     }
     Err(fail("service_failed", format!("the service did not stay up (`{}`: {last}) — {} is written; its log is ~/.gruntas/host.log, or `journalctl --user -u {}`", c.join(" "), file.display(), service::UNIT)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str) -> EngineError {
+        EngineError::new(code, "the daemon said no")
+    }
+
+    /// R-SRV-6, D9: what install makes of a daemon gruntas started — an
+    /// idle one stopped at once (SV02), one running a turn told to hand
+    /// over, and one too old to be told left to the next boot, never a
+    /// refusal.
+    #[test]
+    fn r_srv_6_install_hands_over_a_busy_daemon_and_never_refuses_for_a_turn() {
+        // The service's own daemon, or none: nothing to do.
+        assert_eq!(takeover(true, None, None).unwrap(), None);
+        assert_eq!(takeover(false, Some(Ok(None)), None).unwrap(), None);
+        // Idle: stopped, for the service to start at once.
+        assert_eq!(takeover(false, Some(Ok(Some(41))), None).unwrap(), Some(Handed::Stopped(41)));
+        // Running a turn, found by the check or by the stop it refused.
+        assert_eq!(takeover(false, None, Some(Ok(Some(41)))).unwrap(), Some(Handed::Pending(41)));
+        assert!(busy(&Some(Err(refused("host_busy")))) && !busy(&Some(Ok(Some(41)))) && !busy(&None));
+        assert_eq!(takeover(false, Some(Err(refused("host_busy"))), Some(Ok(Some(41)))).unwrap(), Some(Handed::Pending(41)));
+        // Gone before it was told: the service starts now.
+        assert_eq!(takeover(false, None, Some(Ok(None))).unwrap(), Some(Handed::Gone));
+        // Of an earlier release: enabled, and it exits 0.
+        assert_eq!(takeover(false, None, Some(Err(refused("host_stale")))).unwrap(), Some(Handed::Stale));
+        // Anything else fails as it says.
+        assert_eq!(takeover(false, None, Some(Err(refused("host_unavailable")))).unwrap_err().code, "host_unavailable");
+        assert_eq!(takeover(false, Some(Err(refused("host_unavailable"))), None).unwrap_err().code, "host_unavailable");
+    }
 }

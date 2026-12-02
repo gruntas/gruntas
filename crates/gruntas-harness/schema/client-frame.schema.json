@@ -437,7 +437,7 @@
       ]
     },
     {
-      "description": "`gruntas server install` while a turn runs (R-SRV-6): the daemon\ngruntas started on demand keeps running, and once no turn runs it\nstops listening, runs `start` — the service manager's command that\nstarts the service — and exits. Taken only on the unix socket;\nanswered by `done`. A daemon that does not know it skips the line and\nanswers nothing.",
+      "description": "`gruntas server install` while a turn runs (R-SRV-6): the daemon\ngruntas started on demand keeps running, and once no turn runs it\nstops listening, starts the service through the service manager and\nexits. `cancel` (`gruntas server uninstall`) takes a pending handover\nback. Taken only on the unix socket; answered by `done`. A daemon\nthat does not know it skips the line and answers nothing.",
       "type": "object",
       "properties": {
         "id": {
@@ -445,11 +445,8 @@
           "format": "uint64",
           "minimum": 0
         },
-        "start": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "cancel": {
+          "type": "boolean"
         },
         "type": {
           "type": "string",
@@ -458,8 +455,7 @@
       },
       "required": [
         "type",
-        "id",
-        "start"
+        "id"
       ]
     },
     {
