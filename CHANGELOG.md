@@ -48,6 +48,21 @@ breaking changes may affect it without notice.
   on battery the fix and placement's reason say "on battery — it takes work
   again on mains power", not `gruntas server accept on`. A machine whose
   power cannot be read is taken to be on mains.
+- **`gruntas server start`, `stop`, `run` and `logs` run the server now.**
+  `gruntas server start` keeps this machine serving, with no idle exit, until
+  `gruntas server stop` or a restart, without installing anything: a daemon
+  started on demand is told to stay (its mode reads `started`), none running
+  is started so, and an installed service is started through systemd or
+  launchd. Run again, it changes nothing; it ends by printing the server
+  record. `gruntas server stop` stops it as `gruntas host stop` did, and
+  `--if-idle` stops it only when no turn runs and no other client is
+  connected, else exits 4 naming the sessions and how many clients use it.
+  `gruntas server run` runs it in the foreground, for a supervisor of your
+  own. `gruntas server logs` prints the last 200 lines of `host.log` (`-n N`
+  for another number) and `--follow` keeps printing it; the systemd unit now
+  writes there too once installed again, as the launchd agent and a daemon
+  started on demand already do. `gruntas host stop` and `gruntas host serve`
+  still work, as hidden aliases.
 
 ### Breaking change
 

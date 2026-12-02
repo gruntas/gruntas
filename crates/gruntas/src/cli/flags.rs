@@ -83,7 +83,7 @@ pub struct Flags {
     pub list: bool,
     #[cfg(feature = "harness")]
     pub revoke: bool,
-    /// `host stop`: even with clients connected.
+    /// `server stop`: even with clients connected.
     #[cfg(feature = "harness")]
     pub force: bool,
     /// `server stop --if-idle`: only when nothing uses it.

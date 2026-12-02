@@ -1070,14 +1070,14 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             let error = if s.working > 0 {
                 Some(ErrorInfo {
                     code: "host_busy".into(),
-                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas host status` lists them), then try again", s.working),
+                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas server status` lists them), then try again", s.working),
                     http_status: None,
                     resets_at_ms: None,
                 })
             } else if others > 0 && !force {
                 Some(ErrorInfo {
                     code: "host_in_use".into(),
-                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas host stop --force`: each reconnects to the next daemon"),
+                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas server stop --force`: each reconnects to the next daemon"),
                     http_status: None,
                     resets_at_ms: None,
                 })
