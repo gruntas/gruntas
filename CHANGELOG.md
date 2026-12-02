@@ -28,10 +28,15 @@ breaking changes may affect it without notice.
   an older gruntas, not signed in, not registered for sync, no account ready,
   or set not to take work. `--json` gives the same as a record an agent can
   read (`state`, `blockers` with a stable `code` and a `fix` each, the daemon's
-  `mode` and when it last announced this machine). With `--check` it exits 0
-  when the machine serves, 4 when it runs with something in the way, and 6
-  when it is stopped or off. `gruntas server accept on|off` is the new name of
-  `gruntas machines accept`, which still works.
+  `mode` and when it last announced this machine). It checks each account's
+  readiness, as `gruntas providers list` does, so it can take as long as the
+  slowest provider's login check. With `--check` it exits 0 when the machine
+  serves, 4 when it runs with something in the way, and 6 when it is stopped
+  or off. A daemon a service installed by `gruntas machines always-on on`
+  started before this release reports its mode as `started` until the service
+  is installed again with `gruntas server install`, which rewrites the unit.
+  `gruntas server accept on|off` is the new name of `gruntas machines accept`,
+  which still works.
 
 ### Breaking change
 
