@@ -360,7 +360,7 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
                 return Err(err);
             }
             match daemon::stop(ctx.io.env, super::VERSION, false).map_err(engine) {
-                Err(e) if refused(&e) => return Err(in_use_now(ctx, LEFT)?),
+                Err(e) if refused(&e) => return Err(in_use_now(ctx, e, LEFT)?),
                 r => r?,
             };
             start_service(ctx, platform)?;
@@ -421,7 +421,7 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
     match super::host::stop(ctx) {
         // A turn or a client that came since: the daemon refused it, and its
         // own message suggests `--force`, which `--if-idle` is not.
-        Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, NOT_STOPPED)?),
+        Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, e, NOT_STOPPED)?),
         r => r,
     }
 }
@@ -432,10 +432,11 @@ fn refused(e: &Error) -> bool {
 }
 
 /// `in_use` from a fresh status, for a refusal that came after the check:
-/// what uses it now, or, gone again since, that it was in use.
-fn in_use_now(ctx: &Ctx, so: &str) -> Result<Error, Error> {
+/// what uses it now; else the refusal as it came (a daemon that took the
+/// stop and did not exit says so, with its own fix).
+fn in_use_now(ctx: &Ctx, refusal: Error, so: &str) -> Result<Error, Error> {
     let now = daemon::status(ctx.io.env, super::VERSION).map_err(engine)?;
-    Ok(now.and_then(|d| in_use(&d, so)).unwrap_or_else(|| fail("server_in_use", format!("the server was in use, so {so}"))))
+    Ok(now.and_then(|d| in_use(&d, so)).unwrap_or(refusal))
 }
 
 /// What keeps `stop --if-idle` (or `start`'s handover) from stopping the
