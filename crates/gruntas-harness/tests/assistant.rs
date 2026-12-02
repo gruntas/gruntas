@@ -3418,6 +3418,8 @@ mod as05b {
         steps: Mutex<Vec<(DeviceId, HostCommand)>>,
         /// Machines announced offline now.
         down: Mutex<Vec<DeviceId>>,
+        /// Plan steps refused rather than delivered.
+        refusing: Mutex<bool>,
     }
 
     impl Fleet for Machines {
@@ -3431,6 +3433,7 @@ mod as05b {
             Ok(match command {
                 HostCommand::Changes { since } => HostAnswer::Changes(since_in(dir, since)),
                 HostCommand::Lists(q) => HostAnswer::Lists(Box::new(read_page(dir, q, *self.now.lock().unwrap()).unwrap())),
+                HostCommand::PlanStep(_) if *self.refusing.lock().unwrap() => HostAnswer::refused("no_session", "no such session here"),
                 HostCommand::PlanStep(req) => {
                     self.steps.lock().unwrap().push((*to, command.clone()));
                     HostAnswer::Delivered { session: match &req.step { gruntas_client::assistant::Step::Message { session, .. } => session.clone(), _ => String::new() } }
@@ -3486,7 +3489,7 @@ mod as05b {
         let (laptop_dir, desktop_dir) = (dir("laptop"), dir("desktop"));
         let mut watch = Watch::default();
         desktop_lists(&desktop_dir, &mut watch, t0());
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
 
         let desktop = p.device("desktop").id().to_string();
         let script = ScriptedRun::new()
@@ -3632,7 +3635,7 @@ mod as05b {
         }
         let mut watch = Watch::default();
         desktop_lists(&desktop_dir, &mut watch, t0());
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
         let adapter = |d: &Designation| account_adapter(&home, &laptop_dir, d);
         let laptop_store = store(&p, &r, "laptop");
         let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
@@ -3683,7 +3686,7 @@ mod as05b {
         };
         terminal(&|rec| *rec = on.clone());
         let (laptop_dir, desktop_dir) = (dir("only-laptop"), dir("only-desktop"));
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
         let never = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { panic!("nothing runs") };
         let (laptop_store, desktop_store) = (store(&p, &r, "laptop"), store(&p, &r, "desktop"));
         let laptop_w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &never };
@@ -3733,6 +3736,74 @@ mod as05b {
         let continued = Ledger::read(&desktop_dir).unwrap();
         assert!(continued.entries().is_empty());
         assert_eq!(continued.head(), head, "the new machine's ledger starts at the old one's last hash");
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// A recording stand-in for the registry's ring endpoint.
+    #[derive(Default)]
+    struct Rang(Mutex<Vec<gruntas_client::ring::RingRequest>>);
+
+    impl gruntas_harness::sync::rings::Ringer for Rang {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            self.0.lock().unwrap().push(r.clone());
+            Ok(())
+        }
+    }
+
+    /// TG06 (the Telegram spec, D7): the designated machine rings the brief
+    /// it kept, once, and a plan step its target refused, once; its nonce
+    /// opens the brief and the step.
+    #[test]
+    fn tg06_the_designated_machine_rings_the_brief_and_a_failed_plan_step_once() {
+        use gruntas_client::assistant::{plans, Plan};
+        use gruntas_client::ring::{Class, Item};
+        use gruntas_harness::sync::rings;
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.designation.as_mut().unwrap().brief = "10:01".into();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("tg06-laptop"), dir("tg06-desktop"));
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::new(true) };
+        let script = ScriptedRun::new().saying("Your brief.");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let rang = Rang::default();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(3) {
+            *fleet.now.lock().unwrap() = now;
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+            now += SignedDuration::from_secs(10);
+        }
+        assert_eq!(*runs.lock().unwrap(), [RunKind::Brief]);
+
+        // A plan the person approved, its one step refused by its target.
+        let desktop = p.device("desktop").id().to_string();
+        let step = serde_json::from_value(json!({"type": "message", "machine": desktop, "session": HOLDER, "text": "Use Postgres."})).unwrap();
+        let plan = Plan { id: "p-1".into(), steps: vec![step], proposed_at: now.to_string() };
+        keeper(&p, "laptop", None).update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| n.plans.push(plan.clone())).unwrap();
+        let mut phone = keeper(&p, "desktop", None);
+        assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let approved = plans::approve(&phone.assistant().unwrap().record, &plan, &p.device("desktop").id(), now).unwrap();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = approved.clone()).unwrap();
+        for _ in 0..3 {
+            now += SignedDuration::from_secs(10);
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+        }
+
+        let sent = rang.0.lock().unwrap().clone();
+        assert_eq!(sent.iter().map(|r| (r.class, r.count, r.machine.as_str(), r.fingerprint.clone())).collect::<Vec<_>>(), [(Class::Brief, 1, "laptop", p.device("laptop").id().to_string()), (Class::PlanFailed, 1, "laptop", p.device("laptop").id().to_string())]);
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+            HostAnswer::Ring(r) => r.item,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(item(&sent[0].nonce), Item::Brief { .. }));
+        assert_eq!(item(&sent[1].nonce), Item::PlanStep { plan: "p-1".into(), step: 0 });
         let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
     }
 }

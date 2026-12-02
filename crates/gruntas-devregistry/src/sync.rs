@@ -230,6 +230,9 @@ pub struct SyncStore {
     pub person_records: HashMap<(String, String), crate::records::PersonRecord>,
     /// (Person, statistics id) → a machine's latest counts (R-STA-6).
     pub statistics: HashMap<(String, String), crate::status::Statistics>,
+    /// The rings machines asked for, once per (person, digest) (the
+    /// Telegram spec, D7).
+    pub rings: Vec<crate::rings::Ring>,
     /// Command id → the command one of a person's devices sent another
     /// (R-HOST-4). Dropped when either device is revoked or removed from
     /// its list (`commands::drop_device`).
