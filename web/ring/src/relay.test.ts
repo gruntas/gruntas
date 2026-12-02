@@ -104,9 +104,12 @@ test("each class renders its fixed template, with one Open button to the Mini Ap
       assert.equal(res.status, 200, cls);
       const call = calls.at(-1)!;
       assert.equal(call.method, "sendMessage");
+      const named = text.endsWith(" · primevise-arch");
       assert.deepEqual(call.body, {
         chat_id: chat - 1,
         text,
+        ...(named ? { entities: [{ type: "code", offset: text.length - "primevise-arch".length, length: "primevise-arch".length }] } : {}),
+        link_preview_options: { is_disabled: true },
         disable_notification: false,
         reply_markup: {
           inline_keyboard: [[{ text: "Open", web_app: { url: "https://keys.gruntas.com/tg/?m=a1b2c3d4e5f60718&r=AbCdEf0123456789_-xy" } }]],
@@ -198,6 +201,15 @@ test("a body past the limit is refused without a declared length, and an unreach
   const body = await res.text();
   assert.ok(!body.includes(TOKEN), body);
   assert.deepEqual(JSON.parse(body), { error: "bot_api", status: 0 });
+});
+
+test("a machine named like a domain is code, never a link, and no ring shows a preview", async () => {
+  assert.equal((await ring({ ...good, machine: "keys-gruntas.com" })).status, 200);
+  const body = calls[0]!.body as { text: string; entities: unknown; link_preview_options: unknown };
+  assert.equal(body.text, "1 decision needs you · keys-gruntas.com");
+  assert.deepEqual(body.entities, [{ type: "code", offset: body.text.indexOf("keys-gruntas.com"), length: 16 }]);
+  assert.deepEqual(body.link_preview_options, { is_disabled: true });
+  assert.ok(!("parse_mode" in body));
 });
 
 test("no caller text but the machine reaches a message", async () => {

@@ -22,7 +22,18 @@ function build(out) {
   return readFileSync(join(out, "gruntas-ring_0.0.0-test.tar.gz"));
 }
 
-test("the bundle's SHA-256 file matches the bundle, and the bundle is the relay", async () => {
+/** The archive is GNU tar's form; off CI, a machine without it (macOS without gtar) skips. */
+function gnuTar() {
+  for (const t of ["gtar", "tar"]) {
+    try {
+      if (execFileSync(t, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).includes("GNU tar")) return true;
+    } catch {}
+  }
+  return false;
+}
+const skip = !gnuTar() && !process.env.CI ? "no GNU tar here (CI has it)" : false;
+
+test("the bundle's SHA-256 file matches the bundle, and the bundle is the relay", { skip }, async () => {
   const a = mkdtempSync(join(tmpdir(), "ring-a-"));
   const b = mkdtempSync(join(tmpdir(), "ring-b-"));
   try {

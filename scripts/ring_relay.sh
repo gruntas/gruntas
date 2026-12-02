@@ -25,8 +25,11 @@ node --no-warnings web/ring/build.mjs
 mkdir -p "$out"
 rm -f "$out/$name" "$out/$name.sha256"
 epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
-# GNU tar (the release runners') for the sorted, time-fixed, owner-free form.
-tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --mode='u=rw,go=r' --format=ustar \
+# GNU tar (the release runners'; gtar on macOS) for the sorted, time-fixed,
+# owner-free form.
+tar="$(command -v gtar || command -v tar)"
+"$tar" --version 2>/dev/null | grep -q 'GNU tar' || { echo "ring_relay.sh: needs GNU tar (gtar on macOS)" >&2; exit 1; }
+"$tar" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --mode='u=rw,go=r' --format=ustar \
   -cf - -C web/ring/dist worker.js wrangler.toml | gzip -n -9 >"$out/$name"
 (cd "$out" && sha256sum "$name" >"$name.sha256")
 echo "ring_relay.sh: $out/$name"

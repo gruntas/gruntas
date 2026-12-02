@@ -113,14 +113,25 @@ function isChat(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 }
 
-/** The sendMessage a ring becomes. Its text is a template's, over the count and the machine only. */
+/**
+ * The sendMessage a ring becomes. Its text is a template's, over the count
+ * and the machine only. A machine may be named like a domain
+ * ("keys-gruntas.com"), which Telegram would make a link above the real Open
+ * button, so the name, always the text's tail, is marked as code, which
+ * Telegram never links, and the message shows no link preview.
+ */
 export function ringMessage(r: Ring): Record<string, unknown> {
   const button = r.fallback
     ? { text: "Open", url: INBOX }
     : { text: "Open", web_app: { url: `${MINI_APP}?m=${r.fingerprint}&r=${r.nonce}` } };
+  const text = TEMPLATES[r.class](r.count, r.machine);
+  // Offsets are UTF-16 units, as a JS string's length is.
+  const named = text.endsWith(` · ${r.machine}`);
   return {
     chat_id: r.chat,
-    text: TEMPLATES[r.class](r.count, r.machine),
+    text,
+    ...(named ? { entities: [{ type: "code", offset: text.length - r.machine.length, length: r.machine.length }] } : {}),
+    link_preview_options: { is_disabled: true },
     disable_notification: r.silent,
     reply_markup: { inline_keyboard: [[button]] },
   };

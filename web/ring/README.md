@@ -34,7 +34,8 @@ most 1 KiB holding exactly these eight fields:
 
 The message is the class's template over the count and the machine
 ("1 decision needs you · primevise-arch", "Your brief is ready"), with no
-parse mode, and one button: a `web_app` "Open" to
+parse mode and no link preview, the machine's name marked as code so that a
+name like a domain is never a link, and one button: a `web_app` "Open" to
 `https://keys.gruntas.com/tg/?m=<fingerprint>&r=<nonce>`, or with
 `fallback` a `url` "Open" to the inbox.
 
@@ -84,9 +85,11 @@ Done once, by the holder of the release's credentials, never by the registry.
    only message updates:
    ```bash
    read -rs TOKEN   # the BotFather token, typed, not stored
-   curl -sS "https://api.telegram.org/bot$TOKEN/setWebhook" \
+   # The token reaches curl on stdin (printf is the shell's own) and the
+   # secret from its file, so neither is in any process's arguments.
+   printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TOKEN" | curl -sS -K - \
      --data-urlencode "url=https://<relay host>/telegram" \
-     --data-urlencode "secret_token=$(cat webhook-secret)" \
+     --data-urlencode "secret_token@webhook-secret" \
      --data-urlencode 'allowed_updates=["message"]' \
      --data-urlencode "drop_pending_updates=true"
    shred -u webhook-secret; unset TOKEN
