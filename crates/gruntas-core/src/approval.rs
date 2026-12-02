@@ -61,8 +61,11 @@ pub enum Act {
     /// A plan approved: its steps' hashes, in order, exactly as `gruntas
     /// ok` writes them (`assistant::Plan::hashes`).
     Plan { steps: Vec<String> },
-    /// A rule accepted or deleted, in its canonical form (`rule_bytes`).
-    Rule { rule: Rule },
+    /// A rule accepted, in its canonical form (`rule_bytes`).
+    RuleAccept { rule: Rule },
+    /// A rule deleted, in its canonical form: a kind of its own, so a
+    /// deletion's approval never passes for the rule's acceptance.
+    RuleDelete { rule: Rule },
     /// The lease renewed: its new lapse time, RFC 3339 in UTC.
     Lease { lapses: String },
     /// `resume`: the day it lifts the pause for, `YYYY-MM-DD`.
@@ -76,10 +79,11 @@ impl Act {
     fn tag(&self) -> u8 {
         match self {
             Act::Plan { .. } => 1,
-            Act::Rule { .. } => 2,
+            Act::RuleAccept { .. } => 2,
             Act::Lease { .. } => 3,
             Act::Resume { .. } => 4,
             Act::Permission { .. } => 5,
+            Act::RuleDelete { .. } => 6,
         }
     }
 }
@@ -139,7 +143,7 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
                 m.extend_from_slice(&hash32("a step's hash", s)?);
             }
         }
-        Act::Rule { rule } => {
+        Act::RuleAccept { rule } | Act::RuleDelete { rule } => {
             rule.check().map_err(|e| e.to_string())?;
             m.extend_from_slice(&rule_bytes(rule));
         }
@@ -272,7 +276,13 @@ impl std::fmt::Display for StepUpRefusal {
 
 /// `approval` checked for `act` under `epoch`, from the device `from`: its
 /// key pinned for that device in `pins`, and its signature verifying over
-/// `message`, strictly.
+/// `message`, strictly. It does not read the device list: a host judges a
+/// step-up act with `accept`, which also refuses a device no longer on it
+/// and any `remote` below full.
+///
+/// An approval is good for its act under its epoch, again and again: what
+/// may happen once (a permission's Allow, a plan's steps) is held to once by
+/// its caller, as `basis::plan_step` claims a step.
 pub fn verify(act: &Act, epoch: u64, from: &DeviceId, approval: &Approval, pins: &[Pin]) -> Result<(), StepUpRefusal> {
     let invalid = |why: &str| StepUpRefusal::Invalid { why: why.into() };
     let key = hash32("the approval key", &approval.key).map_err(|e| invalid(&e))?;
@@ -312,7 +322,8 @@ pub fn accept(t: &Target<'_>, from: &DeviceId, act: &Act, approval: &Approval) -
 }
 
 /// A target's count of delegated starts from browser-approved plans, by
-/// its own local day; kept by the target across restarts.
+/// its own local day; kept by the target across restarts, by its daemon
+/// alone (`sync::remote::claim_delegated_start`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegatedStarts {
     /// `YYYY-MM-DD`, the target's local day.

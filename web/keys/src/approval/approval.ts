@@ -13,8 +13,8 @@
 //
 // The seed is the caller's to wipe once `approve` has it.
 
-/** The approval key's label: its HKDF info, and its PRF salt. */
-export const APPROVAL_LABEL = "gruntas/approval-key/v1";
+/** The approval key's seed label: its HKDF info, and its PRF salt. */
+export const APPROVAL_LABEL = "gruntas/browser-device/v1 approval-seed";
 /** The label the Mini App's daily unlock key is derived under. */
 export const UNLOCK_LABEL = "gruntas/browser-device/v1 telegram-unlock";
 
@@ -82,5 +82,7 @@ export async function approvalSeedFromPasskey(credentialId: Uint8Array<ArrayBuff
   const first = credential?.getClientExtensionResults().prf?.results?.first;
   if (!first) throw new Error("The passkey gave no PRF output for the approval key.");
   const view = first instanceof ArrayBuffer ? new Uint8Array(first) : new Uint8Array(first.buffer, first.byteOffset, first.byteLength);
-  return approvalSeedFromPrf(view.slice());
+  const prf = view.slice();
+  view.fill(0);
+  return approvalSeedFromPrf(prf);
 }

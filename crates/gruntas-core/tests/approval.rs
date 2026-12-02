@@ -34,7 +34,7 @@ fn tg03_the_signature_input_matches_the_shared_vectors() {
     assert_eq!(e2e::hex(&key.public()), v["key"].as_str().unwrap());
     assert_eq!(key.fingerprint(), v["fingerprint"].as_str().unwrap());
     let cases = v["vectors"].as_array().unwrap();
-    assert_eq!(cases.len(), 5, "one of each act");
+    assert_eq!(cases.len(), 7, "one of each act, and a rule with no list");
     for c in cases {
         let act: Act = serde_json::from_value(c["act"].clone()).unwrap();
         let epoch = c["epoch"].as_u64().unwrap();
@@ -59,7 +59,7 @@ fn tg03_an_act_that_is_not_well_formed_is_not_signed() {
         Act::Lease { lapses: "soon".into() },
         Act::Resume { day: "2026-12-2".into() },
         Act::Permission { input_hash: format!("{h}00") },
-        Act::Rule { rule: Rule { labels: vec!["only".into()], ..rule() } },
+        Act::RuleAccept { rule: Rule { labels: vec!["only".into()], ..rule() } },
     ] {
         assert!(approval::message(&bad, 1).is_err(), "{bad:?}");
     }
@@ -125,13 +125,16 @@ fn tg03_a_target_takes_a_step_up_act_only_at_full_under_a_pinned_key() {
     let old = key.approve(&plan, 6).unwrap();
     assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &plan, &old).unwrap_err().code(), "approval_invalid", "an old epoch");
 
-    for another in [Act::Plan { steps: vec!["11".repeat(32)] }, Act::Plan { steps: vec!["22".repeat(32), "11".repeat(32)] }, Act::Permission { input_hash: "11".repeat(32) }, Act::Rule { rule: rule() }] {
+    for another in [Act::Plan { steps: vec!["11".repeat(32)] }, Act::Plan { steps: vec!["22".repeat(32), "11".repeat(32)] }, Act::Permission { input_hash: "11".repeat(32) }, Act::RuleAccept { rule: rule() }] {
         assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &another, &approval).unwrap_err().code(), "approval_invalid", "{another:?}");
     }
     let mut changed = rule();
-    let rule_approval = key.approve(&Act::Rule { rule: rule() }, 7).unwrap();
+    let rule_approval = key.approve(&Act::RuleAccept { rule: rule() }, 7).unwrap();
     changed.answer = "wait".into();
-    assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &Act::Rule { rule: changed }, &rule_approval).unwrap_err().code(), "approval_invalid", "a rule with another answer");
+    assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &Act::RuleAccept { rule: changed }, &rule_approval).unwrap_err().code(), "approval_invalid", "a rule with another answer");
+    let deleted = key.approve(&Act::RuleDelete { rule: rule() }, 7).unwrap();
+    assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &Act::RuleAccept { rule: rule() }, &deleted).unwrap_err().code(), "approval_invalid", "a deletion's approval is no acceptance");
+    assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &Act::RuleDelete { rule: rule() }, &deleted), Ok(()));
 
     let mut forged = approval.clone();
     forged.signature = "00".repeat(64);

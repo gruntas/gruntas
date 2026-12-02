@@ -76,6 +76,9 @@ impl Api for Native {
         let act = serde_json::from_value(act).map_err(|e| e.to_string())?;
         v(self.0.approve(seed, &act, epoch))
     }
+    fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
+        v(self.0.publish_approval_key(user, seed))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -98,6 +101,7 @@ scenarios!(
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
     approves_as_the_shared_vectors_say,
+    publishes_its_approval_key_signed_by_its_device,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's

@@ -10,8 +10,9 @@
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
 //! sign a registry request (`signRequest`), seal and sign a host command
-//! (`sealHostCommand`), approve a step-up act with the approval key
-//! (`approve`, Telegram spec D10), and `lock`. No call returns a key, and none takes
+//! (`sealHostCommand`), approve a step-up act with the approval key and
+//! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10),
+//! and `lock`. No call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
 //!
@@ -164,7 +165,7 @@ impl BrowserDevice {
     }
 
     /// A step-up act approved under `epoch` with the approval key its own
-    /// unlock derived (`approvalSeed`, 32 bytes, wiped here after use):
+    /// unlock derived (`approvalSeed`, 32 bytes; the caller wipes its copy):
     /// the key and its signature, over the act's typed fields.
     #[wasm_bindgen(unchecked_return_type = "Approval")]
     pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &[u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
@@ -173,6 +174,13 @@ impl BrowserDevice {
             return Err(JsError::new("the epoch is not a whole number"));
         }
         out(&self.0.approve(approval_seed, &act, epoch as u64).map_err(js)?)
+    }
+
+    /// The approval key from `approvalSeed`, published: its public half
+    /// signed by this browser's device key for `userId`, and its fingerprint.
+    #[wasm_bindgen(js_name = publishApprovalKey, unchecked_return_type = "ApprovalPublication")]
+    pub fn publish_approval_key(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.publish_approval_key(user_id, approval_seed).map_err(js)?)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

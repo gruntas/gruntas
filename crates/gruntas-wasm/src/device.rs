@@ -235,6 +235,14 @@ enum Pairing {
 }
 
 /// The module's one state.
+/// An approval key published (`Browser::publish_approval_key`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPublication {
+    pub published: gruntas_core::approval::PublishedKey,
+    pub fingerprint: String,
+}
+
 pub struct Browser {
     slots: Arc<Slots>,
     keystore: Keystore,
@@ -553,8 +561,22 @@ impl Browser {
     /// `act` approved under `epoch` by the approval key from `seed` (D10):
     /// a seed only this approval's own unlock derived, never the daily
     /// one's, and held here only for the call.
-    pub fn approve(&mut self, seed: &[u8], act: &gruntas_core::approval::Act, epoch: u64) -> Result<gruntas_core::approval::Approval, String> {
+    pub fn approve(&self, seed: &[u8], act: &gruntas_core::approval::Act, epoch: u64) -> Result<gruntas_core::approval::Approval, String> {
         gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
+    }
+
+    /// The approval key from `seed`, its public half signed by this
+    /// browser's own device key for the person `user_id` (D10): the entry
+    /// it writes into the person's `approvalKeys` record, and the
+    /// fingerprint it shows under Settings, from the seed itself.
+    pub fn publish_approval_key(&mut self, user_id: &str, seed: &[u8]) -> Result<ApprovalPublication, String> {
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+        let me = self.ready()?.device.id();
+        let signing = self.keystore.signing_key()?;
+        Ok(ApprovalPublication { published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?, fingerprint: key.fingerprint() })
     }
 
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {

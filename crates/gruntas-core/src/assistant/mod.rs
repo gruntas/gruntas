@@ -84,9 +84,9 @@ pub const DEFAULT_BRIEF: &str = "08:30";
 pub enum RecordKind {
     Assistant,
     Notebook,
-    /// The person's published approval keys (`approval`, Telegram spec
-    /// D10): any device but the kit writes it, each key in it signed by
-    /// its own browser device.
+    // The person's published approval keys (`approval`, Telegram spec
+    // D10): any device but the kit writes it, each key in it signed by its
+    // own browser device.
     ApprovalKeys,
 }
 

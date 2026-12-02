@@ -197,10 +197,23 @@ export type HostAnswer =
 | { type: "lists"; [key: string]: Json }
 | { type: "decided"; [key: string]: Json };
 
+/** A rule of the assistant record, as an approval signs it. */
+export interface Rule {
+    id: string;
+    project: string;
+    kind: string;
+    list?: string | null;
+    labels: string[];
+    answer: string;
+    statement: string;
+    acceptedAt: string;
+}
+
 /** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
 export type Act =
 | { type: "plan"; steps: string[] }
-| { type: "rule"; rule: { id: string; project: string; kind: string; list?: string | null; labels: string[]; answer: string; statement: string; acceptedAt: string } }
+| { type: "ruleAccept"; rule: Rule }
+| { type: "ruleDelete"; rule: Rule }
 | { type: "lease"; lapses: string }
 | { type: "resume"; day: string }
 | { type: "permission"; inputHash: string };
@@ -209,6 +222,12 @@ export type Act =
 export interface Approval {
     key: string;
     signature: string;
+}
+
+/** An approval key published: the entry for the person's `approvalKeys` record (hex), and the key's fingerprint, which the device shows under Settings. */
+export interface ApprovalPublication {
+    published: { device: string; key: string; signature: string };
+    fingerprint: string;
 }
 
 
@@ -229,7 +248,7 @@ export class BrowserDevice {
     adoptKeyGeneration(wraps: KeyWraps): State;
     /**
      * A step-up act approved under `epoch` with the approval key its own
-     * unlock derived (`approvalSeed`, 32 bytes, wiped here after use):
+     * unlock derived (`approvalSeed`, 32 bytes; the caller wipes its copy):
      * the key and its signature, over the act's typed fields.
      */
     approve(approvalSeed: Uint8Array, act: Act, epoch: number): Approval;
@@ -284,6 +303,11 @@ export class BrowserDevice {
      */
     pairStart(name: string, os: string, userId: string, aDevice: string, code: string): Uint8Array;
     /**
+     * The approval key from `approvalSeed`, published: its public half
+     * signed by this browser's device key for `userId`, and its fingerprint.
+     */
+    publishApprovalKey(userId: string, approvalSeed: Uint8Array): ApprovalPublication;
+    /**
      * Builds, seals and signs a host command from typed fields, with the
      * person as its origin.
      */
@@ -323,6 +347,7 @@ export interface InitOutput {
     readonly browserdevice_pairReceiveReply: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;

@@ -195,10 +195,23 @@ export type HostAnswer =
   | { type: "lists"; [key: string]: Json }
   | { type: "decided"; [key: string]: Json };
 
+/** A rule of the assistant record, as an approval signs it. */
+export interface Rule {
+  id: string;
+  project: string;
+  kind: string;
+  list?: string | null;
+  labels: string[];
+  answer: string;
+  statement: string;
+  acceptedAt: string;
+}
+
 /** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
 export type Act =
   | { type: "plan"; steps: string[] }
-  | { type: "rule"; rule: { id: string; project: string; kind: string; list?: string | null; labels: string[]; answer: string; statement: string; acceptedAt: string } }
+  | { type: "ruleAccept"; rule: Rule }
+  | { type: "ruleDelete"; rule: Rule }
   | { type: "lease"; lapses: string }
   | { type: "resume"; day: string }
   | { type: "permission"; inputHash: string };
@@ -207,4 +220,10 @@ export type Act =
 export interface Approval {
   key: string;
   signature: string;
+}
+
+/** An approval key published: the entry for the person's `approvalKeys` record (hex), and the key's fingerprint, which the device shows under Settings. */
+export interface ApprovalPublication {
+  published: { device: string; key: string; signature: string };
+  fingerprint: string;
 }

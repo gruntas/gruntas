@@ -95,6 +95,9 @@ impl Api for Wasm {
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String> {
         self.0.approve(seed, to_js(&act), epoch as f64).map(json).map_err(words)
     }
+    fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
+        self.0.publish_approval_key(user, seed).map(json).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -121,4 +124,5 @@ scenarios!(
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
     approves_as_the_shared_vectors_say,
+    publishes_its_approval_key_signed_by_its_device,
 );

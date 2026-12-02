@@ -282,10 +282,23 @@ pub(crate) fn set_remote(level: gruntas_client::remote::Remote, pins: &[gruntas_
 #[cfg(feature = "harness")]
 fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Error> {
     use gruntas_client::approval::{grouped, Pin};
-    let listed = match approval_keys(ctx)? {
-        Some(l) => l,
-        None => {
+    if let Ok(path) = config::global_path() {
+        let raw: Option<serde_json::Map<String, serde_json::Value>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let kept = raw.map(|raw| Pin::read(raw.get(gruntas_client::approval::PINS_KEY))).unwrap_or_default();
+        if !kept.is_empty() {
+            let _ = writeln!(ctx.io.stderr, "Pinned here already: {}.", kept.iter().map(|p| grouped(&p.fingerprint)).collect::<Vec<_>>().join(", "));
+        }
+    }
+    // Pins are optional at full: a list that cannot be read is said, and
+    // the yes is still asked, with nothing new to pin.
+    let listed = match approval_keys(ctx) {
+        Ok(Some(l)) => l,
+        Ok(None) => {
             let _ = writeln!(ctx.io.stderr, "This machine has no sync keys, so no approval key can be pinned here yet: step-up acts from a phone stay refused.");
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            let _ = writeln!(ctx.io.stderr, "Your browser devices' approval keys could not be read ({}), so none is pinned now.", e.code());
             return Ok(Vec::new());
         }
     };

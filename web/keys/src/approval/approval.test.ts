@@ -2,7 +2,9 @@
 // its own. In the Mini App the token's secret is wiped by the daily unlock,
 // so the seed takes a second read (a second Face ID); on a desktop the
 // passkey's PRF under the daily salt derives another seed than under the
-// approval salt, so only the approval ceremony yields it.
+// approval salt, so only the approval ceremony yields it. Telegram's
+// biometric gate on reading the token is the platform's, not testable here:
+// `read()` stands in for one successful authenticate.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
