@@ -363,12 +363,27 @@ pub struct AssistantRecord {
     /// offline starts it on its return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_asked: Option<String>,
+    /// The brief's time, `HH:MM` in the designated machine's local time,
+    /// outside the designation (the Telegram spec, D11, D13): none falls
+    /// back to the designation's (`AssistantRecord::brief_time`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_at: Option<String>,
+    /// The evening wrap's time, `HH:MM` in the designated machine's local
+    /// time (the Telegram spec, D13): none while the wrap is off, as it is
+    /// by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_at: Option<String>,
 }
 
 impl AssistantRecord {
     /// The designation in force: none when the assistant is off.
     pub fn current(&self) -> Option<&Designation> {
         self.designation.as_ref().filter(|d| d.epoch == self.epoch)
+    }
+
+    /// The brief's time: the record's own, else the current designation's.
+    pub fn brief_time(&self) -> Option<&str> {
+        self.brief_at.as_deref().or(self.current().map(|d| d.brief.as_str()))
     }
 
     pub fn rule(&self, id: &str) -> Option<&Rule> {
@@ -388,6 +403,9 @@ impl AssistantRecord {
         }
         if let Some(f) = &self.focus {
             text("the focus", f, MAX_FOCUS, false)?;
+        }
+        if let Some(t) = self.brief_at.iter().chain(&self.wrap_at).find(|t| designation::brief_time(t).is_err()) {
+            return Err(Refusal::Invalid(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", clean(t))));
         }
         if let Some(d) = &self.designation {
             if d.epoch > self.epoch {
@@ -544,7 +562,8 @@ pub struct Gap {
 }
 
 /// A brief as the daemon kept it (D2): the run's final output, the
-/// decisions it numbered itself, and the gaps it was handed.
+/// decisions it numbered itself, and the gaps it was handed. An evening
+/// wrap (the Telegram spec, D13) is kept with the briefs, marked `wrap`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Brief {
@@ -555,6 +574,8 @@ pub struct Brief {
     pub decisions: Vec<BriefItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
 }
 
 /// A decision's fingerprint, lowercase hex: what a brief keeps of it

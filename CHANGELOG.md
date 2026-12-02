@@ -34,6 +34,15 @@ breaking changes may affect it without notice.
   browser device may send, answers what it opened on. A registry that is down
   delays rings for up to a day and loses none. Telegram delivery comes with
   the registry's side.
+- **An evening wrap.** `gruntas assistant on --wrap 18:30` has the assistant
+  write a short wrap of the day at that time on its machine: what finished
+  today, what still waits on you, and what runs overnight with the next
+  follow-ups. It is off by default; `--wrap off` turns it off again. Like the
+  brief it starts once a day, late if its machine was down at that time, is
+  kept with the briefs (`gruntas brief` shows the latest of either), and
+  rings your phone. `gruntas assistant` now shows the brief's and the wrap's
+  times. The brief's and the wrap's times are kept in the assistant record
+  apart from the designation, so a phone can set them later.
 
 ## [2026.12.1] - 2026-12-01
 

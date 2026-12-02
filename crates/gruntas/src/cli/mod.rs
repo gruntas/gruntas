@@ -805,6 +805,9 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         if f.given.contains("brief") && !assistant_on && words.first() != Some(&"decide") {
             return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on` and `gruntas decide`"));
         }
+        if f.given.contains("wrap") && !assistant_on {
+            return Err(fail("bad_flag", "`--wrap` is only a flag of `gruntas assistant on`"));
+        }
         if f.given.contains("include") && !assistant_on && !assistant_move {
             return Err(fail("bad_flag", "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`"));
         }

@@ -840,10 +840,11 @@ fn assistant_command() -> Command {
                     flag("host", STRING, "The machine the assistant runs on (default: this one)"),
                     flag("account", STRING, "The launcher's account its runs use, such as claude:work (default: the last one designated)"),
                     flag("brief", STRING, "When the brief is due, HH:MM in that machine's local time (default: 08:30)"),
+                    flag("wrap", STRING, "When the evening wrap is due, HH:MM in that machine's local time, or off (default: off)"),
                     harness.clone(),
                     include.clone(),
                 ],
-                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]", "Turn the assistant on, or renew its lease")
+                ..cmd("on", "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM] [--wrap HH:MM|off]", "Turn the assistant on, or renew its lease")
             },
             cmd("off", "gruntas assistant off", "Turn the assistant off, from any of your machines"),
             Command {
@@ -1298,7 +1299,10 @@ on (a machine set to steer children is left out unless you --include it),
 says whose usage its runs use, and asks for a yes; on the machine it is on,
 `on` renews its 30-day lease instead. `off`, from any of your machines, stops
 it everywhere; `move` puts it on another machine and cancels plans in flight;
-`resume` lifts a daily cap's pause. Each needs you at a terminal. A machine's
+`resume` lifts a daily cap's pause. Each needs you at a terminal. `on --wrap
+18:30` adds an evening wrap at that time (what finished today, what waits on
+you, what runs overnight), kept with the briefs; `--wrap off` stops it.
+A machine's
 own `config set assistant off` refuses everything it sends there.
 
 `/gruntas <words>` in Claude Code (`ask`, from a session you are at, never

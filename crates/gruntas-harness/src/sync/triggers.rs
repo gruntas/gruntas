@@ -31,6 +31,8 @@
 //! from for longer than its change log keeps a change (`KEPT`), because
 //! either machine was offline, may have dropped some: the span, by this
 //! machine's clock, is kept as a `Gap` and handed to the next brief.
+//! The evening wrap (the Telegram spec, D13) starts at its own time by the
+//! same rules (`Triggers::wrap`), and never while it is off.
 //!
 //! Kept in `FILE` beside the daemon's other state: each machine's `since`
 //! and last answer, the open batch, the gaps, the last brief's day and the
@@ -94,6 +96,8 @@ pub enum Trigger {
     /// record's `brief_asked`): a request of theirs, never counted against
     /// the day's runs (D14).
     Asked { gaps: Vec<Gap> },
+    /// The evening wrap, at its time.
+    Wrap,
     /// A follow-up came due.
     FollowUp(FollowUp),
 }
@@ -151,6 +155,10 @@ struct State {
     /// The local day of the last brief started, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     briefed: Option<String>,
+    /// The local day of the last wrap started, `YYYY-MM-DD`; none while
+    /// the wrap is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrapped: Option<String>,
     /// The person's last ask for a brief that was started
     /// (`AssistantRecord::brief_asked`), as the record wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,25 +293,33 @@ impl Triggers {
         joined
     }
 
-    /// The brief started once a day at its local time. A schedule with no
-    /// brief yet counts today's as done when its time has passed, so
-    /// turning the assistant on in the afternoon briefs tomorrow.
+    /// The brief started once a day at its local time (`daily`).
     fn brief(&mut self, now: Timestamp, brief: &str, starter: &mut dyn Starter) -> bool {
         let Ok(time) = brief.parse::<jiff::civil::Time>() else { return false };
-        let local = now.to_zoned(self.tz.clone());
-        let today = local.date().to_string();
-        let passed = local.time() >= time;
-        match &self.state.briefed {
-            None => {
-                self.state.briefed = Some(if passed { today } else { local.date().yesterday().map_or(today, |d| d.to_string()) });
-                true
+        let (moved, due) = daily(&self.tz, now, time, &mut self.state.briefed);
+        if due {
+            starter.start(Trigger::Brief { gaps: std::mem::take(&mut self.state.gaps) });
+        }
+        moved
+    }
+
+    /// The evening wrap at `wrap` (`HH:MM`, local; none while it is off,
+    /// the record's `wrap_at` as read at `now`), by the brief's rules
+    /// (`daily`). Off forgets the last wrap's day, so turning it on later
+    /// starts none for a time already passed that day.
+    pub fn wrap(&mut self, now: Timestamp, wrap: Option<&str>, starter: &mut dyn Starter) {
+        let moved = match wrap.and_then(|w| w.parse::<jiff::civil::Time>().ok()) {
+            None => self.state.wrapped.take().is_some(),
+            Some(time) => {
+                let (moved, due) = daily(&self.tz, now, time, &mut self.state.wrapped);
+                if due {
+                    starter.start(Trigger::Wrap);
+                }
+                moved
             }
-            Some(day) if passed && *day < today => {
-                self.state.briefed = Some(today);
-                starter.start(Trigger::Brief { gaps: std::mem::take(&mut self.state.gaps) });
-                true
-            }
-            Some(_) => false,
+        };
+        if moved {
+            self.save();
         }
     }
 
@@ -329,6 +345,28 @@ impl Triggers {
         if let Ok(bytes) = serde_json::to_vec_pretty(&self.state) {
             let _ = write_private(&self.dir, FILE, &bytes);
         }
+    }
+}
+
+/// A run once a day at `time`, local in `tz`, `day` the local day of the
+/// last one started: whether `day` moved, and whether the run is due now.
+/// With no day yet, today's counts as done when its time has passed, so
+/// turning the assistant (or the wrap) on in the afternoon starts it
+/// tomorrow; a daemon that was down at the time starts it when it is back.
+fn daily(tz: &TimeZone, now: Timestamp, time: jiff::civil::Time, day: &mut Option<String>) -> (bool, bool) {
+    let local = now.to_zoned(tz.clone());
+    let today = local.date().to_string();
+    let passed = local.time() >= time;
+    match day {
+        None => {
+            *day = Some(if passed { today } else { local.date().yesterday().map_or(today, |d| d.to_string()) });
+            (true, false)
+        }
+        Some(d) if passed && *d < today => {
+            *day = Some(today);
+            (true, true)
+        }
+        Some(_) => (false, false),
     }
 }
 
