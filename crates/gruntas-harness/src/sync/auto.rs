@@ -114,7 +114,7 @@ pub struct Policy {
     pub idle: Option<Duration>,
     /// `sync.accept`: this machine takes tasks a supervisor on another
     /// machine hands it, in its trusted repositories (D14, R-ALLOC-12). On
-    /// unless set false: `gruntas machines accept off` writes `false`, and
+    /// unless set false: `gruntas server accept off` writes `false`, and
     /// `accept on` removes the key. A session started here with `gruntas sync
     /// new --host` is not one of those.
     pub accepting: bool,
@@ -200,7 +200,7 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
     let accepting = match key("accept") {
         None | Some(Value::Bool(true)) => true,
         Some(Value::Bool(false)) => false,
-        Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false — run gruntas machines accept on or off, or remove it")),
+        Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false — run gruntas server accept on or off, or remove it")),
     };
 
     Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting })
@@ -1684,7 +1684,7 @@ mod tests {
         assert!(policy(&env(&NONE), None).unwrap().accepting);
         assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": true}}))).unwrap().accepting);
         assert!(!policy(&env(&NONE), Some(&json!({"sync": {"accept": false}}))).unwrap().accepting);
-        assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}}))).unwrap_err().contains("gruntas machines accept"));
+        assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}}))).unwrap_err().contains("gruntas server accept"));
     }
 
     /// R-SYNC-3: on unless the device turns it off. R-SYNC-1: the policy is

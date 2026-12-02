@@ -265,7 +265,7 @@ const MACHINES_ABOUT: &str = "\
 One row per machine of yours: online or not, its load per core, free memory,
 build and agent slots in use, and whether it accepts tasks other machines hand
 it. In a clone with an origin, a second list says for each other machine
-`ready`, or the one fix it needs: `gruntas machines accept on`,
+`ready`, or the one fix it needs: `gruntas server accept on`,
 `run: git clone <origin>`, or the account to sign in. `--json` (the default
 when piped) carries the same, and `gruntas hosts` is this command.
 
@@ -591,6 +591,8 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.extend(connect_commands());
     #[cfg(feature = "harness")]
     c.commands.push(providers_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(server_command());
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(host_command());
     #[cfg(all(feature = "harness", unix))]
@@ -975,7 +977,23 @@ fn machines_subcommands() -> Vec<Command> {
 
 #[cfg(all(feature = "harness", unix))]
 fn machines_accept() -> Command {
-    Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas machines accept on|off", "Take work from your other machines, or not") }
+    Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "The same as gruntas server accept") }
+}
+
+/// `gruntas server`: this machine's host daemon, as people and agents name
+/// it (D2, R-SRV-1). `gruntas host` is its older, low-level name.
+#[cfg(all(feature = "harness", unix))]
+fn server_command() -> Command {
+    Command {
+        subcommands: vec![
+            Command {
+                flags: vec![flag("check", BOOL, "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off")],
+                ..cmd("status", "gruntas server [status] [--check]", "Whether this machine serves, and what is in the way")
+            },
+            Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
+        ],
+        ..cmd("server", "", "This machine as a server for your other machines")
+    }
 }
 
 /// `gruntas host`: the per-user daemon sessions run in (R-HOST-1, R-HOST-2).
@@ -985,7 +1003,7 @@ fn machines_accept() -> Command {
 fn host_command() -> Command {
     Command {
         subcommands: vec![
-            cmd("status", "gruntas host status", "Whether the daemon runs: socket, pid, uptime, sessions"),
+            Command { hidden: true, ..cmd("status", "gruntas host status", "The same as gruntas server status") },
             Command {
                 args: vec![arg("session", "The session id a result names", true)],
                 ..cmd("attach", "gruntas host attach <session>", "Follow a session in the daemon, live, as stream-json")
@@ -1519,6 +1537,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "sessions",
             #[cfg(all(feature = "harness", unix))]
             "machines",
+            #[cfg(all(feature = "harness", unix))]
+            "server",
             #[cfg(feature = "harness")]
             "worktrees",
             #[cfg(feature = "harness")]
@@ -1674,11 +1694,11 @@ mod tests {
             .filter(|n| !ALL_ONLY.contains(n))
             .collect();
         let want: &[&str] = if cfg!(feature = "harness") {
-            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
+            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
         } else {
             &["login", "whoami", "billing", "sessions", "push", "doctor", "upgrade", "config"]
         };
-        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
+        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
         assert_eq!(shown, want);
         // The catalog says the same: every other command is hidden.
         // (A build without `sessions` still names `sessions` and `pricing`.)

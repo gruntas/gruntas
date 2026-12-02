@@ -753,7 +753,7 @@ fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
 }
 
 /// What a join ends saying (R-ALLOC-13): acceptance is the default.
-const TAKES_WORK: &str = "This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas machines accept off.";
+const TAKES_WORK: &str = "This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off.";
 
 /// The always-on host service a machine needs to take work, offered at the
 /// end of a join, yes by default: a laptop joined only to follow declines.

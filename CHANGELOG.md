@@ -19,6 +19,27 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **`gruntas server` says whether this machine serves your other machines.**
+  `gruntas server` (or `gruntas server status`) prints one line on whether this
+  machine is on, reachable and taking work, and lists each thing in the way
+  with the one command that fixes it: not installed, not running, a daemon of
+  an older gruntas, not signed in, not registered for sync, no account ready,
+  or set not to take work. `--json` gives the same as a record an agent can
+  read (`state`, `blockers` with a stable `code` and a `fix` each, the daemon's
+  `mode` and when it last announced this machine). With `--check` it exits 0
+  when the machine serves, 4 when it runs with something in the way, and 6
+  when it is stopped or off. `gruntas server accept on|off` is the new name of
+  `gruntas machines accept`, which still works.
+
+### Breaking change
+
+- **`gruntas host status` is now `gruntas server status`.** It still runs, and
+  prints the server record: the daemon's pid, version, sessions and the rest
+  now sit under `daemon`, and the service file is `service.file` rather than
+  `service`.
+
 ## [2026.12.1] - 2026-12-01
 
 **Waiting on you ends when you answer; load is the processor's.** A session

@@ -516,7 +516,7 @@ pub enum RunRefusal {
     NoModel,
     /// Every agent slot here is taken (D9).
     NoSlot,
-    /// This machine takes no handed-over tasks (`gruntas machines accept off`, D14).
+    /// This machine takes no handed-over tasks (`gruntas server accept off`, D14).
     NotAccepting,
     /// The child's lease was refused as over the person's machine limit (D15).
     MachineLimit,

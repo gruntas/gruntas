@@ -131,6 +131,11 @@ pub struct Options {
     /// hosts for one (R-EASE-5): handed each refresh's requests. None
     /// opens none.
     pub introductions: Option<Arc<super::introduce::Introductions>>,
+    /// When the announcement was last put, in milliseconds since the Unix
+    /// epoch, 0 once it is taken down: what `gruntas server status` says
+    /// of whether other machines can see this one (R-SRV-1). None keeps no
+    /// record.
+    pub announced: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 /// The host's default permission mode for a directory.
@@ -530,6 +535,8 @@ struct Ticks {
     responsive: Responsive,
     /// The processor load over the last six hours, kept across restarts (IC01).
     load: super::load::History,
+    /// `Options::announced`.
+    announced: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl Ticks {
@@ -546,7 +553,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
         return false;
     };
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()) };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone() };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -667,6 +674,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     *last = Some(a);
     match sent {
         Ok(_) => {
+            if let Some(at) = &t.announced {
+                at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
+            }
             t.published = true;
             t.refreshes += 1;
             t.said.clear();
@@ -796,6 +806,9 @@ impl Records {
 
 /// The announcement taken down, if one is up.
 fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
+    if let Some(at) = &t.announced {
+        at.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     if let (true, Some(a)) = (std::mem::take(&mut t.published), last) {
         let _ = a.api.delete_presence();
     }

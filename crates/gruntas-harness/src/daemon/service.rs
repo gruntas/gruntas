@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 
 pub const UNIT: &str = "gruntas-host.service";
 pub const LABEL: &str = "com.gruntas.host";
+/// Set in the service's environment, so the daemon it starts reports its
+/// mode as `service` (R-SRV-1) rather than `started`.
+pub const SERVICE_MARK: &str = "GRUNTAS_HOST_SERVICE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -48,10 +51,11 @@ pub fn path(platform: Platform, env: &dyn Fn(&str) -> String) -> Result<PathBuf,
     })
 }
 
-/// The variables the service runs with: no idle exit, and gruntas's home
-/// when it is not the default.
+/// The variables the service runs with: no idle exit, the mark that says
+/// the service started it (`SERVICE_MARK`), and gruntas's home when it is
+/// not the default.
 fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
-    let mut vars = vec![("GRUNTAS_HOST_IDLE", "0".to_string())];
+    let mut vars = vec![("GRUNTAS_HOST_IDLE", "0".to_string()), (SERVICE_MARK, "1".to_string())];
     let home = env("GRUNTAS_HOME");
     if !home.is_empty() {
         vars.push(("GRUNTAS_HOME", home));
@@ -176,6 +180,7 @@ mod tests {
         let unit = render(Platform::Systemd, Path::new("/opt/my gruntas/gruntas"), Path::new("/x.log"), &env);
         assert!(unit.contains("\nExecStart=\"/opt/my gruntas/gruntas\" host serve\n"), "{unit}");
         assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOST_IDLE=0\"\n"), "{unit}");
+        assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOST_SERVICE=1\"\n"), "{unit}");
         // A `%` is a specifier to systemd: doubled, it is a `%`.
         assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOME=/srv/gruntas 100%%\"\n"), "{unit}");
         assert!(unit.contains("\nWantedBy=default.target\n"), "{unit}");
@@ -192,6 +197,7 @@ mod tests {
         assert!(plist.contains("<string>com.gruntas.host</string>"), "{plist}");
         assert!(plist.contains("<string>/opt/k&amp;k/gruntas</string>\n\t\t<string>host</string>\n\t\t<string>serve</string>"), "{plist}");
         assert!(plist.contains("<key>GRUNTAS_HOST_IDLE</key>\n\t\t<string>0</string>"), "{plist}");
+        assert!(plist.contains("<key>GRUNTAS_HOST_SERVICE</key>\n\t\t<string>1</string>"), "{plist}");
         assert!(plist.contains("<key>StandardErrorPath</key>\n\t<string>/home/ada/.gruntas/host.log</string>"), "{plist}");
         assert_eq!(commands(Platform::Launchd, true, &file, 501), [["launchctl", "bootstrap", "gui/501", file.to_str().unwrap()]]);
         assert_eq!(commands(Platform::Launchd, false, &file, 501)[0][1], "bootout");

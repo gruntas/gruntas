@@ -72,6 +72,12 @@ fn client(code: &str) -> Option<i32> {
         "no_agent" => NOT_FOUND,
         #[cfg(feature = "harness")]
         "host_outdated" => REFUSED,
+        // `gruntas server status --check` (R-SRV-2): running, with something
+        // in the way; or not running at all, so no machine reaches it.
+        #[cfg(feature = "harness")]
+        "server_limited" => REFUSED,
+        #[cfg(feature = "harness")]
+        "server_down" => UNREACHABLE,
         "authorization_expired" => GONE,
         _ => return None,
     })

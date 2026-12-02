@@ -1900,6 +1900,17 @@ pub struct HostStatus {
     /// daemon that has no supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridged: Option<Vec<String>>,
+    /// How it was started (R-SRV-1): `on_demand` (by the first gruntas that
+    /// needed it, exiting when idle), `started` (to stay up with no idle
+    /// exit), or `service` (by the service `gruntas server install` wrote).
+    /// None from a daemon older than the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// How long ago, in milliseconds, it last announced this machine to
+    /// the person's other machines (R-SRV-1). None when it has not, or
+    /// took its announcement down, or is older than the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_announced_ms: Option<u64>,
     /// The sessions it has run since it started, newest first.
     pub sessions: Vec<HostSession>,
 }

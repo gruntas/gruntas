@@ -118,7 +118,7 @@ pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str
 /// fix shows it with any user or password left out.
 pub fn fix(a: &Announcement, origin: &str, clone_url: &str) -> Option<String> {
     if !a.accepting {
-        return Some("gruntas machines accept on".into());
+        return Some("gruntas server accept on".into());
     }
     if !a.repositories.iter().any(|r| r.origin == origin) {
         return Some(format!("run: git clone {}", without_credentials(clone_url)));
@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(fix(&unclone, origin, url).as_deref(), Some("run: git clone git@github.com:acme/app.git"));
         assert_eq!(fix(&unclone, origin, "https://ann:ghp_secret@github.com/acme/app.git").as_deref(), Some("run: git clone https://github.com/acme/app.git"), "never a credential");
         let off = Announcement { accepting: false, ..a.clone() };
-        assert_eq!(fix(&off, origin, url).as_deref(), Some("gruntas machines accept on"));
+        assert_eq!(fix(&off, origin, url).as_deref(), Some("gruntas server accept on"));
         let signed_out = Announcement { instances: vec![AnnouncedInstance { ready: false, state: "loggedOut".into(), fix: Some("run claude /login".into()), ..ready }], ..a };
         assert!(fix(&signed_out, origin, url).unwrap().contains("claude /login"));
     }

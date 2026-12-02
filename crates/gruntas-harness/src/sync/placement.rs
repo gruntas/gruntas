@@ -257,7 +257,7 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
         };
         if !a.accepting {
-            return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas machines accept on"));
+            return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas server accept on"));
         }
         if !a.repositories.iter().any(|r| r.origin == ask.origin) {
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));

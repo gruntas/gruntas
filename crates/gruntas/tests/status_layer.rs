@@ -1177,3 +1177,54 @@ fn ld08_refused_under_children(p: &Person, decision: &str) {
     assert!(s.decision(&second).unwrap().answer.is_none(), "nothing was recorded");
     assert_eq!(s.decision(decision).unwrap().state, gruntas_client::lists::DecisionState::Applied);
 }
+
+/// R-SRV-1, R-SRV-2: `gruntas server status --json` reads a live daemon
+/// started on demand without starting one of its own: its mode, and how
+/// long ago it announced this machine, which makes it reachable. With no
+/// service installed it is limited, and `--check` exits 4 with the record
+/// on the failure.
+#[test]
+fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
+    let mut p = Person::new("srv01");
+    let a = p.machine("a");
+    // On demand: with an idle window, as the first gruntas that needs it
+    // starts one.
+    for (k, v) in p.homes[a].env.iter_mut() {
+        if k == "GRUNTAS_HOST_IDLE" {
+            *v = "600".into();
+        }
+    }
+    let read = |h: &Home, args: &[&str]| {
+        let out = h.command(args).output().unwrap();
+        // A failure's envelope is on stderr.
+        let body = if out.stdout.is_empty() { &out.stderr } else { &out.stdout };
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_else(|e| panic!("{e}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+        (out.status.code(), v)
+    };
+    // Nothing runs, and asking starts nothing.
+    let (code, v) = read(&p.homes[a], &["server", "status", "--json"]);
+    assert_eq!((code, v["data"]["state"].as_str(), v["data"]["running"].as_bool()), (Some(0), Some("off"), Some(false)), "{v}");
+    let (code, _) = read(&p.homes[a], &["server", "--json"]);
+    assert_eq!(code, Some(0));
+    assert!(!walk(&p.homes[a].run).iter().any(|f| f.ends_with("host.sock")), "server status started a daemon");
+    p.homes[a].serve();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let data = loop {
+        let (_, v) = read(&p.homes[a], &["server", "status", "--json"]);
+        if v["data"]["daemon"]["lastAnnouncedMs"].is_u64() {
+            break v["data"].clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "never announced: {v}\n{}", p.homes[a].logs());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    assert_eq!(data["daemon"]["mode"], "on_demand", "{data}");
+    assert!(data["daemon"]["lastAnnouncedMs"].as_u64().unwrap() < 30_000, "{data}");
+    assert_eq!((data["running"].as_bool(), data["reachable"].as_bool(), data["installed"].as_bool()), (Some(true), Some(true), Some(false)), "{data}");
+    assert_eq!(data["state"], "limited", "{data}");
+    assert!(data["blockers"].as_array().unwrap().iter().any(|b| b["code"] == "not_installed" && b["fix"] == "gruntas server install"), "{data}");
+    // `host status`, its older name, prints the same record.
+    let (_, v) = read(&p.homes[a], &["host", "status", "--json"]);
+    assert_eq!(v["data"]["daemon"]["mode"], "on_demand", "{v}");
+    let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
+    assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(4), Some("server_limited"), Some("limited")), "{v}");
+}
