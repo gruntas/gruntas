@@ -1206,6 +1206,8 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
     assert_eq!((code, v["data"]["state"].as_str(), v["data"]["running"].as_bool()), (Some(0), Some("off"), Some(false)), "{v}");
     let (code, _) = read(&p.homes[a], &["server", "--json"]);
     assert_eq!(code, Some(0));
+    let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
+    assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(6), Some("server_down"), Some("off")), "{v}");
     assert!(!walk(&p.homes[a].run).iter().any(|f| f.ends_with("host.sock")), "server status started a daemon");
     p.homes[a].serve();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1217,7 +1219,7 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
         assert!(std::time::Instant::now() < deadline, "never announced: {v}\n{}", p.homes[a].logs());
         std::thread::sleep(std::time::Duration::from_millis(200));
     };
-    assert_eq!(data["daemon"]["mode"], "on_demand", "{data}");
+    assert_eq!((data["daemon"]["mode"].as_str(), data["daemon"]["idleWindow"].as_u64()), (Some("on_demand"), Some(600_000)), "{data}");
     assert!(data["daemon"]["lastAnnouncedMs"].as_u64().unwrap() < 30_000, "{data}");
     assert_eq!((data["running"].as_bool(), data["reachable"].as_bool(), data["installed"].as_bool()), (Some(true), Some(true), Some(false)), "{data}");
     assert_eq!(data["state"], "limited", "{data}");
@@ -1225,6 +1227,8 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
     // `host status`, its older name, prints the same record.
     let (_, v) = read(&p.homes[a], &["host", "status", "--json"]);
     assert_eq!(v["data"]["daemon"]["mode"], "on_demand", "{v}");
+    // And what it printed before, where it printed it (R-SRV-13).
+    assert_eq!((v["data"]["pid"].as_u64(), v["data"]["idleExitMs"].as_u64()), (data["daemon"]["pid"].as_u64(), Some(600_000)), "{v}");
     let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
     assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(4), Some("server_limited"), Some("limited")), "{v}");
 }

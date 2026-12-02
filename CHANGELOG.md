@@ -36,9 +36,9 @@ breaking changes may affect it without notice.
 ### Breaking change
 
 - **`gruntas host status` is now `gruntas server status`.** It still runs, and
-  prints the server record: the daemon's pid, version, sessions and the rest
-  now sit under `daemon`, and the service file is `service.file` rather than
-  `service`.
+  prints the server record. Its `--json` keeps every field it had, where it
+  had it, except one: the service file's path is `service.file`, since
+  `service` is now `{platform, file, unit}`.
 
 ## [2026.12.1] - 2026-12-01
 

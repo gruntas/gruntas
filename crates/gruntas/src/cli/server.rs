@@ -161,17 +161,13 @@ impl Inputs {
                 "stale": d.gruntas_version != self.version,
                 "uptimeMs": d.uptime_ms,
                 "lastAnnouncedMs": d.last_announced_ms,
-                "idleExitMs": d.idle_exit_ms,
+                // In milliseconds; null when it never exits by itself.
+                "idleWindow": d.idle_exit_ms,
                 "mode": d.mode,
-                "socket": d.socket,
-                "clients": d.clients.saturating_sub(1),
-                "websocket": d.websocket,
-                "queuedBytes": d.queued_bytes,
-                "caughtUp": d.caught_up,
                 "sessions": d.sessions,
             })
         });
-        json!({
+        let mut record = json!({
             "state": self.state(&blockers),
             "installed": self.installed(),
             "running": self.running(),
@@ -185,7 +181,29 @@ impl Inputs {
             "service": { "platform": file, "file": self.service_file, "unit": unit },
             "socket": socket,
             "daemon": daemon,
-        })
+        });
+        // What `gruntas host status --json` printed, where it printed it,
+        // so a script written against it still reads it (R-SRV-13). Its
+        // `service`, the file's path, is now `service.file`.
+        if let Some(d) = &self.daemon {
+            let legacy = json!({
+                "socket": d.socket,
+                "pid": d.pid,
+                "version": d.gruntas_version,
+                "stale": d.gruntas_version != self.version,
+                "uptimeMs": d.uptime_ms,
+                "clients": d.clients.saturating_sub(1),
+                "idleExitMs": d.idle_exit_ms,
+                "websocket": d.websocket,
+                "queuedBytes": d.queued_bytes,
+                "caughtUp": d.caught_up,
+                "sessions": d.sessions,
+            });
+            if let (Value::Object(r), Value::Object(l)) = (&mut record, legacy) {
+                r.extend(l);
+            }
+        }
+        record
     }
 
     /// The human lines.
@@ -263,11 +281,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn emit(ctx: &mut Ctx, inputs: &Inputs, socket: &str) -> Result<(), Error> {
     let record = inputs.record(socket);
     let state = record["state"].as_str().unwrap_or_default().to_string();
-    let failure = match (ctx.f.check, state.as_str()) {
-        (false, _) | (true, "serving") => None,
-        (true, "limited") => Some(fail("server_limited", format!("'{}' serves, but not fully: each blocker's fix says what is missing", inputs.name))),
-        (true, _) => Some(fail("server_down", format!("'{}' is not serving: gruntas server install", inputs.name))),
-    };
+    let failure = if ctx.f.check { checked(&state, &inputs.name) } else { None };
     if ctx.format != Format::Human {
         if let Some(mut err) = failure {
             // The record rides on the failure, so a script reads it either way.
@@ -283,9 +297,25 @@ pub(super) fn emit(ctx: &mut Ctx, inputs: &Inputs, socket: &str) -> Result<(), E
     failure.map_or(Ok(()), Err)
 }
 
+/// `--check`'s answer to a state: none when serving, else the failure whose
+/// code the exit table makes 4 (limited) or 6 (stopped or off).
+fn checked(state: &str, name: &str) -> Option<Error> {
+    match state {
+        "serving" => None,
+        "limited" => Some(fail("server_limited", format!("'{name}' serves, but not fully: each blocker's fix says what is missing"))),
+        _ => Some(fail("server_down", format!("'{name}' is not serving: gruntas server install"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r_srv_2_check_exits_0_serving_4_limited_6_stopped_or_off() {
+        let code = |state| checked(state, "desk").map_or(0, |e| super::super::exit::code_for(&e));
+        assert_eq!(["serving", "limited", "stopped", "off"].map(code), [0, 4, 6, 6]);
+    }
 
     fn daemon(version: &str, announced: Option<u64>) -> HostStatus {
         HostStatus {
@@ -338,6 +368,23 @@ mod tests {
         assert_eq!((r["state"].as_str(), r["daemon"]["mode"].as_str(), r["daemon"]["lastAnnouncedMs"].as_u64()), (Some("serving"), Some("service"), Some(4_000)));
         assert_eq!(r["blockers"], json!([]));
         assert_eq!(r["service"]["unit"], "gruntas-host.service");
+        for k in ["pid", "version", "stale", "uptimeMs", "lastAnnouncedMs", "idleWindow", "mode", "sessions"] {
+            assert!(r["daemon"].get(k).is_some(), "daemon.{k}: {r}");
+        }
+    }
+
+    /// R-SRV-13: every field `gruntas host status --json` had, where it had
+    /// it; the service file's path is `service.file`.
+    #[test]
+    fn r_srv_13_the_record_carries_what_host_status_printed() {
+        let r = serving().record("/run/gruntas/host.sock");
+        for k in ["running", "socket", "pid", "version", "stale", "uptimeMs", "clients", "idleExitMs", "websocket", "queuedBytes", "caughtUp", "sessions", "service"] {
+            assert!(r.get(k).is_some(), "{k}: {r}");
+        }
+        assert_eq!((r["pid"].as_u64(), r["clients"].as_u64()), (Some(42), Some(0)));
+        let stopped = Inputs { daemon: None, ..serving() }.record("/run/gruntas/host.sock");
+        assert_eq!((stopped["running"].as_bool(), stopped["socket"].as_str()), (Some(false), Some("/run/gruntas/host.sock")));
+        assert_eq!(stopped["service"]["file"], "/home/ada/.config/systemd/user/gruntas-host.service");
     }
 
     #[test]
