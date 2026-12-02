@@ -760,6 +760,9 @@ fn tg02_lower_names_a_setting_and_one_of_its_values() {
     assert!(Lowered::Remote.narrows("off", "full") && Lowered::Remote.narrows("steer", "steer") && !Lowered::Remote.narrows("full", "steer"));
     assert!(Lowered::Steer.narrows("children", "any") && !Lowered::Decide.narrows("any", "attended"));
     assert!(Lowered::Permissions.narrows("deny", "allow") && !Lowered::Permissions.narrows("allow", "off"));
+    // A current value it does not know is taken as the narrowest.
+    assert!(Lowered::Remote.narrows("off", "everything") && !Lowered::Remote.narrows("answer", "everything"));
+    assert_eq!(Lowered::Permissions.key(), "permissionPrompts", "never Claude Code's permissions object");
 }
 
 /// TG02 (D10): whether a sender is a browser is its kind on the verified

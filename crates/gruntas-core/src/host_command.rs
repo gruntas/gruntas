@@ -328,7 +328,7 @@ pub mod refusal {
     /// A host that knows the command but does not answer it yet: the
     /// god agent's build in progress, its message naming the ticket.
     pub const NOT_YET: &str = "not_yet";
-    /// A command a browser device may not send (`BROWSER_MAY`).
+    /// A command no `remote` level takes from a browser device.
     pub const NOT_FOR_BROWSER: &str = "not_for_browser";
     /// A command a browser device may send at a wider `remote` setting
     /// than this host's: the message names the level and how to raise it.
@@ -778,7 +778,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
-        HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.key(), setting.values().join(", "))),
+        HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }
 }

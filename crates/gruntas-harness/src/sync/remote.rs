@@ -64,23 +64,23 @@ fn current(raw: &Map<String, Value>, setting: Lowered) -> String {
 pub(crate) fn lower(sessions: &Path, host: &str, setting: Lowered, value: &str) -> HostAnswer {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let key = setting.key();
-    let Some(file) = config(sessions) else { return HostAnswer::refused("host_failed", format!("{host} has no config to write {key} to")) };
+    let (key, name) = (setting.key(), setting.name());
+    let Some(file) = config(sessions) else { return HostAnswer::refused("host_failed", format!("{host} has no config to write {name} to")) };
     // A config that does not read is not written over: what it holds is
     // read as the narrowest already.
     let mut raw = match crate::connect::read_config(&file) {
         Ok(raw) => raw,
-        Err(e) => return HostAnswer::refused("host_failed", format!("{host} could not lower {key}: {e}")),
+        Err(e) => return HostAnswer::refused("host_failed", format!("{host} could not lower {name}: {e}")),
     };
     let now = current(&raw, setting);
     if !setting.narrows(value, &now) {
         let how = setting.raise_with(value).map_or_else(|| "on a terminal there".to_string(), |c| format!("on {host}, run {c}"));
-        return HostAnswer::refused(refusal::WIDEN_ON_TERMINAL, format!("{value} widens {key} on {host}, which is {now}. Only a terminal widens it: {how}."));
+        return HostAnswer::refused(refusal::WIDEN_ON_TERMINAL, format!("{value} widens {name} on {host}, which is {now}. Only a terminal widens it: {how}."));
     }
     raw.insert(key.into(), Value::String(value.into()));
     match crate::connect::write_config(&file, &raw) {
         Ok(()) => HostAnswer::Lowered { setting, value: value.into() },
-        Err(e) => HostAnswer::refused("host_failed", format!("{host} could not lower {key}: writing {}: {e}", file.display())),
+        Err(e) => HostAnswer::refused("host_failed", format!("{host} could not lower {name}: writing {}: {e}", file.display())),
     }
 }
 
@@ -118,12 +118,13 @@ mod tests {
     /// and writes nothing. The same value is no widening.
     #[test]
     fn tg02_lower_narrows_each_setting_and_refuses_a_widening() {
-        let sessions = home("lower", Some(r#"{"remote":"full","steer":"any","decide":"attended","permissions":"allow","rollover":"off"}"#));
+        let sessions = home("lower", Some(r#"{"remote":"full","steer":"any","decide":"attended","permissionPrompts":"allow","rollover":"off","permissions":{"deny":["Bash(rm:*)"],"defaultMode":"plan"}}"#));
         for (setting, value) in [(Lowered::Remote, "answer"), (Lowered::Steer, "attended"), (Lowered::Decide, "children"), (Lowered::Permissions, "deny"), (Lowered::Remote, "answer"), (Lowered::Remote, "off")] {
             assert_eq!(lower(&sessions, "box", setting, value), HostAnswer::Lowered { setting, value: value.into() }, "{setting:?} {value}");
             assert_eq!(read(&sessions)[setting.key()], value);
         }
         assert_eq!(read(&sessions)["rollover"], "off");
+        assert_eq!(read(&sessions)["permissions"], serde_json::json!({"deny": ["Bash(rm:*)"], "defaultMode": "plan"}), "Claude Code's permissions object is never written over");
         let before = read(&sessions);
         for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "on a terminal there.")] {
             let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value) else { panic!("{setting:?} {value} widened") };

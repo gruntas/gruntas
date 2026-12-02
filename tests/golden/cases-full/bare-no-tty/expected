@@ -1568,7 +1568,7 @@ stdout:
     {
       "name": "remote",
       "usage": "gruntas remote [off|answer|steer|full]",
-      "summary": "How much your phone and other browser devices may do on this machine",
+      "summary": "How much a phone or other browser device may do here",
       "args": [
         {
           "name": "level",
@@ -4022,7 +4022,7 @@ tty:
     {
       "name": "remote",
       "usage": "gruntas remote [off|answer|steer|full]",
-      "summary": "How much your phone and other browser devices may do on this machine",
+      "summary": "How much a phone or other browser device may do here",
       "args": [
         {
           "name": "level",

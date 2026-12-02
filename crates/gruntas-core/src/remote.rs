@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 /// The setting's key in the global config.
 pub const KEY: &str = "remote";
 
+/// The global config's key for the `permissions` setting (D12): off, deny
+/// or allow. Not `permissions`, which holds Claude Code's rules object.
+pub const PERMISSION_PROMPTS_KEY: &str = "permissionPrompts";
+
 /// How much a browser device may do on a machine, narrowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Remote {
@@ -83,13 +87,24 @@ pub enum Lowered {
 impl Lowered {
     pub const ALL: [Lowered; 4] = [Lowered::Remote, Lowered::Steer, Lowered::Decide, Lowered::Permissions];
 
-    /// Its key in the global config.
-    pub fn key(self) -> &'static str {
+    /// Its name, as the `lower` command and the spec say it.
+    pub fn name(self) -> &'static str {
         match self {
             Lowered::Remote => KEY,
             Lowered::Steer => "steer",
             Lowered::Decide => "decide",
             Lowered::Permissions => "permissions",
+        }
+    }
+
+    /// Its key in the global config. `permissions` (D12) is kept under
+    /// `permissionPrompts`: the config's `permissions` is Claude Code's
+    /// rules object (`allow`, `deny`, `defaultMode`), which a value of this
+    /// setting must never be written over.
+    pub fn key(self) -> &'static str {
+        match self {
+            Lowered::Permissions => PERMISSION_PROMPTS_KEY,
+            other => other.name(),
         }
     }
 
@@ -109,10 +124,10 @@ impl Lowered {
     }
 
     /// Whether `value` is no wider than `current`: what `lower` applies.
-    /// A current value the setting does not know is taken as its widest,
-    /// so any of its values narrows it.
+    /// A current value the setting does not know is taken as its
+    /// narrowest, so nothing but the narrowest value is applied over it.
     pub fn narrows(self, value: &str, current: &str) -> bool {
-        let current = self.rank(current).unwrap_or(self.values().len());
+        let current = self.rank(current).unwrap_or(0);
         self.rank(value).is_some_and(|v| v <= current)
     }
 
@@ -121,7 +136,7 @@ impl Lowered {
     pub fn raise_with(self, value: &str) -> Option<String> {
         match self {
             Lowered::Remote => Some(format!("gruntas remote {value}")),
-            Lowered::Steer | Lowered::Decide => Some(format!("gruntas config set {} {value}", self.key())),
+            Lowered::Steer | Lowered::Decide => Some(format!("gruntas config set {} {value}", self.name())),
             Lowered::Permissions => None,
         }
     }

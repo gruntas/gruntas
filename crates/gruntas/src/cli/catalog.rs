@@ -618,7 +618,7 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(feature = "harness")]
     c.commands.push(Command {
         args: vec![arg("level", "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it", false)],
-        ..cmd("remote", "gruntas remote [off|answer|steer|full]", "How much your phone and other browser devices may do on this machine")
+        ..cmd("remote", "gruntas remote [off|answer|steer|full]", "How much a phone or other browser device may do here")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
