@@ -175,7 +175,20 @@ pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
     // once.
     drop(local);
     rt.shutdown_background();
-    r
+    // Handed over (R-SRV-6): its listener is closed and its socket gone, so
+    // the service it starts binds it. A start that loses the race anyway
+    // is started again by the service manager.
+    if let Some(start) = r?
+        && let Some((program, args)) = start.split_first()
+    {
+        eprintln!("handing over to the service: {}", start.join(" "));
+        match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => eprintln!("`{}` failed ({s}): the service starts at the next boot or login, or with `gruntas server install`", start.join(" ")),
+            Err(e) => eprintln!("`{}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`", start.join(" ")),
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct State {
@@ -196,6 +209,10 @@ pub(super) struct State {
     wake: Rc<Notify>,
     /// A client asked it to exit (`stop`), or a signal did.
     stopping: bool,
+    /// Told to hand over to the service (`handover`): the command that
+    /// starts it, run once no turn runs and the daemon has stopped
+    /// listening (R-SRV-6).
+    handover: Option<Vec<String>>,
     /// Moved by every `reload`: a new directory's configuration read
     /// across one is read again, so no host is made with the instances
     /// the reload replaced.
@@ -368,7 +385,9 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
-pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
+/// Serves until idle, stopped or handed over; a handover answers the
+/// command that starts the service, for `run` to run once nothing listens.
+pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Vec<String>>, String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     let wake = Rc::new(Notify::new());
@@ -410,6 +429,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         next_client: 0,
         next_hub: 0,
         stopping: false,
+        handover: None,
         generation: 0,
         reloaded: tokio::sync::watch::Sender::new(0),
         reloads: Vec::new(),
@@ -490,12 +510,12 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
     loop {
-        let (quiet, stopping) = {
+        let (quiet, ending) = {
             let s = state.borrow();
-            (s.clients.values().all(|c| c.background) && s.working == 0, s.stopping)
+            (s.clients.values().all(|c| c.background) && s.working == 0, s.ending())
         };
-        if stopping {
-            eprintln!("asked to stop: exiting");
+        if let Some(why) = ending {
+            eprintln!("{why}");
             break;
         }
         // The window starts again at every change: it is time with nothing
@@ -583,7 +603,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(), String> {
         _ = term.recv() => eprintln!("terminated again: exiting now"),
         _ = int.recv() => eprintln!("interrupted again: exiting now"),
     }
-    Ok(())
+    // A signal is no handover: it ends the daemon, and the service, enabled,
+    // starts at the next boot or login.
+    Ok(state.borrow_mut().handover.take().filter(|_| !signalled))
 }
 
 /// An account out of usage (`config_home`, a window at 100%): each
@@ -1090,8 +1112,27 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             }
             s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
         }
+        ClientFrame::Handover { id: cmd_id, start } => hand_over(state, id, cmd_id, start),
         ClientFrame::Hello { .. } => {}
     }
+}
+
+/// `handover` (R-SRV-6): `start` kept, to be run once no turn runs and the
+/// daemon has stopped listening. From the unix socket only: it runs a
+/// command.
+fn hand_over(state: &Shared, id: u64, cmd_id: u64, start: Vec<String>) {
+    let mut s = state.borrow_mut();
+    let local = s.clients.get(&id).is_some_and(|c| c.local);
+    let error = if !local {
+        Some(error_info(&EngineError::new("local_only", "a handover is taken on the daemon's unix socket only")))
+    } else if start.is_empty() {
+        Some(error_info(&EngineError::new("bad_request", "a handover needs the command that starts the service")))
+    } else {
+        s.handover = Some(start);
+        s.wake.notify_one();
+        None
+    };
+    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
 }
 
 /// Client `id` is gone; what it started runs on — but a request only it
@@ -1221,6 +1262,7 @@ fn status(s: &State) -> HostStatus {
         background_sessions: Some(s.hosts.values().flat_map(|h| h.background_sessions()).collect()),
         bridged: s.opts.bridged.as_ref().and_then(|b| b.lock().map(|s| s.iter().cloned().collect()).ok()),
         mode: s.opts.mode.clone(),
+        takeover_pending: s.handover.is_some(),
         last_announced_ms: s.opts.announced.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).filter(|at| *at > 0).map(|at| (jiff::Timestamp::now().as_millisecond() - at).max(0) as u64),
         // Running as a prompt to it is refused as busy: held by a turn on any
         // of the hosts, from its acceptance to its command's end, not just
@@ -1380,6 +1422,19 @@ fn named(cmd: &Command) -> Option<&str> {
 }
 
 impl State {
+    /// Why it exits now, when it does: asked to stop, or told to hand over
+    /// and no turn runs — an open client then reconnects to the service's
+    /// daemon, as after a forced `stop`.
+    fn ending(&self) -> Option<&'static str> {
+        if self.stopping {
+            Some("asked to stop: exiting")
+        } else if self.handover.is_some() && self.working == 0 {
+            Some("no turn running: handing over to the service")
+        } else {
+            None
+        }
+    }
+
     /// A prompt's first line named its session: whoever lost it on the way
     /// follows it by its `clientRef` now. Answers the attaches waiting.
     fn name_ref(&mut self, client_ref: Option<&str>, session: &str) -> Vec<(u64, u64)> {

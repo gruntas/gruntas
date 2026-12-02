@@ -404,6 +404,17 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
     })
 }
 
+/// Tells the daemon that runs to hand over to the service once its turns
+/// finish (R-SRV-6): it then stops listening, runs `start` and exits.
+/// Answers its pid, or none when none runs.
+pub fn hand_over(env: &dyn Fn(&str) -> String, version: &str, start: Vec<String>) -> Result<Option<u32>, EngineError> {
+    runtime()?.block_on(async {
+        let Some(c) = running(env, version).await? else { return Ok(None) };
+        c.hand_over(start).await?;
+        Ok(Some(c.pid))
+    })
+}
+
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
 /// log holds, the running turn so far, then live until that turn's result.
 /// A session with no turn running prints its log and ends.

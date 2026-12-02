@@ -305,17 +305,26 @@ pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }
 
+/// What became of a daemon gruntas started on demand when the service was
+/// installed: stopped for the service to start at once, or, running a
+/// turn, told to start it once its turns finish (R-SRV-6). Its pid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handed {
+    Stopped(u32),
+    Pending(u32),
+}
+
 /// What `gruntas server install` does, without saying so: the service
-/// file, and the pid of a daemon it let go. The join's and first run's
-/// offers run it inside their own answer.
-pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
+/// file, and what became of a daemon gruntas started. The join's and first
+/// run's offers run it inside their own answer.
+pub(super) fn set_service(ctx: &mut Ctx, on: bool) -> Result<(std::path::PathBuf, Option<Handed>), Error> {
     apply_service(ctx, on, false, false)
 }
 
 /// `install` (`on`): the service file written when it differs, then each
 /// command still missing (`service::install`), each said first when `say`.
 /// `uninstall`: stopped, then its file removed; linger is left alone.
-pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> Result<(std::path::PathBuf, Option<u32>), Error> {
+pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> Result<(std::path::PathBuf, Option<Handed>), Error> {
     let platform = service::Platform::here();
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -341,11 +350,24 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
     let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env, login);
     let user = user_name(ctx);
+    let active = ran(&service::active(platform, uid));
+    // A daemon started on demand holds the socket the service would bind,
+    // and a service that cannot bind fails its restarts: it is let go
+    // first, once no turn runs in it. One the service runs is the
+    // service's own. Forced: an open client reconnects to the service's
+    // daemon. One running a turn is never interrupted: it starts the
+    // service itself once its turns finish (R-SRV-6).
+    let (stopped, held) = match if active { Ok(None) } else { daemon::stop(ctx.io.env, super::VERSION, true) } {
+        Ok(pid) => (pid, false),
+        Err(e) if e.code == "host_busy" => (None, true),
+        Err(e) => return Err(engine(e)),
+    };
     let found = service::Found {
         text: std::fs::read_to_string(&file).ok(),
         enabled: ran(&service::enabled(platform, uid)),
-        active: ran(&service::active(platform, uid)),
+        active,
         linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
+        held,
     };
     let plan = service::install(platform, &file, uid, &user, login, &text, &found);
     if plan.write {
@@ -354,12 +376,6 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         }
         std::fs::write(&file, text).map_err(|e| fail("write_failed", format!("{} could not be written: {e}", file.display())))?;
     }
-    // A daemon started on demand holds the socket the service would bind,
-    // and a service that cannot bind fails its restarts: it is let go
-    // first, once no turn runs in it. One the service runs is the
-    // service's own. Forced: an open client reconnects to the service's
-    // daemon.
-    let stopped = if found.active { None } else { daemon::stop(ctx.io.env, super::VERSION, true).map_err(engine)? };
     for step in plan.steps {
         let c = &step.argv;
         said(ctx, c);
@@ -371,10 +387,24 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }
-    if plan.starts {
+    let mut starts = plan.starts;
+    let mut handed = stopped.map(Handed::Stopped);
+    if held {
+        let start = service::start(platform, &file, uid);
+        match daemon::hand_over(ctx.io.env, super::VERSION, start.clone()).map_err(engine)? {
+            Some(pid) => handed = Some(Handed::Pending(pid)),
+            // Gone meanwhile: nothing holds the socket, so it starts now.
+            None => {
+                said(ctx, &start);
+                let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
+                starts = true;
+            }
+        }
+    }
+    if starts {
         up(platform, uid, &file)?;
     }
-    Ok((file, stopped))
+    Ok((file, handed))
 }
 
 /// This user's login name, as `loginctl` takes it: the password database's,

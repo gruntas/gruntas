@@ -465,6 +465,74 @@ fn r_host_2_a_daemon_stops_when_asked_unless_a_turn_runs() {
     assert!(!home.socket().exists());
 }
 
+/// The command a handover runs, recorded: whether the socket was still
+/// there when it ran, into `record`.
+fn recorded_start(home: &Home, record: &Path) -> Vec<String> {
+    let script = "if [ -e \"$1\" ]; then echo listening; else echo gone; fi >> \"$2\"";
+    ["sh", "-c", script, "sh", &home.socket().display().to_string(), &record.display().to_string()].map(String::from).to_vec()
+}
+
+/// R-SRV-6: `gruntas server install` while a turn runs tells the daemon to
+/// hand over. The turn runs to its end, status says the handover is
+/// pending, and once the turn ends the daemon stops listening, runs the
+/// service's start, and exits — with no idle window, nothing else ends it.
+#[test]
+fn r_srv_6_a_daemon_running_a_turn_hands_over_once_it_ends() {
+    let home = Home::new("handover", Some(&slow()));
+    let record = home.root.join("started");
+    let daemon = home.serve(None);
+    let rt = rt();
+    let lines = rt.block_on(async {
+        let a = home.client().await;
+        let (tx, mut rx) = mpsc::channel(1024);
+        let mut exec = Box::pin(a.execute(home.prompt("count"), tx));
+        let mut lines = Vec::new();
+        loop {
+            tokio::select! {
+                Some(line) = rx.recv() => {
+                    let typing = matches!(line, StreamLine::Live(LiveEvent::ItemDelta { .. }));
+                    lines.push(line);
+                    if typing { break }
+                }
+                _ = &mut exec => panic!("ended early"),
+            }
+        }
+        let b = home.client().await;
+        assert_eq!(b.stop(true).await.unwrap_err().code, "host_busy", "install's stop is refused while the turn runs");
+        b.hand_over(recorded_start(&home, &record)).await.unwrap();
+        assert!(b.status().await.unwrap().takeover_pending);
+        assert!(!record.exists(), "not started while the turn runs");
+        let r = exec.await.unwrap().unwrap();
+        assert_eq!(r.status, TurnStatus::Completed, "the turn was not interrupted");
+        while let Ok(l) = rx.try_recv() {
+            lines.push(l);
+        }
+        lines
+    });
+    assert_eq!(typed(&lines), ANSWER, "every word of the turn");
+    drop(rt);
+    daemon.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "gone\n", "started once, after the daemon stopped listening");
+    assert!(!home.socket().exists());
+}
+
+/// R-SRV-6: a handover with no turn running — the turn ended between
+/// install's stop and its handover — goes at once.
+#[test]
+fn r_srv_6_a_handover_with_no_turn_running_goes_at_once() {
+    let home = Home::new("handover-idle", None);
+    let record = home.root.join("started");
+    let daemon = home.serve(None);
+    let rt = rt();
+    rt.block_on(async {
+        let c = home.client().await;
+        c.hand_over(recorded_start(&home, &record)).await.unwrap();
+    });
+    drop(rt);
+    daemon.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "gone\n");
+}
+
 /// R-HOST-1: what an interactive client reattaches with — a client following a running
 /// turn gets its frames and its result as the client that sent it does;
 /// one following a session with nothing running is told so at once.
