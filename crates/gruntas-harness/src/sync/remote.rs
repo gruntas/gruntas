@@ -1,9 +1,16 @@
 //! This machine's `remote` setting, read as a browser device's command
 //! opens, and the `lower` command (Telegram spec, D10, D11, R-TG-8): a
 //! setting narrowed from any device, at every `remote` level, and never
-//! widened — only a person at a terminal widens one.
+//! widened — only a person at a terminal widens one. And the step-up
+//! check (D10, R-TG-9): an approval-key-signed act from a browser device,
+//! taken at `remote` full under a key pinned in the global config
+//! (`accept_step_up`), and the day's delegated starts it may begin
+//! (`claim_delegated_start`).
 
 use gruntas_client::host_command::{refusal, HostAnswer};
+use gruntas_client::approval::{self, Act, Approval, DelegatedStarts, Pin, StepUpRefusal};
+use gruntas_client::device_chain::Chain;
+use gruntas_client::e2e::DeviceId;
 use gruntas_client::remote::{Lowered, Remote};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -36,6 +43,45 @@ fn level_in(raw: &Map<String, Value>) -> Remote {
         Ok(Some(s)) => Remote::parse(s).unwrap_or(Remote::Off),
         Err(()) => Remote::Off,
     }
+}
+
+/// The approval keys this machine pinned on a terminal; none when the
+/// config does not read.
+pub fn pins(sessions: &Path) -> Vec<Pin> {
+    config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map_or_else(Vec::new, |raw| Pin::read(raw.get(approval::PINS_KEY)))
+}
+
+/// A step-up act from the browser device `from` (D10), judged as this
+/// machine takes it: its `remote` setting and pins read now, against the
+/// assistant record's current `epoch` and the verified list. `machine` is
+/// this machine's name, which a refusal names.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_step_up(sessions: &Path, machine: &str, epoch: u64, chain: &Chain, from: &DeviceId, act: &Act, approval: &Approval) -> Result<(), StepUpRefusal> {
+    let pins = pins(sessions);
+    approval::accept(&approval::Target { machine, remote: level(sessions), pins: &pins, epoch, chain }, from, act, approval)
+}
+
+/// The file in gruntas's home this machine counts its delegated starts in.
+pub const STARTS_FILE: &str = "delegated-starts.json";
+
+/// One delegated start from a browser-approved plan on `day`, this
+/// machine's local `YYYY-MM-DD` (D10): counted here, durably, before the
+/// start runs; the 21st of a day is refused `cap_reached`. A count that
+/// does not read is taken as the day's cap, so a broken file never lifts
+/// it, and is written back as that, so the next day counts afresh.
+pub fn claim_delegated_start(sessions: &Path, day: &str) -> Result<u32, StepUpRefusal> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(home) = sessions.parent() else { return Err(StepUpRefusal::CapReached) };
+    let mut starts = match std::fs::read(home.join(STARTS_FILE)) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| DelegatedStarts { day: day.into(), count: approval::DELEGATED_STARTS_PER_DAY }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DelegatedStarts::default(),
+        Err(_) => DelegatedStarts { day: day.into(), count: approval::DELEGATED_STARTS_PER_DAY },
+    };
+    let claimed = starts.claim(day);
+    let bytes = serde_json::to_vec(&starts).map_err(|_| StepUpRefusal::CapReached)?;
+    crate::daemon::registry::write_private_synced(home, STARTS_FILE, &bytes).map_err(|_| StepUpRefusal::CapReached)?;
+    claimed
 }
 
 /// `setting`'s value in `raw` as this machine acts on it: each one's
@@ -154,6 +200,52 @@ mod tests {
         let sessions = home("broken", Some("not json"));
         assert!(matches!(lower(&sessions, "box", Lowered::Remote, "off"), HostAnswer::Refused { code, .. } if code == "host_failed"));
         assert_eq!(std::fs::read(config(&sessions).unwrap()).unwrap(), b"not json");
+    }
+
+    /// TG03 (D10, R-TG-9): as the host reads its config: a pinned key's
+    /// approval passes at full, the same at steer is refused
+    /// `remote_too_low`, an unpinned key `approval_not_pinned`.
+    #[test]
+    fn tg03_a_step_up_act_passes_at_full_under_a_pinned_key_only() {
+        use gruntas_client::approval::ApprovalKey;
+        use gruntas_client::device_chain::{Change, Kind, Subject};
+        use gruntas_client::e2e::{DeviceKey, SigningKey};
+        let (machine, machine_signing, phone) = (DeviceKey::generate(), SigningKey::generate(), DeviceKey::generate());
+        let subject = |kind, name: &str, d: &DeviceKey, s: &SigningKey| Subject { kind, name: name.into(), os: "iOS".into(), device: d.public(), signing: s.public() };
+        let (chain, first) = Chain::start(subject(Kind::Device, "box", &machine, &machine_signing), &machine_signing, None, 1).unwrap();
+        let (chain, _) = chain.batch(&first.newest, vec![Change::Add(subject(Kind::Browser, "Telegram on iPhone", &phone, &SigningKey::generate()))], machine.id(), &machine_signing, 1).unwrap();
+        let key = ApprovalKey::from_seed(&[3; 32]).unwrap();
+        let act = Act::Resume { day: "2026-12-02".into() };
+        let approval = key.approve(&act, 4).unwrap();
+        let pinned = serde_json::json!({ "remote": "full", "approvalPins": [{ "device": phone.id().to_string(), "fingerprint": key.fingerprint() }] });
+        let sessions = home("step-up", Some(&pinned.to_string()));
+        assert_eq!(accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval), Ok(()));
+        assert_eq!(accept_step_up(&sessions, "box", 5, &chain, &phone.id(), &act, &approval).unwrap_err().code(), "approval_invalid", "an old epoch");
+        let mut at_steer = pinned.clone();
+        at_steer["remote"] = "steer".into();
+        let sessions = home("step-up-steer", Some(&at_steer.to_string()));
+        assert_eq!(accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval).unwrap_err().code(), "remote_too_low");
+        for config in [r#"{"remote":"full"}"#, r#"{"remote":"full","approvalPins":"everything"}"#, "not json"] {
+            let sessions = home("step-up-unpinned", Some(config));
+            let code = accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval).unwrap_err().code();
+            assert!(code == "approval_not_pinned" || (config == "not json" && code == "remote_too_low"), "{config}: {code}");
+        }
+    }
+
+    /// TG03 (D10): the target counts its delegated starts on disk: 20 a
+    /// day, the 21st refused `cap_reached`, a broken count read as the cap,
+    /// and a new day counted afresh.
+    #[test]
+    fn tg03_the_21st_delegated_start_of_a_day_is_refused_and_the_count_is_kept() {
+        let sessions = home("starts", None);
+        for n in 1..=20 {
+            assert_eq!(claim_delegated_start(&sessions, "2026-12-02"), Ok(n));
+        }
+        assert_eq!(claim_delegated_start(&sessions, "2026-12-02").unwrap_err().code(), "cap_reached");
+        assert_eq!(claim_delegated_start(&sessions, "2026-12-03"), Ok(1));
+        std::fs::write(sessions.parent().unwrap().join(STARTS_FILE), "broken").unwrap();
+        assert_eq!(claim_delegated_start(&sessions, "2026-12-03").unwrap_err().code(), "cap_reached");
+        assert_eq!(claim_delegated_start(&sessions, "2026-12-04"), Ok(1));
     }
 
     /// TG02: with no config, each setting's default is what is narrowed.

@@ -61,6 +61,20 @@ impl People {
         }
     }
 
+    /// A browser device on the list as `name` (Telegram spec, D2), added by
+    /// the first device, and every home given the list as it now stands.
+    #[allow(dead_code)]
+    pub fn enlist_browser(&mut self, name: &str, device: gruntas_client::e2e::DevicePublic, signing: gruntas_client::e2e::SigningPublic) {
+        let subject = Subject { kind: Kind::Browser, name: name.into(), os: "iOS".into(), device, signing };
+        let chain = self.chain.as_ref().expect("a device first");
+        let (chain, batch) = chain.batch(self.user.as_ref().unwrap(), vec![Change::Add(subject)], chain.devices()[0].id(), self.first.as_ref().unwrap(), T0 + self.entries.len() as u64).unwrap();
+        self.entries.extend(batch.entries);
+        self.chain = Some(chain);
+        for (home, _) in &self.homes {
+            home.save_device_list(&self.entries).unwrap();
+        }
+    }
+
     /// The list as it now stands, put in the registry at `api` for the
     /// person `token` names, and each home's own key (`key`) bound to its
     /// device — so it can be called after every `enlist`. The first time, as

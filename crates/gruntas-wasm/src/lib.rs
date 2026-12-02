@@ -10,7 +10,8 @@
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
 //! sign a registry request (`signRequest`), seal and sign a host command
-//! (`sealHostCommand`), and `lock`. No call returns a key, and none takes
+//! (`sealHostCommand`), approve a step-up act with the approval key
+//! (`approve`, Telegram spec D10), and `lock`. No call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
 //!
@@ -160,6 +161,18 @@ impl BrowserDevice {
     pub fn seal_host_command(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "CommandRequest")] command: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let command: CommandRequest = from(command)?;
         out(&self.0.seal_host_command(user_id, to, &command, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// A step-up act approved under `epoch` with the approval key its own
+    /// unlock derived (`approvalSeed`, 32 bytes, wiped here after use):
+    /// the key and its signature, over the act's typed fields.
+    #[wasm_bindgen(unchecked_return_type = "Approval")]
+    pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &[u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
+        let act: gruntas_core::approval::Act = from(act)?;
+        if epoch.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&epoch) {
+            return Err(JsError::new("the epoch is not a whole number"));
+        }
+        out(&self.0.approve(approval_seed, &act, epoch as u64).map_err(js)?)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

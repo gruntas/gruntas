@@ -35,6 +35,20 @@ breaking changes may affect it without notice.
   gruntas remote full."). Any device can lower `remote`, `steer`, `decide`
   or `permissions` at once, at every level, but never raise one. Machines
   are unaffected.
+- **Pin your phone's approval key: `gruntas remote full` asks which.** A
+  browser device can now hold a second key, its approval key, which only an
+  unlock of its own opens (a second Face ID on the phone, a second passkey
+  prompt on a desktop) and which signs the acts that widen what agents may
+  do: approving a plan, accepting or deleting a rule, renewing the lease,
+  resume, and allowing a permission prompt. Each device publishes the key
+  signed by its own device key. `gruntas remote full` lists your browser
+  devices with their approval-key fingerprints, asks which to pin (compare
+  each with the one the device shows), and sets `full` after a yes, at a
+  terminal only. A machine takes such an act from a browser only at
+  `remote full` and only under a key it pinned, for the current assistant
+  epoch, and starts at most 20 delegated sessions a day from plans a phone
+  approved. A re-paired phone has a new key, which you pin again. The phone
+  side that uses it comes with Telegram pairing.
 
 ## [2026.12.1] - 2026-12-01
 

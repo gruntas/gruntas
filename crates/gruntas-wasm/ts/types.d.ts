@@ -194,3 +194,17 @@ export type HostAnswer =
   | { type: "delivered"; session: string }
   | { type: "lists"; [key: string]: Json }
   | { type: "decided"; [key: string]: Json };
+
+/** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
+export type Act =
+  | { type: "plan"; steps: string[] }
+  | { type: "rule"; rule: { id: string; project: string; kind: string; list?: string | null; labels: string[]; answer: string; statement: string; acceptedAt: string } }
+  | { type: "lease"; lapses: string }
+  | { type: "resume"; day: string }
+  | { type: "permission"; inputHash: string };
+
+/** An approval: the approval key's public half and its signature over the act, each lowercase hex. */
+export interface Approval {
+  key: string;
+  signature: string;
+}

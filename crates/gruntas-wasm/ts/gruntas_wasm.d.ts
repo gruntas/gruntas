@@ -197,6 +197,20 @@ export type HostAnswer =
 | { type: "lists"; [key: string]: Json }
 | { type: "decided"; [key: string]: Json };
 
+/** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
+export type Act =
+| { type: "plan"; steps: string[] }
+| { type: "rule"; rule: { id: string; project: string; kind: string; list?: string | null; labels: string[]; answer: string; statement: string; acceptedAt: string } }
+| { type: "lease"; lapses: string }
+| { type: "resume"; day: string }
+| { type: "permission"; inputHash: string };
+
+/** An approval: the approval key's public half and its signature over the act, each lowercase hex. */
+export interface Approval {
+    key: string;
+    signature: string;
+}
+
 
 
 /**
@@ -213,6 +227,12 @@ export class BrowserDevice {
      * A rotated user key generation, verified and kept.
      */
     adoptKeyGeneration(wraps: KeyWraps): State;
+    /**
+     * A step-up act approved under `epoch` with the approval key its own
+     * unlock derived (`approvalSeed`, 32 bytes, wiped here after use):
+     * the key and its signature, over the act's typed fields.
+     */
+    approve(approvalSeed: Uint8Array, act: Act, epoch: number): Approval;
     /**
      * Puts a slot's bytes, as `takeWrites` gave them, back in memory.
      */
@@ -290,6 +310,7 @@ export interface InitOutput {
     readonly __wbg_browserdevice_free: (a: number, b: number) => void;
     readonly browserdevice_adoptDeviceList: (a: number, b: number, c: number) => void;
     readonly browserdevice_adoptKeyGeneration: (a: number, b: number, c: number) => void;
+    readonly browserdevice_approve: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_loadSlot: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_lock: (a: number) => void;
     readonly browserdevice_new: (a: number, b: number, c: number) => void;

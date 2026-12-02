@@ -40,10 +40,19 @@
   "$defs": {
     "RecordKind": {
       "description": "Which record (D3). Its wire name is the registry's kind.",
-      "type": "string",
-      "enum": [
-        "assistant",
-        "notebook"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "assistant",
+            "notebook"
+          ]
+        },
+        {
+          "description": "The person's published approval keys (`approval`, Telegram spec\nD10): any device but the kit writes it, each key in it signed by\nits own browser device.",
+          "type": "string",
+          "const": "approvalKeys"
+        }
       ]
     }
   }

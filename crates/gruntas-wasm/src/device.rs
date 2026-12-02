@@ -550,6 +550,13 @@ impl Browser {
         Ok(CommandPost { command_id: id, to: to.to_string(), request })
     }
 
+    /// `act` approved under `epoch` by the approval key from `seed` (D10):
+    /// a seed only this approval's own unlock derived, never the daily
+    /// one's, and held here only for the call.
+    pub fn approve(&mut self, seed: &[u8], act: &gruntas_core::approval::Act, epoch: u64) -> Result<gruntas_core::approval::Approval, String> {
+        gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
+    }
+
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
         if now_ms <= 0 {
             return Err("the time is not a Unix time in milliseconds".into());

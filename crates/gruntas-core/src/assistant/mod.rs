@@ -84,6 +84,10 @@ pub const DEFAULT_BRIEF: &str = "08:30";
 pub enum RecordKind {
     Assistant,
     Notebook,
+    /// The person's published approval keys (`approval`, Telegram spec
+    /// D10): any device but the kit writes it, each key in it signed by
+    /// its own browser device.
+    ApprovalKeys,
 }
 
 impl RecordKind {
@@ -92,6 +96,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => "assistant",
             RecordKind::Notebook => "notebook",
+            RecordKind::ApprovalKeys => "approvalKeys",
         }
     }
 
@@ -99,6 +104,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => Label::AssistantRecord,
             RecordKind::Notebook => Label::Notebook,
+            RecordKind::ApprovalKeys => Label::ApprovalKeys,
         }
     }
 
@@ -106,6 +112,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => 1,
             RecordKind::Notebook => 2,
+            RecordKind::ApprovalKeys => 3,
         }
     }
 }
