@@ -281,6 +281,49 @@ fn ld04_config_set_decide_asks_on_a_terminal_and_refuses_off_one() {
     assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
 }
 
+/// TG02 (Telegram spec, D10, D11, R-TG-8): `config get remote` is steer by
+/// default; `config set remote` and `gruntas remote` refuse off a terminal,
+/// writing nothing, and on one say what the level lets a browser send and
+/// ask, a yes writing the global config. A value that is no level is
+/// refused before it asks, and one the file holds is an error.
+#[test]
+fn tg02_config_set_remote_asks_on_a_terminal_and_refuses_off_one() {
+    let b = Sandbox::new("remote");
+    assert_eq!(b.get("remote"), ("steer".into(), "default".into()));
+    for args in [&["config", "set", "remote", "full"][..], &["config", "set", "remote", "off"], &["remote", "full"]] {
+        let out = b.gruntas(args);
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
+    }
+    let mut c = b.command(&["remote", "full"]);
+    c.env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped());
+    assert!(!c.output().unwrap().status.success(), "a stand-in answer never stands in for the person");
+    assert!(!b.gruntas(&["config", "unset", "remote"]).status.success(), "it is set, never removed");
+    assert!(!b.global().exists(), "nothing was written");
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "remote", "full"]), 120, 40);
+    assert!(t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("read, changes, ledger, assistantRequest"), "it says what the level lets a browser send: {:?}", t.text());
+    t.write(b"n\r");
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(!b.global().exists(), "a no changes nothing");
+
+    let mut t = pty::Pty::spawn(b.command(&["remote", "full"]), 120, 40);
+    assert!(t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    t.write(b"y\r");
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
+    assert_eq!(b.read_global(), json!({"remote": "full"}));
+    assert_eq!(b.get("remote"), ("full".into(), "global".into()));
+    let out = b.gruntas(&["remote"]);
+    assert!(out.status.success() && said(&out).contains("full"), "{}", said(&out));
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "remote", "everything"]), 120, 40);
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("off, answer, steer, full") && !t.text().contains("[y/N]"), "{:?}", t.text());
+    std::fs::write(b.global(), json!({"remote": "everything"}).to_string()).unwrap();
+    let out = b.gruntas(&["config", "get", "remote"]);
+    assert!(!out.status.success() && said(&out).contains("everything"), "{}", said(&out));
+}
+
 /// R-RUN-6, D6: the first `config set rollover auto` shows the liability
 /// text and needs a yes at a terminal, refused without one; the yes is
 /// recorded with its date, and the text is not shown again.

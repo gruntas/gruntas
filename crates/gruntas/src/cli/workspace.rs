@@ -102,6 +102,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "assistant" {
         return config_set_assistant(ctx, value);
     }
+    if key == gruntas_client::remote::KEY {
+        return config_set_remote(ctx, value);
+    }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
         return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
@@ -226,6 +229,31 @@ fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error>
     ctx.emit(&rendered)
 }
 
+/// `config set remote` and `gruntas remote` (Telegram spec, D10, D11,
+/// R-TG-8): how much a browser device may do on this machine. Only a
+/// person raises it, a yes typed at a terminal, as `steer`; a phone lowers
+/// it with the `lower` host command.
+#[cfg(feature = "harness")]
+pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_client::remote::{Remote, KEY};
+    let Some(value) = value else {
+        return Err(fail("missing_argument", format!("pass the value: `gruntas remote <{}>`", Remote::NAMES.join("|"))));
+    };
+    let level = Remote::parse(value).map_err(|e| fail("bad_config_value", e))?;
+    super::chain::need_person(ctx, "`gruntas remote` sets how much your phone and other browser devices may do on this machine", false)?;
+    let _ = writeln!(ctx.io.stderr, "remote {} lets a browser device send {} here.", level.name(), level.commands().join(", "));
+    if !matches!(super::chain::ask_key(ctx, &format!("Set remote to {}? [y/N]", level.name()), &[]).as_str(), "y" | "yes") {
+        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    }
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(KEY.into(), serde_json::Value::String(level.name().into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote(KEY, level.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
 /// `config get <key>`: the effective value and the layer it came from.
 pub(crate) fn config_get(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(key) = args.first() else {
@@ -263,6 +291,18 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             Some(v) if v.as_str() == Some("on") => ("on".into(), "global".into()),
             Some(v) if v.as_str() == Some("off") => ("off".into(), "global".into()),
             Some(_) => return Err(fail("bad_config", format!("{}: assistant is neither on nor off, so this machine refuses the assistant's actions", config::global_text()))),
+        });
+    }
+    if key == gruntas_client::remote::KEY {
+        use gruntas_client::remote::Remote;
+        // As the host reads it (`sync::remote::level`), but a value that
+        // does not read is said, never shown as off.
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
+            None => (Remote::default().name().into(), "default".into()),
+            Some(v) => {
+                let r = v.as_str().map(Remote::parse).transpose().map_err(|e| fail("bad_config", format!("{}: remote: {e}, so this machine takes only ping and lower from a browser", config::global_text())))?;
+                (r.ok_or_else(|| fail("bad_config", format!("{}: remote is not a string, so this machine takes only ping and lower from a browser", config::global_text())))?.name().into(), "global".into())
+            }
         });
     }
     if key == "steer" || key == "decide" {

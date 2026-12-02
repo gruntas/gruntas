@@ -26,6 +26,7 @@ pub mod mdns;
 pub mod placement;
 pub mod plans;
 pub mod records;
+pub mod remote;
 pub mod rules;
 pub mod store;
 pub mod tailscale;

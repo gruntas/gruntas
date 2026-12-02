@@ -77,6 +77,7 @@ pub mod protocol;
 pub mod recovery;
 pub mod relay_link;
 pub mod relay_ticket;
+pub mod remote;
 pub mod session_record;
 pub mod status;
 pub mod user_key;

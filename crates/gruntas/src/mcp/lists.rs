@@ -835,7 +835,7 @@ mod tests {
             for _ in 0..200 {
                 if let Some(c) = host.api.put_presence(b"announcement", 30).unwrap().commands.into_iter().next() {
                     let from = gruntas_client::e2e::DeviceId::parse(&c.from).unwrap();
-                    let Ok(HostCommand::Lists(q)) = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap() else { panic!("not a lists") };
+                    let Ok(HostCommand::Lists(q)) = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain, gruntas_client::remote::Remote::Steer).unwrap() else { panic!("not a lists") };
                     let answer = HostAnswer::Lists(Box::new(gruntas_harness::daemon::lists::read_page(&dir, &q, jiff::Timestamp::now()).unwrap()));
                     let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host.device, &from, &host.keys, host.chain.generation()).unwrap();
                     if let Some(r) = record {

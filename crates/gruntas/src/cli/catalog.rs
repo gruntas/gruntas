@@ -227,11 +227,11 @@ const CONFIG_ABOUT: &str = concat!(
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide or assistant";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant or remote";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant` and `remote`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -614,6 +614,11 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         args: vec![arg("target", "A machine (by name, or 8+ characters of its id) or a session id", true)],
         ..cmd("ping", "gruntas ping <machine|session>", "Ask a machine, or a session's machine, whether it is alive")
+    });
+    #[cfg(feature = "harness")]
+    c.commands.push(Command {
+        args: vec![arg("level", "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it", false)],
+        ..cmd("remote", "gruntas remote [off|answer|steer|full]", "How much your phone and other browser devices may do on this machine")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
