@@ -68,6 +68,10 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 `gruntas help --all` lists every command. [`skills/gruntas/SKILL.md`](skills/gruntas/SKILL.md) teaches an agent to use gruntas.
 
+## Pricing
+
+The CLI is free and MIT. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
+
 ## Versions
 
 Calendar versions, `YYYY.M.N`. Breaking changes are announced in [CHANGELOG.md](CHANGELOG.md) at least one release ahead, and each release is supported for a year. `uses: gruntas/gruntas@v0` follows every stable release; pin a tag to stay on one.
