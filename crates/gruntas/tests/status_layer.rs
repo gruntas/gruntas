@@ -1209,6 +1209,15 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
     let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
     assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(6), Some("server_down"), Some("off")), "{v}");
     assert!(!walk(&p.homes[a].run).iter().any(|f| f.ends_with("host.sock")), "server status started a daemon");
+    // A config.json that is not JSON reads as empty: the record is still
+    // printed, by both names (`host status` never read it).
+    let config = p.homes[a].home.join(".gruntas/config.json");
+    std::fs::write(&config, "{not json").unwrap();
+    for args in [&["server", "status", "--json"][..], &["host", "status", "--json"]] {
+        let (code, v) = read(&p.homes[a], args);
+        assert_eq!((code, v["data"]["state"].as_str(), v["data"]["acceptSetting"].as_bool()), (Some(0), Some("off"), Some(true)), "{args:?}: {v}");
+    }
+    std::fs::write(&config, "{}").unwrap();
     p.homes[a].serve();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let data = loop {

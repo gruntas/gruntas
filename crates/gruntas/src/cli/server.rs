@@ -89,9 +89,10 @@ impl Inputs {
         self.daemon.as_ref().and_then(|d| d.last_announced_ms).is_some_and(|ms| ms < FRESH_MS)
     }
 
-    /// Whether it takes tasks other machines hand it, as they see it.
+    /// Whether it takes tasks other machines hand it, as they see it: none
+    /// when no account here can run one, whatever `sync.accept` says.
     pub fn accepting(&self) -> bool {
-        self.reachable() && self.accept_setting
+        self.reachable() && self.accept_setting && self.accounts_ready != Some(false)
     }
 
     /// A systemd user unit starts at boot (linger is SV02's to check); a
@@ -236,6 +237,17 @@ impl Inputs {
             };
             out.push(format!("  up {}, gruntas {}{announced}", super::host::uptime(d.uptime_ms), d.gruntas_version));
         }
+        // Running, signed in and registered, but not seen: it has not
+        // announced yet, or its announcements stopped. The stable blocker
+        // codes have none for it, so only the human output says so.
+        if self.running() && !self.reachable() && !blockers.iter().any(|b| b.blocks == "reachable") {
+            let every = gruntas_harness::sync::announce::EVERY.as_secs();
+            let said = match self.daemon.as_ref().and_then(|d| d.last_announced_ms) {
+                None => format!("  It has not announced itself to your other machines yet; it does every {every}s"),
+                Some(_) => format!("  Its last announcement has lapsed, so your other machines no longer see it; it announces every {every}s"),
+            };
+            out.push(said);
+        }
         if self.platform == service::Platform::Launchd && self.installed() {
             out.push("  For a Mac that should serve after a restart, turn on automatic login.".into());
         }
@@ -255,7 +267,10 @@ impl Inputs {
         let platform = service::Platform::here();
         let service_file = service::path(platform, ctx.io.env).ok().filter(|p| p.is_file());
         let daemon = daemon::status(ctx.io.env, super::VERSION).map_err(|e| super::prompt::engine_error(&e.code, &e.message, e.status))?;
-        let config = super::prompt::config_json()?;
+        // A config.json that cannot be read is read as empty, every setting
+        // its default, as the daemon does: the record is still printed
+        // (`host status` never read it).
+        let config = super::prompt::config_json().unwrap_or_else(|_| json!({}));
         let accept_setting = gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, Some(&config)).is_ok_and(|p| p.accepting);
         let signed_in = super::agent::new_client(ctx).is_ok_and(|c| c.authenticated());
         let machine = Machine::here(ctx, signed_in);
@@ -427,7 +442,9 @@ mod tests {
         let announced = Inputs { machine: Machine::NotRegistered, signed_in: false, ..serving() };
         assert_eq!(codes(&announced), Vec::<&str>::new());
         let none_ready = Inputs { accounts_ready: Some(false), ..serving() };
-        assert_eq!(codes(&none_ready), ["no_account_ready"]);
+        assert_eq!((codes(&none_ready), none_ready.accepting()), (vec!["no_account_ready"], false));
+        assert_eq!(none_ready.record("")["accepting"], false);
+        assert_eq!(none_ready.lines()[0], "! Server on — 'desk' is reachable, but not taking work");
         let unread = Inputs { accounts_ready: None, ..serving() };
         assert_eq!(codes(&unread), Vec::<&str>::new());
         let declined = Inputs { accept_setting: false, ..serving() };
@@ -443,6 +460,23 @@ mod tests {
         let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
         assert_eq!((never.reachable(), never.accepting()), (false, false));
         assert!(never.lines()[1].ends_with("not announced yet"), "{:?}", never.lines());
+    }
+
+    /// Running, signed in and registered, but not announced yet or no
+    /// longer: limited with no blocker (the stable codes have none for it),
+    /// and the human output says why in one line.
+    #[test]
+    fn r_srv_1_a_daemon_not_announced_says_so_with_no_blocker() {
+        let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
+        assert_eq!((never.state(&never.blockers()), codes(&never)), ("limited", vec![]));
+        assert_eq!(never.record("")["blockers"], json!([]));
+        assert_eq!(never.lines()[2], "  It has not announced itself to your other machines yet; it does every 10s");
+        let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS + 5_000))), ..serving() };
+        assert_eq!((lapsed.state(&lapsed.blockers()), codes(&lapsed)), ("limited", vec![]));
+        assert_eq!(lapsed.lines()[2], "  Its last announcement has lapsed, so your other machines no longer see it; it announces every 10s");
+        // A blocker in the way of being reachable says it instead.
+        let out = Inputs { signed_in: false, ..never };
+        assert!(!out.lines().iter().any(|l| l.contains("it does every")), "{:?}", out.lines());
     }
 
     #[test]
