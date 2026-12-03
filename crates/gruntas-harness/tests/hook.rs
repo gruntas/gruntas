@@ -214,3 +214,262 @@ fn kt01_no_daemon_is_an_error_at_once() {
     assert!(at.elapsed() < Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// TG05 (the Telegram spec, D12, R-TG-11): a Claude Code permission prompt
+/// held for the phone.
+mod held {
+    use super::*;
+    use gruntas_client::approval::{Act, ApprovalKey};
+    use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
+    use gruntas_client::e2e::{DeviceKey, SigningKey};
+    use gruntas_client::host_command::DecideRequest;
+    use gruntas_client::lists::{Choice, DecisionState, Refusal};
+    use gruntas_client::permission::{self, input_hash};
+    use gruntas_client::protocol::{Origin, OriginKind, ServerFrame};
+    use gruntas_harness::daemon::held::{self, Held};
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_harness::sync::lists::{answer_with, StepUp};
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+
+    const SESSION: &str = "2965e294-a0d4-4f50-9a48-0c9b4d0aca11";
+    const EPOCH: u64 = 4;
+
+    /// A machine whose daemon keeps its lists in `dir`, its config beside
+    /// `sessions` naming `permissions`, at remote full with the phone's
+    /// approval key pinned; the phone on its device list.
+    struct World {
+        root: PathBuf,
+        dir: PathBuf,
+        sessions: PathBuf,
+        key: ApprovalKey,
+        up: StepUp,
+    }
+
+    fn world(name: &str, permissions: &str) -> World {
+        let root = scratch::root(&format!("held-{name}"));
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        let dir = gruntas_harness::daemon::dir(&env(&root)).unwrap();
+        let sessions = root.join("home/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let (machine, machine_signing, phone) = (DeviceKey::generate(), SigningKey::generate(), DeviceKey::generate());
+        let subject = |kind, name: &str, d: &DeviceKey, s: &SigningKey| Subject { kind, name: name.into(), os: "iOS".into(), device: d.public(), signing: s.public() };
+        let (chain, first) = Chain::start(subject(Kind::Device, "box", &machine, &machine_signing), &machine_signing, None, 1).unwrap();
+        let (chain, _) = chain.batch(&first.newest, vec![Change::Add(subject(Kind::Browser, "Telegram on iPhone", &phone, &SigningKey::generate()))], machine.id(), &machine_signing, 1).unwrap();
+        let key = ApprovalKey::from_seed(&[3; 32]).unwrap();
+        let config = serde_json::json!({ "remote": "full", "permissionPrompts": permissions, "approvalPins": [{ "device": phone.id().to_string(), "fingerprint": key.fingerprint() }] });
+        std::fs::write(root.join("home/config.json"), config.to_string()).unwrap();
+        World { root, dir, sessions, key, up: StepUp { machine: "box".into(), epoch: EPOCH, chain, from: phone.id() } }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The hook's environment: its daemon's directory under `root/run`,
+    /// its home `root/home`.
+    fn env(root: &Path) -> impl Fn(&str) -> String + '_ {
+        move |k: &str| match k {
+            "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+            "GRUNTAS_HOME" => root.join("home").display().to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn input() -> Value {
+        fixture("claude", "PermissionRequest")["tool_input"].clone()
+    }
+
+    impl World {
+        fn hold(&self, tool: &str, input: &Value) -> Option<String> {
+            held::open(&self.dir, &self.sessions, SESSION, tool, input, Some(Attendance::Unattended), Some("https://github.com/acme/app.git"), jiff::Timestamp::now()).unwrap()
+        }
+
+        fn answer(&self, id: &str, choice: &str, origin: Origin, approve: Option<&Value>) -> Result<(), Refusal> {
+            let approval = approve.map(|i| self.key.approve(&Act::Permission { input_hash: input_hash(SESSION, "Bash", i).unwrap() }, EPOCH).unwrap());
+            let request = DecideRequest { decision: id.into(), choice: Choice::Option(choice.into()), origin, approval };
+            answer_with(&self.dir, &self.sessions, "usr_person", "phone", &request, jiff::Timestamp::now(), Some(&self.up), |_| Ok(())).unwrap().map(|_| ())
+        }
+
+        fn wait(&self, id: &str, for_: Duration) -> Held {
+            held::wait(&self.dir, id, Instant::now() + for_, Duration::from_millis(20), &AtomicBool::new(false))
+        }
+
+        fn state(&self, id: &str) -> DecisionState {
+            Store::read(&self.dir, jiff::Timestamp::now()).unwrap().decision(id).unwrap().state
+        }
+    }
+
+    fn person() -> Origin {
+        Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("phone".into()), attendance: None, via: Some("telegram".into()) }
+    }
+
+    /// The hook's stdout: the decision alone, never an updated input,
+    /// updated permissions or an "always" rule.
+    fn behavior(out: &str) -> String {
+        let v: Value = serde_json::from_str(out).unwrap();
+        let o = &v["hookSpecificOutput"];
+        assert_eq!(o["hookEventName"], "PermissionRequest");
+        let keys: Vec<&String> = o["decision"].as_object().unwrap().keys().collect();
+        assert!(keys.iter().all(|k| *k == "behavior" || *k == "message"), "{out}");
+        assert!(!out.contains("updated") && !out.contains("always"), "{out}");
+        o["decision"]["behavior"].as_str().unwrap().into()
+    }
+
+    /// A daemon that holds a `PermissionRequest` as the real one does
+    /// (`held::open`) and answers the hook with the decision to wait on.
+    fn daemon(w: &World, socket: &Path) -> std::thread::JoinHandle<()> {
+        let l = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let (dir, sessions) = (w.dir.clone(), w.sessions.clone());
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            for line in BufReader::new(s).lines() {
+                let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if v["type"] != "activity" {
+                    continue;
+                }
+                let a: Activity = serde_json::from_value(v["activity"].clone()).unwrap();
+                let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a else { panic!("{a:?}") };
+                let hold = held::open(&dir, &sessions, &session_id, &tool, &tool_input.unwrap(), None, None, jiff::Timestamp::now()).unwrap();
+                let frame = ServerFrame::Activity { id: 1, error: None, task: None, report_due: false, list: None, answered: Vec::new(), renewed: false, hold };
+                writeln!(out, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+                break;
+            }
+        })
+    }
+
+    /// The hook run on Claude Code's payload against `daemon`, holding up
+    /// to `hold`, a person answering `answer` (`choice`, approved or not)
+    /// once the decision is open: its stdout, whether it held, how long.
+    fn hook_run(w: &World, hold: Duration, answer: Option<(&'static str, bool)>) -> (Option<String>, bool, Duration) {
+        let env = env(&w.root);
+        let socket = gruntas_harness::daemon::socket(&env).unwrap();
+        let t = daemon(w, &socket);
+        let held = std::cell::Cell::new(false);
+        let payload = serde_json::to_vec(&fixture("claude", "PermissionRequest")).unwrap();
+        let args = ["claude".to_string(), "PermissionRequest".to_string()];
+        let (out, took) = std::thread::scope(|s| {
+            if let Some((choice, approved)) = answer {
+                s.spawn(move || {
+                    let id = loop {
+                        if let Some(d) = Store::read(&w.dir, jiff::Timestamp::now()).ok().and_then(|s| s.decisions().iter().find(|d| d.permission.is_some()).cloned()) {
+                            break d.id;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    };
+                    w.answer(&id, choice, person(), approved.then(input).as_ref()).unwrap();
+                });
+            }
+            let at = Instant::now();
+            let (out, why) = hook::run_holding(&args, payload.as_slice(), &env, "t", &|| held.set(true), &AtomicBool::new(false), hold);
+            assert_eq!(why, None);
+            (out, at.elapsed())
+        });
+        t.join().unwrap();
+        (out, held.get(), took)
+    }
+
+    /// D12: held, a person's Deny on the phone is the hook's deny, and the
+    /// decision is applied.
+    #[test]
+    fn tg05_a_held_prompt_answered_deny_returns_deny() {
+        let w = world("deny", "deny");
+        let (out, held, _) = hook_run(&w, Duration::from_secs(20), Some((permission::DENY, false)));
+        assert!(held);
+        assert_eq!(behavior(&out.unwrap()), "deny");
+        let s = Store::read(&w.dir, jiff::Timestamp::now()).unwrap();
+        let d = s.decisions().iter().find(|d| d.permission.is_some()).unwrap();
+        assert_eq!((d.state, d.kind.as_deref(), d.reversible), (DecisionState::Applied, Some("permission"), false));
+        assert_eq!(d.options.iter().map(|o| (o.id.as_str(), o.label.as_str())).collect::<Vec<_>>(), [(permission::ALLOW, "Allow once"), (permission::DENY, "Deny")]);
+        assert_eq!(d.list, format!("{}{SESSION}", permission::LIST_PREFIX), "the session's own permissions list");
+        assert_eq!(d.permission.as_ref().unwrap().input.as_ref(), Some(&input()), "the whole input, in its sealed field");
+    }
+
+    /// D12: held under `allow`, a person's Allow with an approval over the
+    /// prompt's input hash is the hook's allow; the same approval is spent,
+    /// so it allows no second prompt.
+    #[test]
+    fn tg05_a_held_prompt_allowed_with_a_valid_approval_returns_allow_once() {
+        let w = world("allow", "allow");
+        let (out, held, _) = hook_run(&w, Duration::from_secs(20), Some((permission::ALLOW, true)));
+        assert!(held);
+        assert_eq!(behavior(&out.unwrap()), "allow");
+        // The same prompt again, the same approval: refused.
+        let id = w.hold("Bash", &input()).unwrap();
+        let again = w.answer(&id, permission::ALLOW, person(), Some(&input())).unwrap_err();
+        assert!(again.to_string().contains("used already"), "{again}");
+        assert_eq!(w.state(&id), DecisionState::Open, "a refused Allow saves nothing");
+    }
+
+    /// D12: an Allow approved over another input, an Allow with no
+    /// approval, and any Allow under `deny`, are refused; the decision
+    /// stays open, and a Deny still lands.
+    #[test]
+    fn tg05_an_allow_over_another_input_or_under_deny_is_refused() {
+        let w = world("refused", "allow");
+        let id = w.hold("Bash", &input()).unwrap();
+        let mut other = input();
+        other["command"] = "rm -rf ~".into();
+        assert_eq!(w.answer(&id, permission::ALLOW, person(), Some(&other)).unwrap_err().code(), "approval_invalid");
+        assert_eq!(w.answer(&id, permission::ALLOW, person(), None).unwrap_err().code(), "not_permitted");
+        assert_eq!(w.state(&id), DecisionState::Open);
+        let w = world("under-deny", "deny");
+        let id = w.hold("Bash", &input()).unwrap();
+        let e = w.answer(&id, permission::ALLOW, person(), Some(&input())).unwrap_err();
+        assert!(e.code() == "not_permitted" && e.to_string().contains("permissions on this machine is deny"), "{e}");
+        assert_eq!(w.state(&id), DecisionState::Open);
+        w.answer(&id, permission::DENY, person(), None).unwrap();
+        assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Deny);
+    }
+
+    /// D12: unanswered, the hold ends at its time (540 s in the plugin)
+    /// with nothing returned, and the decision is withdrawn; a prompt the
+    /// session's own dialog answered first is withdrawn as its next
+    /// activity arrives, and the hook returns nothing.
+    #[test]
+    fn tg05_unanswered_the_hook_falls_through_with_nothing_and_withdraws() {
+        assert_eq!(held::HOLD, Duration::from_secs(540));
+        let w = world("fall-through", "allow");
+        let (out, held, took) = hook_run(&w, Duration::from_millis(400), None);
+        assert!(held);
+        assert_eq!(out, None, "Claude Code's own handling stands");
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        let s = Store::read(&w.dir, jiff::Timestamp::now()).unwrap();
+        assert_eq!(s.decisions()[0].state, DecisionState::Withdrawn);
+        let id = w.hold("Bash", &input()).unwrap();
+        assert_eq!(held::withdraw(&w.dir, SESSION, jiff::Timestamp::now()), [id.clone()]);
+        assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Nothing);
+        assert_eq!(w.answer(&id, permission::DENY, person(), None).unwrap_err().code(), "decision_closed");
+    }
+
+    /// D12: ExitPlanMode, AskUserQuestion and an input over 16 KB can only
+    /// be denied, whatever approval comes with an Allow.
+    #[test]
+    fn tg05_the_excluded_tools_and_large_inputs_are_deny_only() {
+        let w = world("excluded", "allow");
+        let big = serde_json::json!({ "file_path": "/r/a", "content": "x".repeat(permission::MAX_INPUT) });
+        for (tool, input) in [("ExitPlanMode", serde_json::json!({ "plan": "do it" })), ("AskUserQuestion", serde_json::json!({ "questions": [] })), ("Write", big)] {
+            let id = w.hold(tool, &input).unwrap();
+            let e = w.answer(&id, permission::ALLOW, person(), Some(&input)).unwrap_err();
+            assert!(e.to_string().contains("can only be denied"), "{tool}: {e}");
+            w.answer(&id, permission::DENY, person(), None).unwrap();
+            assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Deny, "{tool}");
+        }
+    }
+
+    /// D12: with `permissions` off (the default) the daemon holds nothing
+    /// and the hook returns at once, as before.
+    #[test]
+    fn tg05_with_the_setting_off_the_hook_returns_at_once() {
+        let w = world("off", "off");
+        let (out, held, took) = hook_run(&w, Duration::from_secs(20), None);
+        assert!(!held && out.is_none());
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert!(Store::read(&w.dir, jiff::Timestamp::now()).unwrap().decisions().is_empty());
+        std::fs::write(w.root.join("home/config.json"), "{}").unwrap();
+        assert_eq!(w.hold("Bash", &input()), None, "off by default");
+    }
+}

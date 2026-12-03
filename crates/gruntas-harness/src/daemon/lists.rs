@@ -1133,4 +1133,59 @@ mod tests {
         let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
         assert_eq!((d.project.as_str(), d.opened_by.as_str()), (PROJECT, "child"));
     }
+
+    /// TG05 (the Telegram spec, D12, R-TG-11): a held permission prompt is
+    /// answered by a person alone: an agent, a rule (the assistant's basis
+    /// check) and the assistant are refused `person_only`, and words are no
+    /// answer. No agent asks a decision of its kind, writes a list under
+    /// its prefix or closes one.
+    #[test]
+    fn tg05_a_permission_decision_is_a_persons_alone() {
+        use gruntas_client::permission::{Prompt, ALLOW, DENY, KIND, LIST_PREFIX};
+        use gruntas_client::protocol::{OriginKind, OriginRole};
+        let mut s = Store::default();
+        let prompt = Prompt::new("Bash", &serde_json::json!({ "command": "ls" }), false).unwrap();
+        let id = s.hold(HOLDER, PROJECT, prompt, t0(), mint).unwrap().id.clone();
+        let agent = lists::Answerer { kind: OriginKind::Agent, session: Some(HOLDER.into()), ..person() };
+        let rule = lists::Answerer { kind: OriginKind::Agent, role: Some(OriginRole::Assistant), ..person() };
+        let assistant_as_person = lists::Answerer { role: Some(OriginRole::Assistant), ..person() };
+        for by in [agent, rule, assistant_as_person] {
+            for choice in [ALLOW, DENY] {
+                assert_eq!(s.answer(&id, &Choice::Option(choice.into()), by.clone(), t0()).unwrap_err(), Refusal::PersonOnly, "{by:?}");
+            }
+        }
+        assert_eq!(s.answer(&id, &Choice::Text("yes, go".into()), person(), t0()).unwrap_err().code(), "bad_arguments");
+        assert_eq!(s.decision(&id).unwrap().state, DecisionState::Open);
+        assert_eq!(s.answer(&id, &Choice::Option(DENY.into()), person(), t0()).unwrap().state, DecisionState::Answered);
+        // Gruntas's own: the kind, the lists' prefix, and the closing.
+        assert_eq!(s.ask(PROJECT, &format!("{LIST_PREFIX}{HOLDER}"), NewDecision { kind: Some(KIND.into()), ..ask("q", &["x", "y"]) }, HOLDER, t0(), mint).unwrap_err().code(), "bad_arguments");
+        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
+        let resolve = lists::LocalCall::Resolve { session: HOLDER.into(), decision: id.clone(), outcome: lists::Resolution::Applied, asked_again: None };
+        assert_eq!(local(&mut s, &resolve, &who(HOLDER, None), Some(PROJECT), t0(), mint).unwrap_err().code(), "bad_arguments");
+        // Not handed to the session as a decision of its own.
+        assert!(s.answered_for(HOLDER).is_empty());
+    }
+
+    /// TG05 (D12): a session with no list of its own gets its per-session
+    /// permissions list, which the 32-list cap doesn't count: a prompt is
+    /// held at the cap, and the cap still refuses the 33rd list.
+    #[test]
+    fn tg05_the_per_session_permissions_list_is_outside_the_cap() {
+        use gruntas_client::permission::{Prompt, LIST_PREFIX};
+        let mut s = Store::default();
+        for n in 0..MAX_UNFINISHED_LISTS {
+            s.put(PROJECT, &format!("l{n}"), Claim { holder: format!("h{n}"), ..claim(vec![]) }, t0()).unwrap();
+        }
+        let prompt = || Prompt::new("Bash", &serde_json::json!({ "command": "ls" }), true).unwrap();
+        let d = s.hold("lone", PROJECT, prompt(), t0(), || "p1".into()).unwrap().clone();
+        assert_eq!(d.list, format!("{LIST_PREFIX}lone"));
+        assert_eq!(s.unfinished(), MAX_UNFINISHED_LISTS);
+        assert_eq!(s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap_err().code(), "over_cap");
+        // Released, the list finishes; held again, it reopens past the cap.
+        s.release("p1", lists::Resolution::Withdrawn, t0()).unwrap();
+        assert!(s.list(PROJECT, &d.list).unwrap().state.is_finished());
+        assert!(s.hold("lone", PROJECT, prompt(), t0(), || "p2".into()).is_ok());
+        // A session holding a list gets its prompt there.
+        assert_eq!(s.hold("h3", PROJECT, prompt(), t0(), || "p3".into()).unwrap().list, "l3");
+    }
 }

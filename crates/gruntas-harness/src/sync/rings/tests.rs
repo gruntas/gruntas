@@ -356,3 +356,45 @@ fn tg06_an_unreadable_file_is_not_saved_over() {
     assert_eq!(classes(&rang), [(Class::ListFailed, 1)]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// R-TG-5, D12: a permission prompt held for the phone rings, class
+/// `permission`: an unattended session's at once, an attended one's only
+/// once it has been open 2 minutes; each once, and its session's wait
+/// never rings again as a stall.
+#[test]
+fn tg05_a_held_prompt_rings_unattended_at_once_attended_after_2_minutes_once() {
+    use gruntas_client::permission::Prompt;
+    const ATTENDED: &str = "01a0ec7b-0000-7000-8000-0000000000c1";
+    let dir = scratch("permission");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER, ATTENDED]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let input = serde_json::json!({ "command": "rm -rf build" });
+    lists(d, t0, |s| s.hold(HOLDER, PROJECT, Prompt::new("Bash", &input, false).unwrap(), t0, || "perm-1".into()).map(|_| ()));
+    lists(d, t0, |s| s.hold(ATTENDED, PROJECT, Prompt::new("Bash", &input, true).unwrap(), t0, || "perm-2".into()).map(|_| ()));
+    let waiting = [task(HOLDER, TaskState::InputRequired), task(ATTENDED, TaskState::InputRequired)];
+    let rang = Rang::default();
+    let mut now = t0;
+    let mut until = |end: Timestamp, now: &mut Timestamp| {
+        while *now < end {
+            *now = plus(*now, 10);
+            look_at(d, &mut w, &waiting, None, *now);
+            flush(d, &rang, "laptop", &me(), *now).unwrap();
+        }
+    };
+    until(plus(t0, 10), &mut now);
+    assert_eq!(classes(&rang), [(Class::Permission, 2)], "the unattended session's at once");
+    until(plus(t0, 110), &mut now);
+    assert_eq!(classes(&rang).len(), 1, "the attended session's dialog has 2 minutes first");
+    until(plus(t0, 130), &mut now);
+    assert_eq!(classes(&rang), [(Class::Permission, 2), (Class::Permission, 2)]);
+    // Held the whole 540 seconds, past the 5-minute stall: no ring more.
+    until(plus(t0, 540), &mut now);
+    assert_eq!(classes(&rang).len(), 2, "once each, never again as a stall");
+    let rung: Nonces = load(d, NONCES).unwrap();
+    let items: Vec<Item> = rung.rung.iter().map(|k| k.item.clone()).collect();
+    assert!(items.iter().all(|i| matches!(i, Item::Decision { decision, .. } if decision.starts_with("perm-"))), "{items:?}");
+    let _ = std::fs::remove_dir_all(d);
+}
