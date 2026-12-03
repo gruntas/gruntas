@@ -49,6 +49,25 @@ breaking changes may affect it without notice.
   epoch, and starts at most 20 delegated sessions a day from plans a phone
   approved. A re-paired phone has a new key, which you pin again. The phone
   side that uses it comes with Telegram pairing.
+- **The assistant record says who added each rule and approval, so your
+  phone can write it.** The record that bounds what the assistant may do is
+  now kept in a new format: every rule, plan approval, lease renewal and
+  resume carries the signature of the device that added it, and one a
+  browser device added also carries its approval-key signature. A machine
+  counts such an entry only if it pinned that approval key; a rule's
+  deletion counts everywhere, since it only narrows. A browser device can
+  approve a plan, accept or delete a rule, renew the lease, resume, turn the
+  assistant off, and set the focus and the brief's and wrap's times, but
+  never designate a machine, and its `off` raises the epoch by one only. A
+  plan's approval covers the time it was approved, so its 30 minutes can't
+  be moved later. No device can bring back what a machine signed earlier: a
+  machine that saw a rule deleted never counts that entry again, and one
+  that accepted a narrower reach counts an older designation of the same
+  epoch as the assistant off. The first write from this release copies the
+  old record and turns the assistant off for older releases, which refuse
+  its actions until upgraded; `gruntas assistant on` and `gruntas assistant`
+  name each machine in the reach that "needs updating before it takes the
+  assistant's actions."
 
 - **The ring relay, released with its hash.** @GruntasBot's token now has
   one holder: a small Cloudflare Worker in this repository (`web/ring`) that

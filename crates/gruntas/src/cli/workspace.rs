@@ -415,7 +415,7 @@ fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
     let person = api.user_id()?;
     let published = match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
         Ok(Fetched::Record(row)) => {
-            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None };
+            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
             open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| fail(e.code(), format!("your published approval keys are refused: {e}")))?.record.listed(&person, &k.chain)
         }
         Ok(_) => Vec::new(),

@@ -12,8 +12,9 @@
 //! sign a registry request (`signRequest`), seal and sign a host command
 //! (`sealHostCommand`), approve a step-up act with the approval key and
 //! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10),
-//! hash a permission prompt's input for an Allow (`permissionInputHash`,
-//! D12), and `lock`. No call returns a key, and none takes
+//! write the assistant record (`recordWrite`, D14), hash a permission
+//! prompt's input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
 //!
@@ -190,6 +191,27 @@ impl BrowserDevice {
         let published = self.0.publish_approval_key(user_id, approval_seed).map_err(js);
         approval_seed.fill(0);
         out(&published?)
+    }
+
+    /// The assistant record changed as `write` says (Telegram spec D11,
+    /// D14): `sealed` as the registry holds it at `revision` (none: it holds
+    /// no record in this release's format, which is refused), sealed one
+    /// revision up and signed as the PUT that replaces exactly that one. A
+    /// step-up write (a plan approved, a rule accepted or deleted, the lease
+    /// renewed, resume) takes `approvalSeed`, wiped by the call as `approve`
+    /// wipes it; the rest take an empty one.
+    #[wasm_bindgen(js_name = recordWrite, unchecked_return_type = "RecordPut")]
+    pub fn record_write(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, sealed: Option<Vec<u8>>, revision: f64, #[wasm_bindgen(unchecked_param_type = "RecordWrite")] write: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = (|| {
+            let write: device::BrowserWrite = from(write)?;
+            if revision.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&revision) {
+                return Err(JsError::new("the revision is not a whole number"));
+            }
+            let seed = (!approval_seed.is_empty()).then_some(&approval_seed[..]);
+            self.0.record_write(user_id, sealed.as_deref(), revision as u64, &write, seed, millis(now_ms)?).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&put?)
     }
 
     /// A permission prompt's input hash (Telegram spec D12): SHA-256 over

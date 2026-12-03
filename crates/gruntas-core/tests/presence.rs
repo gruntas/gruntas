@@ -114,6 +114,7 @@ fn record(me: &DeviceId) -> Announcement {
         accepting: true,
         steer: Some(gruntas_core::presence::Steer::Attended),
         form: Some(gruntas_core::presence::Form::Laptop),
+        assistant_record: 0,
     }
 }
 
