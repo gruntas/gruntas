@@ -228,11 +228,7 @@ pub enum CommandRequest {
     Ring { nonce: String },
     /// The person's words to the assistant (the Telegram spec, D9), sent
     /// to the designated machine as the person's own: answered `reply`.
-    AssistantRequest {
-        text: String,
-        #[serde(default)]
-        via: Option<String>,
-    },
+    AssistantRequest { text: String },
     /// A page of the assistant's ledger, on the designated machine.
     Ledger { page: Option<String> },
     /// A setting of the target narrowed (D10, D11): every level takes it.
@@ -243,8 +239,7 @@ pub enum CommandRequest {
 /// RT04; the development registry stands in).
 pub const PREFERENCES: &str = "ring_preferences";
 
-/// The assistant as the Gruntas tab and the inbox show it
-/// (`Browser::open_assistant`).
+/// The assistant as the Gruntas tab shows it (`Browser::open_assistant`).
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantView {
@@ -277,8 +272,7 @@ pub struct AssistantView {
     pub approved: Vec<String>,
     /// The latest brief or wrap.
     pub brief: Option<gruntas_core::assistant::Brief>,
-    /// The notebook's recommendations for open decisions (D9, D10): what
-    /// the inbox's Needs you shows beside the asking agent's own.
+    /// Gruntas's recommendations for open decisions (Needs you).
     pub recommendations: Vec<StoredRecommendation>,
     /// Why the notebook did not open, when it did not: the plans, the
     /// proposals, the pause and the brief are then not shown.
@@ -337,6 +331,18 @@ struct Loaded {
 enum Pairing {
     Started { b: Box<PairB>, me: NewDevice, a: DeviceId },
     Confirmed { r: AwaitReply, me: NewDevice, a: DeviceId },
+}
+
+/// This browser's approval key put into the person's `approvalKeys` record
+/// (`Browser::approval_key_put`): the PUT that writes it, and the key's
+/// fingerprint, which Settings shows and `gruntas remote full` lists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRecordPut {
+    pub fingerprint: String,
+    pub revision: u64,
+    pub replaces: u64,
+    pub request: SignedRequest,
 }
 
 /// An approval key published (`Browser::publish_approval_key`).
@@ -629,7 +635,7 @@ impl Browser {
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
         if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the person's assistant record and notebook, and the ring preferences"));
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
         }
         self.sign("GET", target.to_string(), None, now_ms)
     }
@@ -684,6 +690,50 @@ impl Browser {
         Ok(ApprovalPublication { published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?, fingerprint: key.fingerprint() })
     }
 
+    /// The approval key from `seed` (the desktop's, from a passkey ceremony
+    /// of its own under the approval salt, the Telegram spec D10) published
+    /// into the person's `approvalKeys` record, where `gruntas remote full`
+    /// on any machine lists it to pin: `record`, as the registry holds it at
+    /// its revision (none: it holds none), opened and its writer checked,
+    /// this device's key put in place of any it had, sealed one revision up
+    /// and signed as the PUT that replaces exactly that one. The registry
+    /// can withhold the record, never put a key in it: a machine counts a
+    /// key only under its device's own signature (`ApprovalKeys::listed`).
+    pub fn approval_key_put(&mut self, user_id: &str, seed: &[u8], record: Option<(&[u8], u64)>, now_ms: i64) -> Result<ApprovalRecordPut, String> {
+        use gruntas_core::approval::ApprovalKeys;
+        use gruntas_core::assistant::{open_record, seal_record, OpenRecord};
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+        let signing = self.keystore.signing_key()?;
+        let (sealed, replaces) = {
+            let l = self.ready()?;
+            let me = l.device.id();
+            let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
+            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: attributed::Floors::NONE };
+            let (current, replaces) = match record {
+                None => (ApprovalKeys::default(), 0),
+                Some((sealed, revision)) => {
+                    let opened = open_record::<ApprovalKeys>(sealed, &at).map_err(|e| format!("the published approval keys do not open: {e}"))?;
+                    if opened.revision != revision {
+                        return Err(format!("the registry holds the approval keys at revision {revision}, and they carry {}", opened.revision));
+                    }
+                    (opened.record, revision)
+                }
+            };
+            // Every other device's key kept, even one this browser's device list
+            // doesn't hold yet: a machine lists only keys its own list vouches for.
+            let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
+            keys.push(published);
+            let next = ApprovalKeys { keys };
+            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+        };
+        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
+        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
+        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
+    }
+
     /// The assistant record (`sealed`, as the registry holds it at
     /// `revision`; none when it holds no attributed one) changed as `write`
     /// says (Telegram spec D11, D14), sealed one revision up and signed as
@@ -714,8 +764,7 @@ impl Browser {
     /// the attributed record (`record`, as the registry holds it at
     /// `record_revision`) and the notebook (`notebook`, at its revision),
     /// each opened and its writer's signature checked, the notebook held to
-    /// the designated machine as its one writer; its epoch is what a
-    /// step-up is approved under. None for either: the
+    /// the designated machine as its one writer. None for either: the
     /// registry holds none. The designation is the one a machine signed;
     /// the rules, the lease and the approvals are the record's as written,
     /// whoever added them.
@@ -770,7 +819,7 @@ impl Browser {
             view.proposals = n.rule_proposals.iter().filter(|p| !accepted(p)).cloned().collect();
             view.plans = n.plans.iter().filter(|p| !plans::proposal_lapsed(p, now)).map(|p| ShownPlan { id: p.id.clone(), proposed_at: p.proposed_at.clone(), steps: p.steps.clone(), hashes: p.hashes() }).collect();
             view.brief = n.briefs.last().cloned();
-            view.recommendations = n.recommendations.clone();
+            view.recommendations = n.recommendations;
         }
         Ok(view)
     }
@@ -819,9 +868,8 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 
 /// A route the key origin signs a GET of, by its target as sent: the person's
 /// device list (a page of it, by `after`), this browser's own wrapped key,
-/// a machine's status board, the answer and answer record of a command sent
-/// to a device, the person's assistant record and notebook, and their ring
-/// preferences. Every
+/// the answer and answer record of a command sent to a device, the
+/// person's assistant record and notebook, and their ring preferences. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
@@ -836,7 +884,7 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     // The person's assistant record and notebook (the Telegram spec, D9,
     // D15), and their ring preferences (D8): read whole, never a query.
     match (&segs[4..], query) {
-        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire()].contains(kind),
+        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire()].contains(kind),
         ([PREFERENCES], None) => return true,
         _ if segs[4] != "devices" => return false,
         _ => {}
@@ -943,11 +991,11 @@ fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> 
             }
             HostCommand::Ring(gruntas_core::ring::RingQuery { nonce: nonce.clone() })
         }
-        CommandRequest::AssistantRequest { text, via } => {
+        CommandRequest::AssistantRequest { text } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
                 return Err(format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"));
             }
-            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: person(browser, via)? })
+            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: person(browser, &None)? })
         }
         CommandRequest::Ledger { page } => {
             if page.as_deref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {

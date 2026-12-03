@@ -43,9 +43,10 @@ pub trait Api: Sized {
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String>;
     fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
-    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now: i64) -> Result<Value, String>;
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -397,7 +398,7 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/devices/../status_board")),
         ("PUT", format!("/v1/users/{USER}/records/notebook")),
         ("GET", format!("/v1/users/{USER}/records/assistant")),
-        ("GET", format!("/v1/users/{USER}/records/approvalKeys")),
+        ("PUT", format!("/v1/users/{USER}/records/approvalKeys")),
         ("GET", format!("/v1/users/{USER}/records/notebook?known=1")),
         ("GET", format!("/v1/users/{USER}/records/notebook/x")),
         ("GET", format!("/v1/users/{USER}/records")),
@@ -429,16 +430,14 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "ship it"}}),
         json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "ship it after the tests pass"}),
         json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
-        // The Mini App's Gruntas tab's (Telegram spec D9, D10).
-        json!({"type": "assistantRequest", "text": "rerun the storefront's tests"}),
-        json!({"type": "assistantRequest", "text": "from the phone", "via": "telegram"}),
-        json!({"type": "ledger", "page": "20"}),
-        json!({"type": "lower", "setting": "remote", "value": "steer"}),
-        // The inbox's (TG09).
         json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "from the phone", "via": "telegram"}),
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "page": "p2"}),
         json!({"type": "ring", "nonce": "00112233445566778899aabbccddeeff"}),
+        // The Mini App's Gruntas tab's (Telegram spec D9, D10).
+        json!({"type": "assistantRequest", "text": "rerun the storefront's tests"}),
+        json!({"type": "ledger", "page": "20"}),
+        json!({"type": "lower", "setting": "remote", "value": "steer"}),
     ];
     let mut seen = Vec::new();
     for (i, c) in cases.iter().enumerate() {
@@ -474,7 +473,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
             // The channel is a label the sender names (the Telegram spec, D10).
             assert_eq!(origin.get("via"), cases[i].get("via"), "{origin}");
         } else {
-            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "ledger" | "lower" | "read" | "ring"));
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "read" | "ring" | "ledger" | "lower"));
         }
         if cases[i]["type"] != "decide" {
             // What the host reads is what was asked, field for field.
@@ -486,7 +485,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         }
         assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
     }
-    assert_eq!(seen.len(), 15);
+    assert_eq!(seen.len(), 14);
     // What a command may not be.
     let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
     bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
@@ -737,6 +736,46 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
     assert!(A::new(ORIGIN).unwrap().publish_approval_key(USER, &seed).is_err(), "unpaired");
 }
 
+/// TG10 (D10): the desktop's approval key, put into the person's
+/// `approvalKeys` record one revision up, beside the keys already there,
+/// in place of its own earlier one; a machine lists it under the browser's
+/// signature. A record the registry gives under another revision is refused.
+pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
+    use gruntas_core::approval::{ApprovalKey, ApprovalKeys, PublishedKey};
+    use gruntas_core::assistant::{open_record, OpenRecord};
+    let mut w = World::new();
+    let (mut b, _, me) = paired::<A>(&mut w);
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
+    let sealed_of = |put: &Value| {
+        let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
+        e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap()
+    };
+    let first = b.approval_key_put(USER, &[4u8; 32], None).unwrap();
+    assert_eq!((first["revision"].as_u64(), first["replaces"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(first["request"]["method"], "PUT");
+    assert_eq!(first["request"]["target"], format!("/v1/users/{USER}/records/approvalKeys"));
+    assert_eq!(first["fingerprint"], ApprovalKey::from_seed(&[4u8; 32]).unwrap().fingerprint());
+    let record = sealed_of(&first);
+    let opened = open_record::<ApprovalKeys>(&record, &at).unwrap();
+    let listed = opened.record.listed(USER, &w.chain);
+    assert_eq!((listed.len(), listed[0].device.to_string(), &listed[0].fingerprint), (1, me.clone(), &first["fingerprint"].as_str().unwrap().to_string()));
+    // Again, with a new key, over a record that also holds a device this browser's list doesn't
+    // know yet (a phone paired a moment ago): one key for this device, the other kept, at revision 2.
+    let mut held = opened.record.clone();
+    held.keys.push(PublishedKey { device: "00112233445566778899aabbccddeeff".into(), key: "ab".repeat(32), signature: "cd".repeat(64) });
+    let record = gruntas_core::assistant::seal_record(&held, USER, 1, &w.host.id(), &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    let second = b.approval_key_put(USER, &[5u8; 32], Some((&record, 1))).unwrap();
+    assert_eq!((second["revision"].as_u64(), second["replaces"].as_u64()), (Some(2), Some(1)));
+    let written = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record;
+    assert_eq!(written.keys.iter().map(|k| k.device.clone()).collect::<Vec<_>>(), vec!["00112233445566778899aabbccddeeff".to_string(), me.clone()]);
+    let listed = written.listed(USER, &w.chain);
+    assert_eq!(listed.iter().map(|l| l.fingerprint.clone()).collect::<Vec<_>>(), vec![ApprovalKey::from_seed(&[5u8; 32]).unwrap().fingerprint()]);
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((&record, 2))).is_err(), "held to the revision the registry gave");
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((b"not sealed", 1))).is_err());
+    assert!(b.approval_key_put("../x", &[5u8; 32], None).is_err());
+    assert!(A::new(ORIGIN).unwrap().approval_key_put(USER, &[5u8; 32], None).is_err(), "unpaired");
+}
+
 /// TG04 (Telegram spec D14): a paired browser writes the attributed
 /// assistant record a machine wrote: a rule accepted with its approval,
 /// which counts on a machine that pinned the key and nowhere else; focus
@@ -790,7 +829,7 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let mut w = World::new();
     let (mut b, _, _) = paired::<A>(&mut w);
     let host = w.host.id();
-    let none = b.open_assistant(USER, None, None, NOW).unwrap();
+    let none = b.open_assistant(USER, None, None).unwrap();
     assert_eq!((&none["epoch"], &none["recommendations"]), (&json!(0), &json!([])));
     let on = AssistantRecord {
         epoch: 3,
@@ -802,17 +841,17 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let rec = StoredRecommendation { machine: host.to_string(), decision: "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b".into(), option: "b".into(), why: "The tests pass on b.".into(), evidence: vec![] };
     let notebook = Notebook { epoch: 3, recommendations: vec![rec], ..Notebook::default() };
     let sealed = seal_record(&notebook, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
-    let view = b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 7)), NOW).unwrap();
+    let view = b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 7))).unwrap();
     assert_eq!(view["epoch"], 3);
     assert_eq!(view["recommendations"][0]["option"], "b");
     assert_eq!(view["recommendations"][0]["why"], "The tests pass on b.");
     // Held to the revision the registry gave it.
-    assert!(b.open_assistant(USER, Some((&record, 5)), None, NOW).is_err());
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8)), NOW).unwrap()["recommendations"], json!([]));
+    assert!(b.open_assistant(USER, Some((&record, 5)), None).is_err());
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8))).unwrap()["recommendations"], json!([]));
     // Written by another than the designated device, or under another epoch: none.
     let other = seal_record(&notebook, USER, 7, &w.second.id(), &w.second.signing, &w.keys, w.chain.generation()).unwrap();
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&other, 7)), NOW).unwrap()["recommendations"], json!([]));
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&other, 7))).unwrap()["recommendations"], json!([]));
     let stale = seal_record(&Notebook { epoch: 2, ..notebook.clone() }, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7)), NOW).unwrap()["recommendations"], json!([]));
-    assert!(b.open_assistant("../x", None, None, NOW).is_err());
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7))).unwrap()["recommendations"], json!([]));
+    assert!(b.open_assistant("../x", None, None).is_err());
 }

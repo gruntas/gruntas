@@ -56,7 +56,7 @@ const files = [
 for (const { file, ancestors, api } of files) {
   test(`${file} carries every header D11 lists`, () => {
     const rules = parse(file);
-    assert.deepEqual([...rules.keys()].sort(), ["/*", "/frame", "/frame.html", "/tg/*"]);
+    assert.deepEqual([...rules.keys()].sort(), ["/*", "/frame", "/frame.html", "/inbox", "/inbox.html", "/tg/*"]);
     const strict = (p: Map<string, string>) => {
       assert.equal(p.get("default-src"), "'none'");
       assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
@@ -89,9 +89,9 @@ for (const { file, ancestors, api } of files) {
 
   // The Telegram spec, D5, R-TG-2: the Mini App's page talks to the
   // registry's API and nothing else; everything else stays as it was.
-  test(`${file} gives /tg/ connect-src the registry's API alone`, () => {
+  test(`${file} gives /tg/ and /inbox connect-src the registry's API alone`, () => {
     const rules = parse(file);
-    for (const path of ["/tg/", "/tg/index.html"]) {
+    for (const path of ["/tg/", "/tg/index.html", "/inbox", "/inbox.html"]) {
       const h = headersFor(rules, path);
       const p = csp(h.get("content-security-policy"));
       assert.equal(p.get("connect-src"), api, path);
@@ -102,11 +102,14 @@ for (const { file, ancestors, api } of files) {
       assert.equal(p.get("require-trusted-types-for"), "'script'");
       assert.equal(p.get("trusted-types"), "keys-worker");
       assert.equal(h.get("cross-origin-opener-policy"), "same-origin", path);
-      assert.ok(rules.get("/tg/*")!.detach.has("content-security-policy"), "/tg/ replaces the CSP rather than adding a second one");
+      assert.ok((rules.get(path) ?? rules.get("/tg/*"))!.detach.has("content-security-policy"), `${path} replaces the CSP rather than adding a second one`);
+      assert.equal(h.get("origin-agent-cluster"), "?1", path);
+      assert.equal(h.get("x-content-type-options"), "nosniff", path);
+      assert.equal(h.get("referrer-policy"), "no-referrer", path);
       for (const v of p.values()) assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*|data:|blob:/.test(v), v);
     }
-    // The key frame keeps connect-src 'none'.
-    for (const path of ["/frame", "/frame.html"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
+    // The key frame, the workers and every other page keep connect-src 'none'.
+    for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/unlock", "/pair"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
   });
 }
 

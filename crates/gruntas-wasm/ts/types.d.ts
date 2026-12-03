@@ -71,7 +71,7 @@ export type CommandRequest =
   | { type: "interrupt"; session: string; via?: string | null }
   | { type: "read"; session: string; page?: string | null }
   | { type: "ring"; nonce: string }
-  | { type: "assistantRequest"; text: string; via?: string | null }
+  | { type: "assistantRequest"; text: string }
   | { type: "ledger"; page?: string | null }
   | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
@@ -286,6 +286,14 @@ export interface ApprovalPublication {
   fingerprint: string;
 }
 
+/** The desktop's approval key put into the person's `approvalKeys` record: the signed PUT, the revision it writes and the one it replaces, and the key's fingerprint. */
+export interface ApprovalRecordPut {
+  fingerprint: string;
+  revision: number;
+  replaces: number;
+  request: SignedRequest;
+}
+
 /** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
 export type Step =
   | { type: "message"; machine: string; session: string; text: string }
@@ -304,7 +312,7 @@ export interface RuleProposal {
   proposedAt: string;
 }
 
-/** The assistant as the Mini App's Gruntas tab and inbox show it (`openAssistant`, Telegram spec D9). */
+/** The assistant as the Mini App's Gruntas tab shows it (`openAssistant`, Telegram spec D9). */
 export interface AssistantView {
   revision: number;
   epoch: number;
@@ -324,7 +332,7 @@ export interface AssistantView {
   approved: string[];
   brief: { id: string; at: string; text: string; wrap?: boolean } | null;
   notebookRefused: string | null;
-  /** The notebook's recommendations for open decisions, for the inbox's Needs you. */
+  /** Gruntas's recommendations for open decisions, from the notebook (the inbox's Needs you). */
   recommendations: StoredRecommendation[];
 }
 

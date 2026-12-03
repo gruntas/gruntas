@@ -121,9 +121,9 @@ function isChat(v: unknown): v is number {
  * Telegram never links, and the message shows no link preview.
  */
 export function ringMessage(r: Ring): Record<string, unknown> {
-  const button = r.fallback
-    ? { text: "Open", url: INBOX }
-    : { text: "Open", web_app: { url: `${MINI_APP}?m=${r.fingerprint}&r=${r.nonce}` } };
+  // Either opens the ring's item: the Mini App, or the inbox in the system browser (D16).
+  const item = `?m=${r.fingerprint}&r=${r.nonce}`;
+  const button = r.fallback ? { text: "Open", url: `${INBOX}${item}` } : { text: "Open", web_app: { url: `${MINI_APP}${item}` } };
   const text = TEMPLATES[r.class](r.count, r.machine);
   // Offsets are UTF-16 units, as a JS string's length is.
   const named = text.endsWith(` · ${r.machine}`);

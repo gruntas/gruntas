@@ -151,9 +151,11 @@ async function scenario() {
   const keysTab = await context.newPage();
   const cdp = await context.newCDPSession(keysTab);
   await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
   });
+  /** The passkey ceremonies so far: the virtual authenticator's signature counts, added up. */
+  const ceremonies = async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
   const errors = [];
   keysTab.on("pageerror", (e) => errors.push(String(e)));
   const close = async () => {
@@ -161,7 +163,7 @@ async function scenario() {
     await context.close();
     rmSync(profile, { recursive: true, force: true });
   };
-  return { info, dash, ask, keysTab, errors, close };
+  return { info, dash, ask, keysTab, errors, close, ceremonies };
 }
 
 /**
@@ -285,6 +287,121 @@ test("a browser pairs against `devices add`, unlocks, opens a board, and a ping'
   }
 });
 
+/**
+ * The registry's API as /inbox reaches it: carried to the stand-in, as
+ * the Mini App's is (`telegramScenario`). The browser device's
+ * device-signed requests without a session are the registry train's
+ * (RT03): until then this carriage adds the person's key to a request the
+ * page signed, and answers the cross-origin checks the registry will.
+ */
+async function carryRegistry(context, world) {
+  const base = world.api.replace(/\/v1$/, "");
+  await context.route("https://api.gruntas.localhost/**", async (route) => {
+    const r = route.request();
+    const u = new URL(r.url());
+    const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": "content-type, x-krowk-device, x-krowk-timestamp, x-krowk-signature, x-krowk-signature-version" };
+    if (r.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const person = r.headers()["x-krowk-signature"] !== undefined ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
+    const answer = await new Promise((resolve, reject) => {
+      const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...person, host: "api.gruntas.localhost" } }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on("error", reject);
+      req.end(r.postDataBuffer() ?? undefined);
+    });
+    await route.fulfill({ status: answer.status, headers: { ...Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)])), ...cors }, body: answer.body });
+  });
+}
+
+test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlocks it; a ring's link opens its item; a decision is answered; a plan is approved in a second ceremony, which the machine checks", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab, ask } = s;
+    await carryRegistry(keysTab.context(), info);
+    const OPEN = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+    const SECOND = "8e4fa2b3-5d7a-4b92-9d4e-6f8a0b2c4d5e";
+    const said = (text, timeout = 30000) =>
+      keysTab.waitForFunction((t) => document.body.textContent.includes(t), text, { timeout }).catch(async (e) => {
+        throw new Error(`${e.message}\nwaiting for: ${text}\nthe page says: ${await keysTab.textContent("body").catch(() => "(closed)")}`);
+      });
+
+    // Not paired: it says so, and links the pairing page.
+    await keysTab.goto(`${keysOrigin}/inbox`);
+    await said("Pair this browser to see what your machines are doing.");
+    assert.equal(await keysTab.isVisible("a#pair[href='/pair']"), true);
+
+    // Paired with `gruntas devices add`, then locked: /inbox, opened from a ring's url button, asks for the passkey.
+    const added = await info.ask("add");
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    await keysTab.waitForFunction(() => document.getElementById("message")?.textContent?.includes("This browser is paired"), null, { timeout: 15000 });
+    assert.ok((await info.ask("added")).ok);
+    assert.equal((await ask({ op: "lock" })).result.locked, true);
+    const response = await keysTab.goto(`${keysOrigin}/inbox?m=${info.host}&r=00112233445566778899aabbccddeeff`);
+    const csp = response.headers()["content-security-policy"];
+    assert.match(csp, /connect-src https:\/\/api\.gruntas\.localhost;/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /require-trusted-types-for 'script'/);
+    await keysTab.waitForSelector("#unlock", { state: "visible" });
+    let before = await s.ceremonies();
+    await keysTab.click("#unlock");
+
+    // Unlocked: the ring's decision first, the three tabs, and no Telegram anywhere on the page.
+    await keysTab.waitForSelector(`#panel article[data-decision="${OPEN}"]`, { timeout: 60000 });
+    assert.equal(await s.ceremonies(), before + 1, "one passkey ceremony unlocked it");
+    assert.equal((await ask({ op: "status" })).result.locked, false, "the browser's keys, unlocked for every tab");
+    assert.equal(await keysTab.getAttribute("#panel article >> nth=0", "data-decision"), OPEN, "the ring's decision is first");
+    assert.notEqual(await keysTab.getAttribute(`#panel article[data-decision="${OPEN}"]`, "data-ringed"), null);
+    assert.deepEqual(await keysTab.locator("nav .tab").allTextContents(), ["Needs you · 7", "Sessions", "Gruntas"]);
+    assert.equal(await keysTab.evaluate(() => typeof window.Telegram + typeof window.TelegramWebviewProxy), "undefinedundefined");
+    assert.ok(!(await keysTab.evaluate(() => [...document.scripts].map((x) => x.src).join(" "))).includes("tg"), "only /inbox.js");
+    assert.equal(await keysTab.locator("#panel img, #panel b, #panel i, #panel script").count(), 0, "markup only ever as text");
+    assert.match(await keysTab.locator(`#panel article[data-kind="permission"] >> nth=0`).innerText(), /Allow with your passkey/);
+
+    // A decision answered, on the page's own button once armed: no popup.
+    await keysTab.waitForFunction(() => [...document.querySelectorAll("#panel button")].every((b) => !b.disabled), null, { timeout: 5000 });
+    await keysTab.locator(`#panel article[data-decision="${SECOND}"]`).getByRole("button", { name: "b: new_checkout" }).click();
+    await said("Answered: new_checkout. The run carries on.");
+    const heard = (await info.ask("heard")).heard.find((c) => c.type === "decide" && c.decision === SECOND);
+    assert.deepEqual(heard.choice, { option: "b" });
+    assert.equal(heard.origin.kind, "person");
+    assert.equal(heard.origin.via ?? null, null, "a desktop's command says no via");
+
+    // The Gruntas tab: this browser's approval key, published after a ceremony of its own into the
+    // person's approvalKeys record, which a machine lists and pins as `gruntas remote full` does.
+    await info.ask("remote", { level: "full" });
+    await keysTab.click('nav .tab[data-tab="gruntas"]');
+    await keysTab.waitForSelector("#fingerprint-show", { state: "visible", timeout: 30000 });
+    await keysTab.waitForFunction(() => !document.getElementById("fingerprint-show")?.disabled);
+    before = await s.ceremonies();
+    await keysTab.click("#fingerprint-show");
+    await keysTab.waitForFunction(() => /^Approval key \S+$/.test(document.getElementById("fingerprint")?.textContent ?? ""), null, { timeout: 30000 });
+    assert.equal(await s.ceremonies(), before + 1);
+    const fingerprint = (await keysTab.textContent("#fingerprint")).replace("Approval key ", "");
+    assert.deepEqual(await info.ask("pin", { name: "Chrome on Linux" }), { pins: 1, fingerprint });
+
+    // A plan, approved with a second passkey ceremony under the approval salt; the machine checks it under the key it pinned.
+    await keysTab.fill("#tell", "Rerun the storefront's tests");
+    await keysTab.click("#send");
+    await said("I can do that: one message to the storefront session. Review the plan.");
+    await keysTab.click("#review-p1");
+    await keysTab.waitForSelector("#approve");
+    assert.equal(await keysTab.textContent("#approve"), "Approve with your passkey");
+    await keysTab.waitForFunction(() => !document.getElementById("approve")?.disabled);
+    before = await s.ceremonies();
+    await keysTab.click("#approve");
+    await said("Approved: studio carries out plan p1, each step once.");
+    assert.equal(await s.ceremonies(), before + 1, "the approval took a ceremony of its own");
+    await until(info, (a) => a.carried.includes("p1"));
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a wrong code ends the pairing on both sides, and the browser keeps nothing", async () => {
   const s = await scenario();
   try {
@@ -353,15 +470,22 @@ function fakeTelegram(native = { available: true, granted: false, token: "", aut
   return { native, script, answer };
 }
 
+/** The inbox's third tab, Gruntas, once the inbox has opened and enabled it. */
+async function gruntasTab(page) {
+  await page.waitForSelector('nav .tab[data-tab="gruntas"]:not([disabled])', { timeout: 60000 });
+  await page.click('nav .tab[data-tab="gruntas"]');
+}
+
 /**
  * A Telegram page on the key origin: the fake bridge, the registry's API
  * carried to the stand-in, every URL kept. The Mini App's device-signed
  * requests (D15) are the registry train's to take without a session
  * (RT03): until then this carriage stands in for it, adding the person's
- * key to the Mini App's requests, which the stand-in takes as the
- * session's, and answering the cross-origin checks the registry will.
+ * key to a request the Mini App signed (`asPerson`), which the stand-in
+ * takes as the session's, and answering the cross-origin checks the
+ * registry will.
  */
-async function telegramScenario(world) {
+async function telegramScenario(world, { asPerson = false } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
   const context = await chromium.launchPersistentContext(profile, {
     headless: true,
@@ -378,15 +502,12 @@ async function telegramScenario(world) {
     await context.route("https://api.gruntas.localhost/**", async (route) => {
       const r = route.request();
       const u = new URL(r.url());
-      // The Mini App's signed requests (TG09's inbox, TG11's Gruntas tab) cross origins with the device's headers: a preflight, answered as the registry will.
       const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": "content-type, x-krowk-device, x-krowk-timestamp, x-krowk-signature, x-krowk-signature-version" };
-      if (r.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-      // The registry's device-signed routes without a session (RT03) are the
-      // registry train's: the stand-in takes the browser's key beside the
-      // signature, and is told the request came over https, as it was signed.
-      const extra = world.token && !u.pathname.startsWith("/v1/telegram/") ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
+      const signed = asPerson && r.headers()["x-krowk-signature"] !== undefined;
+      if (asPerson && r.method() === "OPTIONS" && !u.pathname.startsWith("/v1/telegram/")) return route.fulfill({ status: 204, headers: cors });
+      const person = signed ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
       const answer = await new Promise((resolve, reject) => {
-        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...extra, host: "api.gruntas.localhost" } }, (res) => {
+        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...person, host: "api.gruntas.localhost" } }, (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));
           res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -394,7 +515,8 @@ async function telegramScenario(world) {
         req.on("error", reject);
         req.end(r.postDataBuffer() ?? undefined);
       });
-      await route.fulfill({ status: answer.status, headers: { ...Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)])), ...cors }, body: answer.body });
+      const headers = Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)]));
+      await route.fulfill({ status: answer.status, headers: signed ? { ...headers, ...cors } : headers, body: answer.body });
     });
   }
   const errors = [];
@@ -511,7 +633,7 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
   const info = await startWorld();
   let s;
   try {
-    s = await telegramScenario(info);
+    s = await telegramScenario(info, { asPerson: true });
     const started = await info.ask("telegram", { answers: "y|y" });
     const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
     const pairing = await s.open(launch);
@@ -697,7 +819,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
   const info = await startWorld();
   let s;
   try {
-    s = await telegramScenario(info);
+    s = await telegramScenario(info, { asPerson: true });
     const started = await info.ask("telegram", { answers: "y|y" });
     const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
     const pairing = await s.open(launch);
@@ -712,8 +834,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     // Opened again as a ring's Open opens it: no pairing session.
     const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
     const page = await s.open(opened);
-    // The inbox's third tab (TG09's Needs you and Sessions come first).
-    await page.click("nav .tab >> text=Gruntas", { timeout: 30000 });
+    await gruntasTab(page);
     await page.waitForSelector("#tell", { state: "visible", timeout: 30000 });
     const faceIds = () => s.tg.native.auths;
     let before = await until(info, (a) => a.on);
@@ -819,7 +940,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
 
     // Opened again: the preferences as saved; the phone's own approval key under Settings.
     const again = await s.open(opened);
-    await again.click("nav .tab >> text=Gruntas", { timeout: 30000 });
+    await gruntasTab(again);
     await again.waitForSelector("#ring-stalled");
     assert.equal(await again.isChecked("#ring-stalled"), false);
     assert.equal(await again.inputValue("#budget"), "4");

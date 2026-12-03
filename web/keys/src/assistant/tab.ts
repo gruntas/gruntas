@@ -32,6 +32,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ..
   return e;
 }
 
+/** How the tab names the device it runs on, and the proof a step-up asks of it. */
+export interface Words {
+  proof: string;
+  device: string;
+}
+
+export const PHONE: Words = { proof: "Face ID", device: "phone" };
+
 function button(text: string, id: string, onClick: () => unknown): HTMLButtonElement {
   const b = el("button", { id, text });
   b.type = "button";
@@ -60,7 +68,7 @@ export class GruntasTab {
   private readonly root: HTMLElement;
   private readonly g: Gruntas;
   private readonly machines: Machine[];
-  private readonly fingerprint: string | null;
+  private fingerprint: string | null;
   private readonly names: Names;
   private view: AssistantView | null = null;
   /** The person's words each plan answered, for its review to quote. */
@@ -76,11 +84,17 @@ export class GruntasTab {
   /** Counts the asks: only the latest answer is said. */
   private asks = 0;
 
-  constructor(root: HTMLElement, g: Gruntas, machines: Machine[], fingerprint: string | null) {
+  private readonly words: Words;
+  /** The desktop's: its approval key's fingerprint, after a passkey ceremony of its own (TG10). */
+  private readonly reveal: (() => Promise<string>) | null;
+
+  constructor(root: HTMLElement, g: Gruntas, machines: Machine[], fingerprint: string | null, words: Words = PHONE, reveal: (() => Promise<string>) | null = null) {
     this.root = root;
     this.g = g;
     this.machines = machines;
     this.fingerprint = fingerprint;
+    this.words = words;
+    this.reveal = reveal;
     this.names = (id) => machines.find((m) => m.id === id)?.name ?? id;
   }
 
@@ -269,7 +283,7 @@ export class GruntasTab {
         ...(approved
           ? [el("span", { text: "Approved." })]
           : [
-              button("Approve with Face ID", "approve", () =>
+              button(`Approve with ${this.words.proof}`, "approve", () =>
                 this.act(() =>
                   this.stepUp(async () => {
                     await this.g.write({ type: "approvePlan", plan: p.id, steps: p.hashes }, `Approve plan ${p.id}`);
@@ -303,7 +317,7 @@ export class GruntasTab {
           { cls: "rule proposal" },
           el("p", { text: `Proposed: ${p.statement}` }),
           fields(ruleFields(p)),
-          button("Accept with Face ID", `accept-${p.id}`, () =>
+          button(`Accept with ${this.words.proof}`, `accept-${p.id}`, () =>
             this.act(() =>
               this.stepUp(async () => {
                 const rule = ruleOf(p);
@@ -322,7 +336,7 @@ export class GruntasTab {
           { cls: "rule" },
           el("p", { text: `Rule ${r.id}: ${r.statement}` }),
           fields(ruleFields(r)),
-          button("Delete with Face ID", `delete-${r.id}`, () =>
+          button(`Delete with ${this.words.proof}`, `delete-${r.id}`, () =>
             this.act(async () => {
               // A deletion only narrows (D14): every machine honours it, at any level.
               await this.g.write({ type: "deleteRule", rule: r.id }, "Delete a rule");
@@ -364,9 +378,9 @@ export class GruntasTab {
     s.append(el("p", { id: "lease", text: lease.lapses }));
     if (v.on) {
       if (lease.question) s.append(el("p", { id: "renewal", text: lease.question }));
-      s.append(el("p", { cls: "actions" }, button(lease.question ? "Keep it on with Face ID" : "Renew the lease with Face ID", "renew", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "renewLease" }, "Keep Gruntas on for 30 more days"), "Renewed: the assistant stays on for 30 more days."))))));
+      s.append(el("p", { cls: "actions" }, button(lease.question ? `Keep it on with ${this.words.proof}` : `Renew the lease with ${this.words.proof}`, "renew", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "renewLease" }, "Keep Gruntas on for 30 more days"), "Renewed: the assistant stays on for 30 more days."))))));
       const paused = pauseLine(v);
-      if (paused) s.append(el("p", { id: "paused", text: paused }), el("p", { cls: "actions" }, button("Resume with Face ID", "resume", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "resume" }, "Resume Gruntas"), "Resumed: Gruntas runs again today."))))));
+      if (paused) s.append(el("p", { id: "paused", text: paused }), el("p", { cls: "actions" }, button(`Resume with ${this.words.proof}`, "resume", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "resume" }, "Resume Gruntas"), "Resumed: Gruntas runs again today."))))));
       s.append(el("p", { cls: "actions" }, button("Turn Gruntas off", "off", () => this.act(async () => (await this.g.write({ type: "off" }), "Gruntas is off. Turn it on again at a terminal: gruntas assistant on.")))));
     }
 
@@ -388,7 +402,16 @@ export class GruntasTab {
         return `The brief at ${briefAt ?? "its usual time"}, the wrap ${wrapAt ? `at ${wrapAt}` : "off"}.`;
       }))),
     );
-    s.append(this.lower(), this.rings(), el("h3", { text: "This phone" }), el("p", { id: "fingerprint", text: this.fingerprint ? `Approval key ${this.fingerprint}` : "This phone's approval key was made before it was remembered here." }));
+    const fingerprint = el("p", { id: "fingerprint", text: this.fingerprint ? `Approval key ${this.fingerprint}` : `This ${this.words.device}'s approval key was made before it was remembered here.` });
+    if (!this.fingerprint && this.reveal) {
+      const reveal = this.reveal;
+      fingerprint.textContent = "";
+      fingerprint.append(button(`Show its approval key with ${this.words.proof}`, "fingerprint-show", () => this.act(async () => {
+        this.fingerprint = await reveal();
+        return "Published: pin it on a machine with gruntas remote full.";
+      })));
+    }
+    s.append(this.lower(), this.rings(), el("h3", { text: `This ${this.words.device}` }), fingerprint);
     return s;
   }
 

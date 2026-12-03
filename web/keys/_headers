@@ -6,10 +6,11 @@
 # policy). Every top-level page (the confirmation popup, the pairing page)
 # keeps frame-ancestors 'none' and COOP same-origin. connect-src 'none': the
 # key origin makes no network request; the module arrives as a script. The
-# one exception is the Telegram Mini App, /tg/ (the Telegram spec, D5): the
-# same CSP with connect-src the registry's API alone, for its pairing's
-# messages under the pairing session's id. Its worker, /tg-worker.js, keeps
-# connect-src 'none'.
+# one exception is the Telegram Mini App, /tg/, and the desktop inbox,
+# /inbox (the Telegram spec, D5, D9): the same CSP with connect-src the
+# registry's API alone, for the pairing's messages under the pairing
+# session's id and the inbox's device-signed reads and commands. Their
+# workers, /tg-worker.js and /worker.js, keep connect-src 'none'.
 
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
@@ -30,5 +31,13 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors https://app.gruntas.com
 
 /tg/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/inbox
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/inbox.html
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'

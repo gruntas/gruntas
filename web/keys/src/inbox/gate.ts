@@ -51,13 +51,20 @@ export class InboxGate {
   /** The assistant record's epoch, as last opened: what a step-up is approved under. */
   private epoch: number | null = null;
   private readonly keys: Keys;
-  private readonly via: string;
+  private readonly via: string | null;
   private readonly now: () => number;
 
-  constructor(keys: Keys, via: string, now: () => number = Date.now) {
+  constructor(keys: Keys, via: string | null, now: () => number = Date.now) {
     this.keys = keys;
     this.via = via;
     this.now = now;
+  }
+
+  /** The keys locked: what was opened before is forgotten, so nothing is signed on it after an unlock. */
+  lock(): void {
+    this.sessions.clear();
+    this.decisions.clear();
+    this.epoch = null;
   }
 
   answer(m: Incoming): Promise<unknown> {

@@ -20,8 +20,6 @@ import { asked, listsOf, needsYou, optionLabel, outcome, sessionsOf, shortSessio
 export interface InboxDeps {
   /** Where the inbox draws: its tabs and panels go in here. */
   root: HTMLElement;
-  /** The Gruntas tab's section (TG11, `assistant/mount.ts`), shown when its tab is: none, and the tab is off. */
-  gruntas?: HTMLElement;
   /** One of the worker's inbox ops (`gate.ts`). */
   call<T>(op: string, fields?: Record<string, unknown>, transfer?: Transferable[]): Promise<T>;
   /** A fresh biometric, and the approval seed it derives: the caller's to wipe, which the worker does. */
@@ -30,6 +28,10 @@ export interface InboxDeps {
   api: string;
   /** The person's user id, as the registry names them. */
   userId: string;
+  /** The Gruntas tab's section (TG11, `assistant/mount.ts`): shown in place of the panel when its tab is chosen. */
+  gruntas?: HTMLElement;
+  /** What a step-up asks for on this device: "Face ID", or "your passkey" at /inbox. */
+  proof?: string;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -67,6 +69,8 @@ export class Inbox {
   private armedAt = 0;
   private armTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly visibility = () => this.rearm();
+  /** The tab shown, once one is. */
+  private tab: "needs" | "sessions" | "gruntas" | null = null;
   /** Why the device list was not brought up to date, if it was not. */
   private listProblem: string | null = null;
 
@@ -171,7 +175,7 @@ export class Inbox {
     const [record, notebook] = await Promise.all([this.record("assistantV2"), this.record("notebook")]);
     const view = await this.d
       .call<AssistantView>("inboxOpenAssistant", { userId: this.d.userId, record: record?.sealed, recordRevision: record?.revision ?? 0, notebook: notebook?.sealed, notebookRevision: notebook?.revision ?? 0 })
-      .catch(() => ({ epoch: 0, recommendations: [] }));
+      .catch(() => ({ epoch: 0, recommendations: [] }) as Pick<AssistantView, "epoch" | "recommendations">);
     this.recommendations = view.recommendations;
   }
 
@@ -215,33 +219,34 @@ export class Inbox {
         else if (item.what === "session" && m.sessions.some((s) => s.id === item.session.toLowerCase())) this.ringed = { machine: m.machine.id, session: item.session.toLowerCase() };
       }
     }
-    // The Gruntas tab, chosen while the machines were read, stays chosen;
-    // Needs you's count is brought up to date beside it.
-    if (this.panel.dataset.tab === "gruntas") this.tabs.needs.textContent = `Needs you · ${needsYou(this.machines, this.recommendations).length}`;
-    else this.show(this.ringed?.session ? "sessions" : "needs");
+    // The Gruntas tab, chosen while the machines were read, stays chosen.
+    const chosen = this.tab;
+    this.show(this.ringed?.session ? "sessions" : "needs");
+    if (chosen === "gruntas") this.showGruntas();
   }
 
   // ---------------------------------------------------------------- drawing
 
-  /** The Gruntas tab: its own section (TG11) in the panel's place. */
+  /** The Gruntas tab: its own section, drawn by `assistant/tab.ts`; the panel hidden meanwhile. */
   private showGruntas(): void {
     if (!this.d.gruntas) return;
-    for (const t of [this.tabs.needs, this.tabs.sessions]) t.classList.remove("on");
+    this.tab = "gruntas";
+    this.tabs.needs.classList.remove("on");
+    this.tabs.sessions.classList.remove("on");
     this.tabs.gruntas.classList.add("on");
-    this.arming.clear();
     this.panel.hidden = true;
-    this.panel.dataset.tab = "gruntas";
     this.d.gruntas.hidden = false;
   }
 
   private show(tab: "needs" | "sessions"): void {
+    this.tab = tab;
     const cards = needsYou(this.machines, this.recommendations);
     this.tabs.needs.textContent = `Needs you · ${cards.length}`;
     this.tabs.needs.classList.toggle("on", tab === "needs");
     this.tabs.sessions.classList.toggle("on", tab === "sessions");
     this.tabs.gruntas.classList.remove("on");
-    if (this.d.gruntas) this.d.gruntas.hidden = true;
     this.panel.hidden = false;
+    if (this.d.gruntas) this.d.gruntas.hidden = true;
     this.arming.clear();
     const problems = [this.listProblem, ...this.machines.map((m) => m.problem)].filter((p): p is string => p !== null);
     const body = tab === "needs" ? this.needsYou(cards) : this.sessionsTab();
@@ -292,7 +297,7 @@ export class Inbox {
         if (d.id === this.ringed?.decision) card.dataset.ringed = "";
         const deny = this.button("Deny", () => this.decide(c.machine, d, card, { option: "b" }, "Deny"));
         const actions = el("p", { class: "actions" }, deny);
-        if (!p.denyOnly) actions.append(this.button("Allow with Face ID", () => this.allow(c.machine, d, card)));
+        if (!p.denyOnly) actions.append(this.button(`Allow with ${this.d.proof ?? "Face ID"}`, () => this.allow(c.machine, d, card)));
         card.append(actions);
         return card;
       }

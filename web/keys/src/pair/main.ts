@@ -11,6 +11,7 @@ import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
 import { cannotPair, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { BROWSER_KEY, remember } from "../assistant/person.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const message = $("message");
@@ -69,6 +70,8 @@ function heard(e: PairingPageEvent): void {
     idle();
   } else if (e.state === "waiting") message.textContent = "Waiting for the machine to confirm this browser's name and finish…";
   else if (e.state === "paired") {
+    // Whose browser it is, for the inbox at /inbox (TG10): not a secret.
+    if (link) remember({ userId: link.userId, fingerprint: null }, localStorage, BROWSER_KEY);
     message.textContent = "This browser is paired. You can close this tab.";
     form.hidden = true;
   }

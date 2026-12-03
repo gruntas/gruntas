@@ -21,21 +21,21 @@ breaking changes may affect it without notice.
 
 ### Added
 
-- **Talk to Gruntas from your phone: the Mini App's Gruntas tab.** Type to
-  Gruntas ("Tell Gruntas…") and its reply shows when the run ends; your
-  words go sealed to the assistant's machine, which only it and your devices
-  can open. A proposed plan links to its review: the exact steps, each with
-  its machine, session and text, "Expires 30 min after approval. Each step
-  runs once.", and Approve with Face ID. Rules show their fields and
-  statement, and you accept or delete them; you renew the lease (asked when
-  it is due), resume after a cap pause, turn the assistant off, set the
-  focus and the brief's and wrap's times, read the ledger, lower any setting
-  on any machine, switch each ring on or off and set the quiet hours and the
-  budget, and see this phone's approval-key fingerprint. Approving a plan,
-  accepting or deleting a rule, renewing the lease and resuming each ask a
-  second Face ID at that moment, and a machine counts them only under the
-  approval key it pinned at a terminal. A machine below `remote full` is
-  named in the refusal with the command that raises it there.
+- **The same inbox in your browser: keys.gruntas.com/inbox.** A browser
+  you paired as a device opens Needs you, Sessions and the Gruntas tab
+  top-level at keys.gruntas.com/inbox, for a desk, or for a phone whose
+  Telegram can't keep keys. Its passkey unlocks it, for the same 24 hours
+  as the dashboard's key frame, and a ring's link (`?m=&r=`) opens its
+  decision or session. Answers and steers go on the page's own buttons,
+  armed after 800 ms. Approving a plan, accepting or deleting a rule,
+  renewing the lease, resuming and allowing a permission prompt ask your
+  passkey again at that moment, under a second PRF salt, for this
+  browser's approval key. Settings publishes that key, after one passkey
+  ceremony, where `gruntas remote full` on any machine lists it to pin, and
+  shows its fingerprint. A ring's Open button for a phone that falls back to
+  the browser now carries the ring's item too. A browser that isn't paired
+  is told so, with a link to pairing. The page talks to the registry's API
+  alone and runs no Telegram code.
 - **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
   Mini App shows what needs you across your machines: open decisions with
   Gruntas's recommendation (from the assistant's notebook) and the asking
@@ -52,6 +52,21 @@ breaking changes may affect it without notice.
   only for a decision or session the Mini App itself opened from that
   machine, and everything an agent wrote is drawn as text, never as markup.
   Commands from the Mini App say `via: telegram`.
+- **Talk to Gruntas from your phone: the Mini App's Gruntas tab.** Type to
+  Gruntas ("Tell Gruntas…") and its reply shows when the run ends; your
+  words go sealed to the assistant's machine, which only it and your devices
+  can open. A proposed plan links to its review: the exact steps, each with
+  its machine, session and text, "Expires 30 min after approval. Each step
+  runs once.", and Approve with Face ID. Rules show their fields and
+  statement, and you accept or delete them; you renew the lease (asked when
+  it is due), resume after a cap pause, turn the assistant off, set the
+  focus and the brief's and wrap's times, read the ledger, lower any setting
+  on any machine, switch each ring on or off and set the quiet hours and the
+  budget, and see this phone's approval-key fingerprint. Approving a plan,
+  accepting or deleting a rule, renewing the lease and resuming each ask a
+  second Face ID at that moment, and a machine counts them only under the
+  approval key it pinned at a terminal. A machine below `remote full` is
+  named in the refusal with the command that raises it there.
 - **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
   that opens the Gruntas Mini App in Telegram, and an 8-character code you
   type there; then Telegram's Face ID Allow, one Face ID, and two questions

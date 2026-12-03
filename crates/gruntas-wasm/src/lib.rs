@@ -11,11 +11,12 @@
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
 //! sign a registry request (`signRequest`), seal and sign a host command
 //! (`sealHostCommand`), approve a step-up act with the approval key and
-//! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10),
+//! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10;
+//! the desktop's into the person's `approvalKeys` record, `approvalKeyPut`),
 //! write the assistant record (`recordWrite`, D14), open it and the
-//! notebook for the Mini App's Gruntas tab and inbox (`openAssistant`, D9),
-//! sign the ring preferences (`signPreferences`, D8), hash a permission
-//! prompt's input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! notebook for the Mini App's Gruntas tab (`openAssistant`, D9), sign the
+//! ring preferences (`signPreferences`, D8), hash a permission prompt's
+//! input for an Allow (`permissionInputHash`, D12), and `lock`. No
 //! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
@@ -195,6 +196,19 @@ impl BrowserDevice {
         out(&published?)
     }
 
+    /// The desktop's approval key from `approvalSeed` (its own passkey
+    /// ceremony under the approval salt, Telegram spec D10) put into the
+    /// person's `approvalKeys` record: `record` as the registry holds it at
+    /// `recordRevision` (none: it holds none), sealed one revision up and
+    /// signed as the PUT that replaces exactly that one; and the key's
+    /// fingerprint. The seed is wiped by the call.
+    #[wasm_bindgen(js_name = approvalKeyPut, unchecked_return_type = "ApprovalRecordPut")]
+    pub fn approval_key_put(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = whole(record_revision).and_then(|r| millis(now_ms).map(|now| (r, now))).and_then(|(r, now)| self.0.approval_key_put(user_id, approval_seed, record.as_deref().map(|b| (b, r)), now).map_err(js));
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
     /// The assistant record changed as `write` says (Telegram spec D11,
     /// D14): `sealed` as the registry holds it at `revision` (none: it holds
     /// no record in this release's format, which is refused), sealed one
@@ -219,9 +233,8 @@ impl BrowserDevice {
     /// The assistant as the Mini App's Gruntas tab shows it (Telegram spec
     /// D9): the attributed record and the notebook as the registry holds
     /// them, each at its revision (none: it holds none), opened and their
-    /// writers checked; the notebook's plans with their steps' hashes and
-    /// its recommendations for the inbox, and the record's epoch, which a
-    /// step-up is approved under.
+    /// writers checked; the notebook's plans with their steps' hashes, and
+    /// its recommendations for open decisions (the inbox's Needs you).
     #[wasm_bindgen(js_name = openAssistant, unchecked_return_type = "AssistantView")]
     pub fn open_assistant(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, notebook: Option<Vec<u8>>, #[wasm_bindgen(js_name = notebookRevision)] notebook_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let (r, n) = (whole(record_revision)?, whole(notebook_revision)?);

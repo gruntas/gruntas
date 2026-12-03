@@ -15,9 +15,7 @@
 // inboxOpenAnswer {command, host, sealed, record?} · inboxOpenAssistant
 // {userId, record?, recordRevision, notebook?, notebookRevision} ·
 // inboxCommand {userId, to, command, seed?}, every command carrying
-// `via: "telegram"`.
-//
-// and the Gruntas tab's, `assistant/ops.ts` (`gruntas…`).
+// `via: "telegram"`; and the Gruntas tab's, `assistant/ops.ts` (`gruntas…`).
 //
 // Pairing's outgoing messages and the pairing page's events are pushed as
 // `{ kind: "event", event: "pairing", outgoing }` and `{ kind: "pairing", … }`:
@@ -29,8 +27,8 @@ import { BrowserDevice, loadModule, registryOrigin } from "../worker/module";
 import { KeyError, Keys } from "../worker/keys";
 import { Store } from "../worker/store";
 import { Pairing, PairingError } from "../worker/pairing.ts";
-import { gruntasOp } from "../assistant/ops.ts";
 import { INBOX_OPS, InboxGate, VIA_TELEGRAM } from "../inbox/gate.ts";
+import { gruntasOp } from "../assistant/ops.ts";
 
 /** The Mini App's enrollment names no passkey: its key comes from Telegram's biometric token. */
 const TOKEN_CREDENTIAL = new TextEncoder().encode("telegram-biometric-token");

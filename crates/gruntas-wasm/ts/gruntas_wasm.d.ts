@@ -73,7 +73,7 @@ export type CommandRequest =
 | { type: "interrupt"; session: string; via?: string | null }
 | { type: "read"; session: string; page?: string | null }
 | { type: "ring"; nonce: string }
-| { type: "assistantRequest"; text: string; via?: string | null }
+| { type: "assistantRequest"; text: string }
 | { type: "ledger"; page?: string | null }
 | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
@@ -288,6 +288,14 @@ export interface ApprovalPublication {
     fingerprint: string;
 }
 
+/** The desktop's approval key put into the person's `approvalKeys` record: the signed PUT, the revision it writes and the one it replaces, and the key's fingerprint. */
+export interface ApprovalRecordPut {
+    fingerprint: string;
+    revision: number;
+    replaces: number;
+    request: SignedRequest;
+}
+
 /** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
 export type Step =
 | { type: "message"; machine: string; session: string; text: string }
@@ -306,7 +314,7 @@ export interface RuleProposal {
     proposedAt: string;
 }
 
-/** The assistant as the Mini App's Gruntas tab and inbox show it (`openAssistant`, Telegram spec D9). */
+/** The assistant as the Mini App's Gruntas tab shows it (`openAssistant`, Telegram spec D9). */
 export interface AssistantView {
     revision: number;
     epoch: number;
@@ -326,7 +334,7 @@ export interface AssistantView {
     approved: string[];
     brief: { id: string; at: string; text: string; wrap?: boolean } | null;
     notebookRefused: string | null;
-    /** The notebook's recommendations for open decisions, for the inbox's Needs you. */
+    /** Gruntas's recommendations for open decisions, from the notebook (the inbox's Needs you). */
     recommendations: StoredRecommendation[];
 }
 
@@ -354,6 +362,15 @@ export class BrowserDevice {
      * A rotated user key generation, verified and kept.
      */
     adoptKeyGeneration(wraps: KeyWraps): State;
+    /**
+     * The desktop's approval key from `approvalSeed` (its own passkey
+     * ceremony under the approval salt, Telegram spec D10) put into the
+     * person's `approvalKeys` record: `record` as the registry holds it at
+     * `recordRevision` (none: it holds none), sealed one revision up and
+     * signed as the PUT that replaces exactly that one; and the key's
+     * fingerprint. The seed is wiped by the call.
+     */
+    approvalKeyPut(userId: string, approvalSeed: Uint8Array, record: Uint8Array | null | undefined, recordRevision: number, nowMs: number): ApprovalRecordPut;
     /**
      * A step-up act approved under `epoch` with the approval key its own
      * unlock derived (`approvalSeed`, 32 bytes, wiped by the call, in the
@@ -386,9 +403,8 @@ export class BrowserDevice {
      * The assistant as the Mini App's Gruntas tab shows it (Telegram spec
      * D9): the attributed record and the notebook as the registry holds
      * them, each at its revision (none: it holds none), opened and their
-     * writers checked; the notebook's plans with their steps' hashes and
-     * its recommendations for the inbox, and the record's epoch, which a
-     * step-up is approved under.
+     * writers checked; the notebook's plans with their steps' hashes, and
+     * its recommendations for open decisions (the inbox's Needs you).
      */
     openAssistant(userId: string, record: Uint8Array | null | undefined, recordRevision: number, notebook: Uint8Array | null | undefined, notebookRevision: number, nowMs: number): AssistantView;
     /**
@@ -476,6 +492,7 @@ export interface InitOutput {
     readonly __wbg_browserdevice_free: (a: number, b: number) => void;
     readonly browserdevice_adoptDeviceList: (a: number, b: number, c: number) => void;
     readonly browserdevice_adoptKeyGeneration: (a: number, b: number, c: number) => void;
+    readonly browserdevice_approvalKeyPut: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly browserdevice_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_loadSlot: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_lock: (a: number) => void;

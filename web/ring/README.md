@@ -21,7 +21,7 @@ most 1 KiB holding exactly these eight fields:
 | `fingerprint` | 16–64 lowercase hex digits |
 | `nonce` | 16–64 base64url characters, no padding |
 | `silent` | boolean: sent with `disable_notification` |
-| `fallback` | boolean: the button opens `https://keys.gruntas.com/inbox` instead of the Mini App |
+| `fallback` | boolean: the button opens `https://keys.gruntas.com/inbox?m=<fingerprint>&r=<nonce>` (the ring's item, in the system browser) instead of the Mini App |
 
 | Answer | Meaning |
 |---|---|

@@ -1,16 +1,13 @@
-// The Gruntas tab, put in the Mini App once its keys are unlocked
-// (`tg/main.ts`), and taken out when they lock: the tab's section of the
-// page, `#gruntas`, which the inbox's third tab shows, with the registry
-// reached as this device.
+// The Gruntas tab, put in the inbox once its keys are unlocked (`tg/main.ts`
+// in the Mini App, `inbox/main.ts` at /inbox), and taken out when they
+// lock: the tab's section of the page, `#gruntas`, with the registry reached
+// as this device. Which section shows is the inbox's tabs' to say.
 
 import type { Status } from "gruntas-protocol";
-import type { Bridge } from "../tg/bridge.ts";
-import { approvalSeed } from "../tg/biometry.ts";
-import type { Vault } from "../tg/vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
-import { Gruntas, Registry } from "./gruntas.ts";
-import { remembered } from "./person.ts";
-import { GruntasTab } from "./tab.ts";
+import { Gruntas, Registry, type Worker } from "./gruntas.ts";
+import type { Person } from "./person.ts";
+import { GruntasTab, PHONE, type Words } from "./tab.ts";
 
 const section = () => document.getElementById("gruntas") as HTMLElement;
 
@@ -19,20 +16,29 @@ let shown: GruntasTab | null = null;
 /** Counts mounts and locks: a mount a lock overtook draws nothing. */
 let generation = 0;
 
-export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> {
+export interface Mount {
+  worker: Worker;
+  /** A step-up's fresh biometric or passkey ceremony at the moment of the act (D10), and the approval seed it derives. */
+  stepUp(reason: string): Promise<Uint8Array>;
+  person: Person | null;
+  words?: Words;
+  /** The desktop's approval key's fingerprint, after a ceremony of its own. */
+  reveal?: () => Promise<string>;
+}
+
+export async function mountGruntas(m: Mount): Promise<void> {
   shown?.dispose();
   shown = null;
   const mine = ++generation;
   const root = section();
-  const person = remembered();
-  // Shown when the inbox's Gruntas tab is chosen (`inbox/inbox.ts`).
+  const person = m.person;
   if (!person) {
-    root.textContent = "This phone doesn't know whose it is: pair it again with gruntas telegram.";
+    root.textContent = `This ${(m.words ?? PHONE).device} doesn't know whose it is: pair it again.`;
     return;
   }
   let status: Status;
   try {
-    status = await vault.call<Status>("status");
+    status = await m.worker.call<Status>("status");
   } catch (e) {
     if (mine === generation) root.textContent = `The Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`;
     return;
@@ -40,10 +46,8 @@ export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> 
   if (mine !== generation) return;
   try {
     const machines = (status.state?.devices ?? []).filter((d) => d.kind === "device").map((d) => ({ id: d.id, name: d.name }));
-    // A step-up's second Face ID, at the moment of the act (D10).
-    const stepUp = (reason: string) => approvalSeed(bridge, reason);
-    const g = new Gruntas(vault, new Registry(registryOrigin()), person.userId, stepUp);
-    shown = new GruntasTab(root, g, machines, person.fingerprint);
+    const g = new Gruntas(m.worker, new Registry(registryOrigin()), person.userId, (reason) => m.stepUp(reason));
+    shown = new GruntasTab(root, g, machines, person.fingerprint, m.words, m.reveal ?? null);
     await shown.show();
   } catch (e) {
     if (mine === generation) root.textContent = `The Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`;
