@@ -78,10 +78,12 @@ fn tg05_the_permission_input_hash_matches_the_shared_vectors() {
 fn tg03_an_act_that_is_not_well_formed_is_not_signed() {
     let h = "ab".repeat(32);
     for bad in [
-        Act::Plan { steps: vec![] },
-        Act::Plan { steps: vec![h.to_uppercase()] },
-        Act::Plan { steps: vec!["ab".into()] },
-        Act::Plan { steps: vec![h.clone(); 11] },
+        Act::Plan { steps: vec![], approved_at: "2026-12-02T09:00:00Z".into() },
+        Act::Plan { steps: vec![h.to_uppercase()], approved_at: "2026-12-02T09:00:00Z".into() },
+        Act::Plan { steps: vec!["ab".into()], approved_at: "2026-12-02T09:00:00Z".into() },
+        Act::Plan { steps: vec![h.clone(); 11], approved_at: "2026-12-02T09:00:00Z".into() },
+        Act::Plan { steps: vec![h.clone()], approved_at: "2026-12-02T10:00:00+01:00".into() },
+        Act::Plan { steps: vec![h.clone()], approved_at: "now".into() },
         Act::Lease { lapses: "2026-12-31T09:00:00+01:00".into() },
         Act::Lease { lapses: "soon".into() },
         Act::Resume { day: "2026-12-2".into() },
@@ -130,7 +132,7 @@ fn tg03_a_target_takes_a_step_up_act_only_at_full_under_a_pinned_key() {
     let w = world();
     let key = ApprovalKey::from_seed(&seed()).unwrap();
     let pins = pin(&w, &key);
-    let plan = Act::Plan { steps: vec!["11".repeat(32), "22".repeat(32)] };
+    let plan = Act::Plan { steps: vec!["11".repeat(32), "22".repeat(32)], approved_at: "2026-12-02T09:00:00Z".into() };
     let approval = key.approve(&plan, 7).unwrap();
     assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &plan, &approval), Ok(()));
 
@@ -152,7 +154,8 @@ fn tg03_a_target_takes_a_step_up_act_only_at_full_under_a_pinned_key() {
     let old = key.approve(&plan, 6).unwrap();
     assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &plan, &old).unwrap_err().code(), "approval_invalid", "an old epoch");
 
-    for another in [Act::Plan { steps: vec!["11".repeat(32)] }, Act::Plan { steps: vec!["22".repeat(32), "11".repeat(32)] }, Act::Permission { input_hash: "11".repeat(32) }, Act::RuleAccept { rule: rule() }] {
+    let restamped = Act::Plan { steps: vec!["11".repeat(32), "22".repeat(32)], approved_at: "2026-12-03T09:00:00Z".into() };
+    for another in [Act::Plan { steps: vec!["11".repeat(32)], approved_at: "2026-12-02T09:00:00Z".into() }, Act::Plan { steps: vec!["22".repeat(32), "11".repeat(32)], approved_at: "2026-12-02T09:00:00Z".into() }, restamped, Act::Permission { input_hash: "11".repeat(32) }, Act::RuleAccept { rule: rule() }] {
         assert_eq!(accept(&target(&w, Remote::Full, &pins, 7), &w.phone, &another, &approval).unwrap_err().code(), "approval_invalid", "{another:?}");
     }
     let mut changed = rule();

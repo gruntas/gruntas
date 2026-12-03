@@ -50,6 +50,20 @@ struct World {
     /// Each device's announced accounts, by name and kind (loaded with
     /// `steer`): what says another machine's account's harness.
     announced: Vec<(String, Vec<gruntas_client::presence::AnnouncedInstance>)>,
+    /// The machines that announced (loaded with `steer`) a build older
+    /// than the attributed assistant record (Telegram spec D14): they
+    /// refuse the assistant's actions until upgraded.
+    outdated: Vec<String>,
+    /// The approval keys this machine pinned: a phone's widening entries
+    /// count here only under one (D14).
+    pins: Vec<gruntas_client::approval::Pin>,
+    /// The highest assistant record epoch this machine accepted.
+    epoch: u64,
+    /// Whether this machine accepted an attributed assistant record.
+    attributed: bool,
+    /// What this machine keeps against an entry a machine signed before
+    /// being put back (D14).
+    floors: gruntas_client::assistant::attributed::Floors,
 }
 
 impl World {
@@ -76,6 +90,7 @@ impl World {
             })
             .collect();
         let steer: Vec<(String, Option<gruntas_client::presence::Steer>)> = announced.iter().map(|a| (a.device.clone(), a.steer)).collect();
+        let outdated = announced.iter().filter(|a| a.assistant_record < gruntas_client::assistant::attributed::FORMAT).map(|a| a.device.clone()).collect();
         let announced = announced.into_iter().map(|a| (a.device, a.instances)).collect();
         let machines = k
             .chain
@@ -91,7 +106,11 @@ impl World {
         let home = super::chain::home(ctx).ok();
         let seen = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant(h, &person, &k.device));
         let seen_notebook = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_notebook(h, &person, &k.device));
-        Ok(World { k, person, machines, api, seen, online, seen_notebook, announced })
+        let epoch = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant_epoch(h, &person, &k.device));
+        let pins = home.as_deref().map_or_else(Vec::new, gruntas_harness::sync::remote::pins_in);
+        let attributed = home.as_ref().is_some_and(|h| gruntas_harness::sync::records::seen_attributed(h, &person, &k.device));
+        let floors = home.as_ref().map_or_else(Default::default, |h| gruntas_harness::sync::records::seen_floors(h, &person, &k.device));
+        Ok(World { k, person, machines, api, seen, online, seen_notebook, announced, outdated, pins, epoch, attributed, floors })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -103,7 +122,7 @@ impl World {
     }
 
     fn at(&self) -> OpenRecord<'_> {
-        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: Some(self.seen).filter(|&s| s > 0) }
+        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: Some(self.seen).filter(|&s| s > 0), pins: &self.pins, epoch: self.epoch, attributed: self.attributed, floors: &self.floors }
     }
 
     fn name(&self, device: &str) -> String {
@@ -249,7 +268,17 @@ fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account
     }
     let on = if harness == Some("pi") { "pi, on " } else { "" };
     out += &format!("Runs use {on}the usage of account {} on {}.\n", super::sync::printable(account), w.name(designated));
+    for line in outdated(w, &reach.devices()) {
+        out += &format!("{line}\n");
+    }
     let _ = write!(ctx.io.stderr, "{out}");
+}
+
+/// A line for each machine in `reach` that announced a build older than
+/// the attributed assistant record (Telegram spec D14): it finds no record
+/// of the kind it reads and refuses the assistant's actions until upgraded.
+fn outdated(w: &World, reach: &[String]) -> Vec<String> {
+    reach.iter().filter(|m| w.outdated.contains(m)).map(|m| format!("{} needs updating before it takes the assistant's actions.", w.name(m))).collect()
 }
 
 /// `gruntas assistant on [--host <machine>] [--account <account>] [--brief
@@ -343,7 +372,14 @@ pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         // The record no longer opens here: stopping must not depend on it.
         Err(UpdateError::Record(why)) => {
             let (written, replaced) = designation::overwrite_off(&writer).map_err(update_error)?;
-            let _ = writeln!(ctx.io.stderr, "The assistant record at revision {replaced} does not open here ({why}); it was replaced with one that has the assistant off. Its rules and focus are gone.");
+            // A record one of your devices signed keeps its entries (D14).
+            let gone = if written.record.rules.is_empty() && written.record.focus.is_none() { " Its rules and focus are gone." } else { "" };
+            // None to replace: the attributed record this machine accepted
+            // is missing, and one with the assistant off took its place.
+            let _ = match replaced {
+                0 => writeln!(ctx.io.stderr, "No assistant record could be read here ({why}); one with the assistant off was written in its place."),
+                _ => writeln!(ctx.io.stderr, "The assistant record at revision {replaced} does not open here ({why}); it was replaced with one that has the assistant off.{gone}"),
+            };
             report(ctx, &w, &written.record, Turned::Off)
         }
         Err(e) => Err(update_error(e)),
@@ -540,11 +576,21 @@ fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pa
 
 /// `gruntas assistant`: the assistant's state.
 pub(super) fn show(ctx: &mut Ctx) -> Result<(), Error> {
-    let w = World::load(ctx, "gruntas assistant", false)?;
+    // The machines' announcements name those needing an update; without
+    // them, the state alone.
+    let w = World::load(ctx, "gruntas assistant", true).or_else(|_| World::load(ctx, "gruntas assistant", false))?;
     let r = w.read()?;
     let p = pause(&w, &r);
-    let text = line(&w, &r, p.as_ref());
-    say(ctx, &text, view(&w, &r, p.as_ref()))
+    let mut text = line(&w, &r, p.as_ref());
+    let mut data = view(&w, &r, p.as_ref());
+    if let Some(d) = r.current() {
+        let stale = outdated(&w, &d.reach);
+        for l in &stale {
+            text += &format!("\n{l}");
+        }
+        data["outdated"] = json!(d.reach.iter().filter(|m| w.outdated.contains(m)).map(|m| w.name(m)).collect::<Vec<_>>());
+    }
+    say(ctx, &text, data)
 }
 
 /// The line `gruntas status` adds, and its JSON, once the assistant was

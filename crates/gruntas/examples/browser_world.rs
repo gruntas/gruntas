@@ -127,6 +127,7 @@ fn main() {
             accepting: true,
             steer: None,
             form: Some(presence::Form::Laptop),
+            assistant_record: 0,
         };
         let board = Board { device: host.to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: vec![], load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }] };
         loop {

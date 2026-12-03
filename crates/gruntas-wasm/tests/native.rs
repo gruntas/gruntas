@@ -79,6 +79,10 @@ impl Api for Native {
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
         v(self.0.publish_approval_key(user, seed))
     }
+    fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String> {
+        let write = serde_json::from_value(write).map_err(|e| e.to_string())?;
+        v(self.0.record_write(user, sealed, revision, &write, (!seed.is_empty()).then_some(seed), now))
+    }
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         gruntas_core::permission::input_hash(session, tool, &input)
     }
@@ -106,6 +110,7 @@ scenarios!(
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
+    writes_the_assistant_record_with_attribution,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's
