@@ -164,6 +164,7 @@ impl Fleet for Registry {
             accepting: true,
             steer: None,
             form: None,
+            assistant_record: 0,
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0 }
     }

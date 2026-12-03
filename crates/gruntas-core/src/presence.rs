@@ -88,6 +88,16 @@ pub struct Announcement {
     /// older than it, and for a value this device does not know.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub form: Option<Form>,
+    /// The assistant record's format it reads (`assistant::attributed::
+    /// FORMAT`, the Telegram spec's D14). 0 from a host older than the
+    /// attributed record, which refuses the assistant's actions:
+    /// `gruntas assistant on` names it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assistant_record: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The shape of a machine as it announces it (`Announcement::form`).

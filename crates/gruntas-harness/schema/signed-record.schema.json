@@ -44,7 +44,8 @@
       "enum": [
         "assistant",
         "notebook",
-        "approvalKeys"
+        "approvalKeys",
+        "assistantV2"
       ]
     }
   }

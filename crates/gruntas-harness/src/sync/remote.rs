@@ -56,7 +56,13 @@ pub fn permission_prompts(sessions: &Path) -> &'static str {
 /// The approval keys this machine pinned on a terminal; none when the
 /// config does not read.
 pub fn pins(sessions: &Path) -> Vec<Pin> {
-    config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map_or_else(Vec::new, |raw| Pin::read(raw.get(approval::PINS_KEY)))
+    sessions.parent().map_or_else(Vec::new, pins_in)
+}
+
+/// The approval keys pinned in the global config in gruntas's `home`, as
+/// `pins` reads them.
+pub fn pins_in(home: &Path) -> Vec<Pin> {
+    crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).map_or_else(|_| Vec::new(), |raw| Pin::read(raw.get(approval::PINS_KEY)))
 }
 
 /// A step-up act from the browser device `from` (D10), judged as this
