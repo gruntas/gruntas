@@ -13,6 +13,13 @@
 // to the worker alone, never into a URL. Agent-written text is drawn with
 // textContent only.
 //
+// Paired, it puts its approval key into the person's `approvalKeys` record
+// (D1, D10), as the desktop inbox does (TG10), so `gruntas remote full` on
+// any machine lists it to pin; the pairing terminal gets it through the
+// pairing too. A put that fails leaves the pairing paired: the next unlock
+// asks a second Face ID and tries again (once the registry answers, three
+// times at most), until one lands.
+//
 // Unlocked, it opens the inbox (TG09, `inbox/inbox.ts`): Needs you and
 // Sessions, on a ring's item when it was opened from one (`?m=&r=`), and
 // the Gruntas tab. The person's user id, which the registry's paths name,
@@ -31,6 +38,8 @@ import { Inbox } from "../inbox/inbox.ts";
 import { ringOf } from "../inbox/model.ts";
 import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
 import { remember, remembered } from "../assistant/person.ts";
+import { Registry, RegistryError, unhex } from "../assistant/gruntas.ts";
+import type { ApprovalRecordPut, SignedRequest } from "gruntas-wasm";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -57,6 +66,8 @@ let inbox: Inbox | null = null;
 let paired = false;
 /** A pairing's outcome, said again after an unlock if a lock covered it. */
 let outcome: string | null = null;
+/** The step-up Face ID asked last, which the next waits for. */
+let stepping: Promise<void> = Promise.resolve();
 
 async function start(): Promise<void> {
   if (!bridge.present) return say("Gruntas", "Open this page from @GruntasBot in Telegram.");
@@ -95,9 +106,15 @@ async function unlock(): Promise<void> {
   title.hidden = message.hidden = true;
   inboxRoot.hidden = false;
   inbox?.close();
-  const stepUp = (reason: string) => approvalSeed(bridge, reason);
+  // One Face ID at a time: each answers its own act's reason, never two at once.
+  const stepUp = (reason: string) => {
+    const next = stepping.then(() => approvalSeed(bridge, reason));
+    stepping = next.then(() => {}, () => {});
+    return next;
+  };
   inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: person.userId, gruntas: gruntasRoot });
   const gruntas = mountGruntas({ worker: vault, stepUp, person });
+  republish(person.userId, stepUp);
   try {
     await inbox.open(ringOf(location.search));
   } catch (e) {
@@ -128,6 +145,119 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && paired && !unlockButton.hidden) void unlock();
 });
 
+// ------------------------------------------------------- the approval key
+
+/**
+ * Kept while this phone's approval key is not yet in the person's
+ * `approvalKeys` record: `{userId, tries}`, and each unlock tries again, up
+ * to `TRIES` times, so a registry that refuses every write can't ask a
+ * Face ID of every open. Only this origin writes it.
+ */
+const UNPUBLISHED = "gruntas-telegram-approval-unpublished";
+const TRIES = 3;
+export const NOT_LISTED = "Other machines can't list this phone yet, so gruntas remote full there can't pin its approval key: reopening the Mini App tries again.";
+
+/** How long a put waits between tries while the registry doesn't take this phone yet. */
+const RETRY_MS = 1000;
+
+function unpublished(userId: string): number | null {
+  try {
+    const u = JSON.parse(localStorage.getItem(UNPUBLISHED) ?? "null") as { userId?: unknown; tries?: unknown } | null;
+    return u?.userId === userId && typeof u.tries === "number" ? u.tries : null;
+  } catch {
+    return null;
+  }
+}
+const markUnpublished = (userId: string, tries: number) => localStorage.setItem(UNPUBLISHED, JSON.stringify({ userId, tries }));
+
+/**
+ * This phone's approval key put into the person's `approvalKeys` record:
+ * the record and its revision read with a request this device signs, the
+ * key put in by the worker from the seed it holds, and the record written
+ * back conditional on that revision. `held` runs once, after the first
+ * read the registry answered and before the first put: for a seed asked
+ * only once there is something to put it into. Until `until`, a refusal of
+ * this device (the terminal adds it only after its yes) or a write that
+ * crossed another is tried again. Its fingerprint.
+ */
+async function putApprovalKey(userId: string, until: number, held: () => Promise<void> = async () => {}): Promise<string> {
+  const registry = new Registry(registryOrigin());
+  const target = `/v1/users/${userId}/records/approvalKeys`;
+  let seeded = false;
+  for (;;) {
+    try {
+      const got = await registry.send<{ record?: { sealed?: unknown; revision?: unknown } }>(await vault.call<SignedRequest>("gruntasSign", { target }));
+      const sealed = got?.record?.sealed;
+      const revision = got?.record?.revision;
+      if (got && (typeof sealed !== "string" || !/^(?:[0-9a-f]{2})+$/.test(sealed) || typeof revision !== "number")) throw new Error("the registry's approval keys record is malformed");
+      if (!seeded) await held();
+      seeded = true;
+      const put = await vault.call<ApprovalRecordPut>("approvalKeyPut", { userId, record: got ? unhex(sealed as string) : null, recordRevision: got ? revision : 0 });
+      await registry.send(put.request);
+      return put.fingerprint;
+    } catch (e) {
+      if (!(e instanceof RegistryError) || ![401, 403, 409].includes(e.status) || Date.now() + RETRY_MS >= until) throw e;
+      await new Promise((r) => setTimeout(r, RETRY_MS));
+    }
+  }
+}
+
+/** One publication at a time: two would forget or replace each other's seed in the worker. */
+let publishing: Promise<void> | null = null;
+
+/** `run`, then the held seed forgotten (in a worker still running: a lock ended it with its memory). */
+function publication(run: () => Promise<void>): Promise<void> {
+  publishing = (async () => {
+    try {
+      await run();
+    } finally {
+      if (vault.running) await vault.call("approvalSeedForget").catch(() => {});
+      publishing = null;
+    }
+  })();
+  return publishing;
+}
+
+/** A pairing's approval key into the record; the page says so if it didn't land. */
+function publishToRecord(userId: string, until: number): Promise<void> {
+  markUnpublished(userId, 0);
+  return publication(async () => {
+    try {
+      const fingerprint = await putApprovalKey(userId, until);
+      localStorage.removeItem(UNPUBLISHED);
+      remember({ userId, fingerprint });
+    } catch {
+      // Said on the paired screen, and again after an unlock if a lock covered it.
+      const add = (t: string) => (t.includes(NOT_LISTED) ? t : `${t} ${NOT_LISTED}`);
+      if (title.textContent === "This phone is paired") message.textContent = add(message.textContent ?? "");
+      if (outcome !== null) outcome = add(outcome);
+    }
+  });
+}
+
+/**
+ * An unlock's retry, while the record lacks this phone's key: once the
+ * registry answers the read, a second Face ID for the seed, which goes to
+ * the worker (the page keeps no copy), then the put.
+ */
+function republish(userId: string, stepUp: (reason: string) => Promise<Uint8Array>): void {
+  const tries = unpublished(userId);
+  if (tries === null || tries >= TRIES || publishing) return;
+  void publication(async () => {
+    try {
+      const fingerprint = await putApprovalKey(userId, Date.now() + 30_000, async () => {
+        markUnpublished(userId, tries + 1);
+        const seed = await stepUp("Publish this phone's approval key, so your other machines can pin it");
+        await vault.call("approvalSeedHold", { seed }, [seed.buffer as ArrayBuffer]);
+      });
+      if (unpublished(userId) !== null) localStorage.removeItem(UNPUBLISHED);
+      remember({ userId, fingerprint });
+    } catch {
+      // Kept for the next unlock.
+    }
+  });
+}
+
 // ---------------------------------------------------------------- pairing
 
 function failed(why: string, relay: Relay): void {
@@ -147,6 +277,7 @@ form.addEventListener("submit", async (event) => {
   const relay = new Relay(registryOrigin(), launch.session);
   pairing = true;
   let acknowledged = false;
+  let published: Promise<void> = Promise.resolve();
   try {
     const served = await relay.read();
     const name = nameApart(device.name, served.names_taken);
@@ -175,15 +306,19 @@ form.addEventListener("submit", async (event) => {
     } catch {
       message.textContent = `${name} · one of your devices. Its approval key didn't reach your terminal: run gruntas remote full there to pin it.`;
     }
+    // And into the person's record, for every other machine's gruntas remote full.
+    published = publishToRecord(served.user_id, deadline);
   } catch (e) {
     if (!acknowledged) failed(e instanceof Error ? e.message : String(e), relay);
-  } finally {
-    pairing = false;
-    // A lock skipped while the pairing ran is not re-armed by any event:
-    // hidden still, it locks now.
-    if (paired) outcome = message.textContent;
-    if (document.hidden) vault.lock();
   }
+  // Nor while its approval key goes into the record, which waits on the
+  // terminal's yes, until the pairing's ten minutes at most.
+  await published;
+  if (paired) outcome = message.textContent;
+  pairing = false;
+  // A lock skipped while the pairing ran is not re-armed by any event:
+  // hidden still, it locks now.
+  if (document.hidden) vault.lock();
 });
 
 /**

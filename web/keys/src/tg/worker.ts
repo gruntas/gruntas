@@ -8,7 +8,13 @@
 //
 //   status · reset {key, approvalSeed} · unlock {key} · pairBegin {name, os, userId,
 //   aDevice, code} · pairingMessage {step, message?} · pairCancel ·
-//   publishApprovalKey {userId}
+//   publishApprovalKey {userId} · approvalKeyPut {userId, record?,
+//   recordRevision} · approvalSeedHold {seed} · approvalSeedForget
+//
+// The approval seed is held here alone (the page transfers it in and keeps
+// no copy): from a pairing's `reset`, or a step-up's `approvalSeedHold`,
+// until `approvalSeedForget` or the lock, which ends this worker. Each use
+// hands the module a copy, which the module wipes.
 //
 // and the inbox's (TG09, `inbox/gate.ts`): inboxState · inboxSign {target}
 // · inboxAdoptDeviceList {entries} · inboxOpenBoard {host, sealed} ·
@@ -49,8 +55,21 @@ const keys: Promise<Keys> = (async () => {
 
 let pairing: Pairing | undefined;
 let inbox: InboxGate | undefined;
-/** The approval seed from a pairing's one Face ID, until the new device publishes its key. */
+/** The approval seed (a pairing's one Face ID, or a step-up's), until the page says it is done with it. */
 let approvalSeed: Uint8Array | null = null;
+function forgetSeed(): void {
+  approvalSeed?.fill(0);
+  approvalSeed = null;
+}
+/** `use` given a copy of the held seed, wiped after (the module wipes it too). */
+async function withSeed<T>(use: (seed: Uint8Array) => Promise<T>): Promise<T> {
+  const seed = approvalSeed!.slice();
+  try {
+    return await use(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
 const pairingOf = (k: Keys) =>
   (pairing ??= new Pairing({
     keys: k,
@@ -76,8 +95,7 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
       // and the approval seed kept here until the device can publish it.
       const seed = m.approvalSeed;
       if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new KeyError("bad_request", "reset takes the unlock key and the approval seed");
-      approvalSeed?.fill(0);
-      approvalSeed = null;
+      forgetSeed();
       try {
         await k.forgetAll();
         const status = await k.enroll(TOKEN_CREDENTIAL, m.key);
@@ -97,16 +115,33 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
     case "pairCancel":
       return pairingOf(k).cancel();
     case "publishApprovalKey": {
+      // The approval key, signed by the new device key, for the pairing terminal's second yes.
       const { userId } = m;
-      const seed = approvalSeed;
-      approvalSeed = null;
-      if (!text(userId) || !seed) throw new KeyError("bad_request", "publishApprovalKey takes a user, after a pairing's reset");
-      try {
-        return await k.use((d) => d.publishApprovalKey(userId, seed));
-      } finally {
-        seed.fill(0);
-      }
+      if (!text(userId) || !approvalSeed) throw new KeyError("bad_request", "publishApprovalKey takes a user, after a pairing's reset");
+      return withSeed((seed) => k.use((d) => d.publishApprovalKey(userId, seed)));
     }
+    case "approvalKeyPut": {
+      // The approval key put into the person's approvalKeys record, where
+      // `gruntas remote full` on any machine lists it (D1, D10).
+      const { userId, record, recordRevision } = m;
+      if (!text(userId) || !(record === null || record === undefined || record instanceof Uint8Array) || typeof recordRevision !== "number" || !approvalSeed)
+        throw new KeyError("bad_request", "approvalKeyPut takes a user and the record with its revision, with an approval seed held");
+      return withSeed((seed) => k.use((d) => d.approvalKeyPut(userId, seed, record ?? undefined, recordRevision, Date.now())));
+    }
+    case "approvalSeedHold": {
+      // A step-up's seed, from its own Face ID, held for a retried publication.
+      const { seed } = m;
+      if (!(seed instanceof Uint8Array) || seed.length !== 32) {
+        if (seed instanceof Uint8Array) seed.fill(0);
+        throw new KeyError("bad_request", "approvalSeedHold takes the approval seed");
+      }
+      forgetSeed();
+      approvalSeed = seed;
+      return {};
+    }
+    case "approvalSeedForget":
+      forgetSeed();
+      return {};
     default: {
       if ((INBOX_OPS as readonly unknown[]).includes(m.op)) return (inbox ??= new InboxGate(k, VIA_TELEGRAM)).answer(m);
       const tab = gruntasOp(k, m);

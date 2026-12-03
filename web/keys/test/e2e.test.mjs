@@ -485,6 +485,19 @@ async function gruntasTab(page) {
  * takes as the session's, and answering the cross-origin checks the
  * registry will.
  */
+/**
+ * The approval key the browser device `name` put into the person's approvalKeys record, as
+ * `gruntas remote full` lists it (opened, and the key held to its device's signature), once there.
+ */
+async function listedKey(info, name, ms = 30000) {
+  let listed;
+  for (const until = Date.now() + ms; Date.now() < until; await new Promise((r) => setTimeout(r, 300))) {
+    listed = await info.ask("pin", { name });
+    if (listed.fingerprint) return listed.fingerprint;
+  }
+  return null;
+}
+
 async function telegramScenario(world, { asPerson = false } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
   const context = await chromium.launchPersistentContext(profile, {
@@ -541,7 +554,7 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
   const info = await startWorld();
   let s;
   try {
-    s = await telegramScenario(info);
+    s = await telegramScenario(info, { asPerson: true });
     const started = await info.ask("telegram", { answers: "y|y" });
     assert.match(started.session ?? "", /^[0-9a-f]{32}$/);
     assert.ok(started.code);
@@ -563,6 +576,10 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     assert.ok(done.said.includes("is pinned"), done.said);
     assert.equal(s.tg.native.auths, 1, "pairing took one Face ID");
     assert.match(s.tg.native.token, /^[0-9a-f]{64}$/);
+    // And the phone's key is in the person's approvalKeys record, signed by its device key, where
+    // `gruntas remote full` on any other machine lists it: the same key the pairing terminal pinned.
+    assert.equal(await listedKey(info, "Telegram on iPhone"), done.config.approvalPins[0].fingerprint);
+    assert.ok(!(await page.textContent("main")).includes("can't list this phone"));
 
     // The code never travels in a URL: not the page's, not the CLI's link.
     const forms = [started.code, started.code.replace(/-/g, ""), started.code.toLowerCase(), started.code.replace(/-/g, "").toLowerCase()];
@@ -634,6 +651,12 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
   let s;
   try {
     s = await telegramScenario(info, { asPerson: true });
+    // The registry refuses the approval key's record write at pairing: the phone is paired all the
+    // same, says other machines can't list it yet, and the next unlock puts it there after a second Face ID.
+    let refuseRecord = true;
+    await s.context.route("https://api.gruntas.localhost/v1/users/*/records/approvalKeys", (route) =>
+      refuseRecord && route.request().method() === "PUT" ? route.fulfill({ status: 503, headers: { "access-control-allow-origin": keysOrigin }, body: "{}" }) : route.fallback(),
+    );
     const started = await info.ask("telegram", { answers: "y|y" });
     const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
     const pairing = await s.open(launch);
@@ -643,7 +666,10 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
     await s.said(pairing, "This phone is paired", 60000);
     const added = await info.ask("added");
     assert.equal(added.config.remote, "full", added.said);
+    await s.said(pairing, "Other machines can't list this phone yet, so gruntas remote full there can't pin its approval key: reopening the Mini App tries again.");
+    assert.equal(await listedKey(info, "Telegram on iPhone", 1000), null, "not in the record");
     await pairing.close();
+    refuseRecord = false;
     // Opened again as a ring's button or the bot's opens it: no pairing
     // session in the launch, which would start a new pairing (TG08).
     const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
@@ -671,6 +697,8 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
       }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
     });
     await page.waitForSelector(`#panel article[data-decision="${OPEN}"]`, { timeout: 60000 });
+    assert.equal(await listedKey(info, "Telegram on iPhone"), added.config.approvalPins[0].fingerprint, "the unlock put it in the record");
+    assert.equal(s.tg.native.auths, 3, "pairing's Face ID, the unlock's, and the retry's second");
     await allArmed(page);
     // Not armed before 800 ms: every button is disabled as the cards show, and arms 800 ms on.
     const arming = await page.evaluate(() => window.__arming);
@@ -829,6 +857,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await s.said(pairing, "This phone is paired", 60000);
     const done = await info.ask("added");
     assert.ok(done.ok && done.config.remote === "full" && done.config.approvalPins?.length === 1, JSON.stringify(done.config));
+    assert.equal(await listedKey(info, "Telegram on iPhone"), done.config.approvalPins[0].fingerprint, "the phone published its approval key");
     await pairing.close();
 
     // Opened again as a ring's Open opens it: no pairing session.

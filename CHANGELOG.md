@@ -86,6 +86,14 @@ breaking changes may affect it without notice.
   key origin's own code with its own minimal Telegram bridge (Telegram's
   script is never loaded); it alone may talk to the registry's API, and
   every other key-origin page keeps `connect-src 'none'`.
+- **Your phone's approval key reaches every machine, not just the one you
+  paired it at.** Once paired, the Mini App publishes its approval key,
+  signed by the phone's own device key, where `gruntas remote full` on any
+  of your machines lists it to pin, as the browser inbox does; until now
+  only the pairing terminal could pin it. If that doesn't land, the phone is
+  paired all the same and says your other machines can't list it yet; the
+  next time you open the Mini App it asks a second Face ID and tries again
+  (up to three times).
 - **Each machine sets how much your phone may do there: `gruntas remote`.**
   A browser device (the dashboard's, and soon Telegram's) used to get a
   fixed set of commands everywhere. Now each machine has a `remote` setting:

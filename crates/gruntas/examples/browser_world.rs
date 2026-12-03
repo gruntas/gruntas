@@ -17,7 +17,8 @@
 //!   ← {"cmd":"pin", "name"}  pins the approval key the browser device `name`
 //!                        published in the person's `approvalKeys` record, as
 //!                        `gruntas remote full` lists and pins it (the desktop
-//!                        inbox, TG10): {"pins", "fingerprint"}
+//!                        inbox, TG10, and the Mini App after pairing, TG08):
+//!                        {"pins", "fingerprint"} (none until it is there)
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
