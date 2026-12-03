@@ -8,10 +8,11 @@
 // Step-up acts (approving a plan, accepting or deleting a rule, renewing
 // the lease, resume) go through `Gruntas.write`, which asks the second
 // Face ID at the moment of the act. The designated machine takes them only
-// at `remote full` (D10): the tab asks it once for a ledger page, which
-// needs that level too, and while it refuses, says which machine needs
-// `gruntas remote full` and asks no Face ID for an act it would not count. As every key-origin action, a button
-// arms only after it has been visible for 800 ms (D2).
+// at `remote full` (D10): the tab asks it for a ledger page, which needs
+// that level too, as it opens and again before each step-up; while it
+// refuses, the tab says which machine needs `gruntas remote full`, and asks
+// no Face ID for an act it would not count. As every key-origin action, a
+// button arms only after it has been visible for 800 ms (D2).
 
 import type { AssistantView, HostAnswer, LedgerEntry, RingPreferences } from "gruntas-wasm";
 import { type Gruntas } from "./gruntas.ts";
@@ -68,8 +69,9 @@ export class GruntasTab {
   private said: HTMLParagraphElement = el("p", { id: "gruntas-said" });
   private busy = false;
   private disposed = false;
-  /** The designated machine's refusal of what needs `remote full`, once asked; null when it takes it. */
-  private remote: Promise<string | null> | null = null;
+  /** Whether the designated machine was asked, as the tab opened, if it takes what needs `remote full`. */
+  private asked = false;
+  /** Its refusal, as last answered: said at the top of the tab. */
   private remoteSaid: string | null = null;
 
   constructor(root: HTMLElement, g: Gruntas, machines: Machine[], fingerprint: string | null) {
@@ -96,22 +98,34 @@ export class GruntasTab {
     }
     if (this.disposed) return;
     this.view = view;
-    if (view?.designated && !this.remote) this.remote = this.askRemote(view.designated);
+    if (view?.designated && !this.asked) {
+      this.asked = true;
+      void this.askRemote(view.designated, 60_000);
+    }
     this.draw();
   }
 
-  /** Whether the designated machine takes what needs `remote full`: its refusal, said in the tab, or null. */
-  private async askRemote(designated: string): Promise<string | null> {
-    const answer = await this.g.command(designated, { type: "ledger" }, 60_000).catch(() => null);
+  /**
+   * Whether the designated machine takes what needs `remote full`: its
+   * refusal, said in the tab, or null when it takes it. No answer in time
+   * (the machine offline) is null too: the act is written, and the machine
+   * judges it when it is back.
+   */
+  private async askRemote(designated: string, waitMs: number): Promise<string | null> {
+    const answer = await this.g.command(designated, { type: "ledger" }, waitMs).catch(() => null);
     this.remoteSaid = answer?.type === "refused" && answer.code === "remote_too_low" ? answer.message : null;
-    if (!this.disposed && this.remoteSaid) document.getElementById("remote-too-low")?.replaceChildren(this.remoteSaid);
+    if (!this.disposed) document.getElementById("remote-too-low")?.replaceChildren(this.remoteSaid ?? "");
     return this.remoteSaid;
   }
 
-  /** A step-up act, unless the machine would refuse it: then its refusal, and no Face ID. */
+  /** A step-up act, unless the machine, asked now, would refuse it: then its refusal, and no Face ID. */
   private async stepUp(f: () => Promise<string>): Promise<string> {
-    const refused = await this.remote;
-    if (refused) throw new Error(refused);
+    const designated = this.view?.designated;
+    if (designated) {
+      this.say(`Asking ${this.names(designated)} whether it takes this…`);
+      const refused = await this.askRemote(designated, 20_000);
+      if (refused) throw new Error(refused);
+    }
     return f();
   }
 
@@ -134,7 +148,9 @@ export class GruntasTab {
       await this.show();
       this.say(said);
       // The conversation is kept across draws: its buttons are armed again here.
-      for (const b of this.talk.querySelectorAll("button")) b.disabled = false;
+      setTimeout(() => {
+        for (const b of this.talk.querySelectorAll("button")) b.disabled = false;
+      }, ARM_MS);
     }
   }
 
@@ -387,7 +403,7 @@ export class GruntasTab {
         const name = this.names(machine.value);
         const answer = await this.g.command(machine.value, { type: "lower", setting: setting.value as keyof typeof LOWERED, value: to.value }, 60_000);
         // What the designated machine takes may have changed: asked again.
-        this.remote = null;
+        this.asked = false;
         if (answer.type === "lowered") return `On ${name}, ${answer.setting} is ${answer.value} now.`;
         throw new Error(answer.type === "refused" ? answer.message : `${name} answered with ${answer.type}`);
       }))),

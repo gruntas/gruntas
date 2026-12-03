@@ -78,7 +78,7 @@ async function unlock(): Promise<void> {
     unlockButton.hidden = false;
     return;
   }
-  await mountGruntas(vault, bridge).catch((e) => say("Gruntas", `Unlocked, but the Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`));
+  await mountGruntas(vault, bridge);
 }
 
 vault.onLock = () => {

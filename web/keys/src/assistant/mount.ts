@@ -15,8 +15,13 @@ const section = () => document.getElementById("gruntas") as HTMLElement;
 
 /** The tab shown now: a lock ends it, so nothing it still awaits draws over the next. */
 let shown: GruntasTab | null = null;
+/** Counts mounts and locks: a mount a lock overtook draws nothing. */
+let generation = 0;
 
 export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> {
+  shown?.dispose();
+  shown = null;
+  const mine = ++generation;
   const root = section();
   const person = remembered();
   root.hidden = false;
@@ -24,17 +29,24 @@ export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> 
     root.textContent = "This phone doesn't know whose it is: pair it again with gruntas telegram.";
     return;
   }
-  const status = await vault.call<Status>("status");
+  let status: Status;
+  try {
+    status = await vault.call<Status>("status");
+  } catch (e) {
+    if (mine === generation) root.textContent = `The Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`;
+    return;
+  }
+  if (mine !== generation) return;
   const machines = (status.state?.devices ?? []).filter((d) => d.kind === "device").map((d) => ({ id: d.id, name: d.name }));
   // A step-up's second Face ID, at the moment of the act (D10).
   const stepUp = (reason: string) => approvalSeed(bridge, reason);
   const g = new Gruntas(vault, new Registry(registryOrigin()), person.userId, stepUp);
-  shown?.dispose();
   shown = new GruntasTab(root, g, machines, person.fingerprint);
   await shown.show();
 }
 
 export function unmountGruntas(): void {
+  generation++;
   shown?.dispose();
   shown = null;
   const root = section();
