@@ -137,7 +137,7 @@ fn the_signing_input_is_the_registrys_lines() {
 
 /// The allowlist is the four routes D4 names and nothing more.
 #[test]
-fn the_allowlist_is_the_four_routes() {
+fn the_allowlist_is_the_routes_the_key_origin_reads() {
     let me = "0123456789abcdef0123456789abcdef";
     let host = "fedcba9876543210fedcba9876543210";
     let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
@@ -152,4 +152,12 @@ fn the_allowlist_is_the_four_routes() {
     assert!(!allowed("GET", "/v1/users/u1/devices/x/commands/y", me));
     assert!(!allowed("GET", "/v1/users/u 1/devices", me));
     assert!(!allowed("GET", "/v1/users/u1/devices/", me));
+    // The Mini App's Gruntas tab's reads (Telegram spec D8, D9).
+    assert!(allowed("GET", "/v1/users/u1/records/assistantV2", me));
+    assert!(allowed("GET", "/v1/users/u1/records/notebook", me));
+    assert!(allowed("GET", "/v1/users/u1/ring_preferences", me));
+    assert!(!allowed("GET", "/v1/users/u1/records/approvalKeys", me));
+    assert!(!allowed("GET", "/v1/users/u1/records/assistantV2?known=3", me));
+    assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
+    assert!(!allowed("GET", "/v1/users/u1/sessions", me));
 }

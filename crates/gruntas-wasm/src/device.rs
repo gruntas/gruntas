@@ -24,6 +24,7 @@
 
 use gruntas_core::Zeroizing;
 use gruntas_core::assistant::attributed;
+use gruntas_core::assistant::RecordKind;
 pub use gruntas_core::assistant::attributed::BrowserWrite;
 use gruntas_core::device_chain::{Chain, Kind, SignedEntry};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, DeviceSigner};
@@ -208,6 +209,61 @@ pub enum CommandRequest {
     },
     Message { session: String, text: String },
     Interrupt { session: String },
+    /// The person's words to the assistant (the Telegram spec, D9), sent
+    /// to the designated machine as the person's own: answered `reply`.
+    AssistantRequest { text: String },
+    /// A page of the assistant's ledger, on the designated machine.
+    Ledger { page: Option<String> },
+    /// A setting of the target narrowed (D10, D11): every level takes it.
+    Lower { setting: gruntas_core::remote::Lowered, value: String },
+}
+
+/// The ring preferences' route under the person (D8, the registry train's
+/// RT04; the development registry stands in).
+pub const PREFERENCES: &str = "ring_preferences";
+
+/// The assistant as the Gruntas tab shows it (`Browser::open_assistant`).
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantView {
+    /// The record's revision, which a write replaces; 0 for none.
+    pub revision: u64,
+    pub epoch: u64,
+    /// Whether a designation is in force.
+    pub on: bool,
+    /// The designated machine's device id, and the machines it reaches.
+    pub designated: Option<String>,
+    pub reach: Vec<String>,
+    /// When the lease started, and when it lapses, RFC 3339.
+    pub since: Option<String>,
+    pub lapses: Option<String>,
+    /// In the lease's last 3 days, or past it: the renewal is asked.
+    pub renewal_due: bool,
+    pub focus: Option<String>,
+    pub brief_at: Option<String>,
+    pub wrap_at: Option<String>,
+    /// A cap pause not yet lifted.
+    pub paused: Option<gruntas_core::assistant::Pause>,
+    pub rules: Vec<gruntas_core::assistant::Rule>,
+    /// The rule proposals no rule took yet.
+    pub proposals: Vec<gruntas_core::assistant::RuleProposal>,
+    /// The proposed plans not yet lapsed, with their steps' hashes.
+    pub plans: Vec<ShownPlan>,
+    /// The plans approved under the current epoch, by id.
+    pub approved: Vec<String>,
+    /// The latest brief or wrap.
+    pub brief: Option<gruntas_core::assistant::Brief>,
+}
+
+/// A proposed plan, as its review shows it: the stored steps, exactly, and
+/// their hashes, which an approval signs.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPlan {
+    pub id: String,
+    pub proposed_at: String,
+    pub steps: Vec<gruntas_core::assistant::Step>,
+    pub hashes: Vec<String>,
 }
 
 /// One entry of the registry's device list, as it serves it.
@@ -543,7 +599,7 @@ impl Browser {
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
         if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a command's answer and its answer record"));
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a command's answer and its answer record, the assistant's records and the ring preferences"));
         }
         self.sign("GET", target.to_string(), None, now_ms)
     }
@@ -624,6 +680,72 @@ impl Browser {
         Ok(RecordPut { revision: put.revision, replaces: put.replaces, request })
     }
 
+    /// The assistant as the Gruntas tab shows it (the Telegram spec, D9):
+    /// the attributed record (`record`, as the registry holds it at
+    /// `record_revision`) and the notebook (`notebook`, at its revision),
+    /// each opened and its writer's signature checked, the notebook held to
+    /// the designated machine as its one writer. None for either: the
+    /// registry holds none. The designation is the one a machine signed;
+    /// the rules, the lease and the approvals are the record's as written,
+    /// whoever added them.
+    pub fn open_assistant(&mut self, user_id: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now_ms: i64) -> Result<AssistantView, String> {
+        use gruntas_core::assistant::{designation, plans, AssistantRecord, OpenRecord, Stored};
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
+        let l = self.ready()?;
+        let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: true, floors: attributed::Floors::NONE };
+        let Some((sealed, revision)) = record else { return Ok(AssistantView::default()) };
+        let followed = attributed::open_attributed(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at).map_err(|e| e.to_string())?;
+        let written = followed.written.unwrap_or_default();
+        let counted = followed.opened.record;
+        let current = counted.current().cloned();
+        let epoch = written.epoch;
+        // The lapse: the designation's, or a later renewal's of this epoch.
+        let renewed = written.lease.as_ref().filter(|s| s.epoch == epoch).and_then(|s| s.entry.lapses.parse::<jiff::Timestamp>().ok());
+        let lapses = current.as_ref().and_then(designation::lease_lapses).into_iter().chain(renewed).max();
+        let resumed_at = written.resume.as_ref().filter(|s| s.epoch == epoch).map(|s| s.entry.at.clone());
+        let mut view = AssistantView {
+            revision: followed.opened.revision,
+            epoch,
+            on: current.is_some(),
+            designated: current.as_ref().map(|d| d.device.clone()),
+            reach: current.as_ref().map(|d| d.reach.clone()).unwrap_or_default(),
+            since: current.as_ref().map(|d| d.lease_start.clone()),
+            lapses: lapses.map(|t| t.to_string()),
+            renewal_due: lapses.is_some_and(|t| t.checked_sub(jiff::SignedDuration::from_secs(designation::RENEWAL_WINDOW_SECONDS)).is_ok_and(|from| now >= from)),
+            focus: written.focus.clone(),
+            brief_at: counted.brief_time().map(String::from),
+            wrap_at: written.wrap_at.clone(),
+            rules: written.rules.iter().map(|r| r.entry.clone()).collect(),
+            approved: written.plans.iter().filter(|p| p.entry.epoch == epoch).map(|p| p.entry.plan.clone()).collect(),
+            ..AssistantView::default()
+        };
+        if let (Some((sealed, revision)), true) = (notebook, view.on) {
+            // The notebook is held to the designation a machine signed.
+            let held = AssistantRecord { epoch, designation: counted.designation.clone(), resumed_at: resumed_at.clone(), ..AssistantRecord::default() };
+            let n = gruntas_core::assistant::open_notebook(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at, &held, false).map_err(|e| e.to_string())?.record;
+            view.paused = n.pause.clone().filter(|p| !designation::pause_lifted(p, &held));
+            let accepted = |p: &gruntas_core::assistant::RuleProposal| view.rules.iter().any(|r| r.project == p.project && r.kind == p.kind && r.labels == p.labels);
+            view.proposals = n.rule_proposals.iter().filter(|p| !accepted(p)).cloned().collect();
+            view.plans = n.plans.iter().filter(|p| !plans::proposal_lapsed(p, now)).map(|p| ShownPlan { id: p.id.clone(), proposed_at: p.proposed_at.clone(), steps: p.steps.clone(), hashes: p.hashes() }).collect();
+            view.brief = n.briefs.last().cloned();
+        }
+        Ok(view)
+    }
+
+    /// The person's ring preferences (D8) checked, signed as the PUT that
+    /// writes them to the registry, which keeps and applies them.
+    pub fn sign_preferences(&mut self, user_id: &str, preferences: &gruntas_core::ring::Preferences, now_ms: i64) -> Result<SignedRequest, String> {
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        preferences.check()?;
+        let body = serde_json::json!({ "preferences": preferences }).to_string();
+        self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{PREFERENCES}"), Some(body), now_ms)
+    }
+
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
         if now_ms <= 0 {
             return Err("the time is not a Unix time in milliseconds".into());
@@ -657,7 +779,8 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 
 /// A route the key origin signs a GET of, by its target as sent: the person's
 /// device list (a page of it, by `after`), this browser's own wrapped key,
-/// and the answer and answer record of a command sent to a device. Every
+/// the answer and answer record of a command sent to a device, the
+/// person's assistant record and notebook, and their ring preferences. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
@@ -666,8 +789,16 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     }
     let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
     let segs: Vec<&str> = path.split('/').collect();
-    if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) || segs[4] != "devices" {
+    if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) {
         return false;
+    }
+    // The person's assistant record and notebook (the Telegram spec, D9,
+    // D15), and their ring preferences (D8): read whole, never a query.
+    match (&segs[4..], query) {
+        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire()].contains(kind),
+        ([PREFERENCES], None) => return true,
+        _ if segs[4] != "devices" => return false,
+        _ => {}
     }
     match (&segs[5..], query) {
         ([], None) => true,
@@ -750,6 +881,24 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
             HostCommand::Message { session: session(s)?, text: text.clone(), origin: origin.clone() }
         }
         CommandRequest::Interrupt { session: s } => HostCommand::Interrupt { session: session(s)?, origin: origin.clone() },
+        CommandRequest::AssistantRequest { text } => {
+            if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
+                return Err(format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"));
+            }
+            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: origin.clone() })
+        }
+        CommandRequest::Ledger { page } => {
+            if page.as_deref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {
+                return Err("that is not a page of the ledger".into());
+            }
+            HostCommand::Ledger(host_command::LedgerQuery { page: page.clone() })
+        }
+        CommandRequest::Lower { setting, value } => {
+            if setting.rank(value).is_none() {
+                return Err(format!("{value:?} is not a value of {}", setting.name()));
+            }
+            HostCommand::Lower { setting: *setting, value: value.clone() }
+        }
     })
 }
 

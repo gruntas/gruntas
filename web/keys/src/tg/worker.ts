@@ -10,6 +10,8 @@
 //   aDevice, code} · pairingMessage {step, message?} · pairCancel ·
 //   publishApprovalKey {userId, seed}
 //
+// and the Gruntas tab's, `assistant/ops.ts` (`gruntas…`).
+//
 // Pairing's outgoing messages and the pairing page's events are pushed as
 // `{ kind: "event", event: "pairing", outgoing }` and `{ kind: "pairing", … }`:
 // the page carries them to the registry under the pairing session's id,
@@ -20,6 +22,7 @@ import { BrowserDevice, loadModule, registryOrigin } from "../worker/module";
 import { KeyError, Keys } from "../worker/keys";
 import { Store } from "../worker/store";
 import { Pairing, PairingError } from "../worker/pairing.ts";
+import { gruntasOp } from "../assistant/ops.ts";
 
 /** The Mini App's enrollment names no passkey: its key comes from Telegram's biometric token. */
 const TOKEN_CREDENTIAL = new TextEncoder().encode("telegram-biometric-token");
@@ -77,8 +80,11 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
         seed.fill(0);
       }
     }
-    default:
+    default: {
+      const tab = gruntasOp(k, m);
+      if (tab) return tab;
       throw new KeyError("refused", `${String(m.op)} is not an operation the Mini App's worker has`);
+    }
   }
 }
 

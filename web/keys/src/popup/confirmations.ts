@@ -137,6 +137,9 @@ export class Confirmations {
   /** A `hostCommand`: ping and lists signed now, a steer or a decision answer staged. Throws `ConfirmationError`. */
   hostCommand(userId: string, to: string, command: CommandRequest, device: Device): HostCommandResult {
     if (command.type === "ping" || command.type === "lists") return { kind: "signed", post: device.sealHostCommand(userId, to, command, this.options.now()) };
+    // The person's request to the assistant, its ledger and a lower are the
+    // Mini App's own (the Telegram spec, D9): never sealed on a frame's word.
+    if (command.type !== "message" && command.type !== "interrupt" && command.type !== "decide") throw new ConfirmationError(fail("refused", `the key frame sends no ${String(command.type)}`));
     const target = device.state().devices.find((d) => d.id === to);
     if (target === undefined) throw new ConfirmationError(fail("refused", "that device is not on your verified device list"));
     if (target.kind !== "device") throw new ConfirmationError(fail("refused", "a command goes to a machine, not to a browser or the recovery kit"));

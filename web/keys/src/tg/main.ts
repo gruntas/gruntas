@@ -2,8 +2,8 @@
 // D5, D6): the key origin's own page, top-level in Telegram's webview, and
 // a paired browser device named "Telegram on iPhone" or "Telegram on
 // Android". This is its shell and its pairing; Needs you and Sessions
-// (TG09) and the Gruntas tab (TG11) build on `Vault`, `Bridge` and
-// `biometry.ts`.
+// (TG09) and the Gruntas tab (TG11, `assistant/mount.ts`) build on
+// `Vault`, `Bridge` and `biometry.ts`.
 //
 // On open: Telegram is told the page is ready, and asked for its biometric
 // store. Telegram Desktop and Web, which have none, are told they can't
@@ -20,6 +20,8 @@ import { Relay, RelayError } from "./relay.ts";
 import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
+import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
+import { remember } from "../assistant/person.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -63,6 +65,7 @@ async function unlock(): Promise<void> {
   try {
     await vault.unlock(bridge);
     say("Gruntas", "One of your devices. Unlocked.");
+    await mountGruntas(vault, bridge);
   } catch (e) {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
@@ -71,6 +74,7 @@ async function unlock(): Promise<void> {
 }
 
 vault.onLock = () => {
+  unmountGruntas();
   if (!paired) return;
   say("Locked", "Gruntas locked while it was hidden.");
   unlockButton.hidden = false;
@@ -111,8 +115,9 @@ form.addEventListener("submit", async (event) => {
     say("Pair this phone", "Waiting for your terminal to confirm this phone…");
     await done;
     // The approval key, signed by the new device key, for the terminal's second yes to pin.
-    const published = await vault.call<{ published: unknown }>("publishApprovalKey", { userId: served.user_id, seed }, [seed.buffer as ArrayBuffer]);
+    const published = await vault.call<{ published: unknown; fingerprint: string }>("publishApprovalKey", { userId: served.user_id, seed }, [seed.buffer as ArrayBuffer]);
     seed = null;
+    remember({ userId: served.user_id, fingerprint: published.fingerprint });
     await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(published.published))).catch(() => {});
     paired = true;
     say("This phone is paired", `${name} · one of your devices`);

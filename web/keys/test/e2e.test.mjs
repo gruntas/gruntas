@@ -353,8 +353,16 @@ function fakeTelegram(native = { available: true, granted: false, token: "", aut
   return { native, script, answer };
 }
 
-/** A Telegram page on the key origin: the fake bridge, the registry's API carried to the stand-in, every URL kept. */
-async function telegramScenario(world) {
+/**
+ * A Telegram page on the key origin: the fake bridge, the registry's API
+ * carried to the stand-in, every URL kept. The Mini App's device-signed
+ * requests (D15) are the registry train's to take without a session
+ * (RT03): until then this carriage stands in for it, adding the person's
+ * key to a request the Mini App signed (`asPerson`), which the stand-in
+ * takes as the session's, and answering the cross-origin checks the
+ * registry will.
+ */
+async function telegramScenario(world, { asPerson = false } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
   const context = await chromium.launchPersistentContext(profile, {
     headless: true,
@@ -371,8 +379,12 @@ async function telegramScenario(world) {
     await context.route("https://api.gruntas.localhost/**", async (route) => {
       const r = route.request();
       const u = new URL(r.url());
+      const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": "content-type, x-krowk-device, x-krowk-timestamp, x-krowk-signature, x-krowk-signature-version" };
+      const signed = asPerson && r.headers()["x-krowk-signature"] !== undefined;
+      if (asPerson && r.method() === "OPTIONS" && !u.pathname.startsWith("/v1/telegram/")) return route.fulfill({ status: 204, headers: cors });
+      const person = signed ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
       const answer = await new Promise((resolve, reject) => {
-        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), host: "api.gruntas.localhost" } }, (res) => {
+        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...person, host: "api.gruntas.localhost" } }, (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));
           res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -380,7 +392,8 @@ async function telegramScenario(world) {
         req.on("error", reject);
         req.end(r.postDataBuffer() ?? undefined);
       });
-      await route.fulfill({ status: answer.status, headers: Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)])), body: answer.body });
+      const headers = Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)]));
+      await route.fulfill({ status: answer.status, headers: signed ? { ...headers, ...cors } : headers, body: answer.body });
     });
   }
   const errors = [];
@@ -390,7 +403,10 @@ async function telegramScenario(world) {
     await page.goto(`${keysOrigin}/tg/#${fragment}`);
     return page;
   };
-  const said = (page, text, timeout = 30000) => page.waitForFunction((t) => document.body.textContent.includes(t), text, { timeout });
+  const said = (page, text, timeout = 30000) =>
+    page.waitForFunction((t) => document.body.textContent.includes(t), text, { timeout }).catch(async (e) => {
+      throw new Error(`${e.message}\nwaiting for: ${text}\nthe page says: ${await page.textContent("body").catch(() => "(closed)")}`);
+    });
   const close = async () => {
     await context.close();
     rmSync(profile, { recursive: true, force: true });
@@ -498,5 +514,145 @@ test("Telegram Desktop and Web are not devices: the Mini App says so and pairs n
     assert.deepEqual(s.errors, []);
   } finally {
     await s.close();
+  }
+});
+
+// ------------------------------------------- the Gruntas tab (TG11)
+
+/** What the designated machine follows now, once `ok` holds of it (or the last, failing). */
+async function until(info, ok, ms = 30000) {
+  const deadline = Date.now() + ms;
+  let seen;
+  while (Date.now() < deadline) {
+    seen = await info.ask("assistant");
+    if (ok(seen)) return seen;
+    await sleep(300);
+  }
+  assert.fail(`the designated machine never got there: ${JSON.stringify(seen)}`);
+}
+
+test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a second Face ID, which the machine checks", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    const started = await info.ask("telegram", { answers: "y|y" });
+    const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
+    const pairing = await s.open(launch);
+    await pairing.waitForSelector("#code", { state: "visible" });
+    await pairing.fill("#code", started.code);
+    await pairing.click("#pair");
+    await s.said(pairing, "This phone is paired", 60000);
+    const done = await info.ask("added");
+    assert.ok(done.ok && done.config.remote === "full" && done.config.approvalPins?.length === 1, JSON.stringify(done.config));
+    await pairing.close();
+
+    const page = await s.open(launch);
+    await page.waitForSelector("#tell", { state: "visible", timeout: 30000 });
+    const faceIds = () => s.tg.native.auths;
+    let before = await until(info, (a) => a.on);
+    const machine = "studio";
+
+    // The person's request, and its reply, which links the plan it proposed.
+    await page.fill("#tell", "Rerun the storefront's tests");
+    await page.click("#send");
+    await s.said(page, "I can do that: one message to the storefront session. Review the plan.");
+    await page.click("#review-p1");
+    await page.waitForSelector("#plan");
+    const plan = await page.textContent("#plan");
+    for (const line of ["Plan p1 · proposed just now", "Rerun the storefront's tests", `Message session 0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f on ${machine}: “Do as the person asked: Rerun the storefront's tests”`, "Expires 30 min after approval. Each step runs once."]) assert.ok(plan.includes(line), `${line} in ${plan}`);
+
+    // Approved with the second Face ID, and carried out on the machine, which checked it under the key it pinned.
+    let auths = faceIds();
+    await page.click("#approve");
+    await s.said(page, "Approved: plan p1 runs now, each step once.");
+    assert.equal(faceIds(), auths + 1, "the approval took a second Face ID");
+    await until(info, (a) => a.carried.includes("p1"));
+
+    // A step-up never completes without the second authenticate: a Face ID that fails writes nothing.
+    s.tg.native.granted = false;
+    await page.click("#accept-q1");
+    await s.said(page, "It didn't go through: Face ID didn't open your keys.");
+    s.tg.native.granted = true;
+    await sleep(1500);
+    assert.deepEqual((await info.ask("assistant")).rules, []);
+    // A rule accepted, then deleted.
+    auths = faceIds();
+    await page.click("#accept-q1");
+    await s.said(page, "accepted: Merge a patch bump of a dependency once its checks pass.");
+    const accepted = await until(info, (a) => a.rules.length === 1);
+    await page.click(`#delete-${accepted.rules[0]}`);
+    await s.said(page, `Rule ${accepted.rules[0]} deleted`);
+    await until(info, (a) => a.rules.length === 0);
+    assert.equal(faceIds(), auths + 2);
+
+    // A brief asked for shows the brief.
+    await page.fill("#tell", "Give me the brief");
+    await page.click("#send");
+    await s.said(page, "Your brief: 4 answered by your rules overnight, 2 waiting on you.");
+
+    // The lease, due: renewed with a Face ID.
+    await page.waitForSelector("#renewal");
+    assert.match(await page.textContent("#renewal"), new RegExp(`^The assistant has been on since .+ on ${machine}\\. Keep it on for 30 more days\\?$`));
+    auths = faceIds();
+    await page.click("#renew");
+    await s.said(page, "Renewed: the assistant stays on for 30 more days.");
+    await until(info, (a) => Date.parse(a.lapses) > Date.parse(before.lapses) + 20 * 86400_000);
+    // Resume, from a cap pause, with a Face ID.
+    assert.ok((await page.textContent("#paused")).startsWith("Gruntas is paused since"));
+    await page.click("#resume");
+    await s.said(page, "Resumed: Gruntas runs again today.");
+    await until(info, (a) => a.resumedAt !== null);
+    assert.equal(faceIds(), auths + 2);
+
+    // Focus and the times: the daily unlock's, no Face ID.
+    auths = faceIds();
+    await page.fill("#focus", "Ship the storefront");
+    await page.click("#save-focus");
+    await s.said(page, "Focus: Ship the storefront");
+    await page.fill("#brief-at", "07:30");
+    await page.fill("#wrap-at", "18:30");
+    await page.click("#save-times");
+    await s.said(page, "The brief at 07:30, the wrap at 18:30.");
+    await until(info, (a) => a.focus === "Ship the storefront" && a.briefAt === "07:30" && a.wrapAt === "18:30");
+    assert.equal(faceIds(), auths);
+
+    // The ledger: what Gruntas did, the plan's step among it.
+    await page.click("#ledger-show");
+    await page.waitForFunction(() => document.getElementById("ledger")?.textContent.includes("assistant_plan_step"));
+
+    // Ring preferences, kept by the registry.
+    await page.waitForSelector("#ring-stalled");
+    await page.uncheck("#ring-stalled");
+    await page.fill("#budget", "4");
+    await page.click("#save-rings");
+    await s.said(page, "Ring preferences saved.");
+
+    // A setting lowered, and the tab saying which machine needs gruntas remote full.
+    await page.selectOption("#lower-setting", "remote");
+    await page.selectOption("#lower-value", "steer");
+    await page.click("#lower");
+    await s.said(page, `On ${machine}, remote is steer now.`);
+    await until(info, (a) => a.remote === "steer");
+    await page.fill("#tell", "Rerun them once more");
+    await page.click("#send");
+    await s.said(page, `${machine} doesn't take this from a phone. On ${machine}, run gruntas remote full.`);
+
+    // Off.
+    await page.click("#off");
+    await s.said(page, "Gruntas is off.");
+    await until(info, (a) => !a.on);
+    await page.close();
+
+    // Opened again: the preferences as saved; the phone's own approval key under Settings.
+    const again = await s.open(launch);
+    await again.waitForSelector("#ring-stalled");
+    assert.equal(await again.isChecked("#ring-stalled"), false);
+    assert.equal(await again.inputValue("#budget"), "4");
+    assert.match(await again.textContent("#fingerprint"), /^Approval key \S+/);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
   }
 });

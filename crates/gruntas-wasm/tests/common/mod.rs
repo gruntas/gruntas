@@ -415,6 +415,10 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "ship it"}}),
         json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "ship it after the tests pass"}),
         json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
+        // The Mini App's Gruntas tab's (Telegram spec D9, D10).
+        json!({"type": "assistantRequest", "text": "rerun the storefront's tests"}),
+        json!({"type": "ledger", "page": "20"}),
+        json!({"type": "lower", "setting": "remote", "value": "steer"}),
     ];
     let mut seen = Vec::new();
     for (i, c) in cases.iter().enumerate() {
@@ -448,11 +452,11 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
             assert_eq!(origin["device"], "Firefox");
             assert!(origin.get("sessionId").is_none() && origin.get("via").is_none(), "{origin}");
         } else {
-            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists"));
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "ledger" | "lower"));
         }
         assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
     }
-    assert_eq!(seen.len(), 7);
+    assert_eq!(seen.len(), 10);
     // What a command may not be.
     let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
     bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
@@ -466,6 +470,12 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "decide", "decision": "nope", "choice": {"option": "a"}}));
     bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}));
     bad(json!({"type": "interrupt"}));
+    bad(json!({"type": "assistantRequest", "text": " "}));
+    bad(json!({"type": "assistantRequest", "text": "x".repeat(9000)}));
+    bad(json!({"type": "assistantRequest", "text": "hi", "origin": {"kind": "agent"}}));
+    bad(json!({"type": "ledger", "page": "a\u{7}"}));
+    bad(json!({"type": "lower", "setting": "remote", "value": "max"}));
+    bad(json!({"type": "lower", "setting": "account", "value": "off"}));
     bad(json!({"type": "ping", "session": ""}));
     bad(json!({"nothing": 1}));
     // Where it may go: a machine on the list, and no one else.
