@@ -43,6 +43,7 @@ pub trait Api: Sized {
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
+    fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
     fn lock(&mut self);
 }
@@ -131,6 +132,7 @@ impl World {
             accepting: true,
             steer: None,
             form: Some(presence::Form::Laptop),
+            assistant_record: 0,
         }
     }
 
@@ -684,4 +686,47 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
     assert_eq!(listed[0].fingerprint, key.fingerprint());
     assert!(ApprovalKeys { keys: vec![serde_json::from_value(out["published"].clone()).unwrap()] }.listed("someone-else", &w.chain).is_empty());
     assert!(A::new(ORIGIN).unwrap().publish_approval_key(USER, &seed).is_err(), "unpaired");
+}
+
+/// TG04 (Telegram spec D14): a paired browser writes the attributed
+/// assistant record a machine wrote: a rule accepted with its approval,
+/// which counts on a machine that pinned the key and nowhere else; focus
+/// with no seed; a step-up write with no seed refused; and no record of
+/// this release's format yet refused. Each write replaces exactly the
+/// revision it read, signed as the PUT.
+pub fn writes_the_assistant_record_with_attribution<A: Api>() {
+    use gruntas_core::approval::{ApprovalKey, Pin};
+    use gruntas_core::assistant::attributed::{self, AttributedRecord};
+    use gruntas_core::assistant::{seal_record, open_record, AssistantRecord, Designation, OpenRecord};
+    let mut w = World::new();
+    let (mut b, _, me) = paired::<A>(&mut w);
+    let host = w.host.id();
+    let on = AssistantRecord {
+        epoch: 1,
+        designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![host.to_string()], lease_start: "2026-09-21T00:00:00Z".into(), brief: "08:30".into() }),
+        ..AssistantRecord::default()
+    };
+    let written = attributed::attribute(None, &AssistantRecord::default(), &on, USER, &host, &w.host.signing).unwrap();
+    let sealed = seal_record(&written, USER, 1, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    let rule = json!({ "id": "r1", "project": "github.com/acme/app", "kind": "merge-order", "labels": ["merge", "wait"], "answer": "merge", "statement": "Merge when green.", "acceptedAt": "2026-09-21T09:00:00Z" });
+    let seed = [9u8; 32];
+    let put = b.record_write(USER, Some(&sealed), 1, json!({ "type": "acceptRule", "rule": rule }), &seed, NOW).unwrap();
+    assert_eq!((put["revision"].as_u64(), put["replaces"].as_u64()), (Some(2), Some(1)));
+    assert_eq!(put["request"]["method"], "PUT");
+    assert_eq!(put["request"]["target"], format!("/v1/users/{USER}/records/assistantV2"));
+    let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
+    assert_eq!((body["record"]["revision"].as_u64(), body["record"]["replaces"].as_u64()), (Some(2), Some(1)));
+    let next = e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap();
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
+    let opened = open_record::<AttributedRecord>(&next, &at).unwrap();
+    assert_eq!(opened.signer.to_string(), me);
+    let pins = [Pin { device: me.clone(), fingerprint: ApprovalKey::from_seed(&seed).unwrap().fingerprint() }];
+    assert_eq!(opened.record.counted(USER, &w.chain, &pins, gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.len(), 1, "counted where the key is pinned");
+    assert!(opened.record.counted(USER, &w.chain, &[], gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.is_empty(), "and nowhere else");
+
+    let focus = b.record_write(USER, Some(&next), 2, json!({ "type": "focus", "focus": "billing" }), &[], NOW).unwrap();
+    assert_eq!(focus["replaces"].as_u64(), Some(2));
+    assert!(b.record_write(USER, Some(&next), 2, json!({ "type": "renewLease" }), &[], NOW).unwrap_err().contains("approval key"));
+    assert!(b.record_write(USER, None, 0, json!({ "type": "off" }), &[], NOW).unwrap_err().contains("this release's format"));
+    assert!(b.record_write(USER, Some(&next), 2, json!({ "type": "designate" }), &[], NOW).is_err(), "no write names the designation");
 }

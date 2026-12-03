@@ -102,6 +102,13 @@ pub const LABEL_NOTEBOOK_V1_KEY: &[u8] = b"gruntas/notebook/v1-key";
 /// person-scoped record beside the assistant's two.
 pub const LABEL_APPROVAL_KEYS_V1: &[u8] = b"gruntas/approval-keys/v1";
 pub const LABEL_APPROVAL_KEYS_V1_KEY: &[u8] = b"gruntas/approval-keys/v1-key";
+/// The assistant record in its attributed format (`assistant::attributed`,
+/// Telegram spec D14): a record kind of its own, so no older build opens it.
+pub const LABEL_ASSISTANT_RECORD_V2: &[u8] = b"gruntas/assistant-record/v2";
+pub const LABEL_ASSISTANT_RECORD_V2_KEY: &[u8] = b"gruntas/assistant-record/v2-key";
+/// What a device signs for one entry of the attributed assistant record
+/// (`assistant::attributed::entry_message`).
+pub const LABEL_RECORD_ENTRY_V1: &[u8] = b"gruntas/record-entry/v1";
 /// What a browser device signs, with its device key, to publish its
 /// approval key (`approval::publication_message`).
 pub const LABEL_APPROVAL_KEY_V1: &[u8] = b"gruntas/approval-key/v1";
@@ -579,6 +586,8 @@ pub enum Label {
     Notebook,
     /// The person's published approval keys (`approval`).
     ApprovalKeys,
+    /// The assistant record, attributed (`assistant::attributed`).
+    AssistantRecordV2,
 }
 
 impl Label {
@@ -592,6 +601,7 @@ impl Label {
             Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1,
             Label::Notebook => LABEL_NOTEBOOK_V1,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1,
+            Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
         }
     }
 
@@ -605,6 +615,7 @@ impl Label {
             Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1_KEY,
             Label::Notebook => LABEL_NOTEBOOK_V1_KEY,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1_KEY,
+            Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
         }
     }
 }
@@ -1327,6 +1338,17 @@ impl SigningKey {
         Ok(self.0.sign(message).to_bytes())
     }
 
+    /// Signs one entry of the attributed assistant record
+    /// (`assistant::attributed::entry_message`, which starts with
+    /// `LABEL_RECORD_ENTRY_V1`), so it is never a whole record's.
+    pub fn sign_record_entry(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+        use ed25519_dalek::Signer as _;
+        if !message.starts_with(LABEL_RECORD_ENTRY_V1) {
+            return Err(err("an entry signature signs an entry's message"));
+        }
+        Ok(self.0.sign(message).to_bytes())
+    }
+
     /// Signs a browser device's approval key into publication
     /// (`approval::publication_message`, which starts with
     /// `LABEL_APPROVAL_KEY_V1`), so it is never a record's or a join's.
@@ -1414,6 +1436,17 @@ impl SigningPublic {
     pub fn verify_record(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
         let bad = || err("the signature does not verify");
         if !message.starts_with(LABEL_RECORD_SIGNATURE_V1) {
+            return Err(bad());
+        }
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
+        let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
+        key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
+    }
+
+    /// Checks a record entry's signature (`SigningKey::sign_record_entry`), strictly.
+    pub fn verify_record_entry(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+        let bad = || err("the signature does not verify");
+        if !message.starts_with(LABEL_RECORD_ENTRY_V1) {
             return Err(bad());
         }
         let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;

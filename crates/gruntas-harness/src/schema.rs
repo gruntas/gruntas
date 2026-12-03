@@ -36,6 +36,9 @@ pub fn files() -> Vec<(&'static str, String)> {
         // The assistant: its two records' bodies and the plaintext either
         // is sealed as, signed by the writing device.
         ("assistant-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::AssistantRecord))),
+        // The assistant record as this release writes it: each widening
+        // entry signed by its device (the Telegram spec, D14).
+        ("assistant-record-v2.schema.json", render(schemars::schema_for!(gruntas_client::assistant::attributed::AttributedRecord))),
         ("notebook.schema.json", render(schemars::schema_for!(gruntas_client::assistant::Notebook))),
         ("signed-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::SignedRecord))),
     ]

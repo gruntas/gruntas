@@ -31,6 +31,7 @@
 //! holds the in-memory record store and the scripted run the slices test
 //! with.
 
+pub mod attributed;
 pub mod basis;
 pub mod designation;
 #[cfg(feature = "fakes")]
@@ -88,6 +89,10 @@ pub enum RecordKind {
     // D10): any device but the kit writes it, each key in it signed by its
     // own browser device.
     ApprovalKeys,
+    // The assistant record in the attributed format (`attributed`,
+    // Telegram spec D14): a kind of its own, so a build older than it
+    // finds none and refuses the assistant's actions.
+    AssistantV2,
 }
 
 impl RecordKind {
@@ -97,6 +102,7 @@ impl RecordKind {
             RecordKind::Assistant => "assistant",
             RecordKind::Notebook => "notebook",
             RecordKind::ApprovalKeys => "approvalKeys",
+            RecordKind::AssistantV2 => "assistantV2",
         }
     }
 
@@ -105,6 +111,7 @@ impl RecordKind {
             RecordKind::Assistant => Label::AssistantRecord,
             RecordKind::Notebook => Label::Notebook,
             RecordKind::ApprovalKeys => Label::ApprovalKeys,
+            RecordKind::AssistantV2 => Label::AssistantRecordV2,
         }
     }
 
@@ -113,6 +120,7 @@ impl RecordKind {
             RecordKind::Assistant => 1,
             RecordKind::Notebook => 2,
             RecordKind::ApprovalKeys => 3,
+            RecordKind::AssistantV2 => 4,
         }
     }
 }
@@ -891,6 +899,9 @@ pub enum RecordRefusal {
     WrongSigner { signer: String, why: String },
     /// A revision lower than one this device has seen.
     LowerRevision { seen: u64, got: u64 },
+    /// An assistant record whose epoch is below one this device accepted:
+    /// an `off` undone.
+    LowerEpoch { seen: u64, got: u64 },
     /// Over a cap, or a part out of bounds.
     Content(Refusal),
 }
@@ -901,6 +912,7 @@ impl RecordRefusal {
             RecordRefusal::Unreadable(_) => "record_unreadable",
             RecordRefusal::WrongSigner { .. } => "wrong_signer",
             RecordRefusal::LowerRevision { .. } => "lower_revision",
+            RecordRefusal::LowerEpoch { .. } => "lower_epoch",
             RecordRefusal::Content(r) => r.code(),
         }
     }
@@ -912,6 +924,7 @@ impl std::fmt::Display for RecordRefusal {
             RecordRefusal::Unreadable(why) => write!(f, "the record does not read: {why}"),
             RecordRefusal::WrongSigner { signer, why } => write!(f, "the record is signed by device {signer}, which may not write it: {why}"),
             RecordRefusal::LowerRevision { seen, got } => write!(f, "the record is at revision {got}, lower than revision {seen} this device has seen"),
+            RecordRefusal::LowerEpoch { seen, got } => write!(f, "the assistant record is at epoch {got}, lower than epoch {seen} this device accepted: it would undo an off"),
             RecordRefusal::Content(r) => write!(f, "the record is refused: {r}"),
         }
     }
@@ -973,6 +986,21 @@ pub struct OpenRecord<'a> {
     /// The highest revision of this kind this device has seen, if any: a
     /// lower one is refused.
     pub seen: Option<u64>,
+    /// The approval keys this machine pinned (`approval::PINS_KEY`): a
+    /// widening entry of the attributed assistant record a browser added
+    /// counts only under one of them (`attributed`, Telegram spec D14).
+    pub pins: &'a [crate::approval::Pin],
+    /// The highest assistant record epoch this device accepted: an
+    /// assistant record below it is refused, so no writer turns the
+    /// assistant back on by lowering the epoch an `off` raised.
+    pub epoch: u64,
+    /// Whether this device accepted an attributed assistant record: from
+    /// then on the old kind is never read, and `seen` is the attributed
+    /// record's floor (Telegram spec D14).
+    pub attributed: bool,
+    /// What this device keeps against an entry a machine signed before
+    /// being put back by any writer (`attributed::Floors`, D14).
+    pub floors: &'a attributed::Floors,
 }
 
 /// The record `sealed`, opened and checked (D3): within `MAX_SEALED`, of
@@ -1045,7 +1073,7 @@ pub fn open_notebook(row: &Stored, at: &OpenRecord<'_>, record: &AssistantRecord
 /// `row` opened and held to the revision the registry gave it: a registry
 /// that relabels an old record with a higher revision would otherwise have
 /// the device take later real revisions for unchanged.
-fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
+pub(crate) fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let opened = open_record::<T>(&row.sealed, at)?;
     if opened.revision != row.revision {
         return Err(RecordRefusal::Unreadable(format!("it is signed at revision {} but the registry holds it as revision {}", opened.revision, row.revision)));

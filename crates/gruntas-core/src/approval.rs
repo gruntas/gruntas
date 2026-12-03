@@ -59,8 +59,10 @@ pub mod refusal {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Act {
     /// A plan approved: its steps' hashes, in order, exactly as `gruntas
-    /// ok` writes them (`assistant::Plan::hashes`).
-    Plan { steps: Vec<String> },
+    /// ok` writes them (`assistant::Plan::hashes`), and when it was
+    /// approved, RFC 3339 in UTC: the 30 minutes its steps may start in
+    /// run from it (D11), so no writer moves them later.
+    Plan { steps: Vec<String>, approved_at: String },
     /// A rule accepted, in its canonical form (`rule_bytes`).
     RuleAccept { rule: Rule },
     /// A rule deleted, in its canonical form: a kind of its own, so a
@@ -124,8 +126,8 @@ fn rule_bytes(r: &Rule) -> Vec<u8> {
 }
 
 /// What an approval key signs for `act` under `epoch`: `LABEL_APPROVAL_V1
-/// ‖ kind (1) ‖ epoch (8) ‖ the act's bytes` — a plan's step count (4) and
-/// hashes (32 each), a rule's canonical form, a lapse time or a day
+/// ‖ kind (1) ‖ epoch (8) ‖ the act's bytes` — a plan's step count (4),
+/// hashes (32 each) and approval time length-prefixed, a rule's canonical form, a lapse time or a day
 /// length-prefixed, a permission's input hash (32). Refused for an act
 /// that is not well formed, so a signer and a verifier never read one
 /// differently.
@@ -134,7 +136,7 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
     m.push(act.tag());
     m.extend_from_slice(&epoch.to_be_bytes());
     match act {
-        Act::Plan { steps } => {
+        Act::Plan { steps, approved_at } => {
             if steps.is_empty() || steps.len() > MAX_STEPS {
                 return Err(format!("a plan has 1 to {MAX_STEPS} steps, not {}", steps.len()));
             }
@@ -142,18 +144,13 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
             for s in steps {
                 m.extend_from_slice(&hash32("a step's hash", s)?);
             }
+            framed(&mut m, utc("a plan's approval time", approved_at)?.as_bytes());
         }
         Act::RuleAccept { rule } | Act::RuleDelete { rule } => {
             rule.check().map_err(|e| e.to_string())?;
             m.extend_from_slice(&rule_bytes(rule));
         }
-        Act::Lease { lapses } => {
-            let at: jiff::Timestamp = lapses.parse().map_err(|_| format!("{lapses:?} is not an RFC 3339 time"))?;
-            if at.to_string() != *lapses {
-                return Err(format!("{lapses:?} is not a time in its one UTC spelling ({at})"));
-            }
-            framed(&mut m, lapses.as_bytes());
-        }
+        Act::Lease { lapses } => framed(&mut m, utc("a lapse time", lapses)?.as_bytes()),
         Act::Resume { day } => {
             let d: jiff::civil::Date = day.parse().map_err(|_| format!("{day:?} is not a day (YYYY-MM-DD)"))?;
             if d.to_string() != *day {
@@ -164,6 +161,15 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
         Act::Permission { input_hash } => m.extend_from_slice(&hash32("a permission's input hash", input_hash)?),
     }
     Ok(m)
+}
+
+/// `t`, an RFC 3339 time in its one UTC spelling (`jiff::Timestamp`'s).
+fn utc<'t>(what: &str, t: &'t str) -> Result<&'t str, String> {
+    let at: jiff::Timestamp = t.parse().map_err(|_| format!("{what} {t:?} is not an RFC 3339 time"))?;
+    if at.to_string() != t {
+        return Err(format!("{what} {t:?} is not a time in its one UTC spelling ({at})"));
+    }
+    Ok(t)
 }
 
 /// An approval key's fingerprint: the first 16 bytes of SHA-256 over
