@@ -278,7 +278,7 @@ export class Inbox {
       }
       case "failed": {
         const l = c.list;
-        const card = el("article", { class: "card", data: { kind: "failed" } }, el("p", { class: "kind" }, `List failed · ${where}`), el("h2", {}, l.title || l.key), el("p", { class: "meta" }, l.project));
+        const card = el("article", { class: "card", data: l.holder ? { kind: "failed", session: l.holder } : { kind: "failed" } }, el("p", { class: "kind" }, `List failed · ${where}`), el("h2", {}, l.title || l.key), el("p", { class: "meta" }, l.project));
         if (l.holder) card.append(el("p", { class: "actions" }, this.button("Read the transcript", () => this.read(c.machine, l.holder, card)), this.button("Message the session", () => this.compose(c.machine, l.holder, card))));
         return card;
       }
@@ -369,7 +369,7 @@ export class Inbox {
     const key = waitKey(card);
     this.waiting.delete(key);
     // The card it was sent from, and the one drawn in its place since (a tab switched meanwhile).
-    const now = [...this.panel.querySelectorAll<HTMLElement>("article[data-busy]")].find((c) => waitKey(c) === key);
+    const now = key ? [...this.panel.querySelectorAll<HTMLElement>("article[data-busy]")].find((c) => waitKey(c) === key) : undefined;
     for (const c of new Set([card, ...(now ? [now] : [])])) {
       c.querySelectorAll(".actions, .own, .reply").forEach((n) => n.remove());
       delete c.dataset.busy;
@@ -464,10 +464,10 @@ function stateWord(state: string): string {
   }
 }
 
-/** What a card acts on, `<kind>:<decision or session>`; empty for a card that acts on neither. */
+/** What a card acts on, `decision:<id>` or `session:<id>`, the same in either tab; empty for a card that acts on neither. */
 function waitKey(card: HTMLElement): string {
-  const id = card.dataset.decision ?? card.dataset.session;
-  return id ? `${card.dataset.kind}:${id}` : "";
+  if (card.dataset.decision) return `decision:${card.dataset.decision}`;
+  return card.dataset.session ? `session:${card.dataset.session}` : "";
 }
 
 function errorWords(e: unknown): string {
