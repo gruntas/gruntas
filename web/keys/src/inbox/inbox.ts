@@ -60,6 +60,8 @@ export class Inbox {
   private readonly tabs: { needs: HTMLButtonElement; sessions: HTMLButtonElement };
   private readonly panel: HTMLElement;
   private readonly arming = new Set<HTMLButtonElement>();
+  /** The decisions and sessions whose act is waiting on its machine: their cards stay off, however often they are drawn. */
+  private readonly waiting = new Set<string>();
   private armedAt = 0;
   private armTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly visibility = () => this.rearm();
@@ -224,6 +226,7 @@ export class Inbox {
     const problems = [this.listProblem, ...this.machines.map((m) => m.problem)].filter((p): p is string => p !== null);
     const body = tab === "needs" ? this.needsYou(cards) : this.sessionsTab();
     this.panel.replaceChildren(...problems.map((p) => el("p", { class: "problem" }, p)), ...body);
+    for (const card of this.panel.querySelectorAll<HTMLElement>("article")) if (this.waiting.has(waitKey(card))) this.busy(card);
     this.panel.dataset.tab = tab;
     this.rearm();
     this.panel.querySelector<HTMLElement>("[data-ringed]")?.scrollIntoView({ block: "center" });
@@ -265,7 +268,7 @@ export class Inbox {
         const p = d.permission!;
         // The whole input an Allow approves, every control and format character shown as its code point: nothing cut, nothing hidden.
         const input = p.input === null ? "Its input is too long to show here, so it can only be denied from a phone." : visible(JSON.stringify(p.input, null, 2));
-        const card = el("article", { class: "card", data: { kind: "permission", decision: d.id } }, el("p", { class: "kind" }, `Permission · ${d.project} · ${where}`), el("h2", {}, `${visible(p.tool)} wants to run`), el("pre", { class: "input" }, input), el("p", { class: "meta" }, asked(d, this.now())));
+        const card = el("article", { class: "card", data: { kind: "permission", decision: d.id } }, el("p", { class: "kind" }, `Permission · ${d.project} · ${where}`), el("h2", {}, `${visible(p.tool.slice(0, 200))} wants to run`), el("pre", { class: "input" }, input), el("p", { class: "meta" }, asked(d, this.now())));
         if (d.id === this.ringed?.decision) card.dataset.ringed = "";
         const deny = this.button("Deny", () => this.decide(c.machine, d, card, { option: "b" }, "Deny"));
         const actions = el("p", { class: "actions" }, deny);
@@ -363,12 +366,19 @@ export class Inbox {
 
   private settle(card: HTMLElement, a: HostAnswer, label: string): void {
     const { ok, line } = outcome(a, label);
-    card.querySelectorAll(".actions, .own, .reply").forEach((n) => n.remove());
-    delete card.dataset.busy;
-    card.append(el("p", { class: ok ? "done" : "refused" }, line));
+    const key = waitKey(card);
+    this.waiting.delete(key);
+    // The card it was sent from, and the one drawn in its place since (a tab switched meanwhile).
+    const now = [...this.panel.querySelectorAll<HTMLElement>("article[data-busy]")].find((c) => waitKey(c) === key);
+    for (const c of new Set([card, ...(now ? [now] : [])])) {
+      c.querySelectorAll(".actions, .own, .reply").forEach((n) => n.remove());
+      delete c.dataset.busy;
+      c.append(el("p", { class: ok ? "done" : "refused" }, line));
+    }
   }
 
   private busy(card: HTMLElement): void {
+    if (waitKey(card)) this.waiting.add(waitKey(card));
     card.dataset.busy = "";
     card.querySelectorAll<HTMLButtonElement>("button").forEach((b) => (b.disabled = true));
   }
@@ -452,6 +462,12 @@ function stateWord(state: string): string {
     default:
       return "Session";
   }
+}
+
+/** What a card acts on, `<kind>:<decision or session>`; empty for a card that acts on neither. */
+function waitKey(card: HTMLElement): string {
+  const id = card.dataset.decision ?? card.dataset.session;
+  return id ? `${card.dataset.kind}:${id}` : "";
 }
 
 function errorWords(e: unknown): string {
