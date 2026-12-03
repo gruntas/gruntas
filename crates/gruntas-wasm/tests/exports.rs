@@ -28,7 +28,7 @@ const OPERATIONS: [&str; 24] = [
     "approve",         // a step-up act, with the approval key (Telegram D10)…
     "publish_approval_key", // …and that key, signed by this device
     "record_write",    // the assistant record, attributed (Telegram D14)
-    "open_assistant",  // the record and the notebook, for the Gruntas tab (Telegram D9)
+    "open_assistant",  // the record and the notebook, for the Gruntas tab and the inbox (Telegram D9)
     "sign_preferences", // the ring preferences (Telegram D8)
     "permission_input_hash", // what a permission prompt's Allow approves (Telegram D12)
     "lock",

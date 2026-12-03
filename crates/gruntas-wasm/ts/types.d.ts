@@ -66,10 +66,12 @@ export interface KeyWraps {
 export type CommandRequest =
   | { type: "ping"; session?: string | null }
   | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
-  | { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval }
-  | { type: "message"; session: string; text: string }
-  | { type: "interrupt"; session: string }
-  | { type: "assistantRequest"; text: string }
+  | { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval; via?: string | null }
+  | { type: "message"; session: string; text: string; via?: string | null }
+  | { type: "interrupt"; session: string; via?: string | null }
+  | { type: "read"; session: string; page?: string | null }
+  | { type: "ring"; nonce: string }
+  | { type: "assistantRequest"; text: string; via?: string | null }
   | { type: "ledger"; page?: string | null }
   | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
@@ -197,9 +199,29 @@ export type HostAnswer =
   | { type: "delivered"; session: string }
   | { type: "lists"; [key: string]: Json }
   | { type: "decided"; [key: string]: Json }
+  | { type: "ring"; class: string; item: RingItem; at: string }
   | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
   | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
   | { type: "lowered"; setting: string; value: string };
+
+/** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
+export type RingItem =
+  | { what: "decision"; decision: string; project: string; list: string }
+  | { what: "list"; project: string; list: string }
+  | { what: "session"; session: string }
+  | { what: "brief"; brief: string }
+  | { what: "wrap"; wrap: string }
+  | { what: "planStep"; plan: string; step: number };
+
+/** The assistant's recommendation for one open decision, from the notebook (`assistant::StoredRecommendation`). */
+export interface StoredRecommendation {
+  /** The machine that owns the decision, hex. */
+  machine: string;
+  decision: string;
+  option: string;
+  why: string;
+  evidence?: string[];
+}
 
 /** One entry of the assistant's ledger: a call a run made. `summary` and `why` are a run's words, untrusted. */
 export interface LedgerEntry {
@@ -282,7 +304,7 @@ export interface RuleProposal {
   proposedAt: string;
 }
 
-/** The assistant as the Mini App's Gruntas tab shows it (`openAssistant`, Telegram spec D9). */
+/** The assistant as the Mini App's Gruntas tab and inbox show it (`openAssistant`, Telegram spec D9). */
 export interface AssistantView {
   revision: number;
   epoch: number;
@@ -302,6 +324,8 @@ export interface AssistantView {
   approved: string[];
   brief: { id: string; at: string; text: string; wrap?: boolean } | null;
   notebookRefused: string | null;
+  /** The notebook's recommendations for open decisions, for the inbox's Needs you. */
+  recommendations: StoredRecommendation[];
 }
 
 /** The person's ring preferences (Telegram spec D8): each class on or off by its wire name, quiet hours (`HH:MM`) and the loud rings an hour; null turns either off. */

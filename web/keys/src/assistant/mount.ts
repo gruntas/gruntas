@@ -1,6 +1,7 @@
 // The Gruntas tab, put in the Mini App once its keys are unlocked
 // (`tg/main.ts`), and taken out when they lock: the tab's section of the
-// page, `#gruntas`, with the registry reached as this device.
+// page, `#gruntas`, which the inbox's third tab shows, with the registry
+// reached as this device.
 
 import type { Status } from "gruntas-protocol";
 import type { Bridge } from "../tg/bridge.ts";
@@ -24,7 +25,7 @@ export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> 
   const mine = ++generation;
   const root = section();
   const person = remembered();
-  root.hidden = false;
+  // Shown when the inbox's Gruntas tab is chosen (`inbox/inbox.ts`).
   if (!person) {
     root.textContent = "This phone doesn't know whose it is: pair it again with gruntas telegram.";
     return;

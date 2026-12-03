@@ -24,7 +24,7 @@
 
 use gruntas_core::Zeroizing;
 use gruntas_core::assistant::attributed;
-use gruntas_core::assistant::RecordKind;
+use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 pub use gruntas_core::assistant::attributed::BrowserWrite;
 use gruntas_core::device_chain::{Chain, Kind, SignedEntry};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, DeviceSigner};
@@ -206,12 +206,33 @@ pub enum CommandRequest {
         choice: Choice,
         #[serde(default)]
         approval: Option<gruntas_core::approval::Approval>,
+        #[serde(default)]
+        via: Option<String>,
     },
-    Message { session: String, text: String },
-    Interrupt { session: String },
+    Message {
+        session: String,
+        text: String,
+        #[serde(default)]
+        via: Option<String>,
+    },
+    Interrupt {
+        session: String,
+        #[serde(default)]
+        via: Option<String>,
+    },
+    /// A page of a session's redacted transcript (the Telegram spec, D9):
+    /// a machine takes it from a browser at `remote` full.
+    Read { session: String, page: Option<String> },
+    /// What a ring's nonce names, on the machine that rang (D7): a hint,
+    /// never authority.
+    Ring { nonce: String },
     /// The person's words to the assistant (the Telegram spec, D9), sent
     /// to the designated machine as the person's own: answered `reply`.
-    AssistantRequest { text: String },
+    AssistantRequest {
+        text: String,
+        #[serde(default)]
+        via: Option<String>,
+    },
     /// A page of the assistant's ledger, on the designated machine.
     Ledger { page: Option<String> },
     /// A setting of the target narrowed (D10, D11): every level takes it.
@@ -222,7 +243,8 @@ pub enum CommandRequest {
 /// RT04; the development registry stands in).
 pub const PREFERENCES: &str = "ring_preferences";
 
-/// The assistant as the Gruntas tab shows it (`Browser::open_assistant`).
+/// The assistant as the Gruntas tab and the inbox show it
+/// (`Browser::open_assistant`).
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantView {
@@ -255,6 +277,9 @@ pub struct AssistantView {
     pub approved: Vec<String>,
     /// The latest brief or wrap.
     pub brief: Option<gruntas_core::assistant::Brief>,
+    /// The notebook's recommendations for open decisions (D9, D10): what
+    /// the inbox's Needs you shows beside the asking agent's own.
+    pub recommendations: Vec<StoredRecommendation>,
     /// Why the notebook did not open, when it did not: the plans, the
     /// proposals, the pause and the brief are then not shown.
     pub notebook_refused: Option<String>,
@@ -604,7 +629,7 @@ impl Browser {
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
         if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a command's answer and its answer record, the assistant's records and the ring preferences"));
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the person's assistant record and notebook, and the ring preferences"));
         }
         self.sign("GET", target.to_string(), None, now_ms)
     }
@@ -627,7 +652,7 @@ impl Browser {
             if host.kind != Kind::Device {
                 return Err("a command goes to a machine, not to a browser or the recovery kit".into());
             }
-            command_of(request, &person(&l.name))?
+            command_of(request, &l.name)?
         };
         let id = uuid();
         let l = self.ready()?;
@@ -666,7 +691,7 @@ impl Browser {
     /// the approval key from `seed`, which only its own unlock derived;
     /// the rest take none.
     pub fn record_write(&mut self, user_id: &str, sealed: Option<&[u8]>, revision: u64, write: &BrowserWrite, seed: Option<&[u8]>, now_ms: i64) -> Result<RecordPut, String> {
-        use gruntas_core::assistant::{OpenRecord, RecordKind, Stored};
+        use gruntas_core::assistant::{OpenRecord, Stored};
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
@@ -689,7 +714,8 @@ impl Browser {
     /// the attributed record (`record`, as the registry holds it at
     /// `record_revision`) and the notebook (`notebook`, at its revision),
     /// each opened and its writer's signature checked, the notebook held to
-    /// the designated machine as its one writer. None for either: the
+    /// the designated machine as its one writer; its epoch is what a
+    /// step-up is approved under. None for either: the
     /// registry holds none. The designation is the one a machine signed;
     /// the rules, the lease and the approvals are the record's as written,
     /// whoever added them.
@@ -744,6 +770,7 @@ impl Browser {
             view.proposals = n.rule_proposals.iter().filter(|p| !accepted(p)).cloned().collect();
             view.plans = n.plans.iter().filter(|p| !plans::proposal_lapsed(p, now)).map(|p| ShownPlan { id: p.id.clone(), proposed_at: p.proposed_at.clone(), steps: p.steps.clone(), hashes: p.hashes() }).collect();
             view.brief = n.briefs.last().cloned();
+            view.recommendations = n.recommendations.clone();
         }
         Ok(view)
     }
@@ -792,8 +819,9 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 
 /// A route the key origin signs a GET of, by its target as sent: the person's
 /// device list (a page of it, by `after`), this browser's own wrapped key,
-/// the answer and answer record of a command sent to a device, the
-/// person's assistant record and notebook, and their ring preferences. Every
+/// a machine's status board, the answer and answer record of a command sent
+/// to a device, the person's assistant record and notebook, and their ring
+/// preferences. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
@@ -815,6 +843,8 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     }
     match (&segs[5..], query) {
         ([], None) => true,
+        // A machine's status board (D15): the Mini App's Sessions.
+        ([host, "status_board"], None) => device_shaped(host),
         ([], Some(q)) => q.strip_prefix("after=").is_some_and(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())),
         ([id, "key"], None) => id == &me,
         ([host, "commands", id], None) | ([host, "commands", id, "answer_record"], None) => device_shaped(host) && session_id_shaped(id) && !id.bytes().any(|b| b.is_ascii_uppercase()),
@@ -858,11 +888,18 @@ fn origin_shaped(o: &str) -> bool {
 
 /// The person's origin: what the key origin says of its own commands. A
 /// browser's `decide` names no session, and no command here names an agent.
-fn person(browser: &str) -> Origin {
-    Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some(browser.to_string()), attendance: None, via: None }
+/// `via` is a label (the Telegram spec, D10: `telegram` on what the Mini App
+/// sends), never what a host checks a browser by.
+fn person(browser: &str, via: &Option<String>) -> Result<Origin, String> {
+    if let Some(v) = via
+        && (v.is_empty() || v.chars().count() > lists::MAX_VIA || lists::clean(v) != *v)
+    {
+        return Err("a command's channel is empty, too long or not printable as given".into());
+    }
+    Ok(Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some(browser.to_string()), attendance: None, via: via.clone() })
 }
 
-fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String> {
+fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> {
     let session = |s: &str| session_id_shaped(s).then(|| s.to_string()).ok_or_else(|| "that is not a session id".to_string());
     Ok(match r {
         CommandRequest::Ping { session: None } => HostCommand::Ping { session: None },
@@ -876,7 +913,7 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
             }
             HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
         }
-        CommandRequest::Decide { decision, choice, approval } => {
+        CommandRequest::Decide { decision, choice, approval, via } => {
             if !session_id_shaped(decision) {
                 return Err("that is not a decision id".into());
             }
@@ -885,20 +922,32 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
                 Choice::Text(t) if !(1..=lists::MAX_ANSWER_TEXT).contains(&lists::clean(t).chars().count()) => return Err(format!("the answer is empty or longer than {} characters", lists::MAX_ANSWER_TEXT)),
                 _ => {}
             }
-            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: origin.clone(), approval: approval.clone() })
+            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: person(browser, via)?, approval: approval.clone() })
         }
-        CommandRequest::Message { session: s, text } => {
+        CommandRequest::Message { session: s, text, via } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
                 return Err(format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"));
             }
-            HostCommand::Message { session: session(s)?, text: text.clone(), origin: origin.clone() }
+            HostCommand::Message { session: session(s)?, text: text.clone(), origin: person(browser, via)? }
         }
-        CommandRequest::Interrupt { session: s } => HostCommand::Interrupt { session: session(s)?, origin: origin.clone() },
-        CommandRequest::AssistantRequest { text } => {
+        CommandRequest::Interrupt { session: s, via } => HostCommand::Interrupt { session: session(s)?, origin: person(browser, via)? },
+        CommandRequest::Read { session: s, page } => {
+            if page.as_ref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {
+                return Err("that is not a page cursor".into());
+            }
+            HostCommand::Read { session: session(s)?, page: page.clone() }
+        }
+        CommandRequest::Ring { nonce } => {
+            if !(nonce.len() == 32 && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+                return Err("a ring's nonce is 32 lowercase hex digits".into());
+            }
+            HostCommand::Ring(gruntas_core::ring::RingQuery { nonce: nonce.clone() })
+        }
+        CommandRequest::AssistantRequest { text, via } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
                 return Err(format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"));
             }
-            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: origin.clone() })
+            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: person(browser, via)? })
         }
         CommandRequest::Ledger { page } => {
             if page.as_deref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {

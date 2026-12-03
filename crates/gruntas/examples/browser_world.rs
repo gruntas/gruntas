@@ -11,23 +11,34 @@
 //!   ← {"cmd":"telegram", "answers"}  `gruntas telegram` starts, its questions
 //!                        answered by `answers` (`y|y`…): {"code", "session", "machine"}
 //!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
+//!   ← {"cmd":"remote", "level"}  the host's `remote` setting from now, written to its config: {"remote"}
+//!   ← {"cmd":"heard"}    the commands the host took, as it read them: {"heard": […]}
 //!   ← {"cmd":"assistant"} what the designated machine follows now (below)
 //!   ← {"cmd":"quit"}
 //!
-//! The host publishes a presence and a status board, and answers every
-//! `ping` it is sent, as a host does (the browser's, here), held to its
-//! `remote` setting in its config as a host holds a browser's commands.
+//! The host publishes a presence and a status board, and answers what a
+//! browser device sends it as a host does, under the `remote` setting in
+//! its config, read with its approval pins once a loop (steer until told,
+//! by `remote`, `gruntas telegram`'s second yes or a `lower`): `ping`;
+//! `lists`, with an open decision whose question carries markup, an answer
+//! under a rule still to be overridden, a permission prompt and a failed
+//! list; `decide` (an Allow held to the approval key pinned in its config,
+//! under the epoch it follows); `message` and `interrupt`; `read`, a
+//! transcript page; and `ring`, for one nonce (`RING_NONCE`) that names the
+//! open decision. The inbox's test (TG09) drives that.
 //!
 //! It is the assistant's designated machine too (the Telegram spec, D9,
 //! TG11), standing in for the daemon and its runs: it writes the
-//! attributed assistant record designating itself and a notebook holding a
-//! cap pause, a rule proposal and a brief; it answers `assistantRequest`
-//! (a plan of one step for a request, the brief for one that asks for it),
-//! `ledger` and `lower`; and it follows the record as a machine does, under
-//! the approval keys it pinned (`attributed::follow`), carrying out each
-//! plan approved there whose steps hash as the notebook's. `assistant`
-//! answers what that following counts: {"on", "epoch", "rules", "lapses",
-//! "resumedAt", "focus", "briefAt", "wrapAt", "carried", "remote"}.
+//! attributed assistant record designating itself and a notebook holding
+//! Gruntas's recommendation for the open decision, a cap pause, a rule
+//! proposal and a brief; it answers `assistantRequest` (a plan of one step
+//! for a request, the brief for one that asks for it), `ledger` and
+//! `lower`; and it follows the record as a machine does, under the approval
+//! keys it pinned (`attributed::follow`), carrying out each plan approved
+//! there whose steps hash as the notebook's. `assistant` answers what that
+//! following counts: {"on", "epoch", "rules", "lapses", "resumedAt",
+//! "focus", "briefAt", "wrapAt", "carried", "remote"}. The Gruntas tab's
+//! test (TG11) drives that.
 //!
 //! The stand-in registry cannot yet take a browser the way the real one will
 //! (the session-held pairing relay is the registry's to build): the browser
@@ -36,7 +47,7 @@
 
 use gruntas_client::approval::{Pin, PINS_KEY};
 use gruntas_client::assistant::attributed::{self, Floors};
-use gruntas_client::assistant::{self as assistant, AssistantRecord, Brief, Designation, LedgerEntry, Notebook, OpenRecord, Pause, PauseReason, Plan, RecordKind, RecordStore, RuleProposal, Step};
+use gruntas_client::assistant::{self as assistant, AssistantRecord, Brief, Designation, LedgerEntry, Notebook, OpenRecord, Pause, PauseReason, Plan, RecordKind, RecordStore, RuleProposal, Step, StoredRecommendation};
 use gruntas_client::device_chain::{Chain, Kind, SignedEntry, Subject};
 use gruntas_client::e2e::{self, DeviceId, DeviceSigner};
 use gruntas_client::host_command::{self, AssistantReply, HostAnswer, HostCommand, LedgerPage};
@@ -128,13 +139,19 @@ fn main() {
     store.save_user_keys(&UserKeys::new(batch.newest.clone(), []).unwrap()).unwrap();
     store.save_device_list(&batch.entries).unwrap();
     let user = gruntas_api::Client::new(&api, BROWSER).verify_key().unwrap().user_id;
-    let config = home.join(".gruntas/config.json");
-    let mut designated = Designated::start(&api, &home.join(".gruntas"), &user, host);
-    let follows = Arc::new(Mutex::new(serde_json::json!({})));
-    let following = Arc::clone(&follows);
 
-    // The host: a presence and a board, refreshed, and every ping answered.
+    // The host's config, where its `remote` setting and approval pins are
+    // kept, and the designated machine's records (TG11): the record
+    // designating the studio and the notebook beside it.
+    let config = home.join(".gruntas/config.json");
+    let designated = Designated::start(&api, &home.join(".gruntas"), &user, host);
+
+    // The host: a presence and a board, refreshed, and every command a
+    // browser may send answered as a host answers it.
+    let world = Arc::new(Mutex::new(Host { heard: Vec::new(), lists: fixture(), designated, follows: serde_json::json!({}) }));
     let host_api = api.clone();
+    let host_world = Arc::clone(&world);
+    let host_config = config.clone();
     std::thread::spawn(move || {
         let announcement = Announcement {
             device: host.to_string(),
@@ -144,37 +161,59 @@ fn main() {
             online_since_ms: jiff::Timestamp::now().as_millisecond(),
             instances: vec![],
             directories: vec!["/home/me/storefront".into()],
-            sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()],
+            sessions: vec![WORKING.into(), STALLED.into()],
             capacity: None,
             repositories: vec![],
             accepting: true,
             steer: None,
             form: Some(presence::Form::Laptop),
-            assistant_record: 0,
+            assistant_record: 1,
         };
-        let board = Board { device: host.to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: vec![], load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }] };
+        let task = |id: &str, state: status::TaskState, said: &str| status::Task {
+            id: id.into(),
+            status: status::TaskStatus { state, message: Some(status::Message::text(format!("m-{id}"), said)), timestamp: "2026-11-30T06:00:00Z".into() },
+            history: vec![],
+            metadata: status::TaskMetadata::default(),
+        };
+        let board = Board {
+            device: host.to_string(),
+            published_at: "2026-11-30T06:00:00Z".into(),
+            sessions: vec![WORKING.into(), STALLED.into()],
+            tasks: vec![task(WORKING, status::TaskState::Working, "Wiring the <b>checkout</b> form"), task(STALLED, status::TaskState::InputRequired, "Which staging database should I migrate?")],
+            load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }],
+        };
         loop {
             let chain = Chain::verify(&entries(&host_api, LAPTOP), None).unwrap();
             let keys = store.user_keys().unwrap().unwrap();
             let generation = chain.generation();
             let put = client.put_presence(&presence::seal(&announcement, &keys, generation, &host).unwrap(), 30);
             let _ = client.put_status_board(&status::seal_board(&board, &keys, generation, &host).unwrap());
-            let raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let remote = raw.get("remote").and_then(|r| r.as_str()).and_then(|r| Remote::parse(r).ok()).unwrap_or(Remote::Steer);
+            // The config, read once a loop: the `remote` setting and the
+            // approval keys pinned on a terminal.
+            let (remote, pins) = settings(&host_config);
+            let mut w = host_world.lock().unwrap();
+            // The record as the designated machine follows it (TG11): its
+            // epoch is what a step-up is approved under here.
+            w.follows = w.designated.follow(&keys, &chain, &pins, remote);
+            let epoch = w.follows["epoch"].as_u64().unwrap_or(EPOCH);
             for c in put.map(|p| p.commands).unwrap_or_default() {
                 let Some(from) = DeviceId::parse(&c.from) else { continue };
                 let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain, remote) {
-                    Ok(Ok(HostCommand::Ping { .. })) => HostAnswer::Pong { session: None },
-                    Ok(Ok(command)) => designated.answer(command, &config, &keys, &chain),
-                    Ok(Err(refused)) => refused,
                     Err(_) => continue,
+                    Ok(Err(refused)) => refused,
+                    Ok(Ok(command)) => {
+                        w.heard.push(serde_json::to_value(&command).unwrap());
+                        w.answer(command, &from, &At { chain: &chain, keys: &keys, pins: &pins, remote, epoch, config: &host_config })
+                    }
                 };
-                let answer = host_command::seal_answer(&answer, &c.id, &host, &from, &keys, generation).unwrap();
-                let _ = client.answer_host_command(&c.id, &answer);
+                let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host, &from, &keys, generation).unwrap();
+                if let Some(record) = record {
+                    let _ = client.put_answer_record(&c.id, &record);
+                }
+                let _ = client.answer_host_command(&c.id, &sealed);
             }
-            let pins = Pin::read(raw.get(PINS_KEY));
-            *following.lock().unwrap() = designated.follow(&keys, &chain, &pins, remote);
-            std::thread::sleep(Duration::from_millis(500));
+            drop(w);
+            std::thread::sleep(Duration::from_millis(300));
         }
     });
 
@@ -206,7 +245,15 @@ fn main() {
                 out(serde_json::json!({ "code": code, "session": session, "machine": host.to_string() }));
                 adding = Some((a, rx));
             }
-            Some("assistant") => out(follows.lock().unwrap().clone()),
+            Some("remote") => {
+                let level = Remote::parse(cmd["level"].as_str().unwrap_or_default()).unwrap();
+                let mut raw = read_config(&config);
+                raw.insert("remote".into(), level.name().into());
+                std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+                out(serde_json::json!({ "remote": level.name() }));
+            }
+            Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
+            Some("assistant") => out(world.lock().unwrap().follows.clone()),
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");
                 let deadline = Instant::now() + Duration::from_secs(60);
@@ -227,8 +274,133 @@ fn main() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The session the host's board shows, which a plan's step messages.
-const SESSION: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+/// The assistant record's epoch here, which a step-up is approved under.
+const EPOCH: u64 = 1;
+/// The sessions on the studio's board: one working, one waiting for input.
+const WORKING: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+const STALLED: &str = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e";
+/// The decisions: one open, one answered under a rule, one permission prompt.
+const OPEN: &str = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+const RULED: &str = "6c2d8a0f-3b5e-4f70-9b2c-4d6e8f0a2b3c";
+const PROMPT: &str = "7d3e9b1a-4c6f-4a81-8c3d-5e7f9a1b3c4d";
+const SECOND: &str = "8e4fa2b3-5d7a-4b92-9d4e-6f8a0b2c4d5e";
+const SECOND_PROMPT: &str = "9f50b3c4-6e8b-4ca3-8e5f-7a9b1c3d5e6f";
+/// The one nonce the studio rang, for the open decision.
+const RING_NONCE: &str = "00112233445566778899aabbccddeeff";
+
+/// What the studio's host holds, as the tests drive it.
+struct Host {
+    heard: Vec<serde_json::Value>,
+    lists: gruntas_client::lists::ListsPage,
+    /// The assistant's part (TG11), and what it followed last.
+    designated: Designated,
+    follows: serde_json::Value,
+}
+
+/// What a loop of the host read once, which every command it answers is
+/// held to: the chain, the keys, the pins and `remote` setting from its
+/// config, and the epoch the designated machine follows.
+struct At<'a> {
+    chain: &'a Chain,
+    keys: &'a gruntas_client::user_key::UserKeys,
+    pins: &'a [Pin],
+    remote: Remote,
+    epoch: u64,
+    config: &'a std::path::Path,
+}
+
+/// The host's config as JSON, empty when there is none yet.
+fn read_config(config: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read(config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The host's `remote` setting (steer when none is set) and the approval
+/// keys pinned, as its config holds them now.
+fn settings(config: &std::path::Path) -> (Remote, Vec<Pin>) {
+    let raw = read_config(config);
+    let remote = raw.get("remote").and_then(|r| r.as_str()).and_then(|r| Remote::parse(r).ok()).unwrap_or(Remote::Steer);
+    (remote, Pin::read(raw.get(PINS_KEY)))
+}
+
+/// The studio's lists and decisions. The open decision's question and an
+/// option carry markup, which the Mini App must show as text.
+fn fixture() -> gruntas_client::lists::ListsPage {
+    let ago = |minutes: i64| (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes)).to_string();
+    let decision = |id: &str, key: &str, question: &str, options: &[&str]| {
+        serde_json::json!({
+            "id": id, "key": key, "project": "github.com/acme/storefront", "list": "checkout", "question": question,
+            "options": options.iter().enumerate().map(|(i, l)| { let id = ["a", "b", "c"][i]; serde_json::json!({ "id": id, "label": l }) }).collect::<Vec<_>>(),
+            "openedBy": WORKING, "openedAt": ago(5), "state": "open"
+        })
+    };
+    let mut open = decision(OPEN, "provider", "<img src=x onerror=\"window.pwned=1\">Which payment provider for <b>checkout</b>?", &["Stripe", "Adyen <i>EU</i>"]);
+    open["recommendation"] = serde_json::json!({ "option": "a", "why": "Stripe has the SDK we already use." });
+    let mut ruled = decision(RULED, "retry", "Retry the flaky payment test?", &["Retry", "Skip"]);
+    ruled["kind"] = "retry".into();
+    ruled["reversible"] = true.into();
+    ruled["state"] = "answered".into();
+    ruled["answer"] = serde_json::json!({ "choice": { "option": "a" }, "by": { "user": "u", "device": "00", "kind": "agent", "role": "assistant" }, "at": ago(2) });
+    let second = decision(SECOND, "flag", "Name the feature flag?", &["checkout_v2", "new_checkout"]);
+    let permission = |id: &str, key: &str, command: &str| {
+        let mut p = decision(id, key, "Allow Bash?", &["Allow once", "Deny"]);
+        p["kind"] = "permission".into();
+        p["permission"] = serde_json::json!({ "tool": "Bash", "input": { "command": command }, "call": key });
+        p
+    };
+    let prompt = permission(PROMPT, "perm-1", "rm -rf node_modules");
+    let second_prompt = permission(SECOND_PROMPT, "perm-2", "npm test -- --grep checkout");
+    let failed = serde_json::json!({
+        "project": "github.com/acme/storefront", "key": "migrate", "title": "Migrate the orders table", "state": "failed",
+        "holder": { "session": STALLED, "since": ago(60) }, "counts": { "done": 1, "total": 3, "blocked": 0, "failed": 1 }, "openDecisions": 0, "updatedAt": ago(10)
+    });
+    let working = serde_json::json!({
+        "project": "github.com/acme/storefront", "key": "checkout", "title": "Checkout", "state": "waiting",
+        "holder": { "session": WORKING, "since": ago(60) }, "counts": { "done": 2, "total": 5, "blocked": 1, "failed": 0 }, "openDecisions": 1, "updatedAt": ago(5)
+    });
+    serde_json::from_value(serde_json::json!({ "at": ago(0), "lists": [working, failed], "decisions": [open, second, ruled, prompt, second_prompt] })).unwrap()
+}
+
+impl Host {
+    /// A command the host took, answered as a host answers it.
+    fn answer(&mut self, command: HostCommand, from: &DeviceId, at: &At<'_>) -> HostAnswer {
+        use gruntas_client::lists::{Answer, Answerer, Choice, DecisionState};
+        match command {
+            HostCommand::Ping { .. } => HostAnswer::Pong { session: None },
+            HostCommand::Lists(_) => HostAnswer::Lists(Box::new(self.lists.clone())),
+            HostCommand::Decide(d) => {
+                let Some(decision) = self.lists.decisions.iter_mut().find(|x| x.id == d.decision) else {
+                    return HostAnswer::refused("unknown_decision", "no such decision here");
+                };
+                if let Some(p) = decision.permission.as_deref()
+                    && d.choice == Choice::Option(gruntas_client::permission::ALLOW.into())
+                {
+                    let Some(approval) = d.approval.as_ref() else { return HostAnswer::refused("not_permitted", "Allow is a step-up") };
+                    let input_hash = gruntas_client::permission::input_hash(&decision.opened_by, &p.tool, p.input.as_ref().unwrap()).unwrap();
+                    let target = gruntas_client::approval::Target { machine: "studio", remote: at.remote, pins: at.pins, epoch: at.epoch, chain: at.chain };
+                    if let Err(e) = gruntas_client::approval::accept(&target, from, &gruntas_client::approval::Act::Permission { input_hash }, approval) {
+                        return HostAnswer::refused(e.code(), e.to_string());
+                    }
+                }
+                let by = Answerer { user: "u".into(), device: from.to_string(), kind: d.origin.kind, session: None, via: d.origin.via.clone(), role: None };
+                let replaced = decision.answer.as_ref().filter(|a| a.by.role.is_some()).map(|a| a.choice.clone());
+                decision.answer = Some(Answer { choice: d.choice.clone(), by, at: jiff::Timestamp::now().to_string(), replaced });
+                decision.state = DecisionState::Answered;
+                HostAnswer::Decided(Box::new(decision.clone()))
+            }
+            HostCommand::Message { session, .. } | HostCommand::Interrupt { session, .. } => HostAnswer::Delivered { session },
+            HostCommand::Read { session, .. } => HostAnswer::Page(host_command::TranscriptPage { session, text: "[you] Add Adyen behind a flag.\n[agent] Done: <script>alert(1)</script> is escaped in the template.".into(), next: None }),
+            HostCommand::Ring(q) if q.nonce == RING_NONCE => HostAnswer::Ring(Box::new(gruntas_client::ring::Rang {
+                class: gruntas_client::ring::Class::Decision,
+                item: gruntas_client::ring::Item::Decision { decision: OPEN.into(), project: "github.com/acme/storefront".into(), list: "checkout".into() },
+                at: jiff::Timestamp::now().to_string(),
+            })),
+            HostCommand::Ring(_) => HostAnswer::refused("unknown_ring", "this machine rang no such nonce in the last 7 days"),
+            // The assistant's, on the designated machine (TG11).
+            command @ (HostCommand::AssistantRequest(_) | HostCommand::Ledger(_) | HostCommand::Lower { .. }) => self.designated.answer(command, at.config, at.keys, at.chain),
+            _ => HostAnswer::refused("unknown_command", "the studio's stand-in host answers only what a browser sends"),
+        }
+    }
+}
 
 /// The designated machine's part (TG11): the records it writes, the
 /// commands it answers for the assistant, and the plans it carried out.
@@ -245,7 +417,8 @@ struct Designated {
 
 impl Designated {
     /// The record designating `me` (its lease in its last 3 days, so the
-    /// renewal is asked) and the notebook beside it.
+    /// renewal is asked) and the notebook beside it, with Gruntas's
+    /// recommendation for the open decision (TG09's Needs you).
     fn start(api: &str, dir: &std::path::Path, person: &str, me: DeviceId) -> Designated {
         let store = Keystore::new(dir);
         let client = gruntas_api::Client::new(api, LAPTOP).signed_by(DeviceSigner::new(me, store.signing_key().unwrap()).shared());
@@ -254,15 +427,17 @@ impl Designated {
         let now = jiff::Timestamp::now();
         let ago = |hours: i64| now.checked_sub(jiff::SignedDuration::from_hours(hours)).unwrap().to_string();
         let record = AssistantRecord {
-            epoch: 1,
-            designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: ago(28 * 24), brief: "08:30".into() }),
+            epoch: EPOCH,
+            designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: EPOCH, previous: None, reach: vec![me.to_string()], lease_start: ago(28 * 24), brief: "08:30".into() }),
             ..AssistantRecord::default()
         };
         let floors = Floors::default();
         let at = OpenRecord { person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: true, floors: &floors };
         attributed::write(&Registry(&client), &at, &me, &store.signing_key().unwrap(), None, &record, 0).unwrap();
+        let recommendation = StoredRecommendation { machine: me.to_string(), decision: OPEN.into(), option: "b".into(), why: "Adyen already settles the EU accounts.".into(), evidence: vec![] };
         let notebook = Notebook {
-            epoch: 1,
+            epoch: EPOCH,
+            recommendations: vec![recommendation],
             pause: Some(Pause { reason: PauseReason::Runs, since: ago(1) }),
             rule_proposals: vec![RuleProposal {
                 id: "q1".into(),
@@ -307,7 +482,7 @@ impl Designated {
             }
             HostCommand::AssistantRequest(ask) => {
                 let id = format!("p{}", self.notebook.plans.len() + 1);
-                let step = Step::Message { machine: self.me.to_string(), session: SESSION.into(), text: format!("Do as the person asked: {}", ask.text.trim()) };
+                let step = Step::Message { machine: self.me.to_string(), session: WORKING.into(), text: format!("Do as the person asked: {}", ask.text.trim()) };
                 self.notebook.plans.push(Plan { id: id.clone(), steps: vec![step], proposed_at: now });
                 self.save_notebook(keys, chain);
                 self.note("assistant_propose_plan", &format!("proposed plan {id}"), "ok");
@@ -347,7 +522,7 @@ impl Designated {
         let now = jiff::Timestamp::now();
         let due: Vec<Plan> = self.notebook.plans.iter().filter(|p| !self.carried.contains(&p.id) && assistant::plans::in_force(&record, &p.id, now).is_some_and(|a| a.steps == p.hashes())).cloned().collect();
         for p in due {
-            self.note("assistant_plan_step", &format!("plan {} step 1: a message to session {SESSION}", p.id), "ok");
+            self.note("assistant_plan_step", &format!("plan {} step 1: a message to session {WORKING}", p.id), "ok");
             self.carried.push(p.id);
         }
         let d = record.current();

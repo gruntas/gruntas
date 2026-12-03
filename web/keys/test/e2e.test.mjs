@@ -261,7 +261,7 @@ test("a browser pairs against `devices add`, unlocks, opens a board, and a ping'
     assert.equal((await ask({ op: "openPresence", host: info.host, sealed: presence.sealed })).result.form, "laptop");
     const board = (await registry(info, "GET", `/v1/users/${info.user}/devices/${info.host}/status_board`, { token: info.reader })).json.status_board;
     const opened = (await ask({ op: "openBoard", host: info.host, sealed: board.sealed })).result;
-    assert.deepEqual(opened.sessions, ["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"]);
+    assert.deepEqual(opened.sessions, ["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"]);
     assert.deepEqual(opened.loadHistory.map((l) => l.percent), [25, 50]);
 
     // A ping, sealed and signed by the key origin; the host answers; the answer opens.
@@ -358,11 +358,10 @@ function fakeTelegram(native = { available: true, granted: false, token: "", aut
  * carried to the stand-in, every URL kept. The Mini App's device-signed
  * requests (D15) are the registry train's to take without a session
  * (RT03): until then this carriage stands in for it, adding the person's
- * key to a request the Mini App signed (`asPerson`), which the stand-in
- * takes as the session's, and answering the cross-origin checks the
- * registry will.
+ * key to the Mini App's requests, which the stand-in takes as the
+ * session's, and answering the cross-origin checks the registry will.
  */
-async function telegramScenario(world, { asPerson = false } = {}) {
+async function telegramScenario(world) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
   const context = await chromium.launchPersistentContext(profile, {
     headless: true,
@@ -379,12 +378,15 @@ async function telegramScenario(world, { asPerson = false } = {}) {
     await context.route("https://api.gruntas.localhost/**", async (route) => {
       const r = route.request();
       const u = new URL(r.url());
+      // The Mini App's signed requests (TG09's inbox, TG11's Gruntas tab) cross origins with the device's headers: a preflight, answered as the registry will.
       const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": "content-type, x-krowk-device, x-krowk-timestamp, x-krowk-signature, x-krowk-signature-version" };
-      const signed = asPerson && r.headers()["x-krowk-signature"] !== undefined;
-      if (asPerson && r.method() === "OPTIONS" && !u.pathname.startsWith("/v1/telegram/")) return route.fulfill({ status: 204, headers: cors });
-      const person = signed ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
+      if (r.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      // The registry's device-signed routes without a session (RT03) are the
+      // registry train's: the stand-in takes the browser's key beside the
+      // signature, and is told the request came over https, as it was signed.
+      const extra = world.token && !u.pathname.startsWith("/v1/telegram/") ? { authorization: `Bearer ${world.token}`, "x-forwarded-proto": "https" } : {};
       const answer = await new Promise((resolve, reject) => {
-        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...person, host: "api.gruntas.localhost" } }, (res) => {
+        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), ...extra, host: "api.gruntas.localhost" } }, (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));
           res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -392,15 +394,14 @@ async function telegramScenario(world, { asPerson = false } = {}) {
         req.on("error", reject);
         req.end(r.postDataBuffer() ?? undefined);
       });
-      const headers = Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)]));
-      await route.fulfill({ status: answer.status, headers: signed ? { ...headers, ...cors } : headers, body: answer.body });
+      await route.fulfill({ status: answer.status, headers: { ...Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)])), ...cors }, body: answer.body });
     });
   }
   const errors = [];
-  const open = async (fragment) => {
+  const open = async (fragment, search = "") => {
     const page = await context.newPage();
     page.on("pageerror", (e) => errors.push(String(e)));
-    await page.goto(`${keysOrigin}/tg/#${fragment}`);
+    await page.goto(`${keysOrigin}/tg/${search}#${fragment}`);
     return page;
   };
   const said = (page, text, timeout = 30000) =>
@@ -504,6 +505,160 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
   }
 });
 
+// ------------------------------------------------- Needs you and Sessions (TG09)
+
+test("the Mini App's inbox: every card, each act reaching the host, a transcript, a permission denied and allowed, a ring's item, remote steer's refusal, and markup only ever as text", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info);
+    const started = await info.ask("telegram", { answers: "y|y" });
+    const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
+    const pairing = await s.open(launch);
+    await pairing.waitForSelector("#code", { state: "visible" });
+    await pairing.fill("#code", started.code);
+    await pairing.click("#pair");
+    await s.said(pairing, "This phone is paired", 60000);
+    const added = await info.ask("added");
+    assert.equal(added.config.remote, "full", added.said);
+    await pairing.close();
+    // Opened again as a ring's button or the bot's opens it: no pairing
+    // session in the launch, which would start a new pairing (TG08).
+    const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
+
+    const OPEN = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
+    const SECOND = "8e4fa2b3-5d7a-4b92-9d4e-6f8a0b2c4d5e";
+    const RULED = "6c2d8a0f-3b5e-4f70-9b2c-4d6e8f0a2b3c";
+    const PROMPT = "7d3e9b1a-4c6f-4a81-8c3d-5e7f9a1b3c4d";
+    const SECOND_PROMPT = "9f50b3c4-6e8b-4ca3-8e5f-7a9b1c3d5e6f";
+    const WORKING = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+    const STALLED = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e";
+    const card = (page, sel) => page.locator(`#panel article${sel}`);
+    const allArmed = (page) => page.waitForFunction(() => [...document.querySelectorAll("#panel button")].every((b) => !b.disabled), null, { timeout: 5000 });
+
+    // Opened from a ring: the machine resolves the nonce, and its decision opens, first.
+    const page = await s.open(opened, `?m=${info.host}&r=00112233445566778899aabbccddeeff`);
+    // Watched from the page itself: when the cards show, and when a button first arms.
+    await page.evaluate(() => {
+      window.__arming = {};
+      new MutationObserver(() => {
+        const a = window.__arming;
+        const buttons = [...document.querySelectorAll("#panel article button")];
+        if (a.shown === undefined && buttons.length) ((a.shown = performance.now()), (a.disabled = buttons.every((b) => b.disabled)));
+        if (a.shown !== undefined && a.armed === undefined && buttons.some((b) => !b.disabled)) a.armed = performance.now();
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+    });
+    await page.waitForSelector(`#panel article[data-decision="${OPEN}"]`, { timeout: 60000 });
+    await allArmed(page);
+    // Not armed before 800 ms: every button is disabled as the cards show, and arms 800 ms on.
+    const arming = await page.evaluate(() => window.__arming);
+    assert.equal(arming.disabled, true, "nothing is armed as it shows");
+    // The observer sees the cards a moment after they are drawn, more so on a loaded machine.
+    assert.ok(arming.armed - arming.shown >= 700, `armed ${arming.armed - arming.shown} ms after it showed`);
+    assert.equal(await page.getAttribute("#panel article >> nth=0", "data-decision"), OPEN, "the ring's decision is first");
+    assert.notEqual(await card(page, `[data-decision="${OPEN}"]`).getAttribute("data-ringed"), null);
+    assert.equal(await page.textContent("nav .tab >> nth=0"), "Needs you · 7");
+
+    // Each card renders.
+    const open = await card(page, `[data-decision="${OPEN}"]`).innerText();
+    assert.match(open, /Decision · github\.com\/acme\/storefront · studio/);
+    assert.ok(open.includes('<img src=x onerror="window.pwned=1">Which payment provider for <b>checkout</b>?'), open);
+    assert.match(open, /Asked 5 min ago by 0f0f0f0f/);
+    assert.match(open, /Gruntas recommends b\. Adyen already settles the EU accounts\./);
+    assert.match(open, /The agent suggests a\. Stripe has the SDK we already use\./);
+    assert.match(open, /Answer in your own words/);
+    assert.ok(open.includes("b: Adyen <i>EU</i>"), open);
+    assert.match(await card(page, `[data-kind="override"]`).innerText(), /Rule answer · .* · studio[\s\S]*Retry the flaky payment test\?[\s\S]*Your rule answered: Retry[\s\S]*Override/);
+    assert.match(await card(page, `[data-decision="${PROMPT}"]`).innerText(), /Permission · .* · studio[\s\S]*Bash wants to run[\s\S]*rm -rf node_modules[\s\S]*Deny[\s\S]*Allow with Face ID/);
+    assert.match(await card(page, `[data-kind="failed"]`).innerText(), /List failed · studio[\s\S]*Migrate the orders table[\s\S]*Read the transcript[\s\S]*Message the session/);
+    assert.match(await card(page, `[data-kind="stalled"]`).innerText(), /Waiting for you · studio[\s\S]*Which staging database should I migrate\?/);
+    // Markup in a question, an option and a board stays text: no element was made from it, and nothing ran.
+    assert.equal(await page.locator("#panel img, #panel b, #panel i, #panel script").count(), 0);
+    assert.equal(await page.evaluate(() => window.pwned), undefined);
+
+    // An answer, an own-words answer and an override reach the host.
+    await card(page, `[data-decision="${SECOND}"]`).getByRole("button", { name: "b: new_checkout" }).click();
+    await s.said(page, "Answered: new_checkout. The run carries on.");
+    await card(page, `[data-decision="${OPEN}"]`).getByRole("button", { name: "Answer in your own words" }).click();
+    await allArmed(page);
+    await card(page, `[data-decision="${OPEN}"]`).locator("textarea").fill("Adyen, behind a flag");
+    await card(page, `[data-decision="${OPEN}"]`).getByRole("button", { name: "Send" }).click();
+    await s.said(page, "Answered: Adyen, behind a flag. The run carries on.");
+    await card(page, `[data-kind="override"]`).getByRole("button", { name: "Override" }).click();
+    await allArmed(page);
+    await card(page, `[data-kind="override"]`).getByRole("button", { name: "b: Skip" }).click();
+    await s.said(page, "Answered: Skip. The run carries on.");
+
+    // A permission prompt denied in one tap, and another allowed with a second Face ID.
+    const auths = s.tg.native.auths;
+    await card(page, `[data-decision="${PROMPT}"]`).getByRole("button", { name: "Deny" }).click();
+    await s.said(page, "Answered: Deny. The run carries on.");
+    assert.equal(s.tg.native.auths, auths, "Deny takes no Face ID");
+    await card(page, `[data-decision="${SECOND_PROMPT}"]`).getByRole("button", { name: "Allow with Face ID" }).click();
+    await s.said(page, "Answered: Allow once. The run carries on.");
+    assert.equal(s.tg.native.auths, auths + 1, "Allow took a second Face ID");
+
+    // Sessions: Message, Interrupt, and a transcript page.
+    await page.click("nav .tab >> text=Sessions");
+    await allArmed(page);
+    const working = card(page, `[data-session="${WORKING}"]`);
+    assert.match(await working.innerText(), /Working · 0f0f0f0f[\s\S]*Wiring the <b>checkout<\/b> form/);
+    await working.getByRole("button", { name: "Read" }).click();
+    await page.waitForSelector(".transcript pre");
+    assert.ok((await working.locator(".transcript pre").innerText()).includes("<script>alert(1)</script> is escaped"));
+    await working.getByRole("button", { name: "Message" }).click();
+    await allArmed(page);
+    await working.locator("textarea").fill("Ship it after the tests pass");
+    await working.getByRole("button", { name: "Send" }).click();
+    await s.said(page, "Sent to the session.");
+    await card(page, `[data-session="${STALLED}"]`).getByRole("button", { name: "Interrupt" }).click();
+    await s.said(page, "Interrupted.");
+    assert.equal(await page.locator("#panel script, #panel b").count(), 0);
+    // What was answered stays answered: back on Needs you, only the failed list and the stalled session wait.
+    await page.click("nav .tab >> nth=0");
+    assert.equal(await page.textContent("nav .tab >> nth=0"), "Needs you · 2");
+    assert.deepEqual(await page.locator("#panel article").evaluateAll((a) => a.map((x) => x.dataset.kind)), ["failed", "stalled"]);
+
+    const heard = (await info.ask("heard")).heard;
+    const decided = (id) => heard.find((c) => c.type === "decide" && c.decision === id);
+    assert.deepEqual(decided(SECOND).choice, { option: "b" });
+    assert.deepEqual(decided(OPEN).choice, { text: "Adyen, behind a flag" });
+    assert.deepEqual(decided(RULED).choice, { option: "b" });
+    assert.deepEqual(decided(PROMPT).choice, { option: "b" });
+    assert.ok(!decided(PROMPT).approval, "a Deny carries no approval");
+    assert.deepEqual(decided(SECOND_PROMPT).choice, { option: "a" });
+    assert.match(decided(SECOND_PROMPT).approval?.signature ?? "", /^[0-9a-f]{128}$/, "the Allow carries the approval key's signature");
+    assert.deepEqual(heard.find((c) => c.type === "message"), { type: "message", session: WORKING, text: "Ship it after the tests pass", origin: heard.find((c) => c.type === "message").origin });
+    assert.ok(heard.some((c) => c.type === "interrupt" && c.session === STALLED));
+    assert.ok(heard.some((c) => c.type === "read" && c.session === WORKING));
+    assert.ok(heard.some((c) => c.type === "ring" && c.nonce === "00112233445566778899aabbccddeeff"));
+    // Every command carries via: telegram, and the person as its origin.
+    for (const c of heard.filter((c) => c.origin)) assert.deepEqual([c.origin.kind, c.origin.via], ["person", "telegram"], JSON.stringify(c));
+    await page.close();
+
+    // An unknown nonce opens Needs you, with nothing ringed.
+    const unknown = await s.open(opened, `?m=${info.host}&r=ffffffffffffffffffffffffffffffff`);
+    await unknown.waitForSelector("#panel article", { timeout: 60000 });
+    assert.equal(await unknown.getAttribute("#panel", "data-tab"), "needs");
+    assert.equal(await unknown.locator("[data-ringed]").count(), 0);
+    await unknown.close();
+
+    // At remote steer, reading a transcript is refused, naming the command that raises it.
+    assert.equal((await info.ask("remote", { level: "steer" })).remote, "steer");
+    const steer = await s.open(opened);
+    await steer.waitForSelector("#panel article", { timeout: 60000 });
+    await steer.click("nav .tab >> text=Sessions");
+    await allArmed(steer);
+    await card(steer, `[data-session="${WORKING}"]`).getByRole("button", { name: "Read" }).click();
+    await s.said(steer, "studio doesn't take this from a phone. On studio, run gruntas remote full.");
+    await steer.close();
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
 test("Telegram Desktop and Web are not devices: the Mini App says so and pairs nothing", async () => {
   const s = await telegramScenario(null);
   try {
@@ -542,7 +697,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
   const info = await startWorld();
   let s;
   try {
-    s = await telegramScenario(info, { asPerson: true });
+    s = await telegramScenario(info);
     const started = await info.ask("telegram", { answers: "y|y" });
     const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
     const pairing = await s.open(launch);
@@ -557,6 +712,8 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     // Opened again as a ring's Open opens it: no pairing session.
     const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
     const page = await s.open(opened);
+    // The inbox's third tab (TG09's Needs you and Sessions come first).
+    await page.click("nav .tab >> text=Gruntas", { timeout: 30000 });
     await page.waitForSelector("#tell", { state: "visible", timeout: 30000 });
     const faceIds = () => s.tg.native.auths;
     let before = await until(info, (a) => a.on);
@@ -662,6 +819,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
 
     // Opened again: the preferences as saved; the phone's own approval key under Settings.
     const again = await s.open(opened);
+    await again.click("nav .tab >> text=Gruntas", { timeout: 30000 });
     await again.waitForSelector("#ring-stalled");
     assert.equal(await again.isChecked("#ring-stalled"), false);
     assert.equal(await again.inputValue("#budget"), "4");

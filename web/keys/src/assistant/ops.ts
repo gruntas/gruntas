@@ -16,6 +16,7 @@
 
 import type { CommandRequest, RecordWrite } from "gruntas-wasm";
 import { KeyError, type Keys } from "../worker/keys";
+import { VIA_TELEGRAM } from "../inbox/gate.ts";
 
 /** The commands the tab sends; the other tabs send their own. */
 export const TAB_COMMANDS = ["assistantRequest", "ledger", "lower"] as const;
@@ -39,7 +40,9 @@ export function gruntasOp(k: Keys, m: Record<string, unknown>): Promise<unknown>
       const c = command as CommandRequest | null;
       if (!text(userId) || !text(to) || typeof c !== "object" || c === null) bad("gruntasCommand takes a user, a machine and a command");
       if (!(TAB_COMMANDS as readonly string[]).includes(c.type)) throw new KeyError("refused", `the Gruntas tab sends no ${String(c.type)}`);
-      return k.use((d) => d.sealHostCommand(userId, to, c, Date.now()));
+      // The person's request says it came from the Mini App (D10), as the inbox's commands do: a label, never what a machine checks.
+      const sent: CommandRequest = c.type === "assistantRequest" ? { ...c, via: VIA_TELEGRAM } : c;
+      return k.use((d) => d.sealHostCommand(userId, to, sent, Date.now()));
     }
     case "gruntasSign": {
       const { target } = m;

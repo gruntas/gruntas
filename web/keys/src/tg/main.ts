@@ -12,16 +12,25 @@
 // parameter is the pairing session's id), asks for the code; the code goes
 // to the worker alone, never into a URL. Agent-written text is drawn with
 // textContent only.
+//
+// Unlocked, it opens the inbox (TG09, `inbox/inbox.ts`): Needs you and
+// Sessions, on a ring's item when it was opened from one (`?m=&r=`), and
+// the Gruntas tab (TG11, `#gruntas`) beside them. The person's user id,
+// which the registry's paths name, is kept in this origin's localStorage at
+// pairing (`assistant/person.ts`): not a secret, and a wrong one opens
+// nothing, since every record and answer is checked against the person.
 
 import { Bridge, type BiometryInfo } from "./bridge.ts";
-import { info, newSecret } from "./biometry.ts";
+import { approvalSeed, info, newSecret } from "./biometry.ts";
 import { deviceFor, launchParams, nameApart, normalizeCode, NOT_A_DEVICE } from "./launch.ts";
 import { Relay, RelayError } from "./relay.ts";
 import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
 import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
-import { remember } from "../assistant/person.ts";
+import { remember, remembered } from "../assistant/person.ts";
+import { Inbox } from "../inbox/inbox.ts";
+import { ringOf } from "../inbox/model.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -30,6 +39,8 @@ const form = $<HTMLFormElement>("form");
 const code = $<HTMLInputElement>("code");
 const pair = $<HTMLButtonElement>("pair");
 const unlockButton = $<HTMLButtonElement>("unlock");
+const inboxRoot = $("inbox");
+const gruntasRoot = $("gruntas");
 
 const bridge = new Bridge(window as never);
 const vault = new Vault();
@@ -42,6 +53,7 @@ function say(heading: string, text: string): void {
 }
 
 let biometry: BiometryInfo | null = null;
+let inbox: Inbox | null = null;
 let paired = false;
 /** A pairing's outcome, said again after an unlock if a lock covered it. */
 let outcome: string | null = null;
@@ -78,12 +90,29 @@ async function unlock(): Promise<void> {
     unlockButton.hidden = false;
     return;
   }
+  const userId = remembered()?.userId;
+  if (!userId) return say("Gruntas", "Unlocked, but this phone doesn't know your account yet: pair it again with gruntas telegram.");
+  title.hidden = message.hidden = true;
+  inboxRoot.hidden = false;
+  inbox?.close();
+  inbox = new Inbox({ root: inboxRoot, gruntas: gruntasRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp: (reason) => approvalSeed(bridge, reason), api: registryOrigin(), userId });
+  try {
+    await inbox.open(ringOf(location.search));
+  } catch (e) {
+    title.hidden = message.hidden = false;
+    say("Gruntas", `The inbox didn't open: ${e instanceof Error ? e.message : String(e)}`);
+  }
   await mountGruntas(vault, bridge);
 }
 
 vault.onLock = () => {
   unmountGruntas();
   if (!paired) return;
+  inbox?.close();
+  inbox = null;
+  inboxRoot.hidden = true;
+  inboxRoot.replaceChildren();
+  title.hidden = message.hidden = false;
   say("Locked", "Gruntas locked while it was hidden.");
   unlockButton.hidden = false;
 };
@@ -134,7 +163,7 @@ form.addEventListener("submit", async (event) => {
     paired = true;
     say("This phone is paired", `${name} · one of your devices`);
     form.hidden = true;
-    // Whose phone it is, for the Gruntas tab (its fingerprint once published).
+    // Whose phone it is, for the inbox and the Gruntas tab (its fingerprint once published).
     remember({ userId: served.user_id, fingerprint: null });
     // The approval key, signed by the new device key, for the terminal's second yes to pin.
     try {

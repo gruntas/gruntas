@@ -86,6 +86,9 @@ impl Api for Native {
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         gruntas_core::permission::input_hash(session, tool, &input)
     }
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now: i64) -> Result<Value, String> {
+        v(self.0.open_assistant(user, record, notebook, now))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -111,6 +114,7 @@ scenarios!(
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
     writes_the_assistant_record_with_attribution,
+    opens_the_assistants_epoch_and_recommendations,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's
@@ -152,7 +156,9 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(!allowed("GET", "/v1/users/u1/devices/x/commands/y", me));
     assert!(!allowed("GET", "/v1/users/u 1/devices", me));
     assert!(!allowed("GET", "/v1/users/u1/devices/", me));
-    // The Mini App's Gruntas tab's reads (Telegram spec D8, D9).
+    // The Mini App's reads (Telegram spec D8, D9, D15): a machine's board
+    // for the inbox, the person's two records, and the ring preferences.
+    assert!(allowed("GET", &format!("/v1/users/u1/devices/{host}/status_board"), me));
     assert!(allowed("GET", "/v1/users/u1/records/assistantV2", me));
     assert!(allowed("GET", "/v1/users/u1/records/notebook", me));
     assert!(allowed("GET", "/v1/users/u1/ring_preferences", me));

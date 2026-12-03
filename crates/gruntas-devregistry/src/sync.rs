@@ -315,19 +315,24 @@ pub fn signed(app: &App, req: &mut Req, act: impl FnOnce(&App, &mut Req, &str) -
 /// device are `devices.rs` and `pairings.rs`, which skip the last.
 pub fn active(app: &App, req: &Req) -> Result<String, Resp> {
     let s = app.lock();
-    let who = crate::devices::caller_of(&s.sync, req)?;
+    active_in(&s.sync, req)
+}
+
+/// `active`, under a lock the caller holds.
+pub fn active_in(s: &SyncStore, req: &Req) -> Result<String, Resp> {
+    let who = crate::devices::caller_of(s, req)?;
     // A browser device is held by the person's session, not by a key of its
     // own: a request signed by one on the person's list, under a key that
     // speaks for no device, is the session's (D14). The registry's own
     // routes for it are the registry's to build; this lets the key origin's
     // browser test reach the ones it needs.
-    if !s.sync.bindings.contains_key(&who.key)
+    if !s.bindings.contains_key(&who.key)
         && let Some(device) = req.header("X-Krowk-Device").map(str::to_ascii_lowercase)
-        && s.sync.people.get(&who.person).and_then(|p| p.device(&device)).is_some_and(|d| d.kind == "browser" && d.active())
+        && s.people.get(&who.person).and_then(|p| p.device(&device)).is_some_and(|d| d.kind == "browser" && d.active())
     {
         return Ok(device);
     }
-    crate::devices::key_device(&s.sync, &who)
+    crate::devices::key_device(s, &who)
 }
 
 /// The three signature headers, or the refusal for a request without them.

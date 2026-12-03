@@ -10,6 +10,13 @@
 //   aDevice, code} · pairingMessage {step, message?} · pairCancel ·
 //   publishApprovalKey {userId}
 //
+// and the inbox's (TG09, `inbox/gate.ts`): inboxState · inboxSign {target}
+// · inboxAdoptDeviceList {entries} · inboxOpenBoard {host, sealed} ·
+// inboxOpenAnswer {command, host, sealed, record?} · inboxOpenAssistant
+// {userId, record?, recordRevision, notebook?, notebookRevision} ·
+// inboxCommand {userId, to, command, seed?}, every command carrying
+// `via: "telegram"`.
+//
 // and the Gruntas tab's, `assistant/ops.ts` (`gruntas…`).
 //
 // Pairing's outgoing messages and the pairing page's events are pushed as
@@ -23,6 +30,7 @@ import { KeyError, Keys } from "../worker/keys";
 import { Store } from "../worker/store";
 import { Pairing, PairingError } from "../worker/pairing.ts";
 import { gruntasOp } from "../assistant/ops.ts";
+import { INBOX_OPS, InboxGate, VIA_TELEGRAM } from "../inbox/gate.ts";
 
 /** The Mini App's enrollment names no passkey: its key comes from Telegram's biometric token. */
 const TOKEN_CREDENTIAL = new TextEncoder().encode("telegram-biometric-token");
@@ -42,6 +50,7 @@ const keys: Promise<Keys> = (async () => {
 })();
 
 let pairing: Pairing | undefined;
+let inbox: InboxGate | undefined;
 /** The approval seed from a pairing's one Face ID, until the new device publishes its key. */
 let approvalSeed: Uint8Array | null = null;
 const pairingOf = (k: Keys) =>
@@ -101,6 +110,7 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
       }
     }
     default: {
+      if ((INBOX_OPS as readonly unknown[]).includes(m.op)) return (inbox ??= new InboxGate(k, VIA_TELEGRAM)).answer(m);
       const tab = gruntasOp(k, m);
       if (tab) return tab;
       throw new KeyError("refused", `${String(m.op)} is not an operation the Mini App's worker has`);

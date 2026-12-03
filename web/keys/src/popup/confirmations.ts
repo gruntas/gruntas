@@ -138,7 +138,8 @@ export class Confirmations {
   hostCommand(userId: string, to: string, command: CommandRequest, device: Device): HostCommandResult {
     if (command.type === "ping" || command.type === "lists") return { kind: "signed", post: device.sealHostCommand(userId, to, command, this.options.now()) };
     // The person's request to the assistant, its ledger and a lower are the
-    // Mini App's own (the Telegram spec, D9): never sealed on a frame's word.
+    // Mini App's own (the Telegram spec, D9), and so are the inbox's read
+    // and ring (TG09, `inbox/gate.ts`): never sealed on a frame's word.
     if (command.type !== "message" && command.type !== "interrupt" && command.type !== "decide") throw new ConfirmationError(fail("refused", `the key frame sends no ${String(command.type)}`));
     const target = device.state().devices.find((d) => d.id === to);
     if (target === undefined) throw new ConfirmationError(fail("refused", "that device is not on your verified device list"));
