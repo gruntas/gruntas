@@ -286,6 +286,14 @@ export interface ApprovalPublication {
   fingerprint: string;
 }
 
+/** The desktop's approval key put into the person's `approvalKeys` record: the signed PUT, the revision it writes and the one it replaces, and the key's fingerprint. */
+export interface ApprovalRecordPut {
+  fingerprint: string;
+  revision: number;
+  replaces: number;
+  request: SignedRequest;
+}
+
 /** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
 export type Step =
   | { type: "message"; machine: string; session: string; text: string }

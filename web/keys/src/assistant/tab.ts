@@ -408,7 +408,7 @@ export class GruntasTab {
       fingerprint.textContent = "";
       fingerprint.append(button(`Show its approval key with ${this.words.proof}`, "fingerprint-show", () => this.act(async () => {
         this.fingerprint = await reveal();
-        return "Pin it on a machine with gruntas remote full.";
+        return "Published: pin it on a machine with gruntas remote full.";
       })));
     }
     s.append(this.lower(), this.rings(), el("h3", { text: `This ${this.words.device}` }), fingerprint);

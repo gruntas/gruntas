@@ -30,10 +30,12 @@ breaking changes may affect it without notice.
   armed after 800 ms. Approving a plan, accepting or deleting a rule,
   renewing the lease, resuming and allowing a permission prompt ask your
   passkey again at that moment, under a second PRF salt, for this
-  browser's approval key; Settings shows that key's fingerprint, which
-  `gruntas remote full` pins. A browser that isn't paired is told so, with
-  a link to pairing. The page talks to the registry's API alone and runs no
-  Telegram code.
+  browser's approval key. Settings publishes that key, after one passkey
+  ceremony, where `gruntas remote full` on any machine lists it to pin, and
+  shows its fingerprint. A ring's Open button for a phone that falls back to
+  the browser now carries the ring's item too. A browser that isn't paired
+  is told so, with a link to pairing. The page talks to the registry's API
+  alone and runs no Telegram code.
 - **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
   Mini App shows what needs you across your machines: open decisions with
   Gruntas's recommendation (from the assistant's notebook) and the asking

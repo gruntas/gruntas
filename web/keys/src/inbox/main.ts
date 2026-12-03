@@ -12,17 +12,19 @@
 // the worker and is wiped there. No Telegram bridge code is in this page.
 //
 // The person's user id, which the registry's paths name, is the pairing
-// link's (`pair/main.ts` keeps it), or the dashboard's link's `#user=`:
-// not a secret, and a wrong one opens nothing, since every record and
-// answer is checked against the person's keys.
+// link's (`pair/main.ts` keeps it), or the dashboard's link's `#user=` when
+// none is kept: not a secret, and a wrong one opens nothing, since every
+// record and answer is checked against the person's keys.
 
 import type { Status } from "gruntas-protocol";
+import type { ApprovalRecordPut, SignedRequest } from "gruntas-wasm";
 import { connectWorker } from "../frame/worker.ts";
 import { unlockKey } from "../passkey/passkey";
 import { approvalSeedFromPasskey } from "../approval/approval.ts";
 import { Store } from "../worker/store";
 import { registryOrigin } from "../worker/registry.ts";
 import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
+import { Registry, unhex } from "../assistant/gruntas.ts";
 import { BROWSER_KEY, remember, remembered, type Person } from "../assistant/person.ts";
 import { Inbox } from "./inbox.ts";
 import { ringOf } from "./model.ts";
@@ -74,11 +76,16 @@ const worker = {
 
 // --------------------------------------------------------------- the person
 
-/** Whose browser this is: the dashboard's `#user=` taken and kept, else what pairing kept. */
+/**
+ * Whose browser this is: what pairing kept, or, for a browser paired before
+ * it kept one, the dashboard's link's `#user=`, kept from then on. A link
+ * never replaces what is kept: anyone can send one.
+ */
 function person(): Person | null {
-  const fromLink = new URLSearchParams(location.hash.slice(1)).get("user");
   const kept = remembered(localStorage, BROWSER_KEY);
-  if (fromLink && /^[A-Za-z0-9_-]{1,64}$/.test(fromLink) && fromLink !== kept?.userId) remember({ userId: fromLink, fingerprint: null }, localStorage, BROWSER_KEY);
+  if (kept) return kept;
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get("user");
+  if (fromLink && /^[A-Za-z0-9_-]{1,64}$/.test(fromLink)) remember({ userId: fromLink, fingerprint: null }, localStorage, BROWSER_KEY);
   return remembered(localStorage, BROWSER_KEY);
 }
 
@@ -128,11 +135,18 @@ async function open(): Promise<void> {
   inboxRoot.hidden = false;
   inbox?.close();
   inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => worker.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: me.userId, gruntas: gruntasRoot, proof: PROOF });
+  // This browser's approval key, published where `gruntas remote full` lists it (D10): the person's
+  // `approvalKeys` record, read, this key put in it by the worker, and written back.
   const reveal = async () => {
-    const seed = await stepUp("Show this browser's approval key");
-    const r = await worker.call<{ fingerprint: string }>("publishApprovalKey", { userId: me.userId, seed }, [seed.buffer as ArrayBuffer]);
-    remember({ userId: me.userId, fingerprint: r.fingerprint }, localStorage, BROWSER_KEY);
-    return r.fingerprint;
+    const registry = new Registry(registryOrigin());
+    const target = `/v1/users/${me.userId}/records/approvalKeys`;
+    const held = await registry.send<{ record?: { sealed?: string; revision?: number } }>(await worker.call<SignedRequest>("gruntasSign", { target }));
+    const record = held?.record?.sealed && typeof held.record.revision === "number" ? { sealed: unhex(held.record.sealed), revision: held.record.revision } : null;
+    const seed = await stepUp("Publish this browser's approval key");
+    const put = await worker.call<ApprovalRecordPut>("approvalKeyPut", { userId: me.userId, seed, record: record?.sealed ?? null, recordRevision: record?.revision ?? 0 }, [seed.buffer as ArrayBuffer]);
+    await registry.send(put.request);
+    remember({ userId: me.userId, fingerprint: put.fingerprint }, localStorage, BROWSER_KEY);
+    return put.fingerprint;
   };
   const gruntas = mountGruntas({ worker, stepUp, person: me, words: { proof: PROOF, device: "browser" }, reveal });
   try {

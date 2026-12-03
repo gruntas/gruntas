@@ -370,7 +370,8 @@ test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlo
     assert.equal(heard.origin.kind, "person");
     assert.equal(heard.origin.via ?? null, null, "a desktop's command says no via");
 
-    // The Gruntas tab: this browser's approval key, shown after a ceremony of its own, pinned at a terminal.
+    // The Gruntas tab: this browser's approval key, published after a ceremony of its own into the
+    // person's approvalKeys record, which a machine lists and pins as `gruntas remote full` does.
     await info.ask("remote", { level: "full" });
     await keysTab.click('nav .tab[data-tab="gruntas"]');
     await keysTab.waitForSelector("#fingerprint-show", { state: "visible", timeout: 30000 });
@@ -380,7 +381,7 @@ test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlo
     await keysTab.waitForFunction(() => /^Approval key \S+$/.test(document.getElementById("fingerprint")?.textContent ?? ""), null, { timeout: 30000 });
     assert.equal(await s.ceremonies(), before + 1);
     const fingerprint = (await keysTab.textContent("#fingerprint")).replace("Approval key ", "");
-    assert.equal((await info.ask("pin", { name: "Chrome on Linux", fingerprint })).pins, 1);
+    assert.deepEqual(await info.ask("pin", { name: "Chrome on Linux" }), { pins: 1, fingerprint });
 
     // A plan, approved with a second passkey ceremony under the approval salt; the machine checks it under the key it pinned.
     await keysTab.fill("#tell", "Rerun the storefront's tests");

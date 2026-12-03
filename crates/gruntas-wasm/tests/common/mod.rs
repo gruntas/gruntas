@@ -43,6 +43,7 @@ pub trait Api: Sized {
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String>;
     fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String>;
@@ -397,7 +398,7 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/devices/../status_board")),
         ("PUT", format!("/v1/users/{USER}/records/notebook")),
         ("GET", format!("/v1/users/{USER}/records/assistant")),
-        ("GET", format!("/v1/users/{USER}/records/approvalKeys")),
+        ("PUT", format!("/v1/users/{USER}/records/approvalKeys")),
         ("GET", format!("/v1/users/{USER}/records/notebook?known=1")),
         ("GET", format!("/v1/users/{USER}/records/notebook/x")),
         ("GET", format!("/v1/users/{USER}/records")),
@@ -733,6 +734,40 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
     assert_eq!(listed[0].fingerprint, key.fingerprint());
     assert!(ApprovalKeys { keys: vec![serde_json::from_value(out["published"].clone()).unwrap()] }.listed("someone-else", &w.chain).is_empty());
     assert!(A::new(ORIGIN).unwrap().publish_approval_key(USER, &seed).is_err(), "unpaired");
+}
+
+/// TG10 (D10): the desktop's approval key, put into the person's
+/// `approvalKeys` record one revision up, beside the keys already there,
+/// in place of its own earlier one; a machine lists it under the browser's
+/// signature. A record the registry gives under another revision is refused.
+pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
+    use gruntas_core::approval::{ApprovalKey, ApprovalKeys};
+    use gruntas_core::assistant::{open_record, OpenRecord};
+    let mut w = World::new();
+    let (mut b, _, me) = paired::<A>(&mut w);
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
+    let sealed_of = |put: &Value| {
+        let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
+        e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap()
+    };
+    let first = b.approval_key_put(USER, &[4u8; 32], None).unwrap();
+    assert_eq!((first["revision"].as_u64(), first["replaces"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(first["request"]["method"], "PUT");
+    assert_eq!(first["request"]["target"], format!("/v1/users/{USER}/records/approvalKeys"));
+    assert_eq!(first["fingerprint"], ApprovalKey::from_seed(&[4u8; 32]).unwrap().fingerprint());
+    let record = sealed_of(&first);
+    let opened = open_record::<ApprovalKeys>(&record, &at).unwrap();
+    let listed = opened.record.listed(USER, &w.chain);
+    assert_eq!((listed.len(), listed[0].device.to_string(), &listed[0].fingerprint), (1, me.clone(), &first["fingerprint"].as_str().unwrap().to_string()));
+    // Again, with a new key: one key for this device, at revision 2.
+    let second = b.approval_key_put(USER, &[5u8; 32], Some((&record, 1))).unwrap();
+    assert_eq!((second["revision"].as_u64(), second["replaces"].as_u64()), (Some(2), Some(1)));
+    let listed = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record.listed(USER, &w.chain);
+    assert_eq!(listed.iter().map(|l| l.fingerprint.clone()).collect::<Vec<_>>(), vec![ApprovalKey::from_seed(&[5u8; 32]).unwrap().fingerprint()]);
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((&record, 2))).is_err(), "held to the revision the registry gave");
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((b"not sealed", 1))).is_err());
+    assert!(b.approval_key_put("../x", &[5u8; 32], None).is_err());
+    assert!(A::new(ORIGIN).unwrap().approval_key_put(USER, &[5u8; 32], None).is_err(), "unpaired");
 }
 
 /// TG04 (Telegram spec D14): a paired browser writes the attributed

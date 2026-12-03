@@ -60,6 +60,13 @@ export class InboxGate {
     this.now = now;
   }
 
+  /** The keys locked: what was opened before is forgotten, so nothing is signed on it after an unlock. */
+  lock(): void {
+    this.sessions.clear();
+    this.decisions.clear();
+    this.epoch = null;
+  }
+
   answer(m: Incoming): Promise<unknown> {
     switch (m.op) {
       case "inboxState":

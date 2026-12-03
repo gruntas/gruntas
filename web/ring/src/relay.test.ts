@@ -134,7 +134,7 @@ test("each class renders its fixed template, with one Open button to the Mini Ap
 test("silent sets disable_notification, and fallback opens the inbox in a url button", async () => {
   assert.equal((await ring({ ...good, silent: true, fallback: true })).status, 200);
   assert.equal(calls[0]!.body.disable_notification, true);
-  assert.deepEqual(calls[0]!.body.reply_markup, { inline_keyboard: [[{ text: "Open", url: "https://keys.gruntas.com/inbox" }]] });
+  assert.deepEqual(calls[0]!.body.reply_markup, { inline_keyboard: [[{ text: "Open", url: `https://keys.gruntas.com/inbox?m=${good.fingerprint}&r=${good.nonce}` }]] });
 });
 
 test("a bad bearer is 401, and nothing is sent", async () => {

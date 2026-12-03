@@ -21,8 +21,10 @@
 //    ops (`inbox/gate.ts`, one gate a port, so a steer or an answer is
 //    signed only for what that page opened, on its own button: the page is
 //    a top-level key-origin window, as the popup is), the Gruntas tab's
-//    (`assistant/ops.ts`), and `publishApprovalKey {userId, seed}`, the
-//    seed from a passkey ceremony under the approval salt, wiped. It hears
+//    (`assistant/ops.ts`), and `approvalKeyPut {userId, seed, record?,
+//    recordRevision}`: this browser's approval key, from the seed of a
+//    passkey ceremony under the approval salt (wiped), put into the
+//    person's `approvalKeys` record for `gruntas remote full` to list. It hears
 //    `locked` and `unlocked` as the frames do.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
@@ -43,9 +45,12 @@ type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
 const inboxes = new Set<MessagePort>();
+/** Each inbox port's gate: what that page opened, forgotten at every lock. */
+const inboxGates = new Set<InboxGate>();
 
 function broadcast(event: FrameEvent): void {
   for (const port of frames) port.postMessage(event);
+  if (event.event === "locked") for (const g of inboxGates) g.lock();
   if (event.event === "locked" || event.event === "unlocked") for (const port of inboxes) port.postMessage(event);
 }
 
@@ -198,11 +203,11 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
       broadcast({ kind: "event", event: "unlocked", status });
       return status;
     }
-    case "publishApprovalKey": {
-      const { userId, seed } = m;
+    case "approvalKeyPut": {
+      const { userId, seed, record, recordRevision } = m;
       try {
-        if (!text(userId) || !bytes(seed) || seed.length !== 32) bad("publishApprovalKey takes a user and the approval seed");
-        return await k.use((d) => d.publishApprovalKey(userId, seed));
+        if (!text(userId) || !bytes(seed) || seed.length !== 32 || !(record === null || record === undefined || bytes(record)) || typeof recordRevision !== "number") bad("approvalKeyPut takes a user, the approval seed, and the record with its revision");
+        return await k.use((d) => d.approvalKeyPut(userId, seed, record ?? undefined, recordRevision, Date.now()));
       } finally {
         if (bytes(seed)) seed.fill(0);
       }
@@ -216,6 +221,12 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
   }
 }
 
+function gateFor(k: Keys): InboxGate {
+  const g = new InboxGate(k, null);
+  inboxGates.add(g);
+  return g;
+}
+
 function serve(port: MessagePort, role: Role): void {
   if (role === "frame") {
     frames.add(port);
@@ -225,7 +236,10 @@ function serve(port: MessagePort, role: Role): void {
   let gate: InboxGate | null = null;
   if (role === "inbox") {
     inboxes.add(port);
-    port.addEventListener("close", () => inboxes.delete(port));
+    port.addEventListener("close", () => {
+      inboxes.delete(port);
+      if (gate) inboxGates.delete(gate);
+    });
   }
   port.onmessage = async (event: MessageEvent) => {
     const m = (event.data ?? {}) as Incoming;
@@ -236,7 +250,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= new InboxGate(k, null))) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : await pairing(k, m);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });

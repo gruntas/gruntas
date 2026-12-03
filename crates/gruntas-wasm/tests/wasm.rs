@@ -113,6 +113,12 @@ impl Api for Wasm {
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         self.0.permission_input_hash(session, tool, to_js(&input)).map_err(words)
     }
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.approval_key_put(user, &mut copy, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, common::NOW as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
         self.0.open_assistant(user, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, notebook.map(|(b, _)| b.to_vec()), notebook.map_or(0, |(_, r)| r) as f64, common::NOW as f64).map(json).map_err(words)
     }
@@ -146,4 +152,5 @@ scenarios!(
     publishes_its_approval_key_signed_by_its_device,
     writes_the_assistant_record_with_attribution,
     opens_the_assistants_epoch_and_recommendations,
+    puts_its_approval_key_into_the_persons_record,
 );

@@ -86,6 +86,9 @@ impl Api for Native {
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         gruntas_core::permission::input_hash(session, tool, &input)
     }
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String> {
+        v(self.0.approval_key_put(user, seed, record, common::NOW))
+    }
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
         v(self.0.open_assistant(user, record, notebook, common::NOW))
     }
@@ -115,6 +118,7 @@ scenarios!(
     publishes_its_approval_key_signed_by_its_device,
     writes_the_assistant_record_with_attribution,
     opens_the_assistants_epoch_and_recommendations,
+    puts_its_approval_key_into_the_persons_record,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's
@@ -162,7 +166,9 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(allowed("GET", "/v1/users/u1/records/assistantV2", me));
     assert!(allowed("GET", "/v1/users/u1/records/notebook", me));
     assert!(allowed("GET", "/v1/users/u1/ring_preferences", me));
-    assert!(!allowed("GET", "/v1/users/u1/records/approvalKeys", me));
+    // The approval keys, which the desktop inbox adds its own to (TG10).
+    assert!(allowed("GET", "/v1/users/u1/records/approvalKeys", me));
+    assert!(!allowed("GET", "/v1/users/u1/records/assistant", me));
     assert!(!allowed("GET", "/v1/users/u1/records/assistantV2?known=3", me));
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
     assert!(!allowed("GET", "/v1/users/u1/sessions", me));

@@ -14,9 +14,10 @@
 //!   ← {"cmd":"remote", "level"}  the host's `remote` setting from now: {"remote"}
 //!   ← {"cmd":"heard"}    the commands the host took, as it read them: {"heard": […]}
 //!   ← {"cmd":"assistant"} what the designated machine follows now (below)
-//!   ← {"cmd":"pin", "name", "fingerprint"}  pins the approval key `fingerprint`
-//!                        for the browser device `name`, as `gruntas remote full`
-//!                        does once it lists it (the desktop inbox, TG10): {"pins"}
+//!   ← {"cmd":"pin", "name"}  pins the approval key the browser device `name`
+//!                        published in the person's `approvalKeys` record, as
+//!                        `gruntas remote full` lists and pins it (the desktop
+//!                        inbox, TG10): {"pins", "fingerprint"}
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
@@ -258,14 +259,27 @@ fn main() {
             Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
             Some("assistant") => out(follows.lock().unwrap().clone()),
             Some("pin") => {
+                use gruntas_client::approval::ApprovalKeys;
+                use gruntas_client::assistant::{open_record, Fetched};
                 let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
-                let device = chain.devices().iter().find(|d| d.kind == Kind::Browser && Some(d.name.as_str()) == cmd["name"].as_str()).map(|d| d.id().to_string()).expect("a browser device of that name");
+                let keystore = Keystore::new(&home.join(".gruntas"));
+                let keys = keystore.user_keys().unwrap().unwrap();
+                let reader = gruntas_api::Client::new(&api, LAPTOP).signed_by(DeviceSigner::new(host, keystore.signing_key().unwrap()).shared());
+                let at = OpenRecord { person: &user, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: &Floors::default() };
+                let listed = match Registry(&reader).get(RecordKind::ApprovalKeys, 0) {
+                    Ok(Fetched::Record(row)) => open_record::<ApprovalKeys>(&row.sealed, &at).unwrap().record.listed(&user, &chain),
+                    _ => Vec::new(),
+                };
+                let Some(key) = listed.into_iter().find(|l| Some(l.name.as_str()) == cmd["name"].as_str()) else {
+                    out(serde_json::json!({ "pins": 0, "fingerprint": null }));
+                    continue;
+                };
                 let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                let mut pins: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|p| p.device != device).collect();
-                pins.push(Pin { device, fingerprint: cmd["fingerprint"].as_str().unwrap_or_default().to_string() });
+                let mut pins: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|p| p.device != key.device.to_string()).collect();
+                pins.push(Pin { device: key.device.to_string(), fingerprint: key.fingerprint.clone() });
                 raw.insert(PINS_KEY.into(), serde_json::to_value(&pins).unwrap());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-                out(serde_json::json!({ "pins": pins.len() }));
+                out(serde_json::json!({ "pins": pins.len(), "fingerprint": key.fingerprint }));
             }
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");

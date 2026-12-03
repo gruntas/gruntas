@@ -333,6 +333,18 @@ enum Pairing {
     Confirmed { r: AwaitReply, me: NewDevice, a: DeviceId },
 }
 
+/// This browser's approval key put into the person's `approvalKeys` record
+/// (`Browser::approval_key_put`): the PUT that writes it, and the key's
+/// fingerprint, which Settings shows and `gruntas remote full` lists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRecordPut {
+    pub fingerprint: String,
+    pub revision: u64,
+    pub replaces: u64,
+    pub request: SignedRequest,
+}
+
 /// An approval key published (`Browser::publish_approval_key`).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -623,7 +635,7 @@ impl Browser {
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
         if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records and the ring preferences"));
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
         }
         self.sign("GET", target.to_string(), None, now_ms)
     }
@@ -676,6 +688,46 @@ impl Browser {
         let me = self.ready()?.device.id();
         let signing = self.keystore.signing_key()?;
         Ok(ApprovalPublication { published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?, fingerprint: key.fingerprint() })
+    }
+
+    /// The approval key from `seed` (the desktop's, from a passkey ceremony
+    /// of its own under the approval salt, the Telegram spec D10) published
+    /// into the person's `approvalKeys` record, where `gruntas remote full`
+    /// on any machine lists it to pin: `record`, as the registry holds it at
+    /// its revision (none: it holds none), opened and its writer checked,
+    /// this device's key put in place of any it had, sealed one revision up
+    /// and signed as the PUT that replaces exactly that one. The registry
+    /// can withhold the record, never put a key in it: a machine counts a
+    /// key only under its device's own signature (`ApprovalKeys::listed`).
+    pub fn approval_key_put(&mut self, user_id: &str, seed: &[u8], record: Option<(&[u8], u64)>, now_ms: i64) -> Result<ApprovalRecordPut, String> {
+        use gruntas_core::approval::ApprovalKeys;
+        use gruntas_core::assistant::{open_record, seal_record, OpenRecord};
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+        let signing = self.keystore.signing_key()?;
+        let (sealed, replaces) = {
+            let l = self.ready()?;
+            let me = l.device.id();
+            let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
+            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: attributed::Floors::NONE };
+            let (current, replaces) = match record {
+                None => (ApprovalKeys::default(), 0),
+                Some((sealed, revision)) => {
+                    let opened = open_record::<ApprovalKeys>(sealed, &at).map_err(|e| format!("the published approval keys do not open: {e}"))?;
+                    if opened.revision != revision {
+                        return Err(format!("the registry holds the approval keys at revision {revision}, and they carry {}", opened.revision));
+                    }
+                    (opened.record, revision)
+                }
+            };
+            let next = current.with(published, &l.chain);
+            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+        };
+        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
+        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
+        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
     }
 
     /// The assistant record (`sealed`, as the registry holds it at
@@ -828,7 +880,7 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     // The person's assistant record and notebook (the Telegram spec, D9,
     // D15), and their ring preferences (D8): read whole, never a query.
     match (&segs[4..], query) {
-        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire()].contains(kind),
+        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire()].contains(kind),
         ([PREFERENCES], None) => return true,
         _ if segs[4] != "devices" => return false,
         _ => {}
