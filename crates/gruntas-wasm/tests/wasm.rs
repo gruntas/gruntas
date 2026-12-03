@@ -113,8 +113,8 @@ impl Api for Wasm {
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         self.0.permission_input_hash(session, tool, to_js(&input)).map_err(words)
     }
-    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
-        self.0.open_assistant(user, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, notebook.map(|(b, _)| b.to_vec()), notebook.map_or(0, |(_, r)| r) as f64).map(json).map_err(words)
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now: i64) -> Result<Value, String> {
+        self.0.open_assistant(user, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, notebook.map(|(b, _)| b.to_vec()), notebook.map_or(0, |(_, r)| r) as f64, now as f64).map(json).map_err(words)
     }
     fn lock(&mut self) {
         self.0.lock()

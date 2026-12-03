@@ -20,6 +20,8 @@ import { asked, listsOf, needsYou, optionLabel, outcome, sessionsOf, shortSessio
 export interface InboxDeps {
   /** Where the inbox draws: its tabs and panels go in here. */
   root: HTMLElement;
+  /** The Gruntas tab's section (TG11, `assistant/mount.ts`), shown when its tab is: none, and the tab is off. */
+  gruntas?: HTMLElement;
   /** One of the worker's inbox ops (`gate.ts`). */
   call<T>(op: string, fields?: Record<string, unknown>, transfer?: Transferable[]): Promise<T>;
   /** A fresh biometric, and the approval seed it derives: the caller's to wipe, which the worker does. */
@@ -57,7 +59,7 @@ export class Inbox {
   private machines: Opened[] = [];
   private recommendations: StoredRecommendation[] = [];
   private ringed: { machine: string; decision?: string; session?: string } | null = null;
-  private readonly tabs: { needs: HTMLButtonElement; sessions: HTMLButtonElement };
+  private readonly tabs: { needs: HTMLButtonElement; sessions: HTMLButtonElement; gruntas: HTMLButtonElement };
   private readonly panel: HTMLElement;
   private readonly arming = new Set<HTMLButtonElement>();
   /** The decisions and sessions whose act is waiting on its machine: their cards stay off, however often they are drawn. */
@@ -75,11 +77,12 @@ export class Inbox {
     const needs = el("button", { class: "tab", data: { tab: "needs" } }, "Needs you");
     const sessions = el("button", { class: "tab", data: { tab: "sessions" } }, "Sessions");
     const gruntas = el("button", { class: "tab", data: { tab: "gruntas" } }, "Gruntas");
-    gruntas.disabled = true;
+    gruntas.disabled = deps.gruntas === undefined;
     needs.type = sessions.type = gruntas.type = "button";
     needs.addEventListener("click", () => this.show("needs"));
     sessions.addEventListener("click", () => this.show("sessions"));
-    this.tabs = { needs, sessions };
+    gruntas.addEventListener("click", () => this.showGruntas());
+    this.tabs = { needs, sessions, gruntas };
     this.panel = el("section", { class: "panel" });
     this.panel.id = "panel";
     deps.root.replaceChildren(el("nav", { class: "tabs" }, needs, sessions, gruntas), this.panel);
@@ -212,16 +215,33 @@ export class Inbox {
         else if (item.what === "session" && m.sessions.some((s) => s.id === item.session.toLowerCase())) this.ringed = { machine: m.machine.id, session: item.session.toLowerCase() };
       }
     }
-    this.show(this.ringed?.session ? "sessions" : "needs");
+    // The Gruntas tab, chosen while the machines were read, stays chosen;
+    // Needs you's count is brought up to date beside it.
+    if (this.panel.dataset.tab === "gruntas") this.tabs.needs.textContent = `Needs you · ${needsYou(this.machines, this.recommendations).length}`;
+    else this.show(this.ringed?.session ? "sessions" : "needs");
   }
 
   // ---------------------------------------------------------------- drawing
+
+  /** The Gruntas tab: its own section (TG11) in the panel's place. */
+  private showGruntas(): void {
+    if (!this.d.gruntas) return;
+    for (const t of [this.tabs.needs, this.tabs.sessions]) t.classList.remove("on");
+    this.tabs.gruntas.classList.add("on");
+    this.arming.clear();
+    this.panel.hidden = true;
+    this.panel.dataset.tab = "gruntas";
+    this.d.gruntas.hidden = false;
+  }
 
   private show(tab: "needs" | "sessions"): void {
     const cards = needsYou(this.machines, this.recommendations);
     this.tabs.needs.textContent = `Needs you · ${cards.length}`;
     this.tabs.needs.classList.toggle("on", tab === "needs");
     this.tabs.sessions.classList.toggle("on", tab === "sessions");
+    this.tabs.gruntas.classList.remove("on");
+    if (this.d.gruntas) this.d.gruntas.hidden = true;
+    this.panel.hidden = false;
     this.arming.clear();
     const problems = [this.listProblem, ...this.machines.map((m) => m.problem)].filter((p): p is string => p !== null);
     const body = tab === "needs" ? this.needsYou(cards) : this.sessionsTab();

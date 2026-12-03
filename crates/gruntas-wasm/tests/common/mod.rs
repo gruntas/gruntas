@@ -45,7 +45,7 @@ pub trait Api: Sized {
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
     fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
-    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String>;
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now: i64) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -429,6 +429,12 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "ship it"}}),
         json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "ship it after the tests pass"}),
         json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
+        // The Mini App's Gruntas tab's (Telegram spec D9, D10).
+        json!({"type": "assistantRequest", "text": "rerun the storefront's tests"}),
+        json!({"type": "assistantRequest", "text": "from the phone", "via": "telegram"}),
+        json!({"type": "ledger", "page": "20"}),
+        json!({"type": "lower", "setting": "remote", "value": "steer"}),
+        // The inbox's (TG09).
         json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "from the phone", "via": "telegram"}),
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "page": "p2"}),
@@ -468,7 +474,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
             // The channel is a label the sender names (the Telegram spec, D10).
             assert_eq!(origin.get("via"), cases[i].get("via"), "{origin}");
         } else {
-            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "read" | "ring"));
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "ledger" | "lower" | "read" | "ring"));
         }
         if cases[i]["type"] != "decide" {
             // What the host reads is what was asked, field for field.
@@ -480,7 +486,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         }
         assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
     }
-    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.len(), 15);
     // What a command may not be.
     let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
     bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
@@ -494,6 +500,12 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "decide", "decision": "nope", "choice": {"option": "a"}}));
     bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}));
     bad(json!({"type": "interrupt"}));
+    bad(json!({"type": "assistantRequest", "text": " "}));
+    bad(json!({"type": "assistantRequest", "text": "x".repeat(9000)}));
+    bad(json!({"type": "assistantRequest", "text": "hi", "origin": {"kind": "agent"}}));
+    bad(json!({"type": "ledger", "page": "a\u{7}"}));
+    bad(json!({"type": "lower", "setting": "remote", "value": "max"}));
+    bad(json!({"type": "lower", "setting": "account", "value": "off"}));
     bad(json!({"type": "ping", "session": ""}));
     bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "via": ""}));
     bad(json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "tele\u{202e}gram"}));
@@ -504,8 +516,6 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "ring", "nonce": "00112233445566778899AABBCCDDEEFF"}));
     bad(json!({"type": "ring", "nonce": "0011"}));
     bad(json!({"type": "changes", "since": "2026-01-01T00:00:00Z"}));
-    bad(json!({"type": "ledger"}));
-    bad(json!({"type": "assistantRequest", "text": "hi"}));
     bad(json!({"nothing": 1}));
     // Where it may go: a machine on the list, and no one else.
     for to in [me.to_string(), w.kit.id().to_string(), "00112233445566778899aabbccddeeff".to_string(), "nope".to_string()] {
@@ -780,7 +790,8 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let mut w = World::new();
     let (mut b, _, _) = paired::<A>(&mut w);
     let host = w.host.id();
-    assert_eq!(b.open_assistant(USER, None, None).unwrap(), json!({ "epoch": 0, "recommendations": [] }));
+    let none = b.open_assistant(USER, None, None, NOW).unwrap();
+    assert_eq!((&none["epoch"], &none["recommendations"]), (&json!(0), &json!([])));
     let on = AssistantRecord {
         epoch: 3,
         designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: 3, previous: None, reach: vec![host.to_string()], lease_start: "2026-09-21T00:00:00Z".into(), brief: "08:30".into() }),
@@ -791,17 +802,17 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let rec = StoredRecommendation { machine: host.to_string(), decision: "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b".into(), option: "b".into(), why: "The tests pass on b.".into(), evidence: vec![] };
     let notebook = Notebook { epoch: 3, recommendations: vec![rec], ..Notebook::default() };
     let sealed = seal_record(&notebook, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
-    let view = b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 7))).unwrap();
+    let view = b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 7)), NOW).unwrap();
     assert_eq!(view["epoch"], 3);
     assert_eq!(view["recommendations"][0]["option"], "b");
     assert_eq!(view["recommendations"][0]["why"], "The tests pass on b.");
     // Held to the revision the registry gave it.
-    assert!(b.open_assistant(USER, Some((&record, 5)), None).is_err());
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8))).unwrap()["recommendations"], json!([]));
+    assert!(b.open_assistant(USER, Some((&record, 5)), None, NOW).is_err());
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8)), NOW).unwrap()["recommendations"], json!([]));
     // Written by another than the designated device, or under another epoch: none.
     let other = seal_record(&notebook, USER, 7, &w.second.id(), &w.second.signing, &w.keys, w.chain.generation()).unwrap();
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&other, 7))).unwrap()["recommendations"], json!([]));
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&other, 7)), NOW).unwrap()["recommendations"], json!([]));
     let stale = seal_record(&Notebook { epoch: 2, ..notebook.clone() }, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
-    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7))).unwrap()["recommendations"], json!([]));
-    assert!(b.open_assistant("../x", None, None).is_err());
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7)), NOW).unwrap()["recommendations"], json!([]));
+    assert!(b.open_assistant("../x", None, None, NOW).is_err());
 }

@@ -70,11 +70,14 @@ export type CommandRequest =
   | { type: "message"; session: string; text: string; via?: string | null }
   | { type: "interrupt"; session: string; via?: string | null }
   | { type: "read"; session: string; page?: string | null }
-  | { type: "ring"; nonce: string };
+  | { type: "ring"; nonce: string }
+  | { type: "assistantRequest"; text: string; via?: string | null }
+  | { type: "ledger"; page?: string | null }
+  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   /** Path and query as sent, with the API's `/v1`. */
   target: string;
   /** The body as sent; null for a GET. */
@@ -196,7 +199,10 @@ export type HostAnswer =
   | { type: "delivered"; session: string }
   | { type: "lists"; [key: string]: Json }
   | { type: "decided"; [key: string]: Json }
-  | { type: "ring"; class: string; item: RingItem; at: string };
+  | { type: "ring"; class: string; item: RingItem; at: string }
+  | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
+  | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
+  | { type: "lowered"; setting: string; value: string };
 
 /** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
 export type RingItem =
@@ -217,10 +223,16 @@ export interface StoredRecommendation {
   evidence?: string[];
 }
 
-/** What the inbox reads of the assistant: the record's epoch, which a step-up is approved under, and the notebook's recommendations. */
-export interface AssistantView {
-  epoch: number;
-  recommendations: StoredRecommendation[];
+/** One entry of the assistant's ledger: a call a run made. `summary` and `why` are a run's words, untrusted. */
+export interface LedgerEntry {
+  seq: number;
+  at: string;
+  run: string;
+  tool: string;
+  summary: string;
+  outcome: string;
+  why?: string | null;
+  prev?: string | null;
 }
 
 /** A rule of the assistant record, as an approval signs it. */
@@ -272,4 +284,54 @@ export interface RecordPut {
 export interface ApprovalPublication {
   published: { device: string; key: string; signature: string };
   fingerprint: string;
+}
+
+/** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
+export type Step =
+  | { type: "message"; machine: string; session: string; text: string }
+  | { type: "interrupt"; machine: string; session: string }
+  | { type: "delegate"; machine: string; repository: string; directory: string; harness: string; account: string; model: string; text: string };
+
+/** A rule the assistant proposes: every field but the statement derived from two answers. */
+export interface RuleProposal {
+  id: string;
+  project: string;
+  kind: string;
+  labels: string[];
+  answer: string;
+  statement: string;
+  from: string[];
+  proposedAt: string;
+}
+
+/** The assistant as the Mini App's Gruntas tab and inbox show it (`openAssistant`, Telegram spec D9). */
+export interface AssistantView {
+  revision: number;
+  epoch: number;
+  on: boolean;
+  designated: string | null;
+  reach: string[];
+  since: string | null;
+  lapses: string | null;
+  renewalDue: boolean;
+  focus: string | null;
+  briefAt: string | null;
+  wrapAt: string | null;
+  paused: { reason: string; since: string } | null;
+  rules: Rule[];
+  proposals: RuleProposal[];
+  plans: { id: string; proposedAt: string; steps: Step[]; hashes: string[] }[];
+  approved: string[];
+  brief: { id: string; at: string; text: string; wrap?: boolean } | null;
+  notebookRefused: string | null;
+  /** The notebook's recommendations for open decisions, for the inbox's Needs you. */
+  recommendations: StoredRecommendation[];
+}
+
+/** The person's ring preferences (Telegram spec D8): each class on or off by its wire name, quiet hours (`HH:MM`) and the loud rings an hour; null turns either off. */
+export interface RingPreferences {
+  classes: Record<string, boolean>;
+  quiet: { from: string; to: string } | null;
+  budget: number | null;
+  timeZone: string;
 }

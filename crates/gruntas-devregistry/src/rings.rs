@@ -4,6 +4,12 @@
 //! applies none of D8 (quiet hours, the budget, the classes switched off)
 //! and asks no ring relay. The wire contract is `gruntas_api::sync`'s
 //! `ring`; `GET /_rings` (stand-in only) shows what was kept.
+//!
+//! The person's ring preferences (D8) stand in for the registry's route
+//! too: `PUT /v1/users/:user_id/ring_preferences` with `{"preferences": …}`
+//! (`ring::Preferences`), signed by one of the person's devices, kept as
+//! sent once they check; `GET` the same path answers them, or D8's
+//! defaults before any write.
 
 use crate::devices::{caller_of, key_device};
 use crate::encode::Json;
@@ -96,4 +102,31 @@ pub fn seen(app: &App) -> Resp {
         })
         .collect();
     Resp::json(200, &Json::map([("rings", Json::Arr(rings))]))
+}
+
+/// PUT /v1/users/:user_id/ring_preferences: the person's preferences,
+/// checked and kept, answered as kept.
+pub fn put_preferences(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 14).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let prefs = ring::Preferences::from_body(&body).map_err(|e| invalid("preferences", &e))?;
+        let json = prefs.to_json();
+        let mut s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        s.sync.ring_preferences.insert(who.person, json.clone());
+        Ok(Resp::json(200, &Json::map([("preferences", Json::Raw(json))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/users/:user_id/ring_preferences: as last written, else D8's
+/// defaults in UTC.
+pub fn show_preferences(app: &App, req: &Req) -> Resp {
+    let s = app.lock();
+    let who = match caller_of(&s.sync, req) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let json = s.sync.ring_preferences.get(&who.person).cloned().unwrap_or_else(|| ring::Preferences::defaults("UTC").to_json());
+    Resp::json(200, &Json::map([("preferences", Json::Raw(json))]))
 }

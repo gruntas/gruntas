@@ -96,7 +96,7 @@ export class InboxGate {
         const opt = (v: unknown) => (v === null || v === undefined ? undefined : bytes(v) ? v : bad("a record is its sealed bytes"));
         const rev = (v: unknown) => (typeof v === "number" ? v : 0);
         return this.keys.use((d) => {
-          const view = d.openAssistant(userId as string, opt(record), rev(recordRevision), opt(notebook), rev(notebookRevision));
+          const view = d.openAssistant(userId as string, opt(record), rev(recordRevision), opt(notebook), rev(notebookRevision), this.now());
           this.epoch = view.epoch;
           return view;
         });
