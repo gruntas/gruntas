@@ -1634,7 +1634,7 @@ stdout:
       "subcommands": [
         {
           "name": "on",
-          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM] [--wrap HH:MM|off]",
           "summary": "Turn the assistant on, or renew its lease",
           "flags": [
             {
@@ -1654,6 +1654,12 @@ stdout:
               "type": "string",
               "default": "",
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "wrap",
+              "type": "string",
+              "default": "",
+              "usage": "When the evening wrap is due, HH:MM in that machine's local time, or off (default: off)"
             },
             {
               "name": "harness",
@@ -4088,7 +4094,7 @@ tty:
       "subcommands": [
         {
           "name": "on",
-          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM] [--wrap HH:MM|off]",
           "summary": "Turn the assistant on, or renew its lease",
           "flags": [
             {
@@ -4108,6 +4114,12 @@ tty:
               "type": "string",
               "default": "",
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "wrap",
+              "type": "string",
+              "default": "",
+              "usage": "When the evening wrap is due, HH:MM in that machine's local time, or off (default: off)"
             },
             {
               "name": "harness",

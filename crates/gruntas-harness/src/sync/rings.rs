@@ -17,9 +17,9 @@
 //! - a session input-required for over `STALL`, once per stall: it rings
 //!   again only after it left input-required.
 //!
-//! The designated daemon rings the brief and a failed plan step through
-//! `ring` (`super::designated`); a held permission prompt (TG05) is to ring
-//! through it too, with class `permission`.
+//! The designated daemon rings the brief, the evening wrap and a failed
+//! plan step through `ring` (`super::designated`); a held permission prompt
+//! (TG05) is to ring through it too, with class `permission`.
 //!
 //! **What a ring carries** is `ring::RingRequest`: the class, a count (the
 //! open decisions for `decision`, the stalled sessions for `stalled`, else

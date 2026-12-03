@@ -160,7 +160,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
         outcomes.push(o);
     }
     let answered = outcomes.iter().filter(|o| o.answered.is_some()).count();
-    let summary = format!("Brief {}: {answered} answered, {} skipped", clean(&b.id), outcomes.len() - answered);
+    let summary = format!("{} {}: {answered} answered, {} skipped", if b.wrap { "Wrap" } else { "Brief" }, clean(&b.id), outcomes.len() - answered);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
         for o in &outcomes {

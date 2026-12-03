@@ -108,6 +108,9 @@ pub struct Flags {
     /// named into the reach.
     #[cfg(feature = "harness")]
     pub brief: String,
+    /// `assistant on`: the evening wrap's time, or `off`.
+    #[cfg(feature = "harness")]
+    pub wrap: String,
     #[cfg(feature = "harness")]
     pub include: Vec<String>,
     #[cfg(feature = "harness")]
@@ -396,6 +399,8 @@ impl Flags {
             "account" => text(&mut self.account),
             #[cfg(feature = "harness")]
             "brief" => text(&mut self.brief),
+            #[cfg(feature = "harness")]
+            "wrap" => text(&mut self.wrap),
             #[cfg(feature = "harness")]
             "include" => self.include.push(v.into()),
             #[cfg(feature = "harness")]
