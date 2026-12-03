@@ -741,7 +741,7 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
 /// in place of its own earlier one; a machine lists it under the browser's
 /// signature. A record the registry gives under another revision is refused.
 pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
-    use gruntas_core::approval::{ApprovalKey, ApprovalKeys};
+    use gruntas_core::approval::{ApprovalKey, ApprovalKeys, PublishedKey};
     use gruntas_core::assistant::{open_record, OpenRecord};
     let mut w = World::new();
     let (mut b, _, me) = paired::<A>(&mut w);
@@ -759,10 +759,16 @@ pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
     let opened = open_record::<ApprovalKeys>(&record, &at).unwrap();
     let listed = opened.record.listed(USER, &w.chain);
     assert_eq!((listed.len(), listed[0].device.to_string(), &listed[0].fingerprint), (1, me.clone(), &first["fingerprint"].as_str().unwrap().to_string()));
-    // Again, with a new key: one key for this device, at revision 2.
+    // Again, with a new key, over a record that also holds a device this browser's list doesn't
+    // know yet (a phone paired a moment ago): one key for this device, the other kept, at revision 2.
+    let mut held = opened.record.clone();
+    held.keys.push(PublishedKey { device: "00112233445566778899aabbccddeeff".into(), key: "ab".repeat(32), signature: "cd".repeat(64) });
+    let record = gruntas_core::assistant::seal_record(&held, USER, 1, &w.host.id(), &w.host.signing, &w.keys, w.chain.generation()).unwrap();
     let second = b.approval_key_put(USER, &[5u8; 32], Some((&record, 1))).unwrap();
     assert_eq!((second["revision"].as_u64(), second["replaces"].as_u64()), (Some(2), Some(1)));
-    let listed = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record.listed(USER, &w.chain);
+    let written = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record;
+    assert_eq!(written.keys.iter().map(|k| k.device.clone()).collect::<Vec<_>>(), vec!["00112233445566778899aabbccddeeff".to_string(), me.clone()]);
+    let listed = written.listed(USER, &w.chain);
     assert_eq!(listed.iter().map(|l| l.fingerprint.clone()).collect::<Vec<_>>(), vec![ApprovalKey::from_seed(&[5u8; 32]).unwrap().fingerprint()]);
     assert!(b.approval_key_put(USER, &[5u8; 32], Some((&record, 2))).is_err(), "held to the revision the registry gave");
     assert!(b.approval_key_put(USER, &[5u8; 32], Some((b"not sealed", 1))).is_err());

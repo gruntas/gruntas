@@ -722,7 +722,11 @@ impl Browser {
                     (opened.record, revision)
                 }
             };
-            let next = current.with(published, &l.chain);
+            // Every other device's key kept, even one this browser's device list
+            // doesn't hold yet: a machine lists only keys its own list vouches for.
+            let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
+            keys.push(published);
+            let next = ApprovalKeys { keys };
             (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
