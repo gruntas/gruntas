@@ -14,7 +14,7 @@
 
 import type { AssistantView, Board, CommandPost, HostAnswer, ListEntry, SignedRequest, State, StoredRecommendation } from "gruntas-wasm";
 import { ARM_AFTER_MS } from "../popup/popup.ts";
-import { clean } from "../popup/confirmations.ts";
+import { clean, visible } from "../popup/confirmations.ts";
 import { asked, listsOf, needsYou, optionLabel, outcome, sessionsOf, shortSession, type Card, type Decision, type Machine, type Opened, type Session } from "./model.ts";
 
 export interface InboxDeps {
@@ -34,6 +34,8 @@ export interface InboxDeps {
 
 /** How long an act waits for the machine's answer. */
 const ANSWER_MS = 30_000;
+/** The most `lists` pages read from one machine. */
+const LIST_PAGES = 8;
 
 const unhex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 
@@ -60,6 +62,9 @@ export class Inbox {
   private readonly arming = new Set<HTMLButtonElement>();
   private armedAt = 0;
   private armTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly visibility = () => this.rearm();
+  /** Why the device list was not brought up to date, if it was not. */
+  private listProblem: string | null = null;
 
   constructor(deps: InboxDeps) {
     this.d = deps;
@@ -76,7 +81,13 @@ export class Inbox {
     this.panel = el("section", { class: "panel" });
     this.panel.id = "panel";
     deps.root.replaceChildren(el("nav", { class: "tabs" }, needs, sessions, gruntas), this.panel);
-    document.addEventListener("visibilitychange", () => this.rearm());
+    document.addEventListener("visibilitychange", this.visibility);
+  }
+
+  /** The inbox is put away (the keys locked): it stops listening. */
+  close(): void {
+    clearTimeout(this.armTimer);
+    document.removeEventListener("visibilitychange", this.visibility);
   }
 
   // ------------------------------------------------------------ the registry
@@ -102,7 +113,13 @@ export class Inbox {
       if (typeof page.next !== "number") break;
       after = page.next;
     }
-    const state = entries.length ? await this.d.call<State>("inboxAdoptDeviceList", { entries }).catch(() => this.d.call<State>("inboxState")) : await this.d.call<State>("inboxState");
+    this.listProblem = null;
+    const state = entries.length
+      ? await this.d.call<State>("inboxAdoptDeviceList", { entries }).catch(() => {
+          this.listProblem = "Your device list didn't check out, so this shows the machines this phone knew.";
+          return this.d.call<State>("inboxState");
+        })
+      : await this.d.call<State>("inboxState");
     return state.devices.filter((x) => x.kind === "device").map((x) => ({ id: x.id, name: clean(x.name, 64) }));
   }
 
@@ -153,6 +170,22 @@ export class Inbox {
     this.recommendations = view.recommendations;
   }
 
+  /** A machine's lists and decisions, every page of them up to `LIST_PAGES`: decisions come after the lists in a page's budget. */
+  private async lists(machine: Machine): Promise<Pick<Opened, "decisions" | "lists" | "problem">> {
+    const out: Pick<Opened, "decisions" | "lists" | "problem"> = { decisions: [], lists: [], problem: null };
+    let page: string | null = null;
+    for (let i = 0; i < LIST_PAGES; i++) {
+      const a: HostAnswer = await this.command(machine.id, { type: "lists", page }).catch((e) => ({ type: "refused", code: "failed", message: errorWords(e) }) as HostAnswer);
+      if (a.type === "refused") return { ...out, problem: `${machine.name}: ${clean(a.message, 300)}` };
+      const got = listsOf(a);
+      out.decisions.push(...got.decisions);
+      out.lists.push(...got.lists);
+      page = a.type === "lists" && typeof a.next === "string" ? a.next : null;
+      if (page === null) break;
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------- opening
 
   /** Everything read again, and drawn; on a ring (`?m=&r=`), its item opened if the machine names one this inbox holds (D7). */
@@ -162,9 +195,8 @@ export class Inbox {
     await this.assistant();
     this.machines = await Promise.all(
       machines.map(async (machine): Promise<Opened> => {
-        const [board, lists] = await Promise.all([this.board(machine).catch(() => null), this.command(machine.id, { type: "lists" }).catch((e) => ({ type: "refused", code: "failed", message: String(e) }) as HostAnswer)]);
-        const { decisions, lists: summaries } = listsOf(lists);
-        return { machine, sessions: sessionsOf(board), decisions, lists: summaries, problem: lists.type === "refused" ? `${machine.name}: ${clean(lists.message, 300)}` : null };
+        const [board, read] = await Promise.all([this.board(machine).catch(() => null), this.lists(machine)]);
+        return { machine, sessions: sessionsOf(board), ...read };
       }),
     );
     this.ringed = null;
@@ -189,7 +221,7 @@ export class Inbox {
     this.tabs.needs.classList.toggle("on", tab === "needs");
     this.tabs.sessions.classList.toggle("on", tab === "sessions");
     this.arming.clear();
-    const problems = this.machines.map((m) => m.problem).filter((p): p is string => p !== null);
+    const problems = [this.listProblem, ...this.machines.map((m) => m.problem)].filter((p): p is string => p !== null);
     const body = tab === "needs" ? this.needsYou(cards) : this.sessionsTab();
     this.panel.replaceChildren(...problems.map((p) => el("p", { class: "problem" }, p)), ...body);
     this.panel.dataset.tab = tab;
@@ -200,7 +232,7 @@ export class Inbox {
   private needsYou(cards: Card[]): Node[] {
     if (cards.length === 0) return [el("p", { class: "hint" }, "Nothing needs you.")];
     // The ring's decision first.
-    const first = cards.findIndex((c) => c.kind === "decision" && c.decision.id === this.ringed?.decision && c.machine.id === this.ringed.machine);
+    const first = cards.findIndex((c) => (c.kind === "decision" || c.kind === "permission") && c.decision.id === this.ringed?.decision && c.machine.id === this.ringed.machine);
     if (first > 0) cards.unshift(...cards.splice(first, 1));
     return cards.map((c) => this.card(c));
   }
@@ -231,8 +263,10 @@ export class Inbox {
       case "permission": {
         const d = c.decision;
         const p = d.permission!;
-        const input = p.input === null ? "Its input is too long to show here." : clean(JSON.stringify(p.input, null, 2), 4000);
-        const card = el("article", { class: "card", data: { kind: "permission", decision: d.id } }, el("p", { class: "kind" }, `Permission · ${d.project} · ${where}`), el("h2", {}, `${clean(p.tool, 200)} wants to run`), el("pre", { class: "input" }, input), el("p", { class: "meta" }, asked(d, this.now())));
+        // The whole input an Allow approves, every control and format character shown as its code point: nothing cut, nothing hidden.
+        const input = p.input === null ? "Its input is too long to show here, so it can only be denied from a phone." : visible(JSON.stringify(p.input, null, 2));
+        const card = el("article", { class: "card", data: { kind: "permission", decision: d.id } }, el("p", { class: "kind" }, `Permission · ${d.project} · ${where}`), el("h2", {}, `${visible(p.tool)} wants to run`), el("pre", { class: "input" }, input), el("p", { class: "meta" }, asked(d, this.now())));
+        if (d.id === this.ringed?.decision) card.dataset.ringed = "";
         const deny = this.button("Deny", () => this.decide(c.machine, d, card, { option: "b" }, "Deny"));
         const actions = el("p", { class: "actions" }, deny);
         if (!p.denyOnly) actions.append(this.button("Allow with Face ID", () => this.allow(c.machine, d, card)));
@@ -311,16 +345,18 @@ export class Inbox {
   /** Every button waiting to arm starts its 800 ms again, and arms only while the page is visible. */
   private rearm(): void {
     clearTimeout(this.armTimer);
+    // A card waiting on its machine keeps its buttons off until it settles.
     for (const b of this.panel.querySelectorAll<HTMLButtonElement>("button[data-arming]")) {
       b.disabled = true;
-      this.arming.add(b);
+      if (b.closest("[data-busy]")) this.arming.delete(b);
+      else this.arming.add(b);
     }
     if (document.hidden) return;
     this.armedAt = this.now();
     const at = this.armedAt;
     this.armTimer = setTimeout(() => {
       if (document.hidden || at !== this.armedAt) return;
-      for (const b of this.arming) b.disabled = false;
+      for (const b of this.arming) if (!b.closest("[data-busy]")) b.disabled = false;
       this.arming.clear();
     }, ARM_AFTER_MS);
   }
@@ -328,17 +364,30 @@ export class Inbox {
   private settle(card: HTMLElement, a: HostAnswer, label: string): void {
     const { ok, line } = outcome(a, label);
     card.querySelectorAll(".actions, .own, .reply").forEach((n) => n.remove());
+    delete card.dataset.busy;
     card.append(el("p", { class: ok ? "done" : "refused" }, line));
   }
 
   private busy(card: HTMLElement): void {
+    card.dataset.busy = "";
     card.querySelectorAll<HTMLButtonElement>("button").forEach((b) => (b.disabled = true));
   }
 
   private async decide(m: Machine, d: Decision, card: HTMLElement, choice: { option: string } | { text: string }, label: string): Promise<void> {
     this.busy(card);
     const a = await this.command(m.id, { type: "decide", decision: d.id, choice }).catch((e) => ({ type: "refused", code: "failed", message: errorWords(e) }) as HostAnswer);
+    this.decided(m, a);
     this.settle(card, a, label);
+  }
+
+  /** The decision as the machine answered it, kept, so it shows answered from now on. */
+  private decided(m: Machine, a: HostAnswer): void {
+    if (a.type !== "decided") return;
+    const now = listsOf({ type: "lists", decisions: [a as never] } as HostAnswer).decisions[0];
+    const o = this.machines.find((x) => x.machine.id === m.id);
+    if (!now || !o) return;
+    o.decisions = o.decisions.map((x) => (x.id === now.id ? now : x));
+    this.tabs.needs.textContent = `Needs you · ${needsYou(this.machines, this.recommendations).length}`;
   }
 
   /** A permission prompt's Allow (D12): a second Face ID now, and the approval key's signature over the prompt's input hash. */
@@ -348,6 +397,7 @@ export class Inbox {
     try {
       const seed = await this.d.stepUp(`Allow ${clean(d.permission!.tool, 60)} on ${m.name}`);
       a = await this.command(m.id, { type: "decide", decision: d.id, choice: { option: "a" } }, seed);
+      this.decided(m, a);
     } catch (e) {
       a = { type: "refused", code: "failed", message: `It wasn't allowed: ${errorWords(e)}` };
     }

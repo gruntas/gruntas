@@ -341,7 +341,7 @@ impl Host {
                         return HostAnswer::refused(e.code(), e.to_string());
                     }
                 }
-                let by = Answerer { user: "u".into(), device: from.to_string(), kind: d.origin.kind.clone(), session: None, via: d.origin.via.clone(), role: None };
+                let by = Answerer { user: "u".into(), device: from.to_string(), kind: d.origin.kind, session: None, via: d.origin.via.clone(), role: None };
                 let replaced = decision.answer.as_ref().filter(|a| a.by.role.is_some()).map(|a| a.choice.clone());
                 decision.answer = Some(Answer { choice: d.choice.clone(), by, at: jiff::Timestamp::now().to_string(), replaced });
                 decision.state = DecisionState::Answered;

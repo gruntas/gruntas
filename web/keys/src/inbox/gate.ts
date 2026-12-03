@@ -110,7 +110,8 @@ export class InboxGate {
 
   private saw(host: string, a: HostAnswer): void {
     if (a.type === "lists") {
-      const m = new Map<string, Decision>();
+      // Pages add up: each holds a part of the machine's decisions.
+      const m = this.decisions.get(host) ?? new Map<string, Decision>();
       for (const d of listsOf(a).decisions) m.set(d.id, d);
       this.decisions.set(host, m);
     } else if (a.type === "decided") {
@@ -133,7 +134,7 @@ export class InboxGate {
       let allow: Decision | null = null;
       switch (c.type) {
         case "lists":
-          request = { type: "lists" };
+          request = { type: "lists", page: text(c.page) ? c.page : null };
           break;
         case "ring":
           if (!text(c.nonce)) bad("a ring names its nonce");

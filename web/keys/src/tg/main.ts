@@ -52,6 +52,7 @@ function say(heading: string, text: string): void {
 }
 
 let biometry: BiometryInfo | null = null;
+let inbox: Inbox | null = null;
 let paired = false;
 
 async function start(): Promise<void> {
@@ -85,7 +86,8 @@ async function unlock(): Promise<void> {
   if (!userId || !/^[A-Za-z0-9_-]{1,64}$/.test(userId)) return say("Gruntas", "Unlocked, but this phone doesn't know your account yet: pair it again with gruntas telegram.");
   title.hidden = message.hidden = true;
   inboxRoot.hidden = false;
-  const inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp: (reason) => approvalSeed(bridge, reason), api: registryOrigin(), userId });
+  inbox?.close();
+  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp: (reason) => approvalSeed(bridge, reason), api: registryOrigin(), userId });
   try {
     await inbox.open(ringOf(location.search));
   } catch (e) {
@@ -96,6 +98,8 @@ async function unlock(): Promise<void> {
 
 vault.onLock = () => {
   if (!paired) return;
+  inbox?.close();
+  inbox = null;
   inboxRoot.hidden = true;
   inboxRoot.replaceChildren();
   title.hidden = message.hidden = false;
