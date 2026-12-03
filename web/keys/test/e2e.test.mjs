@@ -449,7 +449,9 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     await page.close();
 
     // Opening again: one Face ID, no tap, and the keys are in memory.
-    const again = await s.open(launch);
+    // From the bot's Open button, with no start parameter.
+    const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
+    const again = await s.open(opened);
     await s.said(again, "Unlocked");
     assert.equal(s.tg.native.auths, 2);
     // Hidden for 59 seconds keeps them; for 60, the page locks, and Face ID opens it again on return.
@@ -471,11 +473,16 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     const kept = s.tg.native.token;
     for (const token of ["ab".repeat(32), ""]) {
       s.tg.native.token = token;
-      const p = await s.open(launch);
+      const p = await s.open(opened);
       await s.said(p, "It didn't unlock");
       assert.ok(!(await p.textContent("main")).includes("Unlocked"));
       await p.close();
     }
+    // A new QR still pairs over keys the phone can't open: the person ran gruntas telegram.
+    const repair = await s.open(`tgWebAppStartParam=${"e".repeat(32)}&${opened}`);
+    await s.said(repair, "pairing it again replaces them");
+    assert.ok(await repair.isVisible("#code"));
+    await repair.close();
     // The token without the blob: the key origin's storage gone, the token unwraps nothing, and the phone is unpaired.
     s.tg.native.token = kept;
     const wiper = await s.context.newPage();
