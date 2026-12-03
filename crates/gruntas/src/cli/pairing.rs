@@ -67,7 +67,7 @@ fn unattended(ctx: &Ctx) -> bool {
     cfg!(debug_assertions) && ctx.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL") == "1"
 }
 
-fn terminal(ctx: &Ctx, refused: &str) -> Result<(), Error> {
+pub(super) fn terminal(ctx: &Ctx, refused: &str) -> Result<(), Error> {
     if unattended(ctx) || (ctx.io.stdin_tty && ctx.io.err_tty) {
         return Ok(());
     }
@@ -197,7 +197,43 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
         return Err(fail("bad_argument", "`gruntas machines add` takes no arguments — it shows a code for the new machine to type"));
     }
-    terminal(ctx, ADD_OFF_TERMINAL)?;
+    let Added { name, os, next, .. } = add_with(ctx, None)?;
+    let seq = next.head().seq;
+    let summary = format!("Added. '{name}' ({os}) syncs in every workspace you're a member of.");
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    super::sessions::emit_data(ctx, json!({ "name": name, "os": os, "seq": seq }), summary)
+}
+
+/// What `gruntas telegram` changes about `devices add` (the Telegram
+/// spec, D6): the pairing is opened under `session`, which the QR's link
+/// carries to the Mini App; the code is shown beside it, and never put in
+/// a link.
+pub(super) struct Telegram {
+    pub session: String,
+    /// The link the QR carries: `https://t.me/GruntasBot?startapp=<session>`.
+    pub link: String,
+    /// The QR, drawn for the terminal.
+    pub qr: String,
+}
+
+/// A device added: what `gruntas telegram` goes on from.
+pub(super) struct Added {
+    pub client: Client,
+    pub pairing: String,
+    pub user: String,
+    pub device: DeviceId,
+    pub name: String,
+    pub os: String,
+    /// The list with the new device on it, as posted.
+    pub next: Chain,
+}
+
+/// `devices add`, or with `tg` `gruntas telegram`'s pairing: see `add`.
+pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Error> {
+    terminal(ctx, if tg.is_some() { TELEGRAM_OFF_TERMINAL } else { ADD_OFF_TERMINAL })?;
     // ^C from here on ends the pairing rather than leaving it open.
     let interrupts = Interrupts::catch();
     let store = keystore(ctx)?;
@@ -219,11 +255,14 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
     let user = client.verify_key()?.user_id;
     let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()).map_err(|e| fail("pairing_failed", e.0))?;
-    let opened = client.open_pairing()?;
+    let opened = match tg {
+        Some(t) => client.open_telegram_pairing(&t.session)?,
+        None => client.open_pairing()?,
+    };
     let id = opened.id.clone();
     // Up to the reply, anything that goes wrong ends the pairing on the
     // registry too, so the new machine hears it at once, and adds nothing.
-    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), &keys, (&device, &signing)) {
+    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), &keys, (&device, &signing), tg) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -256,14 +295,10 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
     }
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
-    let seq = sealed.next.head().seq;
-    let summary = format!("Added. '{name}' ({os}) syncs in every workspace you're a member of.");
-    if ctx.format == Format::Human {
-        let _ = writeln!(ctx.io.stdout, "{summary}");
-        return Ok(());
-    }
-    super::sessions::emit_data(ctx, json!({ "name": name, "os": os, "seq": seq }), summary)
+    Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
 }
+
+const TELEGRAM_OFF_TERMINAL: &str = "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one";
 
 /// What the host daemon opens a pairing for a new machine with: this
 /// machine's keys and its list, read as `gruntas machines add` reads them — a
@@ -372,14 +407,24 @@ struct Sealed {
     entries: Vec<SignedEntry>,
     next: Chain,
     await_ack: gruntas_client::pairing::AwaitAck,
+    device: DeviceId,
     name: String,
     os: String,
 }
 
 /// From the hello to the reply: B's confirmation checked before the person
 /// is asked anything, then the reply sealed and sent.
-fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, keys: &UserKeys, (device, signing): (&DeviceKey, &SigningKey)) -> Result<Sealed, Error> {
-    let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas sync join\nWaiting…", a.code());
+#[allow(clippy::too_many_arguments)]
+fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, keys: &UserKeys, (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
+    match tg {
+        // The link carries the session's id alone: the code is typed.
+        Some(t) => {
+            let _ = writeln!(ctx.io.stderr, "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…", t.qr, t.link, a.code());
+        }
+        None => {
+            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas sync join\nWaiting…", a.code());
+        }
+    }
     let _ = ctx.io.stderr.flush();
     let hello = wait_for(client, id, Field::JoinerMessage, &a_failed)?;
     let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| a_failed(None))?;
@@ -397,13 +442,24 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
         return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. On the new device run `gruntas sync join --name <another name>`, and here `gruntas machines add` again", printable(&d.name))));
     }
+    if tg.is_some() && new.kind != Kind::Browser {
+        return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
+    }
     let question = if new.kind == Kind::Browser {
         let _ = writeln!(ctx.io.stderr, "{}", browser_warning(chain, device.id()));
         format!("Add the browser '{name}' ({os}) to your devices?")
     } else {
         format!("Add '{name}' ({os}) to your devices?")
     };
-    ask(ctx, &question)?;
+    if tg.is_some() {
+        // D6's own words, as a line on the terminal.
+        let q = format!("Add the browser \"{name}\" ({os}) to your devices? [Y/n]");
+        if !matches!(super::chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
+            return Err(fail("selection_cancelled", "not added — your phone was told, and nothing reached your device list"));
+        }
+    } else {
+        ask(ctx, &question)?;
+    }
     if interrupted() {
         return Err(a_failed(None));
     }
@@ -414,7 +470,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public());
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
-    Ok(Sealed { batch, entries: all, next, await_ack, name, os })
+    Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })
 }
 
 /// What the person is told before a browser is added: no client records
