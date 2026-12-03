@@ -819,6 +819,62 @@ fn as05_after_30_hours_offline_the_brief_reports_the_gap() {
     assert!(runs.started.iter().all(|t| matches!(t, Trigger::Brief { gaps } if gaps.len() <= 1)));
 }
 
+/// TG07 (the Telegram spec, D13): the evening wrap starts at its time,
+/// local, once a day, and late after a daemon that was down at that time;
+/// it never starts while off, and turned on past its time it waits for
+/// the next day.
+#[test]
+fn tg07_the_wrap_starts_at_its_time_once_late_after_a_daemon_was_down_and_never_while_off() {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    // 18:30 in a zone two hours east: 16:30 UTC.
+    let tz = TimeZone::fixed(jiff::tz::offset(2));
+    let dir = scratch("wrap");
+    let mut runs = Runs::default();
+
+    // Off all day: nothing.
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    let mut now = at("2026-11-29T06:00:00Z");
+    while now < at("2026-11-29T23:00:00Z") {
+        triggers.wrap(now, None, &mut runs);
+        now += secs(60);
+    }
+    assert!(runs.started.is_empty(), "no wrap while off: {:?}", runs.started);
+
+    // On at 18:30 local the next day: once, at its time.
+    let mut now = at("2026-11-30T06:00:00Z");
+    while now < at("2026-11-30T21:00:00Z") {
+        triggers.wrap(now, Some("18:30"), &mut runs);
+        if runs.started.is_empty() {
+            assert!(now < at("2026-11-30T16:30:00Z"), "no wrap at 18:30 local");
+        } else {
+            assert!(now >= at("2026-11-30T16:30:00Z"), "a wrap before its time at {now}");
+        }
+        now += secs(30);
+    }
+    assert_eq!(runs.started, [Trigger::Wrap], "one wrap at 18:30 local");
+
+    // A restart doesn't wrap twice the same day. Down at the next day's
+    // time and back two hours later, it starts the wrap it missed.
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    triggers.wrap(at("2026-11-30T21:00:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 1);
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    triggers.wrap(at("2026-12-01T18:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started, [Trigger::Wrap, Trigger::Wrap], "the missed wrap, late");
+    triggers.wrap(at("2026-12-01T19:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 2, "once");
+
+    // Off, then on again past its time: nothing until the next day's.
+    triggers.wrap(at("2026-12-02T10:00:00Z"), None, &mut runs);
+    let mut triggers = Triggers::load(&dir, tz);
+    triggers.wrap(at("2026-12-02T20:00:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 2, "turned on past its time, no wrap that day");
+    triggers.wrap(at("2026-12-03T16:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 3, "the next day's wrap");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What AS05's tests share: machines that answer `changes` from a log, a
 /// starter that records what it was asked to start, and times.
 mod as05 {
@@ -3804,6 +3860,60 @@ mod as05b {
         };
         assert!(matches!(item(&sent[0].nonce), Item::Brief { .. }));
         assert_eq!(item(&sent[1].nonce), Item::PlanStep { plan: "p-1".into(), step: 0 });
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// TG07 (the Telegram spec, D7, D13): the brief at the record's own
+    /// time and the wrap at its time each run once and ring once with their
+    /// class; the wrap is kept beside the briefs, marked one, within
+    /// `MAX_BRIEFS`, and its nonce opens it.
+    #[test]
+    fn tg07_the_brief_and_the_wrap_ring_once_each_and_the_wrap_is_kept_with_the_briefs() {
+        use gruntas_client::assistant::{Brief, MAX_BRIEFS};
+        use gruntas_client::ring::{Class, Item};
+        use gruntas_harness::sync::rings;
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        // The record's own brief time wins over the designation's.
+        on.designation.as_mut().unwrap().brief = "23:00".into();
+        on.brief_at = Some("10:01".into());
+        on.wrap_at = Some("10:02".into());
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("tg07-laptop"), dir("tg07-desktop"));
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
+        let script = ScriptedRun::new().saying("Billing shipped; nothing runs overnight.");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        // A notebook already holding as many briefs as it keeps.
+        let old: Vec<Brief> = (0..MAX_BRIEFS).map(|i| Brief { id: format!("old-{i}"), at: t0().to_string(), text: "An old brief.".into(), ..Brief::default() }).collect();
+        keeper(&p, "laptop", None).update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| n.briefs = old.clone()).unwrap();
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let rang = Rang::default();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(4) {
+            *fleet.now.lock().unwrap() = now;
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+            now += SignedDuration::from_secs(10);
+        }
+        assert_eq!(*runs.lock().unwrap(), [RunKind::Brief, RunKind::Wrap]);
+
+        let sent = rang.0.lock().unwrap().clone();
+        assert_eq!(sent.iter().map(|r| (r.class, r.count)).collect::<Vec<_>>(), [(Class::Brief, 1), (Class::Wrap, 1)], "each rings once with its class");
+        let briefs = daemon.keeper().notebook().unwrap().record.briefs.clone();
+        assert_eq!(briefs.len(), MAX_BRIEFS, "within the cap");
+        let [.., brief, wrap] = briefs.as_slice() else { panic!("{briefs:?}") };
+        assert!(!brief.wrap && wrap.wrap, "the wrap kept beside the brief, marked one: {briefs:?}");
+        assert_eq!(wrap.text, "Billing shipped; nothing runs overnight.");
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+            HostAnswer::Ring(r) => (r.class, r.item),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(item(&sent[0].nonce), (Class::Brief, Item::Brief { brief: brief.id.clone() }));
+        assert_eq!(item(&sent[1].nonce), (Class::Wrap, Item::Wrap { wrap: wrap.id.clone() }));
         let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
     }
 }

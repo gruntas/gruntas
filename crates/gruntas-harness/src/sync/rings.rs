@@ -22,8 +22,8 @@
 //!   it is `ATTENDED_WAIT` open, and only then; its session's wait never
 //!   rings as a stall.
 //!
-//! The designated daemon rings the brief and a failed plan step through
-//! `ring` (`super::designated`).
+//! The designated daemon rings the brief, the evening wrap and a failed
+//! plan step through `ring` (`super::designated`).
 //!
 //! **What a ring carries** is `ring::RingRequest`: the class, a count (the
 //! open decisions for `decision`, the stalled sessions for `stalled`, else

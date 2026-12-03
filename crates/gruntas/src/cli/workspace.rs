@@ -391,7 +391,15 @@ struct BrowserKey {
 
 /// Every browser device on the verified list, with its approval key.
 /// `None` when this machine has no sync keys.
-#[cfg(feature = "harness")]
+#[cfg(all(feature = "harness", not(unix)))]
+fn approval_keys(_ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
+    // Sync runs on unix only (cli::synced), so there are no sync keys here.
+    Ok(None)
+}
+
+/// Every browser device on the verified list, with its approval key.
+/// `None` when this machine has no sync keys.
+#[cfg(all(feature = "harness", unix))]
 fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
     use gruntas_client::approval::ApprovalKeys;
     use gruntas_client::assistant::{open_record, Fetched, OpenRecord, RecordKind, RecordStore};
