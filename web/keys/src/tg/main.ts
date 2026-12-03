@@ -54,6 +54,8 @@ function say(heading: string, text: string): void {
 let biometry: BiometryInfo | null = null;
 let inbox: Inbox | null = null;
 let paired = false;
+/** A pairing's outcome, said again after an unlock if a lock covered it. */
+let outcome: string | null = null;
 
 async function start(): Promise<void> {
   if (!bridge.present) return say("Gruntas", "Open this page from @GruntasBot in Telegram.");
@@ -63,9 +65,12 @@ async function start(): Promise<void> {
   if (!device || !biometry?.available) return say("Not a device", NOT_A_DEVICE);
   const status = await vault.call<{ paired: boolean }>("status");
   paired = status.paired;
-  if (paired) return unlock();
+  // A new QR from `gruntas telegram` pairs again even over keys this phone
+  // still holds (its token lost, or the device removed): the person ran it.
+  if (paired && !launch.session) return unlock();
   if (!launch.session) return say("Pair this phone", "Run gruntas telegram on a machine you're signed into, and scan the QR it shows.");
-  say("Pair this phone", "");
+  say("Pair this phone", paired ? "This phone holds keys already: pairing it again replaces them." : "");
+  paired = false;
   form.hidden = false;
   code.focus();
 }
@@ -75,7 +80,9 @@ async function unlock(): Promise<void> {
   say("Gruntas", "Unlocking with Face ID…");
   try {
     await vault.unlock(bridge);
-    say("Gruntas", "One of your devices. Unlocked.");
+    if (outcome) say("This phone is paired", outcome);
+    else say("Gruntas", "One of your devices. Unlocked.");
+    outcome = null;
   } catch (e) {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
@@ -107,14 +114,19 @@ vault.onLock = () => {
   unlockButton.hidden = false;
 };
 unlockButton.addEventListener("click", () => void unlock());
-lockWhenHidden(document, vault);
+// No lock while a pairing runs: the person is at the terminal, and the
+// pairing ends on its own ten minutes, or on a failure, which ends it at the
+// registry too.
+let pairing = false;
+lockWhenHidden(document, { lock: () => void (pairing || vault.lock()) });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && paired && !unlockButton.hidden) void unlock();
 });
 
 // ---------------------------------------------------------------- pairing
 
-function failed(why: string): void {
+function failed(why: string, relay: Relay): void {
+  void relay.put("end", "end", new Uint8Array([0])).catch(() => {});
   vault.lock();
   say("Pair this phone", `It didn't pair: ${why}. Its code is used up: run gruntas telegram again for a new one.`);
   form.hidden = true;
@@ -128,31 +140,42 @@ form.addEventListener("submit", async (event) => {
   if (typed === "") return;
   pair.disabled = code.disabled = true;
   const relay = new Relay(registryOrigin(), launch.session);
-  let seed: Uint8Array | null = null;
+  pairing = true;
+  let acknowledged = false;
   try {
     const served = await relay.read();
     const name = nameApart(device.name, served.names_taken);
     say("Pair this phone", "Allow Face ID for Gruntas, then look at your phone…");
     const made = await newSecret(bridge, biometry);
-    seed = made.approvalSeed;
-    await vault.call("enroll", { key: made.key });
+    // The approval seed goes to the worker at once (connect-src 'none'), and
+    // the page keeps no copy: the transfer empties it here.
+    await vault.call("reset", { key: made.key, approvalSeed: made.approvalSeed }, [made.approvalSeed.buffer as ArrayBuffer]);
     const deadline = Date.now() + PAIRING_MS;
     const done = carry(relay, deadline);
+    done.catch(() => {});
     await vault.call("pairBegin", { name, os: device.os, userId: served.user_id, aDevice: served.initiator_device.id, code: typed });
     say("Pair this phone", "Waiting for your terminal to confirm this phone…");
     await done;
-    // The approval key, signed by the new device key, for the terminal's second yes to pin.
-    const published = await vault.call<{ published: unknown }>("publishApprovalKey", { userId: served.user_id, seed }, [seed.buffer as ArrayBuffer]);
-    seed = null;
-    await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(published.published))).catch(() => {});
+    acknowledged = true;
     localStorage.setItem(USER_KEY, served.user_id);
     paired = true;
     say("This phone is paired", `${name} · one of your devices`);
     form.hidden = true;
+    // The approval key, signed by the new device key, for the terminal's second yes to pin.
+    try {
+      const published = await vault.call<{ published: unknown }>("publishApprovalKey", { userId: served.user_id });
+      await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(published.published)));
+    } catch {
+      message.textContent = `${name} · one of your devices. Its approval key didn't reach your terminal: run gruntas remote full there to pin it.`;
+    }
   } catch (e) {
-    failed(e instanceof Error ? e.message : String(e));
+    if (!acknowledged) failed(e instanceof Error ? e.message : String(e), relay);
   } finally {
-    seed?.fill(0);
+    pairing = false;
+    // A lock skipped while the pairing ran is not re-armed by any event:
+    // hidden still, it locks now.
+    if (paired) outcome = message.textContent;
+    if (document.hidden) vault.lock();
   }
 });
 
@@ -185,6 +208,8 @@ function carry(relay: Relay, deadline: number): Promise<void> {
       try {
         while (queue.length) await step(queue.shift()!);
       } catch (e) {
+        vault.onEvent = () => {};
+        queue.length = 0;
         if (e instanceof RelayError && e.gone) await vault.call("pairingMessage", { step: "ended" }).catch(() => {});
         reject(e);
       } finally {

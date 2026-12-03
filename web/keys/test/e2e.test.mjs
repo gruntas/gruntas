@@ -440,7 +440,9 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     await page.close();
 
     // Opening again: one Face ID, no tap, and the keys are in memory.
-    const again = await s.open(launch);
+    // From the bot's Open button, with no start parameter.
+    const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
+    const again = await s.open(opened);
     await s.said(again, "Unlocked");
     assert.equal(s.tg.native.auths, 2);
     // Hidden for 59 seconds keeps them; for 60, the page locks, and Face ID opens it again on return.
@@ -462,11 +464,16 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     const kept = s.tg.native.token;
     for (const token of ["ab".repeat(32), ""]) {
       s.tg.native.token = token;
-      const p = await s.open(launch);
+      const p = await s.open(opened);
       await s.said(p, "It didn't unlock");
       assert.ok(!(await p.textContent("main")).includes("Unlocked"));
       await p.close();
     }
+    // A new QR still pairs over keys the phone can't open: the person ran gruntas telegram.
+    const repair = await s.open(`tgWebAppStartParam=${"e".repeat(32)}&${opened}`);
+    await s.said(repair, "pairing it again replaces them");
+    assert.ok(await repair.isVisible("#code"));
+    await repair.close();
     // The token without the blob: the key origin's storage gone, the token unwraps nothing, and the phone is unpaired.
     s.tg.native.token = kept;
     const wiper = await s.context.newPage();
@@ -505,6 +512,9 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
     const added = await info.ask("added");
     assert.equal(added.config.remote, "full", added.said);
     await pairing.close();
+    // Opened again as a ring's button or the bot's opens it: no pairing
+    // session in the launch, which would start a new pairing (TG08).
+    const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
 
     const OPEN = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
     const SECOND = "8e4fa2b3-5d7a-4b92-9d4e-6f8a0b2c4d5e";
@@ -517,7 +527,7 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
     const allArmed = (page) => page.waitForFunction(() => [...document.querySelectorAll("#panel button")].every((b) => !b.disabled), null, { timeout: 5000 });
 
     // Opened from a ring: the machine resolves the nonce, and its decision opens, first.
-    const page = await s.open(launch, `?m=${info.host}&r=00112233445566778899aabbccddeeff`);
+    const page = await s.open(opened, `?m=${info.host}&r=00112233445566778899aabbccddeeff`);
     // Watched from the page itself: when the cards show, and when a button first arms.
     await page.evaluate(() => {
       window.__arming = {};
@@ -617,7 +627,7 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
     await page.close();
 
     // An unknown nonce opens Needs you, with nothing ringed.
-    const unknown = await s.open(launch, `?m=${info.host}&r=ffffffffffffffffffffffffffffffff`);
+    const unknown = await s.open(opened, `?m=${info.host}&r=ffffffffffffffffffffffffffffffff`);
     await unknown.waitForSelector("#panel article", { timeout: 60000 });
     assert.equal(await unknown.getAttribute("#panel", "data-tab"), "needs");
     assert.equal(await unknown.locator("[data-ringed]").count(), 0);
@@ -625,7 +635,7 @@ test("the Mini App's inbox: every card, each act reaching the host, a transcript
 
     // At remote steer, reading a transcript is refused, naming the command that raises it.
     assert.equal((await info.ask("remote", { level: "steer" })).remote, "steer");
-    const steer = await s.open(launch);
+    const steer = await s.open(opened);
     await steer.waitForSelector("#panel article", { timeout: 60000 });
     await steer.click("nav .tab >> text=Sessions");
     await allArmed(steer);

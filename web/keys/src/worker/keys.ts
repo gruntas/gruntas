@@ -137,6 +137,22 @@ export class Keys {
     });
   }
 
+  /**
+   * Everything this browser holds, gone: memory and storage. The Mini App's
+   * pairing again, which the person started with `gruntas telegram`.
+   */
+  forgetAll(): Promise<void> {
+    return this.serial(async () => {
+      this.forget();
+      await this.store.commit([
+        { store: STORES.sealed, clear: true },
+        { store: STORES.unlocked, clear: true },
+        { store: STORES.passkey, clear: true },
+        { store: STORES.unlock, clear: true },
+      ]);
+    });
+  }
+
   // --------------------------------------------------------------- unlock
 
   /** One passkey tap: every sealed slot opened, kept in memory, and sealed again under a fresh wrap key for 24 hours. */

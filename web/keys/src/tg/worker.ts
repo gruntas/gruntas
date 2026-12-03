@@ -6,9 +6,9 @@
 // Its own IndexedDB database (`gruntas-telegram`), apart from the browser
 // device's, and its own messages, one reply per request by id:
 //
-//   status · enroll {key} · unlock {key} · pairBegin {name, os, userId,
+//   status · reset {key, approvalSeed} · unlock {key} · pairBegin {name, os, userId,
 //   aDevice, code} · pairingMessage {step, message?} · pairCancel ·
-//   publishApprovalKey {userId, seed}
+//   publishApprovalKey {userId}
 //
 // and the inbox's (TG09, `inbox/gate.ts`): inboxState · inboxSign {target}
 // · inboxAdoptDeviceList {entries} · inboxOpenBoard {host, sealed} ·
@@ -48,6 +48,8 @@ const keys: Promise<Keys> = (async () => {
 
 let pairing: Pairing | undefined;
 let inbox: InboxGate | undefined;
+/** The approval seed from a pairing's one Face ID, until the new device publishes its key. */
+let approvalSeed: Uint8Array | null = null;
 const pairingOf = (k: Keys) =>
   (pairing ??= new Pairing({
     keys: k,
@@ -67,8 +69,24 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
   switch (m.op) {
     case "status":
       return k.status();
-    case "enroll":
-      return k.enroll(TOKEN_CREDENTIAL, m.key);
+    case "reset": {
+      // A pairing's start: whatever this phone held before is wiped (the
+      // person ran gruntas telegram and typed its code), the new key enrolled,
+      // and the approval seed kept here until the device can publish it.
+      const seed = m.approvalSeed;
+      if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new KeyError("bad_request", "reset takes the unlock key and the approval seed");
+      approvalSeed?.fill(0);
+      approvalSeed = null;
+      try {
+        await k.forgetAll();
+        const status = await k.enroll(TOKEN_CREDENTIAL, m.key);
+        approvalSeed = seed;
+        return status;
+      } catch (e) {
+        seed.fill(0);
+        throw e;
+      }
+    }
     case "unlock":
       return k.unlockWith(m.key);
     case "pairBegin":
@@ -78,8 +96,10 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
     case "pairCancel":
       return pairingOf(k).cancel();
     case "publishApprovalKey": {
-      const { userId, seed } = m;
-      if (!text(userId) || !(seed instanceof Uint8Array)) throw new KeyError("bad_request", "publishApprovalKey takes a user and the approval seed");
+      const { userId } = m;
+      const seed = approvalSeed;
+      approvalSeed = null;
+      if (!text(userId) || !seed) throw new KeyError("bad_request", "publishApprovalKey takes a user, after a pairing's reset");
       try {
         return await k.use((d) => d.publishApprovalKey(userId, seed));
       } finally {

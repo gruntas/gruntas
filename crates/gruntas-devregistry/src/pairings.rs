@@ -179,6 +179,10 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
         for p in s.sync.pairings.values_mut().filter(|p| p.person == who.person && p.live() && p.expires_at <= now) {
             p.state = State::Dead;
         }
+        // A session's id routes one pairing, ever: a second open under it is refused.
+        if telegram_session.is_some() && s.sync.pairings.values().any(|p| p.telegram_session == telegram_session) {
+            return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
+        }
         if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
             return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
         }
@@ -487,9 +491,20 @@ pub fn telegram_show(app: &App, req: &Req, session: &str) -> Resp {
 }
 
 /// POST /v1/telegram/pairing/:session/:step: B's steps from the Mini App,
-/// in turn as any joiner's, and then its approval key.
+/// in turn as any joiner's, then its approval key; or `end`, its failure.
 pub fn telegram_step(app: &App, req: &mut Req, session: &str, step: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
+        if step == "end" {
+            // The Mini App's failure report: ended at once, and for good.
+            let mut s = app.lock();
+            let now = s.now();
+            let p = by_session(&mut s.sync, session)?;
+            if p.gone(now) || p.state == State::Done {
+                return Err(gone(&p.slug));
+            }
+            p.state = State::Dead;
+            return Ok(Resp::empty(204));
+        }
         let (field, max) = match step {
             "join" => ("joiner_message", MAX_MESSAGE_BYTES),
             "confirmation" => ("joiner_confirmation", MAX_CONFIRMATION_BYTES),
