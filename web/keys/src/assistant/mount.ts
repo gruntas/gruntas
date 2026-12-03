@@ -13,6 +13,9 @@ import { GruntasTab } from "./tab.ts";
 
 const section = () => document.getElementById("gruntas") as HTMLElement;
 
+/** The tab shown now: a lock ends it, so nothing it still awaits draws over the next. */
+let shown: GruntasTab | null = null;
+
 export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> {
   const root = section();
   const person = remembered();
@@ -26,10 +29,14 @@ export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> 
   // A step-up's second Face ID, at the moment of the act (D10).
   const stepUp = (reason: string) => approvalSeed(bridge, reason);
   const g = new Gruntas(vault, new Registry(registryOrigin()), person.userId, stepUp);
-  await new GruntasTab(root, g, machines, person.fingerprint).show();
+  shown?.dispose();
+  shown = new GruntasTab(root, g, machines, person.fingerprint);
+  await shown.show();
 }
 
 export function unmountGruntas(): void {
+  shown?.dispose();
+  shown = null;
   const root = section();
   root.hidden = true;
   root.replaceChildren();

@@ -240,6 +240,8 @@ pub struct AssistantView {
     /// In the lease's last 3 days, or past it: the renewal is asked.
     pub renewal_due: bool,
     pub focus: Option<String>,
+    /// The record's own brief and wrap times; none for the brief: the
+    /// designation's, as the machine set it.
     pub brief_at: Option<String>,
     pub wrap_at: Option<String>,
     /// A cap pause not yet lifted.
@@ -253,6 +255,9 @@ pub struct AssistantView {
     pub approved: Vec<String>,
     /// The latest brief or wrap.
     pub brief: Option<gruntas_core::assistant::Brief>,
+    /// Why the notebook did not open, when it did not: the plans, the
+    /// proposals, the pause and the brief are then not shown.
+    pub notebook_refused: Option<String>,
 }
 
 /// A proposed plan, as its review shows it: the stored steps, exactly, and
@@ -716,7 +721,7 @@ impl Browser {
             lapses: lapses.map(|t| t.to_string()),
             renewal_due: lapses.is_some_and(|t| t.checked_sub(jiff::SignedDuration::from_secs(designation::RENEWAL_WINDOW_SECONDS)).is_ok_and(|from| now >= from)),
             focus: written.focus.clone(),
-            brief_at: counted.brief_time().map(String::from),
+            brief_at: written.brief_at.clone(),
             wrap_at: written.wrap_at.clone(),
             rules: written.rules.iter().map(|r| r.entry.clone()).collect(),
             approved: written.plans.iter().filter(|p| p.entry.epoch == epoch).map(|p| p.entry.plan.clone()).collect(),
@@ -725,7 +730,15 @@ impl Browser {
         if let (Some((sealed, revision)), true) = (notebook, view.on) {
             // The notebook is held to the designation a machine signed.
             let held = AssistantRecord { epoch, designation: counted.designation.clone(), resumed_at: resumed_at.clone(), ..AssistantRecord::default() };
-            let n = gruntas_core::assistant::open_notebook(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at, &held, false).map_err(|e| e.to_string())?.record;
+            // One that does not open (written before a move, say) leaves the
+            // rest of the tab as it is, and is said.
+            let n = match gruntas_core::assistant::open_notebook(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at, &held, false) {
+                Ok(n) => n.record,
+                Err(e) => {
+                    view.notebook_refused = Some(e.to_string());
+                    return Ok(view);
+                }
+            };
             view.paused = n.pause.clone().filter(|p| !designation::pause_lifted(p, &held));
             let accepted = |p: &gruntas_core::assistant::RuleProposal| view.rules.iter().any(|r| r.project == p.project && r.kind == p.kind && r.labels == p.labels);
             view.proposals = n.rule_proposals.iter().filter(|p| !accepted(p)).cloned().collect();

@@ -65,12 +65,13 @@ async function unlock(): Promise<void> {
   try {
     await vault.unlock(bridge);
     say("Gruntas", "One of your devices. Unlocked.");
-    await mountGruntas(vault, bridge);
   } catch (e) {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
     unlockButton.hidden = false;
+    return;
   }
+  await mountGruntas(vault, bridge).catch((e) => say("Gruntas", `Unlocked, but the Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`));
 }
 
 vault.onLock = () => {

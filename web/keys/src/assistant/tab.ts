@@ -7,7 +7,10 @@
 //
 // Step-up acts (approving a plan, accepting or deleting a rule, renewing
 // the lease, resume) go through `Gruntas.write`, which asks the second
-// Face ID at the moment of the act. As every key-origin action, a button
+// Face ID at the moment of the act. The designated machine takes them only
+// at `remote full` (D10): the tab asks it once for a ledger page, which
+// needs that level too, and while it refuses, says which machine needs
+// `gruntas remote full` and asks no Face ID for an act it would not count. As every key-origin action, a button
 // arms only after it has been visible for 800 ms (D2).
 
 import type { AssistantView, HostAnswer, LedgerEntry, RingPreferences } from "gruntas-wasm";
@@ -64,6 +67,10 @@ export class GruntasTab {
   private readonly talk: HTMLOListElement = el("ol", { id: "talk-log", cls: "talk" });
   private said: HTMLParagraphElement = el("p", { id: "gruntas-said" });
   private busy = false;
+  private disposed = false;
+  /** The designated machine's refusal of what needs `remote full`, once asked; null when it takes it. */
+  private remote: Promise<string | null> | null = null;
+  private remoteSaid: string | null = null;
 
   constructor(root: HTMLElement, g: Gruntas, machines: Machine[], fingerprint: string | null) {
     this.root = root;
@@ -73,15 +80,39 @@ export class GruntasTab {
     this.names = (id) => machines.find((m) => m.id === id)?.name ?? id;
   }
 
+  /** Ends the tab: the keys locked, and nothing it still awaits draws again. */
+  dispose(): void {
+    this.disposed = true;
+  }
+
   /** The tab, read afresh and drawn. */
   async show(): Promise<void> {
+    let view: AssistantView | null;
     try {
-      this.view = await this.g.view();
+      view = await this.g.view();
     } catch (e) {
-      this.view = null;
+      view = null;
       this.say(`The assistant could not be read: ${message(e)}`);
     }
+    if (this.disposed) return;
+    this.view = view;
+    if (view?.designated && !this.remote) this.remote = this.askRemote(view.designated);
     this.draw();
+  }
+
+  /** Whether the designated machine takes what needs `remote full`: its refusal, said in the tab, or null. */
+  private async askRemote(designated: string): Promise<string | null> {
+    const answer = await this.g.command(designated, { type: "ledger" }, 60_000).catch(() => null);
+    this.remoteSaid = answer?.type === "refused" && answer.code === "remote_too_low" ? answer.message : null;
+    if (!this.disposed && this.remoteSaid) document.getElementById("remote-too-low")?.replaceChildren(this.remoteSaid);
+    return this.remoteSaid;
+  }
+
+  /** A step-up act, unless the machine would refuse it: then its refusal, and no Face ID. */
+  private async stepUp(f: () => Promise<string>): Promise<string> {
+    const refused = await this.remote;
+    if (refused) throw new Error(refused);
+    return f();
   }
 
   private say(text: string): void {
@@ -102,14 +133,18 @@ export class GruntasTab {
       const said = this.said.textContent ?? "";
       await this.show();
       this.say(said);
+      // The conversation is kept across draws: its buttons are armed again here.
+      for (const b of this.talk.querySelectorAll("button")) b.disabled = false;
     }
   }
 
   private draw(): void {
     const v = this.view;
+    if (this.disposed) return;
     this.said = el("p", { id: "gruntas-said", text: this.said.textContent ?? "" });
-    this.root.replaceChildren(this.said, this.conversation(v));
+    this.root.replaceChildren(this.said, el("p", { id: "remote-too-low", text: this.remoteSaid ?? "" }), this.conversation(v));
     if (!v) return;
+    if (v.notebookRefused) this.root.append(el("p", { cls: "hint", text: `Gruntas's notebook didn't open, so its plans, proposals and brief aren't shown: ${v.notebookRefused}` }));
     if (v.plans.length) this.root.append(this.plans(v));
     if (v.brief) this.root.append(this.brief(v));
     this.root.append(this.rules(v), this.ledger(), this.settings(v));
@@ -193,6 +228,8 @@ export class GruntasTab {
     const steps = el("ol", { id: "plan-steps" });
     for (const s of p.steps) steps.append(el("li", { text: stepLine(s, this.names) }));
     const intent = this.intents.get(id);
+    const approved = this.view!.approved.includes(p.id);
+    const name = this.view?.designated ? this.names(this.view.designated) : "the designated machine";
     const screen = el(
       "section",
       { id: "plan", cls: "plan" },
@@ -203,13 +240,20 @@ export class GruntasTab {
       el(
         "p",
         { cls: "actions" },
-        button("Approve with Face ID", "approve", () =>
-          this.act(async () => {
-            await this.g.write({ type: "approvePlan", plan: p.id, steps: p.hashes }, `Approve plan ${p.id}`);
-            return `Approved: plan ${p.id} runs now, each step once.`;
-          }),
-        ),
-        button("Not now", "not-now", () => this.show()),
+        // Approved once: approving again would only move its 30 minutes.
+        ...(approved
+          ? [el("span", { text: "Approved." })]
+          : [
+              button("Approve with Face ID", "approve", () =>
+                this.act(() =>
+                  this.stepUp(async () => {
+                    await this.g.write({ type: "approvePlan", plan: p.id, steps: p.hashes }, `Approve plan ${p.id}`);
+                    return `Approved: ${name} carries out plan ${p.id}, each step once.`;
+                  }),
+                ),
+              ),
+            ]),
+        button(approved ? "Back" : "Not now", "not-now", () => this.show()),
       ),
     );
     this.root.replaceChildren(this.said, screen);
@@ -235,11 +279,13 @@ export class GruntasTab {
           el("p", { text: `Proposed: ${p.statement}` }),
           fields(ruleFields(p)),
           button("Accept with Face ID", `accept-${p.id}`, () =>
-            this.act(async () => {
-              const rule = ruleOf(p);
-              await this.g.write({ type: "acceptRule", rule }, "Accept a rule");
-              return `Rule ${rule.id} accepted: ${rule.statement}`;
-            }),
+            this.act(() =>
+              this.stepUp(async () => {
+                const rule = ruleOf(p);
+                await this.g.write({ type: "acceptRule", rule }, "Accept a rule");
+                return `Rule ${rule.id} accepted: ${rule.statement}`;
+              }),
+            ),
           ),
         ),
       );
@@ -253,6 +299,7 @@ export class GruntasTab {
           fields(ruleFields(r)),
           button("Delete with Face ID", `delete-${r.id}`, () =>
             this.act(async () => {
+              // A deletion only narrows (D14): every machine honours it, at any level.
               await this.g.write({ type: "deleteRule", rule: r.id }, "Delete a rule");
               return `Rule ${r.id} deleted: Gruntas no longer answers by it.`;
             }),
@@ -292,9 +339,9 @@ export class GruntasTab {
     s.append(el("p", { id: "lease", text: lease.lapses }));
     if (v.on) {
       if (lease.question) s.append(el("p", { id: "renewal", text: lease.question }));
-      s.append(el("p", { cls: "actions" }, button(lease.question ? "Keep it on with Face ID" : "Renew the lease with Face ID", "renew", () => this.act(async () => (await this.g.write({ type: "renewLease" }, "Keep Gruntas on for 30 more days"), "Renewed: the assistant stays on for 30 more days.")))));
+      s.append(el("p", { cls: "actions" }, button(lease.question ? "Keep it on with Face ID" : "Renew the lease with Face ID", "renew", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "renewLease" }, "Keep Gruntas on for 30 more days"), "Renewed: the assistant stays on for 30 more days."))))));
       const paused = pauseLine(v);
-      if (paused) s.append(el("p", { id: "paused", text: paused }), el("p", { cls: "actions" }, button("Resume with Face ID", "resume", () => this.act(async () => (await this.g.write({ type: "resume" }, "Resume Gruntas"), "Resumed: Gruntas runs again today.")))));
+      if (paused) s.append(el("p", { id: "paused", text: paused }), el("p", { cls: "actions" }, button("Resume with Face ID", "resume", () => this.act(() => this.stepUp(async () => (await this.g.write({ type: "resume" }, "Resume Gruntas"), "Resumed: Gruntas runs again today."))))));
       s.append(el("p", { cls: "actions" }, button("Turn Gruntas off", "off", () => this.act(async () => (await this.g.write({ type: "off" }), "Gruntas is off. Turn it on again at a terminal: gruntas assistant on.")))));
     }
 
@@ -308,7 +355,7 @@ export class GruntasTab {
         return focus ? `Focus: ${focus}` : "No focus.";
       }))),
       el("h3", { text: "The brief and the wrap" }),
-      el("p", {}, input("brief-at", v.briefAt ?? "", "Brief at", { placeholder: "08:30", inputmode: "numeric" }), input("wrap-at", v.wrapAt ?? "", "Wrap at", { placeholder: "off", inputmode: "numeric" })),
+      el("p", {}, input("brief-at", v.briefAt ?? "", "Brief at", { placeholder: "as set", inputmode: "numeric" }), input("wrap-at", v.wrapAt ?? "", "Wrap at", { placeholder: "off", inputmode: "numeric" })),
       el("p", { cls: "actions" }, button("Save the times", "save-times", () => this.act(async () => {
         const [briefAt, wrapAt] = [timeOf(value("brief-at")), timeOf(value("wrap-at"))];
         if (briefAt === undefined || wrapAt === undefined) throw new Error("give a time as HH:MM, 24-hour, or leave it empty");
@@ -339,6 +386,8 @@ export class GruntasTab {
       el("p", { cls: "actions" }, button("Lower", "lower", () => this.act(async () => {
         const name = this.names(machine.value);
         const answer = await this.g.command(machine.value, { type: "lower", setting: setting.value as keyof typeof LOWERED, value: to.value }, 60_000);
+        // What the designated machine takes may have changed: asked again.
+        this.remote = null;
         if (answer.type === "lowered") return `On ${name}, ${answer.setting} is ${answer.value} now.`;
         throw new Error(answer.type === "refused" ? answer.message : `${name} answered with ${answer.type}`);
       }))),

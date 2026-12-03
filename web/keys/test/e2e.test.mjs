@@ -565,7 +565,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     // Approved with the second Face ID, and carried out on the machine, which checked it under the key it pinned.
     let auths = faceIds();
     await page.click("#approve");
-    await s.said(page, "Approved: plan p1 runs now, each step once.");
+    await s.said(page, `Approved: ${machine} carries out plan p1, each step once.`);
     assert.equal(faceIds(), auths + 1, "the approval took a second Face ID");
     await until(info, (a) => a.carried.includes("p1"));
 
@@ -634,9 +634,16 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await page.click("#lower");
     await s.said(page, `On ${machine}, remote is steer now.`);
     await until(info, (a) => a.remote === "steer");
+    const refusal = `${machine} doesn't take this from a phone. On ${machine}, run gruntas remote full.`;
+    await page.waitForFunction((t) => document.getElementById("remote-too-low")?.textContent === t, refusal, { timeout: 30000 });
     await page.fill("#tell", "Rerun them once more");
     await page.click("#send");
-    await s.said(page, `${machine} doesn't take this from a phone. On ${machine}, run gruntas remote full.`);
+    await page.waitForFunction((t) => document.getElementById("talk-log")?.textContent.endsWith(t), refusal, { timeout: 30000 });
+    // A step-up the machine would not count asks no Face ID, and says why.
+    auths = faceIds();
+    await page.click("#renew");
+    await page.waitForFunction((t) => document.getElementById("gruntas-said")?.textContent === `It didn't go through: ${t}`, refusal, { timeout: 30000 });
+    assert.equal(faceIds(), auths);
 
     // Off.
     await page.click("#off");

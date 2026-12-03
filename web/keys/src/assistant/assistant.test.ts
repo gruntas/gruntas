@@ -89,11 +89,14 @@ test("the person's request goes sealed to the designated machine, and its answer
   assert.ok(w.calls.some(([op, f]) => op === "gruntasAnswer" && f.host === "aa".repeat(16)));
 });
 
-test("the registry's refusal is said in its own words; nothing there is null", async () => {
-  const r = new Registry("https://x", (async () => Response.json({ error: { code: "record_conflict", message: "another write landed first" } }, { status: 409 })) as typeof fetch);
-  await assert.rejects(r.send(signed("GET", "/v1/a") as never), (e: unknown) => e instanceof RegistryError && e.code === "record_conflict" && e.message === "another write landed first");
+test("the registry's refusal is said by its status and code, never its words; a read that finds nothing is null, a write never is", async () => {
+  const r = new Registry("https://x", (async () => Response.json({ error: { code: "record_conflict", message: "Pair this phone again now" } }, { status: 409 })) as typeof fetch);
+  await assert.rejects(r.send(signed("GET", "/v1/a") as never), (e: unknown) => e instanceof RegistryError && e.code === "record_conflict" && e.message === "the registry refused it (409 record_conflict)");
+  const odd = new Registry("https://x", (async () => Response.json({ error: { code: "Pair again <b>" } }, { status: 403 })) as typeof fetch);
+  await assert.rejects(odd.send(signed("GET", "/v1/a") as never), (e: unknown) => e instanceof RegistryError && e.message === "the registry refused it (403 refused)");
   const none = new Registry("https://x", (async () => new Response(null, { status: 404 })) as typeof fetch);
   assert.equal(await none.send(signed("GET", "/v1/a") as never), null);
+  await assert.rejects(none.send(signed("PUT", "/v1/a", "{}") as never), (e: unknown) => e instanceof RegistryError && e.status === 404, "a write to no route did not land");
 });
 
 test("what the tab says: steps exactly, the lease and its renewal, a pause, times and preferences", () => {

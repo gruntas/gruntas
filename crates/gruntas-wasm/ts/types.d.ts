@@ -301,6 +301,7 @@ export interface AssistantView {
   plans: { id: string; proposedAt: string; steps: Step[]; hashes: string[] }[];
   approved: string[];
   brief: { id: string; at: string; text: string; wrap?: boolean } | null;
+  notebookRefused: string | null;
 }
 
 /** The person's ring preferences (Telegram spec D8): each class on or off by its wire name, quiet hours (`HH:MM`) and the loud rings an hour; null turns either off. */

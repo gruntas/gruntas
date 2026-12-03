@@ -46,14 +46,21 @@ export class Registry {
     this.fetcher = fetcher;
   }
 
-  /** `r` sent; its JSON, or null for a 204 or a 404 (nothing there). */
+  /**
+   * `r` sent; its JSON, or null for a read that found nothing (204, 404).
+   * A refusal is said by its status and code alone: the registry's own
+   * words are never drawn in the key origin's page.
+   */
   async send<T>(r: SignedRequest): Promise<T | null> {
     const headers: Record<string, string> = { ...r.headers };
     if (r.body !== null) headers["content-type"] = "application/json";
     const res = await this.fetcher(this.api + r.target, { method: r.method, credentials: "omit", cache: "no-store", headers, body: r.body ?? undefined });
-    if (res.status === 204 || res.status === 404) return null;
-    const body = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
-    if (!res.ok) throw new RegistryError(res.status, body.error?.code ?? "refused", body.error?.message ?? `the registry answered ${res.status}`);
+    if (r.method === "GET" && (res.status === 204 || res.status === 404)) return null;
+    const body = (await res.json().catch(() => ({}))) as { error?: { code?: unknown } };
+    if (!res.ok) {
+      const code = typeof body.error?.code === "string" && /^[a-z_]{1,40}$/.test(body.error.code) ? body.error.code : "refused";
+      throw new RegistryError(res.status, code, `the registry refused it (${res.status} ${code})`);
+    }
     return body as T;
   }
 }
