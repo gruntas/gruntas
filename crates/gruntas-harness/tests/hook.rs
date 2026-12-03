@@ -469,7 +469,7 @@ mod held {
         let big = serde_json::json!({ "file_path": "/r/a", "content": "x".repeat(permission::MAX_INPUT) });
         let question = serde_json::json!({ "questions": [{ "question": "Which?" }] });
         let answered = serde_json::json!({ "questions": [{ "question": "Which?" }], "answers": { "Which?": "A" } });
-        for (tool, held_with, ran_with) in [("Bash", input(), input()), ("Write", big.clone(), big), ("AskUserQuestion", question, answered), ("ExitPlanMode", serde_json::json!({ "plan": "a" })), ("Bash", serde_json::json!({ "b": 1, "a": 2 }), serde_json::json!({ "a": 2, "b": 1 }))] {
+        for (tool, held_with, ran_with) in [("Bash", input(), input()), ("Write", big.clone(), big), ("AskUserQuestion", question, answered), ("ExitPlanMode", serde_json::json!({ "plan": "a" }), serde_json::json!({ "plan": "a" })), ("Bash", serde_json::json!({ "b": 1, "a": 2 }), serde_json::json!({ "a": 2, "b": 1 }))] {
             let id = w.hold(tool, &held_with).unwrap();
             assert!(held::withdraw(&w.dir, SESSION, Some(&ended("Bash", &serde_json::json!({ "command": "ls" }))), jiff::Timestamp::now()).is_empty(), "{tool}");
             assert_eq!(w.state(&id), DecisionState::Open);
