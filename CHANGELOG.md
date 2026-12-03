@@ -21,6 +21,22 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
+  Mini App shows what needs you across your machines: open decisions with
+  Gruntas's recommendation (from the assistant's notebook) and the asking
+  agent's own, the options and "Answer in your own words"; answers your
+  rules gave that you can still override; Claude Code permission prompts,
+  denied in one tap or allowed with a second Face ID; failed lists; and
+  sessions waiting for input. Sessions lists every machine's sessions, with
+  a page of the redacted transcript (on machines at `remote` full), Message
+  and Interrupt. A ring's Open button opens its decision or session; a ring
+  the machine doesn't know opens Needs you. A machine whose `remote`
+  setting is too low says so, with the command that raises it ("studio
+  doesn't take this from a phone. On studio, run gruntas remote full.").
+  Every button arms 800 ms after it shows, an answer or steer is signed
+  only for a decision or session the Mini App itself opened from that
+  machine, and everything an agent wrote is drawn as text, never as markup.
+  Commands from the Mini App say `via: telegram`.
 - **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
   that opens the Gruntas Mini App in Telegram, and an 8-character code you
   type there; then Telegram's Face ID Allow, one Face ID, and two questions

@@ -95,12 +95,13 @@ pub fn put_board(app: &App, req: &mut Req) -> Resp {
 
 /// GET /v1/users/:user_id/devices/:id/status_board: the latest board of one
 /// of the person's active devices. Not signed, but the key's own device
-/// must be active, as for presences.
+/// must be active, as for presences; or, for the key origin's browser
+/// test, the browser device the request names (`sync::active`).
 pub fn show_board(app: &App, req: &Req, id: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let s = app.lock();
         let who = caller_of(&s.sync, req)?;
-        key_device(&s.sync, &who)?;
+        crate::sync::active_in(&s.sync, req)?;
         let person = s.sync.people.get(&who.person).cloned().unwrap_or_default();
         let device = person.devices.iter().find(|d| d.active() && d.id.eq_ignore_ascii_case(id)).ok_or_else(no_status_board)?;
         let b = s.sync.status_boards.get(&device.id).ok_or_else(no_status_board)?;
