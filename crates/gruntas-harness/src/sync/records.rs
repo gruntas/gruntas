@@ -155,6 +155,11 @@ struct Seen {
     /// refused (an `off` undone, Telegram spec D14).
     #[serde(default)]
     assistant_epoch: u64,
+    /// Whether an attributed assistant record was accepted: from then on
+    /// the old kind is never read again, and the attributed one is held to
+    /// `assistant`.
+    #[serde(default)]
+    assistant_v2: bool,
 }
 
 impl Seen {
@@ -169,6 +174,7 @@ impl Seen {
             self.notebook = self.notebook.max(o.notebook);
             self.notebook_epoch = self.notebook_epoch.max(o.notebook_epoch);
             self.assistant_epoch = self.assistant_epoch.max(o.assistant_epoch);
+            self.assistant_v2 |= o.assistant_v2;
         }
     }
 }
@@ -354,11 +360,17 @@ impl Keeper {
     /// D14), held to the revision and the epoch this device accepted.
     fn fetch_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Result<(), Problem> {
         let asked = self.assistant.asked;
-        let (kind, row) = match store.get(RecordKind::AssistantV2, asked).map_err(Problem::Store)? {
+        let v2 = self.seen_now(r).assistant_v2;
+        // Until one is accepted, the attributed record is asked for
+        // whatever its revision and taken above none: the two kinds'
+        // revisions run on from one to the other, and an old kind written
+        // past it (a race with an older release's write) must not hide it.
+        let asked_v2 = if v2 { asked } else { 0 };
+        let (kind, row) = match store.get(RecordKind::AssistantV2, asked_v2).map_err(Problem::Store)? {
             Fetched::Record(row) => (RecordKind::AssistantV2, row),
             Fetched::Unchanged => return Ok(()),
-            // Once one was held, never back to the old kind.
-            Fetched::Absent if self.written.is_some() => return Ok(()),
+            // Once one was accepted, never back to the old kind.
+            Fetched::Absent if v2 || self.written.is_some() => return Ok(()),
             Fetched::Absent => match store.get(RecordKind::Assistant, asked).map_err(Problem::Store)? {
                 Fetched::Record(row) => (RecordKind::Assistant, row),
                 Fetched::Unchanged | Fetched::Absent => return Ok(()),
@@ -371,7 +383,8 @@ impl Keeper {
         }
         self.assistant.asked = asked.max(row.revision);
         let seen = self.seen_now(r).clone();
-        let at = reader(r, seen.assistant, seen.assistant_epoch, &self.pins);
+        let floor = if kind == RecordKind::AssistantV2 && !seen.assistant_v2 { 0 } else { seen.assistant };
+        let at = reader(r, floor, seen.assistant_epoch, &self.pins);
         let opened = match kind {
             RecordKind::AssistantV2 => attributed::open_attributed(&row, &at),
             _ => attributed::open_old(&row, &at),
@@ -389,9 +402,11 @@ impl Keeper {
         let was = self.assistant.held.replace(f.opened);
         self.assistant.asked = self.assistant.asked.max(revision);
         self.moved(was.as_ref());
+        let v2 = self.written.is_some();
         self.saw(r, |s| {
             s.assistant = s.assistant.max(revision);
             s.assistant_epoch = s.assistant_epoch.max(epoch);
+            s.assistant_v2 |= v2;
         });
     }
 
@@ -418,7 +433,10 @@ impl Keeper {
         let head = r.chain.head().hash;
         if self.list != Some(head) || pinned {
             self.list = Some(head);
-            self.assistant.asked = self.assistant.revision();
+            // The record held is counted again under the new list and pins
+            // (an entry of a device removed, or of a key unpinned, stops
+            // counting): asked for from the start.
+            self.assistant.asked = 0;
             self.notebook.asked = self.notebook.revision();
         }
     }

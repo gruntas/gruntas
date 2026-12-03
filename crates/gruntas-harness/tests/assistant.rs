@@ -197,6 +197,36 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// TG04 (Telegram spec D14): a phone's rule counts on a machine while its
+/// approval key is pinned there, and stops counting at once when the pin
+/// is removed, though the record did not change.
+#[test]
+fn tg04_an_unpinned_key_stops_its_entries_counting_on_the_next_refresh() {
+    use gruntas_client::approval::{ApprovalKey, PINS_KEY};
+    use gruntas_client::assistant::attributed::{self, BrowserWrite};
+    let p = Person::with_browsers("person-1", &["laptop", "desktop", "host"], &["phone"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    let (key, phone) = (ApprovalKey::from_seed(&[7; 32]).unwrap(), p.device("phone"));
+    let rule = Rule { id: "rule-9".into(), project: "github.com/acme/app".into(), kind: "merge-order".into(), list: None, labels: vec!["merge".into(), "wait".into()], answer: "merge".into(), statement: "Merge when green.".into(), accepted_at: "2026-11-29T09:00:00Z".into() };
+    let at = p.reader(None);
+    let put = attributed::browser_put(r.row(RecordKind::AssistantV2).as_ref(), &at, &BrowserWrite::AcceptRule { rule }, &phone.id(), &phone.signing, Some(&key), 1_790_000_000_000).unwrap();
+    store(&p, &r, "phone").put(RecordKind::AssistantV2, &put.sealed, put.revision, put.replaces).unwrap();
+    let dir = home("tg04-pins");
+    let pin = |pinned: bool| {
+        let pins = if pinned { serde_json::json!([{ "device": phone.id().to_string(), "fingerprint": key.fingerprint() }]) } else { serde_json::json!([]) };
+        std::fs::write(dir.join(gruntas_api::home::CONFIG), serde_json::json!({ PINS_KEY: pins }).to_string()).unwrap();
+    };
+    pin(true);
+    let mut k = keeper(&p, "host", Some(dir.clone()));
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().record.rules.len(), 1, "pinned: counted");
+    pin(false);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert!(k.assistant().unwrap().record.rules.is_empty(), "unpinned: no longer counted");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn as03_an_unchanged_record_costs_no_download_on_a_presence_refresh() {
     let p = Person::new("person-1", &["laptop", "desktop", "host"]);

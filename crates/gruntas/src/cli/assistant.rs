@@ -343,7 +343,9 @@ pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         // The record no longer opens here: stopping must not depend on it.
         Err(UpdateError::Record(why)) => {
             let (written, replaced) = designation::overwrite_off(&writer).map_err(update_error)?;
-            let _ = writeln!(ctx.io.stderr, "The assistant record at revision {replaced} does not open here ({why}); it was replaced with one that has the assistant off. Its rules and focus are gone.");
+            // A record one of your devices signed keeps its entries (D14).
+            let gone = if written.record.rules.is_empty() && written.record.focus.is_none() { " Its rules and focus are gone." } else { "" };
+            let _ = writeln!(ctx.io.stderr, "The assistant record at revision {replaced} does not open here ({why}); it was replaced with one that has the assistant off.{gone}");
             report(ctx, &w, &written.record, Turned::Off)
         }
         Err(e) => Err(update_error(e)),
@@ -537,7 +539,9 @@ fn pause(w: &World, r: &AssistantRecord) -> Option<gruntas_client::assistant::Pa
 
 /// `gruntas assistant`: the assistant's state.
 pub(super) fn show(ctx: &mut Ctx) -> Result<(), Error> {
-    let w = World::load(ctx, "gruntas assistant", true)?;
+    // The machines' announcements name those needing an update; without
+    // them, the state alone.
+    let w = World::load(ctx, "gruntas assistant", true).or_else(|_| World::load(ctx, "gruntas assistant", false))?;
     let r = w.read()?;
     let p = pause(&w, &r);
     let mut text = line(&w, &r, p.as_ref());

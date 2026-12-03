@@ -56,6 +56,9 @@ use serde::{Deserialize, Serialize};
 /// (`presence::Announcement::assistant_record`): 2, the attributed record.
 pub const FORMAT: u32 = 2;
 
+/// The highest epoch a record takes.
+const MOST_EPOCH: u64 = 9_007_199_254_740_991;
+
 /// An entry and who added it (D14).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -292,6 +295,10 @@ impl AttributedRecord {
 impl Body for AttributedRecord {
     const KIND: RecordKind = RecordKind::AssistantV2;
     fn check(&self) -> Result<(), Refusal> {
+        // Whole numbers a JSON reader keeps exactly, and room to raise.
+        if self.epoch > MOST_EPOCH {
+            return Err(Refusal::Invalid(format!("the epoch {} is past {MOST_EPOCH}", self.epoch)));
+        }
         self.every().check()
     }
 }
@@ -301,13 +308,11 @@ fn lease_start(lapses: &str) -> Option<jiff::Timestamp> {
     lapses.parse::<jiff::Timestamp>().ok()?.checked_sub(jiff::SignedDuration::from_secs(LEASE_SECONDS)).ok()
 }
 
-/// Whether a resume's time is within a day of the day its approval names:
-/// one approval lifts the pauses of that day, never of a later one.
+/// Whether a resume's time falls on the day (UTC) its approval names: one
+/// approval lifts the pauses of that day, never of a later one.
 fn resume_on_day(r: &Resume) -> bool {
     let (Ok(at), Ok(day)) = (r.at.parse::<jiff::Timestamp>(), r.day.parse::<jiff::civil::Date>()) else { return false };
-    let at = at.to_zoned(jiff::tz::TimeZone::UTC).date();
-    let one = jiff::Span::new().days(1);
-    day.checked_sub(one).is_ok_and(|from| at >= from) && day.checked_add(one).is_ok_and(|to| at <= to)
+    at.to_zoned(jiff::tz::TimeZone::UTC).date() == day
 }
 
 /// `next`, the record as `me` changed it from `before` (as it followed
@@ -336,6 +341,9 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
     let rules = carried(&w.rules, &before.rules, &next.rules, |r| &r.id, |r| sign(r.clone(), next.epoch, person, me, signing, None))?;
     let plans = carried(&w.plans, &before.plans, &next.plans, |p| &p.plan, |p| sign(p.clone(), p.epoch, person, me, signing, None))?;
     let resume = match &next.resumed_at {
+        // One this machine does not count (a browser's it did not pin) is
+        // carried as written; one it cleared is gone.
+        None if before.resumed_at.is_none() => w.resume.clone(),
         None => None,
         Some(at) if before.resumed_at.as_ref() == Some(at) => w.resume.clone(),
         Some(at) => {
@@ -397,7 +405,13 @@ pub fn open_attributed(row: &Stored, at: &OpenRecord<'_>) -> Result<Followed, Re
 /// The old kind's record `row`, as a reader of this release takes it while
 /// no attributed one exists: held to `at`'s epoch too.
 pub fn open_old(row: &Stored, at: &OpenRecord<'_>) -> Result<Followed, RecordRefusal> {
-    epoch_floor(Followed { opened: open_stored(row, at)?, written: None }, at)
+    let opened = open_stored(row, at)?;
+    // The old kind was written only from a terminal: a browser's is a
+    // forgery of what only a machine says.
+    if at.chain.devices().iter().find(|d| d.id() == opened.signer).is_none_or(|d| d.kind != Kind::Device) {
+        return Err(RecordRefusal::WrongSigner { signer: opened.signer.to_string(), why: "only a machine writes the assistant record of the old kind".into() });
+    }
+    epoch_floor(Followed { opened, written: None }, at)
 }
 
 fn epoch_floor(f: Followed, at: &OpenRecord<'_>) -> Result<Followed, RecordRefusal> {
@@ -477,12 +491,12 @@ pub fn write(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signin
     Ok(Wrote { followed: Followed { opened: Opened { record, revision, signer: *me }, written: Some(body) }, sealed })
 }
 
-/// The old kind's record `old` written off one revision up: its epoch
-/// raised past its designation's, nothing else kept but the designation, so
-/// a machine of an older release finds the assistant off and refuses every
-/// action of its (D14).
+/// The old kind's record `old` written off one revision up: its epoch kept,
+/// nothing else, so a machine of an older release finds the assistant off
+/// and refuses every action of its (D14), and no reader of this release
+/// takes a floor from it above the attributed record's epoch.
 pub fn retire(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signing: &SigningKey, old: &Opened<AssistantRecord>) -> Result<(), WriteError> {
-    let off = AssistantRecord { epoch: old.record.epoch + 1, designation: old.record.designation.clone(), ..AssistantRecord::default() };
+    let off = AssistantRecord { epoch: old.record.epoch, ..AssistantRecord::default() };
     let sealed = seal_record(&off, at.person, old.revision + 1, me, signing, at.keys, at.chain.generation()).map_err(WriteError::Record)?;
     match store.put(RecordKind::Assistant, &sealed, old.revision + 1, old.revision) {
         Ok(_) => Ok(()),

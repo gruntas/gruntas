@@ -291,3 +291,36 @@ fn tg04_conditional_writes_still_fail_when_the_record_moved_on() {
     assert!(matches!(refused, Err(gruntas_core::assistant::PutError::Conflict { stored: 2 })), "{refused:?}");
     assert_eq!(followed(&p, &registry, &[]).opened.record.focus.as_deref(), Some("billing"));
 }
+
+/// TG04 review: a resume the phone wrote is carried by a machine that does
+/// not pin its key, so the machine that does still counts it; and it lifts
+/// the pauses of its own day only.
+#[test]
+fn tg04_a_browser_resume_is_carried_and_holds_to_its_day() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    on(&p, &registry);
+    phone_writes(&p, &registry, &BrowserWrite::Resume, Some(&key())).unwrap();
+    assert_eq!(followed(&p, &registry, &pins(&p)).opened.record.resumed_at.as_deref(), Some("2026-11-29T09:00:00Z"));
+    assert_eq!(followed(&p, &registry, &[]).opened.record.resumed_at, None, "unpinned: not counted");
+    machine_writes(&p, &registry, "laptop", |r| AssistantRecord { focus: Some("billing".into()), ..r.clone() });
+    assert_eq!(followed(&p, &registry, &pins(&p)).opened.record.resumed_at.as_deref(), Some("2026-11-29T09:00:00Z"), "carried");
+    // The phone re-signs its resume for the next day under the same
+    // approval: it does not count.
+    let mut written = followed(&p, &registry, &pins(&p)).written.unwrap();
+    let s = written.resume.clone().unwrap();
+    let phone = p.device("phone");
+    let moved = attributed::Resume { at: "2026-11-30T09:00:00Z".into(), ..s.entry.clone() };
+    written.resume = Some(attributed::sign(moved, s.epoch, PERSON, &phone.id(), &phone.signing, s.approval.clone()).unwrap());
+    assert_eq!(written.counted(PERSON, &p.chain, &pins(&p)).unwrap().resumed_at, None);
+}
+
+/// TG04 review: the old kind was written only from a terminal, so one a
+/// browser signed is refused, never copied into the attributed record.
+#[test]
+fn tg04_an_old_kind_record_a_browser_signed_is_refused() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    let forged = p.designated("studio", &["laptop", "studio"], LEASE);
+    registry.set_row(RecordKind::Assistant, Stored { revision: 1, device: None, sealed: p.seal("phone", &forged, 1).unwrap() });
+    let refused = attributed::follow(&registry.as_device(p.device("laptop").id()), &at(&p, &[])).unwrap_err();
+    assert!(matches!(refused, attributed::ReadError::Record(gruntas_core::assistant::RecordRefusal::WrongSigner { .. })), "{refused:?}");
+}
