@@ -372,8 +372,8 @@ fn tg05_a_held_prompt_rings_unattended_at_once_attended_after_2_minutes_once() {
     let mut w = changes::Watch::default();
     look_at(d, &mut w, &[], None, t0);
     let input = serde_json::json!({ "command": "rm -rf build" });
-    lists(d, t0, |s| s.hold(HOLDER, PROJECT, Prompt::new("Bash", &input, false).unwrap(), t0, || "perm-1".into()).map(|_| ()));
-    lists(d, t0, |s| s.hold(ATTENDED, PROJECT, Prompt::new("Bash", &input, true).unwrap(), t0, || "perm-2".into()).map(|_| ()));
+    lists(d, t0, |s| s.hold(HOLDER, PROJECT, Prompt::new(HOLDER, "Bash", &input, false).unwrap(), t0, || "perm-1".into()).map(|_| ()));
+    lists(d, t0, |s| s.hold(ATTENDED, PROJECT, Prompt::new(ATTENDED, "Bash", &input, true).unwrap(), t0, || "perm-2".into()).map(|_| ()));
     let waiting = [task(HOLDER, TaskState::InputRequired), task(ATTENDED, TaskState::InputRequired)];
     let rang = Rang::default();
     let mut now = t0;

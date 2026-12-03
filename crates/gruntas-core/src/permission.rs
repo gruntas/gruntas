@@ -56,17 +56,21 @@ pub struct Prompt {
     /// phone: it rings only once the prompt is 2 minutes open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attended: bool,
+    /// Its call's `call_key`, which the call's end names: the session's
+    /// own dialog answered it.
+    #[serde(default)]
+    pub call: String,
 }
 
 impl Prompt {
     /// The prompt for `tool` with `input`, or none for a tool name it is
     /// never held for (empty, too long, or with a control character).
-    pub fn new(tool: &str, input: &Value, attended: bool) -> Option<Prompt> {
+    pub fn new(session: &str, tool: &str, input: &Value, attended: bool) -> Option<Prompt> {
         if tool.is_empty() || tool.chars().count() > MAX_TOOL || tool.chars().any(char::is_control) {
             return None;
         }
         let fits = canonical_within(input, MAX_INPUT).is_ok();
-        Some(Prompt { tool: tool.into(), input: fits.then(|| input.clone()), deny_only: !fits || DENY_ONLY_TOOLS.contains(&tool), attended })
+        Some(Prompt { tool: tool.into(), input: fits.then(|| input.clone()), deny_only: !fits || DENY_ONLY_TOOLS.contains(&tool), attended, call: call_key(session, tool, input) })
     }
 
     /// The question a person reads above the options.
@@ -205,6 +209,22 @@ fn closest(digits: String, exp: i32, v: f64) -> String {
     reads(first).or_else(|| reads(second)).unwrap_or(digits)
 }
 
+/// What names one tool call, at its prompt and at its end, whatever the
+/// input's size: SHA-256 of `session`, `tool` and the input as serde_json
+/// writes it (both ends parse the same JSON). Without the input for the
+/// deny-only tools, whose own dialog writes the answer into it.
+pub fn call_key(session: &str, tool: &str, input: &Value) -> String {
+    let mut h = Sha256::new();
+    for f in [session, tool] {
+        h.update((f.len() as u32).to_be_bytes());
+        h.update(f.as_bytes());
+    }
+    if !DENY_ONLY_TOOLS.contains(&tool) {
+        h.update(input.to_string().as_bytes());
+    }
+    crate::e2e::hex(&h.finalize())
+}
+
 /// SHA-256 of `session`, `tool` (each length-prefixed, 4 bytes big-endian)
 /// and `input`'s canonical form, lowercase hex: what an Allow's approval
 /// signs (`approval::Act::Permission`).
@@ -263,15 +283,23 @@ mod tests {
     #[test]
     fn tg05_excluded_tools_and_large_inputs_are_deny_only() {
         let small = serde_json::json!({"command": "ls"});
-        assert!(!Prompt::new("Bash", &small, false).unwrap().deny_only);
+        assert!(!Prompt::new("s", "Bash", &small, false).unwrap().deny_only);
         for tool in DENY_ONLY_TOOLS {
-            let p = Prompt::new(tool, &small, false).unwrap();
+            let p = Prompt::new("s", tool, &small, false).unwrap();
             assert!(p.deny_only && p.input.is_some(), "{tool}");
         }
         let big = serde_json::json!({"content": "x".repeat(MAX_INPUT)});
-        let p = Prompt::new("Write", &big, true).unwrap();
+        let p = Prompt::new("s", "Write", &big, true).unwrap();
         assert!(p.deny_only && p.input.is_none() && p.attended);
-        assert_eq!(Prompt::new("", &small, false), None);
-        assert_eq!(Prompt::new("Bash\n", &small, false), None);
+        assert_eq!(Prompt::new("s", "", &small, false), None);
+        // At 16 KB of canonical input it is carried; a byte over, not.
+        let at = |n: usize| serde_json::json!({ "c": "x".repeat(n - "{\"c\":\"\"}".len()) });
+        assert_eq!(canonical(&at(MAX_INPUT)).unwrap().len(), MAX_INPUT);
+        assert!(!Prompt::new("s", "Write", &at(MAX_INPUT), false).unwrap().deny_only);
+        assert!(Prompt::new("s", "Write", &at(MAX_INPUT + 1), false).unwrap().deny_only);
+        // A call is named at any size; an excluded tool's by its tool alone.
+        assert_ne!(call_key("s", "Write", &at(MAX_INPUT + 1)), call_key("s", "Write", &at(MAX_INPUT + 2)));
+        assert_eq!(call_key("s", "AskUserQuestion", &small), call_key("s", "AskUserQuestion", &serde_json::json!({ "answers": {} })));
+        assert_eq!(Prompt::new("s", "Bash\n", &small, false), None);
     }
 }

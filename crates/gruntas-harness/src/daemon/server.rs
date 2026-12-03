@@ -1481,7 +1481,7 @@ impl State {
     /// opened when `a` is a registered session's, with its tool, and this
     /// machine's `permissions` is on, its decision's id for the hook to wait
     /// on. A session's held prompt is withdrawn once its own dialog answered
-    /// it: the end of the call it was for (the same input hash), or of the
+    /// it: the end of the call it was for (`permission::call_key`), or of the
     /// turn or the session. Both done here, before the next frame.
     fn held(&mut self, a: &Activity) -> Option<String> {
         let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();

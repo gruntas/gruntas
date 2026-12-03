@@ -1095,7 +1095,7 @@
               "type": "string"
             },
             "prompt": {
-              "description": "The call's `permission::input_hash`, from Claude Code's hook:\na prompt held for it was answered in the session's own dialog\n(the Telegram spec, D12).",
+              "description": "The call's `permission::call_key`, from Claude Code's hook:\na prompt held for it was answered in the session's own dialog\n(the Telegram spec, D12).",
               "type": [
                 "string",
                 "null"

@@ -420,14 +420,10 @@ impl Store {
     }
 
     /// The open permission decisions `session` opened, those for the call
-    /// whose input hash is `prompt` or all, withdrawn: the session's own
-    /// dialog answered them. Their ids.
-    pub fn withdraw_held(&mut self, session: &str, prompt: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
-        let matches = |d: &Decision| match (prompt, d.permission.as_deref()) {
-            (_, None) => false,
-            (None, Some(_)) => true,
-            (Some(h), Some(p)) => p.input.as_ref().and_then(|i| permission::input_hash(&d.opened_by, &p.tool, i).ok()).as_deref() == Some(h),
-        };
+    /// `call` names (`permission::call_key`) or all, withdrawn: the
+    /// session's own dialog answered them. Their ids.
+    pub fn withdraw_held(&mut self, session: &str, call: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
+        let matches = |d: &Decision| d.permission.as_deref().is_some_and(|p| call.is_none_or(|c| p.call == c));
         let ids: Vec<String> = self.decisions.iter().filter(|d| matches(d) && d.opened_by == session && d.state == DecisionState::Open).map(|d| d.id.clone()).collect();
         ids.into_iter().filter(|id| self.release(id, lists::Resolution::Withdrawn, now).is_ok()).collect()
     }
@@ -1170,7 +1166,7 @@ mod tests {
         use gruntas_client::permission::{Prompt, ALLOW, DENY, KIND, LIST_PREFIX};
         use gruntas_client::protocol::{OriginKind, OriginRole};
         let mut s = Store::default();
-        let prompt = Prompt::new("Bash", &serde_json::json!({ "command": "ls" }), false).unwrap();
+        let prompt = Prompt::new(HOLDER, "Bash", &serde_json::json!({ "command": "ls" }), false).unwrap();
         let id = s.hold(HOLDER, PROJECT, prompt, t0(), mint).unwrap().id.clone();
         let agent = lists::Answerer { kind: OriginKind::Agent, session: Some(HOLDER.into()), ..person() };
         let rule = lists::Answerer { kind: OriginKind::Agent, role: Some(OriginRole::Assistant), ..person() };
@@ -1204,7 +1200,7 @@ mod tests {
         for n in 0..MAX_UNFINISHED_LISTS {
             s.put(PROJECT, &format!("l{n}"), Claim { holder: format!("h{n}"), ..claim(vec![]) }, t0()).unwrap();
         }
-        let prompt = || Prompt::new("Bash", &serde_json::json!({ "command": "ls" }), true).unwrap();
+        let prompt = || Prompt::new("lone", "Bash", &serde_json::json!({ "command": "ls" }), true).unwrap();
         let d = s.hold("lone", PROJECT, prompt(), t0(), || "p1".into()).unwrap().clone();
         assert_eq!(d.list, format!("{LIST_PREFIX}lone"));
         assert_eq!(s.unfinished(), MAX_UNFINISHED_LISTS);

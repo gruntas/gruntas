@@ -13,7 +13,7 @@
 //!   step-up passes (`sync::lists`), allow; never an updated input, nor an
 //!   updated permission or any "always" rule;
 //! - withdrawn — the session's own dialog said Yes first, so the daemon
-//!   saw the end of that call (its input hash) or of the turn
+//!   saw the end of that call (`permission::call_key`) or of the turn
 //!   (`withdraw`) — or killed by Claude Code (a "No" in the dialog), or at
 //!   `HOLD`, it withdraws the decision and returns nothing, and Claude
 //!   Code's own handling stands. A hook gone without a word is outlived:
@@ -56,7 +56,7 @@ pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Valu
     if crate::sync::remote::permission_prompts(sessions) == "off" {
         return Ok(None);
     }
-    let Some(prompt) = Prompt::new(tool, input, attendance != Some(Attendance::Unattended)) else { return Ok(None) };
+    let Some(prompt) = Prompt::new(session, tool, input, attendance != Some(Attendance::Unattended)) else { return Ok(None) };
     let project = repository.and_then(gruntas_client::presence::normalise_origin).unwrap_or_else(|| NO_PROJECT.into());
     let held = Store::update(dir, now, |s| s.hold(session, &project, prompt, now, gruntas_store::new_id).map(|d| d.id.clone()));
     match held {
@@ -69,8 +69,13 @@ pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Valu
 /// `session`'s open held prompts withdrawn, those for the call whose
 /// input hash is `prompt`, or all: the session's own dialog answered them.
 /// Their ids.
-pub fn withdraw(dir: &Path, session: &str, prompt: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
-    Store::update(dir, now, |s| Ok(s.withdraw_held(session, prompt, now))).ok().and_then(Result::ok).unwrap_or_default()
+pub fn withdraw(dir: &Path, session: &str, call: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
+    // Read first: most calls' ends withdraw nothing, and write nothing.
+    let any = Store::read(dir, now).map_or(true, |s| s.decisions().iter().any(|d| d.opened_by == session && d.state == DecisionState::Open && d.permission.as_ref().is_some_and(|p| call.is_none_or(|c| p.call == c))));
+    if !any {
+        return Vec::new();
+    }
+    Store::update(dir, now, |s| Ok(s.withdraw_held(session, call, now))).ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// What a held prompt's hook returns.

@@ -116,10 +116,10 @@ fn kt01_session_start_registers_and_session_end_deregisters() {
     // starts (SL04); its end is work the agent has not reported (SL03).
     assert_eq!(hook::to_activity(c, &normalised(c, "PreToolUse"), &ctx), Some(Activity::Active { session_id: CLAUDE.into() }));
     // TG05 (D12): Claude Code's call's end names the prompt it may have
-    // had, by its input hash; Codex's names none.
+    // had (`permission::call_key`); Codex's names none.
     let ended = normalised(c, "PostToolUse");
     let HookEvent::ToolEnd { tool_name, input, .. } = &ended else { panic!("{ended:?}") };
-    let prompt = gruntas_client::permission::input_hash(CLAUDE, tool_name, input).unwrap();
+    let prompt = gruntas_client::permission::call_key(CLAUDE, tool_name, input);
     assert_eq!(hook::to_activity(c, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: Some(prompt) }));
     assert_eq!(hook::to_activity(PluginHarness::Codex, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: None }));
 }
@@ -458,16 +458,25 @@ mod held {
         assert!(took >= Duration::from_millis(400), "{took:?}");
         let s = Store::read(&w.dir, jiff::Timestamp::now()).unwrap();
         assert_eq!(s.decisions()[0].state, DecisionState::Withdrawn);
-        // The session's own dialog answered: the end of that call (its
-        // input hash, as the hook tells it) withdraws it; another call's
-        // end does not.
+        // The session's own dialog answered: the end of that call (as the
+        // hook names it) withdraws it; another call's end does not. So for
+        // an input over 16 KB, and for AskUserQuestion, whose dialog writes
+        // its answers into the input.
+        let ended = |tool: &str, input: &Value| match hook::to_activity(PluginHarness::Claude, &HookEvent::ToolEnd { session: claude_session(), tool_call_id: "t".into(), tool_name: tool.into(), input: input.clone() }, &Context::default()) {
+            Some(Activity::ToolEnd { prompt: Some(p), .. }) => p,
+            other => panic!("{other:?}"),
+        };
+        let big = serde_json::json!({ "file_path": "/r/a", "content": "x".repeat(permission::MAX_INPUT) });
+        let question = serde_json::json!({ "questions": [{ "question": "Which?" }] });
+        let answered = serde_json::json!({ "questions": [{ "question": "Which?" }], "answers": { "Which?": "A" } });
+        for (tool, held_with, ran_with) in [("Bash", input(), input()), ("Write", big.clone(), big), ("AskUserQuestion", question, answered)] {
+            let id = w.hold(tool, &held_with).unwrap();
+            assert!(held::withdraw(&w.dir, SESSION, Some(&ended("Bash", &serde_json::json!({ "command": "ls" }))), jiff::Timestamp::now()).is_empty(), "{tool}");
+            assert_eq!(w.state(&id), DecisionState::Open);
+            assert_eq!(held::withdraw(&w.dir, SESSION, Some(&ended(tool, &ran_with)), jiff::Timestamp::now()), std::slice::from_ref(&id), "{tool}");
+        }
         let id = w.hold("Bash", &input()).unwrap();
-        let ended = |input: &Value| hook::to_activity(PluginHarness::Claude, &HookEvent::ToolEnd { session: claude_session(), tool_call_id: "t".into(), tool_name: "Bash".into(), input: input.clone() }, &Context::default());
-        let Some(Activity::ToolEnd { prompt: Some(other), .. }) = ended(&serde_json::json!({ "command": "ls" })) else { panic!() };
-        assert!(held::withdraw(&w.dir, SESSION, Some(&other), jiff::Timestamp::now()).is_empty());
-        assert_eq!(w.state(&id), DecisionState::Open);
-        let Some(Activity::ToolEnd { prompt: Some(same), .. }) = ended(&input()) else { panic!() };
-        assert_eq!(held::withdraw(&w.dir, SESSION, Some(&same), jiff::Timestamp::now()), std::slice::from_ref(&id));
+        assert_eq!(held::withdraw(&w.dir, SESSION, None, jiff::Timestamp::now()), std::slice::from_ref(&id), "the turn's end");
         assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Nothing);
         assert_eq!(w.answer(&id, permission::DENY, person(), None).unwrap_err().code(), "decision_closed");
     }

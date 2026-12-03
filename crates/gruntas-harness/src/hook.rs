@@ -308,12 +308,11 @@ pub struct Answer {
     pub hold: Option<String>,
 }
 
-/// A Claude Code tool call's `permission::input_hash`, which names the
+/// A Claude Code tool call's `permission::call_key`, which names the
 /// prompt the daemon may hold for it (D12): the call's end says the
-/// session's own dialog answered that prompt. None over `MAX_INPUT`.
+/// session's own dialog answered that prompt.
 fn prompted(harness: PluginHarness, session: &str, tool: &str, input: &Value) -> Option<String> {
-    use gruntas_client::permission;
-    (harness == PluginHarness::Claude && permission::canonical_within(input, permission::MAX_INPUT).is_ok()).then(|| permission::input_hash(session, tool, input).ok()).flatten()
+    (harness == PluginHarness::Claude).then(|| gruntas_client::permission::call_key(session, tool, input))
 }
 
 /// Whether a tool call's input is a shell command on the heavy list: any

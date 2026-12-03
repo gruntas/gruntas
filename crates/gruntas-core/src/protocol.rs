@@ -1664,7 +1664,7 @@ pub enum Activity {
     HeavyEnd {
         session_id: String,
         tool_call_id: String,
-        /// The call's `permission::input_hash`, from Claude Code's hook:
+        /// The call's `permission::call_key`, from Claude Code's hook:
         /// a prompt held for it was answered in the session's own dialog
         /// (the Telegram spec, D12).
         #[serde(default, skip_serializing_if = "Option::is_none")]
