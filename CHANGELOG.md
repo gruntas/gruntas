@@ -85,6 +85,25 @@ breaking changes may affect it without notice.
   times. The brief's and the wrap's times are kept in the assistant record
   apart from the designation, so a phone can set them later.
 
+- **Answer a Claude Code permission prompt from your phone:
+  `gruntas config set permissions deny|allow`.** Off by default. Once a
+  person raises it on a terminal, the gruntas plugin holds each Claude Code
+  permission prompt on that machine for up to 9 minutes as a decision of
+  kind `permission` ("Allow once" or "Deny"), carrying the tool and its whole
+  input (up to 16 KB), and rings your phone: an unattended session's at once,
+  an attended one's only if its own dialog is still open after 2 minutes,
+  once either way. Only a person answers it, never an agent, a rule or the
+  assistant. Deny takes one tap. Allow needs `allow` here, `remote full` and
+  your phone's pinned approval key, signed over this session, tool and exact
+  input, and counts for that one prompt. `ExitPlanMode`, `AskUserQuestion`
+  and inputs over 16 KB can only be denied. The plugin never changes the
+  input and never adds an "always allow" rule. Whichever answers first wins,
+  the session's own dialog or the phone. With no answer in 9 minutes, Claude
+  Code's own handling takes over. With the setting off, the plugin answers no
+  prompt, as before. The plugin's `PermissionRequest` hook now has a
+  600-second timeout. Your phone lowers the setting with `lower`, as it does
+  `remote`.
+
 ## [2026.12.1] - 2026-12-01
 
 **Waiting on you ends when you answer; load is the processor's.** A session

@@ -45,6 +45,33 @@ fn tg03_the_signature_input_matches_the_shared_vectors() {
     }
 }
 
+/// TG05 (D12): a permission prompt's canonical input and input hash, as
+/// the shared vectors give them (`fixtures/permission_vectors.json`), and
+/// the Allow's signature input over that hash.
+#[test]
+fn tg05_the_permission_input_hash_matches_the_shared_vectors() {
+    use gruntas_core::permission::{canonical, input_hash};
+    let v: Value = serde_json::from_str(include_str!("fixtures/permission_vectors.json")).unwrap();
+    let cases = v["vectors"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for c in cases {
+        let (session, tool, input) = (c["session"].as_str().unwrap(), c["tool"].as_str().unwrap(), &c["input"]);
+        assert_eq!(canonical(input).unwrap(), c["canonical"].as_str().unwrap(), "{tool}");
+        let hash = input_hash(session, tool, input).unwrap();
+        assert_eq!(hash, c["hash"].as_str().unwrap(), "{tool}");
+        approval::message(&Act::Permission { input_hash: hash }, 1).unwrap();
+    }
+    // Another session, tool or input is another hash.
+    let c = &cases[0];
+    let (session, tool, input) = (c["session"].as_str().unwrap(), c["tool"].as_str().unwrap(), &c["input"]);
+    let mut other = input.clone();
+    other["command"] = "cargo test; rm -rf ~".into();
+    let hash = input_hash(session, tool, input).unwrap();
+    for h in [input_hash("0190f3c2-0000-7000-8000-0000000000ab", tool, input), input_hash(session, "Bas", &serde_json::json!({"h": 1})), input_hash(session, tool, &other)] {
+        assert_ne!(h.unwrap(), hash);
+    }
+}
+
 /// TG03: an act that is not well formed has no signature input, so a
 /// signer and a verifier never read it two ways.
 #[test]

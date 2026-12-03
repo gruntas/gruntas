@@ -507,6 +507,7 @@ fn a_decision() -> gruntas_core::lists::Decision {
         opened_at: "2026-11-28T10:00:00Z".into(),
         state: DecisionState::Answered,
         answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into(), replaced: None }),
+        permission: None,
         resolved_at: None,
         asked_again: None,
     }
@@ -524,15 +525,15 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     let commands = [
         HostCommand::Lists(ListsQuery::default()),
         HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()) }),
-        HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: agent() }),
-        HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Text("both, json first".into()), origin: via.clone() }),
+        HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: agent(), approval: None }),
+        HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Text("both, json first".into()), origin: via.clone(), approval: None }),
     ];
     for command in commands {
         let sealed = host_command::seal_command(&command, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
         assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(command));
     }
     assert_eq!(serde_json::to_value(HostCommand::Lists(ListsQuery::default())).unwrap(), serde_json::json!({"type": "lists"}));
-    let wire = serde_json::to_value(HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: via })).unwrap();
+    let wire = serde_json::to_value(HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: via, approval: None })).unwrap();
     assert_eq!(wire, serde_json::json!({"type": "decide", "decision": DECISION, "choice": {"option": "b"}, "origin": {"kind": "agent", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "device": "laptop", "via": "chat"}}));
 }
 
@@ -549,7 +550,7 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
     let w = world();
     let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Steer).unwrap();
-    let decide = |decision: &str, choice: Choice, origin| HostCommand::Decide(DecideRequest { decision: decision.into(), choice, origin });
+    let decide = |decision: &str, choice: Choice, origin| HostCommand::Decide(DecideRequest { decision: decision.into(), choice, origin, approval: None });
     let bad = [
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { key: Some("a\u{200b}b".into()), ..ListsQuery::default() }),

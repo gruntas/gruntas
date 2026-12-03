@@ -595,6 +595,22 @@
         }
       ]
     },
+    "Approval": {
+      "description": "An approval: the approval key, and its signature over the act's\n`message`, each lowercase hex.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "signature"
+      ]
+    },
     "DecideRequest": {
       "description": "What a `decide` carries: the decision, the answer, and the `Origin` it\ncame from: an agent's (the tools only ever send one; a person's kind is\nonly what the command claims), the answering session and the channel.\nThe origin's `device` is never read: who answered is the device that\nsent it, as the host opened it (D10).",
       "type": "object",
@@ -607,6 +623,17 @@
         },
         "origin": {
           "$ref": "#/$defs/Origin"
+        },
+        "approval": {
+          "description": "A permission prompt's Allow (the Telegram spec, D12): the approval\nkey's signature over its input hash (`approval::Act::Permission`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

@@ -27,6 +27,8 @@
 //!   signs, the pins a machine keeps, and the check a target runs.
 //! - `assistant`: the assistant's two records sealed to the person, its
 //!   rules, plans and allow-list, and the basis check every target runs.
+//! - `permission`: a Claude Code permission prompt held for the phone, and
+//!   the RFC 8785 input hash an Allow's approval signs.
 //! - `lists`: lists, their tasks, and decisions — the records the daemon
 //!   of the machine where work runs keeps, and their wire shapes.
 //! - `presence`: a host's announcement of itself — its instances, models,
@@ -75,6 +77,7 @@ pub mod keystore;
 pub mod lists;
 pub mod pairing;
 pub mod pairing_payload;
+pub mod permission;
 pub mod presence;
 pub mod protocol;
 pub mod recovery;

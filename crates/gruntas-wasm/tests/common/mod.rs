@@ -43,6 +43,7 @@ pub trait Api: Sized {
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
+    fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
     fn lock(&mut self);
 }
 
@@ -652,6 +653,18 @@ pub fn approves_as_the_shared_vectors_say<A: Api>() {
     }
     assert!(b.approve(&seed[..31], json!({ "type": "resume", "day": "2026-12-02" }), 1).is_err());
     assert!(b.approve(&seed, json!({ "type": "resume", "day": "tomorrow" }), 1).is_err());
+}
+
+/// TG05 (Telegram spec, D12): the module hashes a permission prompt's input
+/// as the core's shared vectors say (gruntas-core's tests/fixtures/
+/// permission_vectors.json), with no keys held.
+pub fn hashes_a_permission_input_as_the_shared_vectors_say<A: Api>() {
+    let v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/permission_vectors.json")).unwrap();
+    let b = A::new(ORIGIN).unwrap();
+    for c in v["vectors"].as_array().unwrap() {
+        let hash = b.permission_input_hash(c["session"].as_str().unwrap(), c["tool"].as_str().unwrap(), c["input"].clone()).unwrap();
+        assert_eq!(hash, c["hash"].as_str().unwrap(), "{}", c["tool"]);
+    }
 }
 
 /// TG03 (D10): a paired browser publishes its approval key signed by its

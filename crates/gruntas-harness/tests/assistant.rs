@@ -2602,7 +2602,7 @@ fn as11_a_persons_answer_replaces_a_rule_answer_until_applied_and_an_agent_cant_
     .unwrap();
     let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
     let agent = Origin { role: None, kind: OriginKind::Agent, session_id: Some(OTHER.into()), device: None, attendance: None, via: None };
-    let give = |d: &str, o: &str, origin: &Origin| gruntas_harness::sync::lists::answer(&dir, &sessions, "person-1", "desk", &DecideRequest { decision: d.into(), choice: Choice::Option(o.into()), origin: origin.clone() }, jiff::Timestamp::now()).unwrap();
+    let give = |d: &str, o: &str, origin: &Origin| gruntas_harness::sync::lists::answer(&dir, &sessions, "person-1", "desk", &DecideRequest { decision: d.into(), choice: Choice::Option(o.into()), origin: origin.clone(), approval: None }, jiff::Timestamp::now()).unwrap();
     let held = || Store::read(&dir, jiff::Timestamp::now()).unwrap();
 
     // The holder is handed the rule answer as Gruntas's, the person's standing answer.

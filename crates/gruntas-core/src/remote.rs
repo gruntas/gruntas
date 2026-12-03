@@ -131,13 +131,11 @@ impl Lowered {
         self.rank(value).is_some_and(|v| v <= current)
     }
 
-    /// The command a person runs on a terminal to set `value`; none for
-    /// `permissions`, which no command sets yet (spec, D12).
+    /// The command a person runs on a terminal to set `value`.
     pub fn raise_with(self, value: &str) -> Option<String> {
         match self {
             Lowered::Remote => Some(format!("gruntas remote {value}")),
-            Lowered::Steer | Lowered::Decide => Some(format!("gruntas config set {} {value}", self.name())),
-            Lowered::Permissions => None,
+            Lowered::Steer | Lowered::Decide | Lowered::Permissions => Some(format!("gruntas config set {} {value}", self.name())),
         }
     }
 }

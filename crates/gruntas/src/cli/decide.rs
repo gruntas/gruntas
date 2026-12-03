@@ -55,7 +55,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
-    let request = DecideRequest { decision: decision.trim().to_string(), choice, origin };
+    let request = DecideRequest { decision: decision.trim().to_string(), choice, origin, approval: None };
     let decided = gruntas_harness::sync::lists::answer(&dir, &sessions, &user, &k.device.to_string(), &request, jiff::Timestamp::now())
         .map_err(|e| fail("lists_unreadable", format!("this machine's lists could not be read or written: {e}")))?;
     let d = match decided {
@@ -139,7 +139,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
         } else if !here {
             o.skipped = Some(format!("it is on {}, which takes your answer on its own terminal: `gruntas decide {} {word}` there", machine(&item.machine), o.decision));
         } else {
-            let request = DecideRequest { decision: item.decision.clone(), choice: Choice::Option(word.clone()), origin: origin.clone() };
+            let request = DecideRequest { decision: item.decision.clone(), choice: Choice::Option(word.clone()), origin: origin.clone(), approval: None };
             let fits = |d: &gruntas_client::lists::Decision| {
                 if d.state != DecisionState::Open {
                     return Err(Refusal::Invalid(format!("it is {} already", state_word(d.state))));

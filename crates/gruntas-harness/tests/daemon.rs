@@ -1213,7 +1213,7 @@ fn kt01_activity_registers_persists_across_a_restart_and_prunes_the_dead() {
     // The next daemon starts from the file, and prunes the dead harness's
     // entry with the first activity it takes.
     let daemon = home.serve(Some(Duration::from_millis(300)));
-    send(Activity::HeavyEnd { session_id: "live".into(), tool_call_id: "t".into() }).unwrap();
+    send(Activity::HeavyEnd { session_id: "live".into(), tool_call_id: "t".into(), prompt: None }).unwrap();
     send(Activity::Register(Registration { session_id: "other".into(), harness: PluginHarness::Codex, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None })).unwrap();
     ids(&["live", "other"]);
     send(Activity::Deregister { session_id: "live".into() }).unwrap();

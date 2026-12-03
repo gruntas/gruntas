@@ -302,6 +302,10 @@ pub struct DecideRequest {
     pub decision: String,
     pub choice: crate::lists::Choice,
     pub origin: Origin,
+    /// A permission prompt's Allow (the Telegram spec, D12): the approval
+    /// key's signature over its input hash (`approval::Act::Permission`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::approval::Approval>,
 }
 
 /// The longest message text a `message` carries: far within the 16 KB a

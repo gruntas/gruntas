@@ -105,6 +105,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == gruntas_client::remote::KEY {
         return config_set_remote(ctx, value);
     }
+    if key == "permissions" {
+        return config_set_permissions(ctx, value);
+    }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
         return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
@@ -226,6 +229,41 @@ fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error>
     })
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
     let rendered = render::config_wrote("assistant", name, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set permissions off|deny|allow` (Telegram spec, D12): whether
+/// the gruntas plugin holds a Claude Code permission prompt for your phone,
+/// and whether the phone may then allow it, or only deny it. Kept under
+/// `permissionPrompts`, never Claude Code's own `permissions` rules. Only a
+/// person raises it, a yes typed at a terminal, as `remote`; a phone lowers
+/// it with the `lower` host command.
+#[cfg(feature = "harness")]
+fn config_set_permissions(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
+    let values = Lowered::Permissions.values();
+    let Some(value) = value.map(str::trim) else {
+        return Err(fail("missing_argument", format!("pass the value: `gruntas config set permissions <{}>`", values.join("|"))));
+    };
+    let Some(value) = values.iter().copied().find(|v| *v == value) else {
+        return Err(fail("bad_config_value", format!("{:?} is not a permissions setting — use {}", value.escape_debug().to_string(), values.join(", "))));
+    };
+    super::chain::need_person(ctx, "`gruntas config set permissions` sets whether your phone answers Claude Code's permission prompts here", false)?;
+    let lets = match value {
+        "off" => "Claude Code's permission prompts wait on this machine alone, as before",
+        "deny" => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it in one tap",
+        _ => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it, or allow it once with a second Face ID (at remote full, under an approval key pinned here)",
+    };
+    let _ = writeln!(ctx.io.stderr, "permissions {value} lets {lets}.");
+    if !matches!(super::chain::ask_key(ctx, &format!("Set permissions to {value}? [y/N]"), &[]).as_str(), "y" | "yes") {
+        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    }
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(PERMISSION_PROMPTS_KEY.into(), serde_json::Value::String(value.into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote("permissions", value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -430,6 +468,18 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             Some(v) if v.as_str() == Some("on") => ("on".into(), "global".into()),
             Some(v) if v.as_str() == Some("off") => ("off".into(), "global".into()),
             Some(_) => return Err(fail("bad_config", format!("{}: assistant is neither on nor off, so this machine refuses the assistant's actions", config::global_text()))),
+        });
+    }
+    if key == "permissions" {
+        use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
+        // As the daemon reads it (`sync::remote::permission_prompts`): off
+        // unless a value it knows is named.
+        return Ok(match raw.get(PERMISSION_PROMPTS_KEY).filter(|v| !v.is_null()) {
+            None => ("off".into(), "default".into()),
+            Some(v) => match v.as_str().filter(|s| Lowered::Permissions.rank(s).is_some()) {
+                Some(s) => (s.into(), "global".into()),
+                None => return Err(fail("bad_config", format!("{}: permissionPrompts is not off, deny or allow, so this machine holds no permission prompt", config::global_text()))),
+            },
         });
     }
     if key == gruntas_client::remote::KEY {
