@@ -92,6 +92,18 @@ impl Api for Wasm {
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
     }
+    fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.approve(&mut copy, to_js(&act), epoch as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
+    fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.publish_approval_key(user, &mut copy).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -117,4 +129,6 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    approves_as_the_shared_vectors_say,
+    publishes_its_approval_key_signed_by_its_device,
 );

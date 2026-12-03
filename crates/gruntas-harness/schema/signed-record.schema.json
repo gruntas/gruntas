@@ -43,7 +43,8 @@
       "type": "string",
       "enum": [
         "assistant",
-        "notebook"
+        "notebook",
+        "approvalKeys"
       ]
     }
   }

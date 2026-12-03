@@ -114,13 +114,13 @@ core-wasm: ## Build the crypto core, and the browser device's module over it, fo
 	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm cargo build --locked -p gruntas-core -p gruntas-wasm --target wasm32-unknown-unknown
 
 # BRD-2: the browser device's module (crates/gruntas-wasm) and the core's own
-# vectors (RFC 9180, the SPAKE2 ones, the pairing payload), run in WebAssembly
-# under wasm-bindgen-test, in node. Needs wasm-bindgen's CLI at the version
+# vectors (RFC 9180, the SPAKE2 ones, the pairing payload, the approval
+# signature's), run in WebAssembly under wasm-bindgen-test, in node. Needs wasm-bindgen's CLI at the version
 # Cargo.lock names (`cargo install wasm-bindgen-cli --version … --locked`);
 # CI's `browser-device-module` job runs this and `wasm-check`, not `make check`.
 wasm-test: ## Run the browser device's module and the core's vectors in WebAssembly
 	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
-		cargo test --locked --target wasm32-unknown-unknown -p gruntas-wasm --test wasm -p gruntas-core --test rfc9180 --test pairing --test pairing_payload
+		cargo test --locked --target wasm32-unknown-unknown -p gruntas-wasm --test wasm -p gruntas-core --test rfc9180 --test pairing --test pairing_payload --test approval
 
 wasm-pkg: ## The module and its JavaScript glue, in target/wasm-pkg
 	scripts/wasm_pkg.sh

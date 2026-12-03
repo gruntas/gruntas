@@ -41,6 +41,8 @@ pub trait Api: Sized {
     fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String>;
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
+    fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
+    fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -634,4 +636,39 @@ pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
     b.take_writes();
     b.lock();
     assert!(b.pair_acknowledge().is_err());
+}
+
+/// TG03 (Telegram spec, D10): the module approves each step-up act as the
+/// core's shared vectors say (gruntas-core's tests/fixtures/
+/// approval_vectors.json), with no keys held, and refuses a seed that is
+/// not 32 bytes and an act that is not well formed.
+pub fn approves_as_the_shared_vectors_say<A: Api>() {
+    let v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/approval_vectors.json")).unwrap();
+    let seed = e2e::unhex(v["seed"].as_str().unwrap()).unwrap();
+    let mut b = A::new(ORIGIN).unwrap();
+    for c in v["vectors"].as_array().unwrap() {
+        let a = b.approve(&seed, c["act"].clone(), c["epoch"].as_u64().unwrap()).unwrap();
+        assert_eq!(a, json!({ "key": v["key"], "signature": c["signature"] }), "{}", c["act"]);
+    }
+    assert!(b.approve(&seed[..31], json!({ "type": "resume", "day": "2026-12-02" }), 1).is_err());
+    assert!(b.approve(&seed, json!({ "type": "resume", "day": "tomorrow" }), 1).is_err());
+}
+
+/// TG03 (D10): a paired browser publishes its approval key signed by its
+/// own device key, which a machine takes from the person's record; an
+/// unpaired one publishes nothing.
+pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
+    use gruntas_core::approval::{ApprovalKey, ApprovalKeys, PublishedKey};
+    let mut w = World::new();
+    let (mut b, _, _) = paired::<A>(&mut w);
+    let seed = [4u8; 32];
+    let out = b.publish_approval_key(USER, &seed).unwrap();
+    let key = ApprovalKey::from_seed(&seed).unwrap();
+    assert_eq!(out["fingerprint"], key.fingerprint());
+    let published: PublishedKey = serde_json::from_value(out["published"].clone()).unwrap();
+    let listed = ApprovalKeys { keys: vec![published] }.listed(USER, &w.chain);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].fingerprint, key.fingerprint());
+    assert!(ApprovalKeys { keys: vec![serde_json::from_value(out["published"].clone()).unwrap()] }.listed("someone-else", &w.chain).is_empty());
+    assert!(A::new(ORIGIN).unwrap().publish_approval_key(USER, &seed).is_err(), "unpaired");
 }

@@ -23,6 +23,8 @@
 //!   that published it and checked against the device list.
 //! - `status`: each agent session's A2A Task, the sealed board a machine
 //!   publishes of them, and the counts the registry sees.
+//! - `approval`: a browser device's approval key, the step-up acts it
+//!   signs, the pins a machine keeps, and the check a target runs.
 //! - `assistant`: the assistant's two records sealed to the person, its
 //!   rules, plans and allow-list, and the basis check every target runs.
 //! - `lists`: lists, their tasks, and decisions — the records the daemon
@@ -64,6 +66,7 @@
 //! The design, and what a hostile server can and cannot learn from it, is
 //! `docs/security/crypto.md` (R-OSS-1).
 
+pub mod approval;
 pub mod assistant;
 pub mod device_chain;
 pub mod e2e;
