@@ -12,10 +12,17 @@
 //! - answered Deny, it returns deny; answered Allow, which only a person's
 //!   step-up passes (`sync::lists`), allow; never an updated input, nor an
 //!   updated permission or any "always" rule;
-//! - withdrawn — the session's own dialog answered first, so the daemon
-//!   saw its next activity (`withdraw`) — or killed by Claude Code (a "No"
-//!   in the dialog), or at `HOLD`, it withdraws the decision and returns
-//!   nothing, and Claude Code's own handling stands.
+//! - withdrawn — the session's own dialog said Yes first, so the daemon
+//!   saw the end of that call (its input hash) or of the turn
+//!   (`withdraw`) — or killed by Claude Code (a "No" in the dialog), or at
+//!   `HOLD`, it withdraws the decision and returns nothing, and Claude
+//!   Code's own handling stands. A hook gone without a word is outlived:
+//!   the store withdraws a held prompt past the hook's 600 s timeout.
+//!
+//! **Used once** is the approval's signature, spent as the Allow lands:
+//! Ed25519 signs the same prompt (session, tool, input) the same way, so a
+//! second identical prompt in a session is only denied from the phone, or
+//! answered in the session's own dialog.
 //!
 //! Checked against Claude Code 2.1.333: an interactive session shows its
 //! dialog while the hook runs, the first answer wins, and a late one is
@@ -59,10 +66,11 @@ pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Valu
     }
 }
 
-/// `session`'s held prompts withdrawn: it did something after its prompt,
-/// so the prompt was answered in its own dialog. Their ids.
-pub fn withdraw(dir: &Path, session: &str, now: jiff::Timestamp) -> Vec<String> {
-    Store::update(dir, now, |s| Ok(s.withdraw_held(session, now))).ok().and_then(Result::ok).unwrap_or_default()
+/// `session`'s open held prompts withdrawn, those for the call whose
+/// input hash is `prompt`, or all: the session's own dialog answered them.
+/// Their ids.
+pub fn withdraw(dir: &Path, session: &str, prompt: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
+    Store::update(dir, now, |s| Ok(s.withdraw_held(session, prompt, now))).ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// What a held prompt's hook returns.
@@ -88,36 +96,39 @@ impl Held {
 }
 
 /// The hook's wait on decision `id` in `dir`'s store, read every `poll`
-/// until `until` or `stop` (a SIGTERM): Allow or Deny once a person answered
+/// until `until` or `stop` (a signal): Allow or Deny once a person answered
 /// it, the decision then applied; `Nothing` once it is withdrawn, gone or
-/// unanswered by then, the decision withdrawn.
+/// unanswered by then, the decision withdrawn. The last look is taken under
+/// the store's lock, so an answer that lands as time runs out still counts.
 pub fn wait(dir: &Path, id: &str, until: Instant, poll: Duration, stop: &AtomicBool) -> Held {
     loop {
         let now = jiff::Timestamp::now();
-        // A store that does not read is read again: a disk that comes back.
-        let read = match Store::read(dir, now) {
-            Ok(s) => match s.decision(id) {
-                Some(d) => Some(d.clone()),
-                None => return Held::Nothing,
-            },
-            Err(_) => None,
-        };
-        if let Some(d) = read {
-            let answer = d.answer.as_ref().filter(|_| d.state == DecisionState::Answered && d.permission.is_some());
-            let held = match answer.map(|a| &a.choice) {
-                Some(Choice::Option(o)) if o == permission::ALLOW && !d.permission.as_ref().is_some_and(|p| p.deny_only) => Some(Held::Allow),
-                Some(Choice::Option(_)) => Some(Held::Deny),
-                _ if d.state != DecisionState::Open => return Held::Nothing,
-                _ => None,
+        let last = stop.load(Ordering::Relaxed) || Instant::now() >= until;
+        let look = |s: &mut Store| -> Result<Option<Held>, gruntas_client::lists::Refusal> {
+            let Some(d) = s.decision(id) else { return Ok(Some(Held::Nothing)) };
+            let held = match (d.state, d.answer.as_ref().map(|a| &a.choice)) {
+                (DecisionState::Answered, Some(Choice::Option(o))) if o == permission::ALLOW && d.permission.as_ref().is_some_and(|p| !p.deny_only) => Held::Allow,
+                (DecisionState::Answered, Some(Choice::Option(_))) => Held::Deny,
+                (DecisionState::Open, _) if !last => return Ok(None),
+                (DecisionState::Open, _) => {
+                    s.release(id, Resolution::Withdrawn, now)?;
+                    return Ok(Some(Held::Nothing));
+                }
+                _ => return Ok(Some(Held::Nothing)),
             };
-            if let Some(held) = held {
-                let _ = Store::update(dir, now, |s| s.release(id, Resolution::Applied, now));
-                return held;
+            s.release(id, Resolution::Applied, now)?;
+            Ok(Some(held))
+        };
+        // Read without the lock while nothing changes; written under it.
+        let open = !last && Store::read(dir, now).is_ok_and(|s| s.decision(id).is_some_and(|d| d.state == DecisionState::Open));
+        if !open {
+            match Store::update(dir, now, look) {
+                Ok(Ok(Some(held))) => return held,
+                Ok(Ok(None)) => {}
+                // A disk that does not read is read again, till the time is up.
+                _ if last => return Held::Nothing,
+                _ => {}
             }
-        }
-        if stop.load(Ordering::Relaxed) || Instant::now() >= until {
-            let _ = Store::update(dir, now, |s| s.release(id, Resolution::Withdrawn, now));
-            return Held::Nothing;
         }
         std::thread::sleep(poll);
     }

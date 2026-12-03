@@ -26,6 +26,10 @@ pub fn answer(dir: &Path, user: &str, t: &Target<'_>, from: &DeviceId, req: &Rul
     let mut basis_refused: Option<BasisRefusal> = None;
     let done = Store::update(dir, t.now, |s| {
         let d = s.decision(&req.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&req.decision)))?;
+        // A permission prompt (the Telegram spec, D12): never a rule's.
+        if d.permission.is_some() {
+            return Err(Refusal::PersonOnly);
+        }
         if let Err(b) = basis::rule_answer(t, &sent, d, &req.choice) {
             let why = b.to_string();
             basis_refused = Some(b);

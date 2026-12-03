@@ -226,6 +226,21 @@ impl Store {
         let gone: Vec<(String, String)> = self.lists.iter().filter(|l| expired(l)).map(|l| (l.project.clone(), l.key.clone())).collect();
         self.lists.retain(|l| !expired(l));
         self.decisions.retain(|d| !gone.iter().any(|(p, k)| d.project == *p && d.list == *k));
+        // A held prompt whose hook is gone (killed, or given up on before
+        // it held): withdrawn once Claude Code's own timeout for the hook
+        // has passed, and its per-session list finished.
+        let stale = |d: &Decision| d.permission.is_some() && matches!(d.state, DecisionState::Open | DecisionState::Answered) && d.opened_at.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t).as_secs() >= permission::HOOK_TIMEOUT_SECONDS);
+        let mut emptied = Vec::new();
+        for d in self.decisions.iter_mut().filter(|d| stale(d)) {
+            (d.state, d.resolved_at) = (DecisionState::Withdrawn, Some(now.to_string()));
+            emptied.push((d.project.clone(), d.list.clone()));
+        }
+        for (project, key) in emptied {
+            let open = self.decisions.iter().any(|o| o.project == project && o.list == key && matches!(o.state, DecisionState::Open | DecisionState::Answered));
+            if let Some(l) = self.lists.iter_mut().find(|l| l.project == project && l.key == key && key.starts_with(permission::LIST_PREFIX) && !l.state.is_finished()).filter(|_| !open) {
+                (l.state, l.finished_at, l.updated_at) = (ListState::Completed, Some(now.to_string()), now.to_string());
+            }
+        }
     }
 
     /// The list `project`/`key` created, or, already here, taken over by
@@ -404,20 +419,28 @@ impl Store {
         Ok(())
     }
 
-    /// The open permission decisions `session` opened, withdrawn: its
-    /// prompt was answered in its own dialog, or it moved on. Their ids.
-    pub fn withdraw_held(&mut self, session: &str, now: jiff::Timestamp) -> Vec<String> {
-        let ids: Vec<String> = self.decisions.iter().filter(|d| d.permission.is_some() && d.opened_by == session && d.state == DecisionState::Open).map(|d| d.id.clone()).collect();
+    /// The open permission decisions `session` opened, those for the call
+    /// whose input hash is `prompt` or all, withdrawn: the session's own
+    /// dialog answered them. Their ids.
+    pub fn withdraw_held(&mut self, session: &str, prompt: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
+        let matches = |d: &Decision| match (prompt, d.permission.as_deref()) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(h), Some(p)) => p.input.as_ref().and_then(|i| permission::input_hash(&d.opened_by, &p.tool, i).ok()).as_deref() == Some(h),
+        };
+        let ids: Vec<String> = self.decisions.iter().filter(|d| matches(d) && d.opened_by == session && d.state == DecisionState::Open).map(|d| d.id.clone()).collect();
         ids.into_iter().filter(|id| self.release(id, lists::Resolution::Withdrawn, now).is_ok()).collect()
     }
 
     /// `signature`, an approval for a permission prompt's Allow, taken: a
     /// second time is refused, so one approval allows one prompt.
     pub fn spend(&mut self, signature: &str) -> Result<(), Refusal> {
-        if self.spent.iter().any(|s| s == signature) {
+        // One signature, however its hex is cased.
+        let signature = signature.to_ascii_lowercase();
+        if self.spent.contains(&signature) {
             return Err(Refusal::NotPermitted { why: "this approval was used already: each Allow is approved once".into() });
         }
-        self.spent.push(signature.into());
+        self.spent.push(signature);
         let over = self.spent.len().saturating_sub(SPENT_KEPT);
         self.spent.drain(..over);
         Ok(())
@@ -517,6 +540,9 @@ pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, projec
         LocalCall::Ask { list, decision, .. } => {
             let l = store.writable(list, caller, project)?;
             let (project, key) = (l.project.clone(), l.key.clone());
+            if key.starts_with(permission::LIST_PREFIX) {
+                return Err(Refusal::Invalid(format!("list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another", permission::LIST_PREFIX)));
+            }
             Ok(one(store.ask(&project, &key, (**decision).clone(), &caller.session, now, mint)?))
         }
         LocalCall::Decisions { list, .. } => {
@@ -1162,6 +1188,8 @@ mod tests {
         let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
         let resolve = lists::LocalCall::Resolve { session: HOLDER.into(), decision: id.clone(), outcome: lists::Resolution::Applied, asked_again: None };
         assert_eq!(local(&mut s, &resolve, &who(HOLDER, None), Some(PROJECT), t0(), mint).unwrap_err().code(), "bad_arguments");
+        let ask_there = lists::LocalCall::Ask { session: HOLDER.into(), list: format!("{LIST_PREFIX}{HOLDER}"), decision: Box::new(ask("q", &["x", "y"])) };
+        assert_eq!(local(&mut s, &ask_there, &who(HOLDER, None), Some(PROJECT), t0(), mint).unwrap_err().code(), "bad_arguments");
         // Not handed to the session as a decision of its own.
         assert!(s.answered_for(HOLDER).is_empty());
     }
@@ -1185,6 +1213,15 @@ mod tests {
         s.release("p1", lists::Resolution::Withdrawn, t0()).unwrap();
         assert!(s.list(PROJECT, &d.list).unwrap().state.is_finished());
         assert!(s.hold("lone", PROJECT, prompt(), t0(), || "p2".into()).is_ok());
+        // A held prompt whose hook is gone is withdrawn once the hook's
+        // timeout has passed, answered or not, and its list finished.
+        let p2 = s.decision("p2").unwrap().list.clone();
+        s.answer("p2", &Choice::Option(gruntas_client::permission::ALLOW.into()), person(), t0()).unwrap();
+        s.prune(t0() + jiff::SignedDuration::from_secs(599));
+        assert_eq!(s.decision("p2").unwrap().state, DecisionState::Answered);
+        s.prune(t0() + jiff::SignedDuration::from_secs(600));
+        assert_eq!(s.decision("p2").unwrap().state, DecisionState::Withdrawn);
+        assert!(s.list(PROJECT, &p2).unwrap().state.is_finished());
         // A session holding a list gets its prompt there.
         assert_eq!(s.hold("h3", PROJECT, prompt(), t0(), || "p3".into()).unwrap().list, "l3");
     }

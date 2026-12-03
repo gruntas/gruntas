@@ -1661,14 +1661,27 @@ pub enum Activity {
     /// A command on the heavy list started, as tool call `toolCallId`.
     HeavyStart { session_id: String, tool_call_id: String },
     /// And ended.
-    HeavyEnd { session_id: String, tool_call_id: String },
+    HeavyEnd {
+        session_id: String,
+        tool_call_id: String,
+        /// The call's `permission::input_hash`, from Claude Code's hook:
+        /// a prompt held for it was answered in the session's own dialog
+        /// (the Telegram spec, D12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     /// A turn of the session ended: the heavy commands it had not ended
     /// count no more. Answered with `reportDue` when it did work it has
     /// not reported.
     TurnEnd { session_id: String },
     /// A tool call of the session ended (`PostToolUse`): work its agent
     /// has not reported yet. Not sent for the report tool's own call.
-    ToolEnd { session_id: String },
+    ToolEnd {
+        session_id: String,
+        /// As `HeavyEnd`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     /// The session's agent reported its status (`gruntas_report`, D2):
     /// answered with the session's Task as it now stands, or
     /// `not_registered`. The daemon stamps it with its own clock.

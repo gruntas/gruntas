@@ -243,9 +243,9 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
             true => Activity::HeavyStart { session_id: session.id.clone(), tool_call_id: tool_call_id.clone() },
             false => Activity::Active { session_id: session.id.clone() },
         }),
-        HookEvent::ToolEnd { session, tool_call_id, input, .. } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone() }),
+        HookEvent::ToolEnd { session, tool_call_id, tool_name, input } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::ToolEnd { tool_name, .. } if reports(tool_name) => None,
-        HookEvent::ToolEnd { session, .. } => Some(Activity::ToolEnd { session_id: session.id.clone() }),
+        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::Stop { session, .. } => Some(Activity::TurnEnd { session_id: session.id.clone() }),
         // Held for the phone (D12): Claude Code's prompts only, so only its
         // hook tells the tool.
@@ -306,6 +306,14 @@ pub struct Answer {
     pub renewed: bool,
     /// For a permission prompt held for the phone: the decision to wait on.
     pub hold: Option<String>,
+}
+
+/// A Claude Code tool call's `permission::input_hash`, which names the
+/// prompt the daemon may hold for it (D12): the call's end says the
+/// session's own dialog answered that prompt. None over `MAX_INPUT`.
+fn prompted(harness: PluginHarness, session: &str, tool: &str, input: &Value) -> Option<String> {
+    use gruntas_client::permission;
+    (harness == PluginHarness::Claude && permission::canonical_within(input, permission::MAX_INPUT).is_ok()).then(|| permission::input_hash(session, tool, input).ok()).flatten()
 }
 
 /// Whether a tool call's input is a shell command on the heavy list: any
@@ -798,14 +806,17 @@ pub fn main(args: &[String], version: &str) -> i32 {
         }
     }
     // A held permission prompt (D12) waits for the phone: a SIGTERM (Claude
-    // Code's, when its own dialog says No) ends the wait, withdrawing it.
+    // Code's, when its own dialog says No), a SIGINT or a SIGHUP ends the
+    // wait, withdrawing it.
     if args.get(1).map(String::as_str) == Some("PermissionRequest") {
         extern "C" fn stopped(_: libc::c_int) {
             STOP.store(true, Ordering::Relaxed);
         }
-        // SAFETY: the handler only stores to an atomic, which is
-        // async-signal-safe.
-        unsafe { libc::signal(libc::SIGTERM, stopped as *const () as libc::sighandler_t) };
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the handler only stores to an atomic, which is
+            // async-signal-safe.
+            unsafe { libc::signal(signal, stopped as *const () as libc::sighandler_t) };
+        }
     }
     let (tx, rx) = std::sync::mpsc::channel();
     {

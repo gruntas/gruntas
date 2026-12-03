@@ -143,7 +143,7 @@ impl Registry {
                 true
             }
             Activity::Deregister { session_id } => self.forget(session_id),
-            Activity::ToolEnd { session_id } | Activity::HeavyEnd { session_id, .. } => self.sessions.contains_key(session_id) && self.unreported.insert(session_id.clone()),
+            Activity::ToolEnd { session_id, .. } | Activity::HeavyEnd { session_id, .. } => self.sessions.contains_key(session_id) && self.unreported.insert(session_id.clone()),
             Activity::TurnEnd { session_id } => self.unreported.remove(session_id),
             Activity::Report { session_id, summary, report } => self.report(session_id, summary, report, jiff::Timestamp::now()),
             Activity::HeavyStart { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
@@ -489,18 +489,18 @@ mod tests {
     #[test]
     fn sl03_work_is_due_until_reported_or_reminded_and_goes_with_its_session() {
         let mut r = Registry::default();
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into() }), "not registered");
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "not registered");
         r.apply(&Activity::Register(reg("a", None)));
         assert!(!r.report_due("a"));
-        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into() }));
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into() }), "already due");
+        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }));
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "already due");
         assert!(r.report_due("a"));
         r.report("a", "done", &report(None), jiff::Timestamp::now());
         assert!(!r.report_due("a"), "reported");
-        r.apply(&Activity::ToolEnd { session_id: "a".into() });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
         assert!(r.apply(&Activity::TurnEnd { session_id: "a".into() }));
         assert!(!r.report_due("a"), "reminded once");
-        r.apply(&Activity::ToolEnd { session_id: "a".into() });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
         r.apply(&Activity::Deregister { session_id: "a".into() });
         assert!(!r.report_due("a") && r.task("a").is_none(), "gone with its session");
         // And with a harness that went.
@@ -514,7 +514,7 @@ mod tests {
     fn sl03_a_heavy_commands_end_is_work_and_a_bad_state_or_link_is_dropped() {
         let mut r = Registry::default();
         r.apply(&Activity::Register(reg("a", None)));
-        assert!(r.apply(&Activity::HeavyEnd { session_id: "a".into(), tool_call_id: "t".into() }));
+        assert!(r.apply(&Activity::HeavyEnd { session_id: "a".into(), tool_call_id: "t".into(), prompt: None }));
         assert!(r.report_due("a"));
         let odd = Report { state: Some(TaskState::Unspecified), pr: Some("javascript:alert(1)".into()), timestamp: String::new(), ..Report::default() };
         r.report("a", "x", &odd, jiff::Timestamp::now());

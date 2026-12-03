@@ -33,6 +33,9 @@ pub const DENY_ONLY_TOOLS: [&str; 2] = ["ExitPlanMode", "AskUserQuestion"];
 pub const OPTIONS: [&str; 2] = ["Allow once", "Deny"];
 pub const ALLOW: &str = "a";
 pub const DENY: &str = "b";
+/// The plugin's timeout for the `PermissionRequest` hook (hooks.json):
+/// past it a held prompt's hook is gone, so its decision is withdrawn.
+pub const HOOK_TIMEOUT_SECONDS: i64 = 600;
 /// The key prefix of the daemon's per-session permissions lists, which the
 /// unfinished lists' cap doesn't count: `permissions/<session>`.
 pub const LIST_PREFIX: &str = "permissions/";
@@ -62,7 +65,7 @@ impl Prompt {
         if tool.is_empty() || tool.chars().count() > MAX_TOOL || tool.chars().any(char::is_control) {
             return None;
         }
-        let fits = canonical(input).is_ok_and(|c| c.len() <= MAX_INPUT);
+        let fits = canonical_within(input, MAX_INPUT).is_ok();
         Some(Prompt { tool: tool.into(), input: fits.then(|| input.clone()), deny_only: !fits || DENY_ONLY_TOOLS.contains(&tool), attended })
     }
 
@@ -76,12 +79,21 @@ impl Prompt {
 /// by their names' UTF-16 code units, no whitespace, strings escaped only
 /// where JSON must be, numbers as ECMAScript prints them.
 pub fn canonical(value: &Value) -> Result<String, String> {
+    canonical_within(value, usize::MAX)
+}
+
+/// `canonical`, given up on as soon as it runs past `most` bytes, so an
+/// input far over `MAX_INPUT` costs no more than one at it.
+pub fn canonical_within(value: &Value, most: usize) -> Result<String, String> {
     let mut out = String::new();
-    write(&mut out, value)?;
+    write(&mut out, value, most)?;
     Ok(out)
 }
 
-fn write(out: &mut String, v: &Value) -> Result<(), String> {
+fn write(out: &mut String, v: &Value, most: usize) -> Result<(), String> {
+    if out.len() > most {
+        return Err(format!("over {most} bytes"));
+    }
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -93,7 +105,7 @@ fn write(out: &mut String, v: &Value) -> Result<(), String> {
                 if i > 0 {
                     out.push(',');
                 }
-                write(out, x)?;
+                write(out, x, most)?;
             }
             out.push(']');
         }
@@ -107,10 +119,13 @@ fn write(out: &mut String, v: &Value) -> Result<(), String> {
                 }
                 string(out, k);
                 out.push(':');
-                write(out, x)?;
+                write(out, x, most)?;
             }
             out.push('}');
         }
+    }
+    if out.len() > most {
+        return Err(format!("over {most} bytes"));
     }
     Ok(())
 }

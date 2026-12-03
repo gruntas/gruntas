@@ -91,7 +91,7 @@ fn pi01_the_pi_extensions_payloads_normalise_to_the_same_events() {
         Some(Activity::Register(Registration { session_id: PI.into(), harness: p, harness_pid: Some(7), config_home: Some("/home/user/.pi/agent".into()), cwd: Some("/home/user/repo".into()), repository: None, transcript_path: pi_session().transcript_path, attendance: None }))
     );
     assert_eq!(hook::to_activity(p, &normalised(p, "PreToolUse"), &ctx), Some(Activity::HeavyStart { session_id: PI.into(), tool_call_id: call.clone() }));
-    assert_eq!(hook::to_activity(p, &normalised(p, "PostToolUseFailure"), &ctx), Some(Activity::HeavyEnd { session_id: PI.into(), tool_call_id: call }));
+    assert_eq!(hook::to_activity(p, &normalised(p, "PostToolUseFailure"), &ctx), Some(Activity::HeavyEnd { session_id: PI.into(), tool_call_id: call, prompt: None }));
     // pi names an MCP server's tool `mcp__<server>__<tool>`: the report.
     let report = HookEvent::ToolEnd { session: pi_session(), tool_call_id: "t".into(), tool_name: "mcp__gruntas__gruntas_report".into(), input: serde_json::json!({}) };
     assert_eq!(hook::to_activity(p, &report, &ctx), None);
@@ -115,7 +115,13 @@ fn kt01_session_start_registers_and_session_end_deregisters() {
     // A tool call off the heavy list (`echo hi`) is plain activity as it
     // starts (SL04); its end is work the agent has not reported (SL03).
     assert_eq!(hook::to_activity(c, &normalised(c, "PreToolUse"), &ctx), Some(Activity::Active { session_id: CLAUDE.into() }));
-    assert_eq!(hook::to_activity(c, &normalised(c, "PostToolUse"), &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into() }));
+    // TG05 (D12): Claude Code's call's end names the prompt it may have
+    // had, by its input hash; Codex's names none.
+    let ended = normalised(c, "PostToolUse");
+    let HookEvent::ToolEnd { tool_name, input, .. } = &ended else { panic!("{ended:?}") };
+    let prompt = gruntas_client::permission::input_hash(CLAUDE, tool_name, input).unwrap();
+    assert_eq!(hook::to_activity(c, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: Some(prompt) }));
+    assert_eq!(hook::to_activity(PluginHarness::Codex, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: None }));
 }
 
 /// SL03: the report tool's own call is the report, not work to report.
@@ -128,7 +134,7 @@ fn sl03_the_report_tools_own_call_is_not_unreported_work() {
     }
     for name in ["mcp__other__not_gruntas_report_x", "mcp__other__my_gruntas_report"] {
         let ev = HookEvent::ToolEnd { session: claude_session(), tool_call_id: "t".into(), tool_name: name.into(), input: serde_json::json!({}) };
-        assert_eq!(hook::to_activity(c, &ev, &Context::default()), Some(Activity::ToolEnd { session_id: CLAUDE.into() }), "{name}");
+        assert!(matches!(hook::to_activity(c, &ev, &Context::default()), Some(Activity::ToolEnd { session_id, prompt: Some(_) }) if session_id == CLAUDE), "{name}");
     }
     let mut active: serde_json::Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks/claude/Stop.json")).unwrap()).unwrap();
     active["stop_hook_active"] = true.into();
@@ -159,7 +165,7 @@ fn kt03_heavy_tool_calls_and_the_turns_end_are_told() {
     let ctx = Context { heavy: gruntas_harness::builds::BuildsConfig::default().heavy_list(), ..Context::default() };
     let call = "call_Xq3mB7rT2kLp9vNw".to_string();
     assert_eq!(hook::to_activity(x, &normalised(x, "PreToolUse"), &ctx), Some(Activity::HeavyStart { session_id: CODEX.into(), tool_call_id: call.clone() }));
-    assert_eq!(hook::to_activity(x, &normalised(x, "PostToolUse"), &ctx), Some(Activity::HeavyEnd { session_id: CODEX.into(), tool_call_id: call }));
+    assert_eq!(hook::to_activity(x, &normalised(x, "PostToolUse"), &ctx), Some(Activity::HeavyEnd { session_id: CODEX.into(), tool_call_id: call, prompt: None }));
     assert_eq!(hook::to_activity(x, &normalised(x, "Stop"), &ctx), Some(Activity::TurnEnd { session_id: CODEX.into() }));
     // `cargo test` is not on a list that names only `make`.
     let make_only = Context { heavy: vec!["make".into()], ..Context::default() };
@@ -401,6 +407,12 @@ mod held {
         let id = w.hold("Bash", &input()).unwrap();
         let again = w.answer(&id, permission::ALLOW, person(), Some(&input())).unwrap_err();
         assert!(again.to_string().contains("used already"), "{again}");
+        // However its hex is cased.
+        let mut upper = w.key.approve(&Act::Permission { input_hash: input_hash(SESSION, "Bash", &input()).unwrap() }, EPOCH).unwrap();
+        upper.signature = upper.signature.to_ascii_uppercase();
+        let request = DecideRequest { decision: id.clone(), choice: Choice::Option(permission::ALLOW.into()), origin: person(), approval: Some(upper) };
+        let again = answer_with(&w.dir, &w.sessions, "usr_person", "phone", &request, jiff::Timestamp::now(), Some(&w.up), |_| Ok(())).unwrap().unwrap_err();
+        assert!(again.to_string().contains("used already"), "{again}");
         assert_eq!(w.state(&id), DecisionState::Open, "a refused Allow saves nothing");
     }
 
@@ -416,6 +428,13 @@ mod held {
         assert_eq!(w.answer(&id, permission::ALLOW, person(), Some(&other)).unwrap_err().code(), "approval_invalid");
         assert_eq!(w.answer(&id, permission::ALLOW, person(), None).unwrap_err().code(), "not_permitted");
         assert_eq!(w.state(&id), DecisionState::Open);
+        // Only a person: an agent, or the assistant, is refused `person_only`.
+        let agent = Origin { kind: OriginKind::Agent, session_id: Some(SESSION.into()), ..person() };
+        let assistant = Origin { role: Some(gruntas_client::protocol::OriginRole::Assistant), ..agent.clone() };
+        for (origin, approve) in [(agent.clone(), None), (agent, Some(&input())), (assistant, None)] {
+            assert_eq!(w.answer(&id, permission::DENY, origin.clone(), approve).unwrap_err().code(), "person_only");
+            assert_eq!(w.answer(&id, permission::ALLOW, origin, approve).unwrap_err().code(), "person_only");
+        }
         let w = world("under-deny", "deny");
         let id = w.hold("Bash", &input()).unwrap();
         let e = w.answer(&id, permission::ALLOW, person(), Some(&input())).unwrap_err();
@@ -439,8 +458,16 @@ mod held {
         assert!(took >= Duration::from_millis(400), "{took:?}");
         let s = Store::read(&w.dir, jiff::Timestamp::now()).unwrap();
         assert_eq!(s.decisions()[0].state, DecisionState::Withdrawn);
+        // The session's own dialog answered: the end of that call (its
+        // input hash, as the hook tells it) withdraws it; another call's
+        // end does not.
         let id = w.hold("Bash", &input()).unwrap();
-        assert_eq!(held::withdraw(&w.dir, SESSION, jiff::Timestamp::now()), std::slice::from_ref(&id));
+        let ended = |input: &Value| hook::to_activity(PluginHarness::Claude, &HookEvent::ToolEnd { session: claude_session(), tool_call_id: "t".into(), tool_name: "Bash".into(), input: input.clone() }, &Context::default());
+        let Some(Activity::ToolEnd { prompt: Some(other), .. }) = ended(&serde_json::json!({ "command": "ls" })) else { panic!() };
+        assert!(held::withdraw(&w.dir, SESSION, Some(&other), jiff::Timestamp::now()).is_empty());
+        assert_eq!(w.state(&id), DecisionState::Open);
+        let Some(Activity::ToolEnd { prompt: Some(same), .. }) = ended(&input()) else { panic!() };
+        assert_eq!(held::withdraw(&w.dir, SESSION, Some(&same), jiff::Timestamp::now()), std::slice::from_ref(&id));
         assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Nothing);
         assert_eq!(w.answer(&id, permission::DENY, person(), None).unwrap_err().code(), "decision_closed");
     }

@@ -1478,18 +1478,20 @@ impl State {
     }
 
     /// A permission prompt held for the phone (the Telegram spec, D12):
-    /// opened when `a` is one with its tool and this machine's
-    /// `permissions` is on, its decision's id for the hook to wait on; and
-    /// a session's held prompts withdrawn at its next other activity.
+    /// opened when `a` is a registered session's, with its tool, and this
+    /// machine's `permissions` is on, its decision's id for the hook to wait
+    /// on. A session's held prompt is withdrawn once its own dialog answered
+    /// it: the end of the call it was for (the same input hash), or of the
+    /// turn or the session. Both done here, before the next frame.
     fn held(&mut self, a: &Activity) -> Option<String> {
         let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
         let now = jiff::Timestamp::now();
         if let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a {
+            let (attendance, repository) = self.registry.get(session_id).map(|r| (r.attendance, r.repository.clone()))?;
             let sessions = self.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok())?;
-            let r = self.registry.get(session_id);
             let input = tool_input.clone().unwrap_or(serde_json::Value::Null);
             // blocking: a small file, as a list's change is.
-            return match super::held::open(&dir, &sessions, session_id, tool, &input, r.and_then(|r| r.attendance), r.and_then(|r| r.repository.as_deref()), now) {
+            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, repository.as_deref(), now) {
                 Ok(Some(id)) => {
                     self.holding.insert(session_id.clone());
                     Some(id)
@@ -1501,9 +1503,16 @@ impl State {
                 }
             };
         }
-        if let Some(session) = super::tasks::activity_session(a).filter(|s| self.holding.contains(*s)).map(String::from) {
-            self.holding.remove(&session);
-            tokio::task::spawn_blocking(move || super::held::withdraw(&dir, &session, now));
+        let (session, prompt) = match a {
+            Activity::ToolEnd { session_id, prompt: Some(p) } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
+            Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => (session_id, None),
+            _ => return None,
+        };
+        if self.holding.contains(session) {
+            if prompt.is_none() {
+                self.holding.remove(session);
+            }
+            super::held::withdraw(&dir, session, prompt, now);
         }
         None
     }
@@ -1531,7 +1540,7 @@ impl State {
             let mut running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner());
             match a {
                 Activity::HeavyStart { session_id, tool_call_id } => running.start(session_id, tool_call_id, std::time::Instant::now()),
-                Activity::HeavyEnd { session_id, tool_call_id } => running.end(session_id, tool_call_id),
+                Activity::HeavyEnd { session_id, tool_call_id, .. } => running.end(session_id, tool_call_id),
                 Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => running.end_session(session_id),
                 Activity::Register(_) | Activity::Usage { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::List { .. } | Activity::ListTask { .. } => {}
             }

@@ -120,6 +120,11 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
     let done = Store::update(dir, now, |s| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         fits(d)?;
+        // A permission prompt is a person's alone (D12), whatever else
+        // would let the caller.
+        if d.permission.is_some() && (o.kind != OriginKind::Person || o.role.is_some()) {
+            return Err(Refusal::PersonOnly);
+        }
         permitted(s, d, o, &request.choice, sessions)?;
         let before = d.answer.clone();
         // A permission prompt's Allow, once (the Telegram spec, D12): its
