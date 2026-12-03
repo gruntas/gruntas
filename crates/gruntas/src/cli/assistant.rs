@@ -253,7 +253,10 @@ fn show_reach(ctx: &mut Ctx, w: &World, reach: &Reach, designated: &str, account
 }
 
 /// `gruntas assistant on [--host <machine>] [--account <account>] [--brief
-/// <time>] [--include <machine>]…` (D13).
+/// <time>] [--wrap <time>|off] [--include <machine>]…` (D13; the Telegram
+/// spec, D13). `--brief` and `--wrap` are written as the record's own
+/// times, outside the designation; the brief's into the designation too,
+/// for a machine older than this release.
 pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "on")?;
     no_args(args, "on")?;
@@ -275,11 +278,21 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "" => last.map(|d| d.account.clone()).ok_or_else(|| fail("missing_argument", "pass the account the assistant's runs use: `gruntas assistant on --account claude:work`"))?,
         a => a.to_string(),
     };
+    let brief_given = !ctx.f.brief.trim().is_empty();
     let brief = match ctx.f.brief.trim() {
-        "" => last.map_or_else(|| DEFAULT_BRIEF.to_string(), |d| d.brief.clone()),
+        "" => record.brief_at.clone().or_else(|| last.map(|d| d.brief.clone())).unwrap_or_else(|| DEFAULT_BRIEF.to_string()),
         b => b.to_string(),
     };
     designation::brief_time(&brief).map_err(|r| fail(r.code(), r.to_string()))?;
+    // None: the wrap left as it is; Some(None): turned off.
+    let wrap = match ctx.f.wrap.trim() {
+        "" => None,
+        t if t.eq_ignore_ascii_case("off") => Some(None),
+        t => {
+            designation::brief_time(t).map_err(|_| fail("bad_wrap_time", format!("{:?} is not a wrap time: give it as HH:MM, 24-hour, or off", super::sync::printable(t))))?;
+            Some(Some(t.to_string()))
+        }
+    };
     let harness = runs_there(ctx, &w, &host, &account, harness_named(ctx, last).as_deref())?;
     // A renewal keeps every machine in the reach now: it never shrinks it.
     let mut named = named(ctx, &w, &host)?;
@@ -297,9 +310,18 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
     };
     yes(ctx, &question)?;
-    let want = Designate { device: host, account, harness, reach: reach.devices(), brief };
+    let want = Designate { device: host, account, harness, reach: reach.devices(), brief: brief.clone() };
     let now = jiff::Timestamp::now();
-    let (written, turned) = w.write(|r| designation::turn_on(r, &want, record.epoch, now))?;
+    let (written, turned) = w.write(|r| {
+        let (mut next, turned) = designation::turn_on(r, &want, record.epoch, now)?;
+        if brief_given {
+            next.brief_at = Some(brief.clone());
+        }
+        if let Some(wrap) = &wrap {
+            next.wrap_at = wrap.clone();
+        }
+        Ok((next, turned))
+    })?;
     report(ctx, &w, &written, turned)
 }
 
@@ -351,7 +373,7 @@ pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let reach = designation::reach(&w.machines, &named);
     show_reach(ctx, &w, &reach, &to, &account, harness.as_deref());
     yes(ctx, &format!("Move the assistant from {} to {}? Plans in flight are cancelled.", w.name(&d.device), w.name(&to)))?;
-    let want = Designate { device: to, account, harness, reach: reach.devices(), brief: d.brief.clone() };
+    let want = Designate { device: to, account, harness, reach: reach.devices(), brief: record.brief_time().unwrap_or(&d.brief).to_string() };
     let now = jiff::Timestamp::now();
     let (written, turned) = w.write(|r| designation::move_to(r, &want, record.epoch, now))?;
     report(ctx, &w, &written, turned)
@@ -457,6 +479,8 @@ fn view(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
             "leaseStart": d.lease_start,
             "leaseEnds": designation::lease_lapses(d).map(|t| t.to_string()),
             "reach": d.reach.iter().map(|m| w.name(m)).collect::<Vec<_>>(),
+            "brief": r.brief_time(),
+            "wrap": r.wrap_at,
             "paused": pause.map(|p| json!({ "reason": p.reason, "since": p.since })),
         }),
     }
@@ -481,7 +505,8 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
         }),
         None => String::new(),
     };
-    format!("The assistant: on {} · {} · {mode} · {lease}{paused}", w.name(&d.device), super::sync::printable(&d.account))
+    let times = format!("brief {} · wrap {}", super::sync::printable(r.brief_time().unwrap_or(&d.brief)), r.wrap_at.as_deref().map_or_else(|| "off".to_string(), super::sync::printable));
+    format!("The assistant: on {} · {} · {mode} · {lease} · {times}{paused}", w.name(&d.device), super::sync::printable(&d.account))
 }
 
 /// The notebook as the designated device wrote it under `r`'s current

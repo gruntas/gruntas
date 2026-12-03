@@ -97,6 +97,9 @@ pub enum RunKind {
     Triage,
     /// The brief at its time: the run's output is the brief.
     Brief,
+    /// The evening wrap at its time (the Telegram spec, D13): the run's
+    /// output is kept with the briefs, marked a wrap.
+    Wrap,
     /// The person asked something (`/gruntas`): the run's output is the reply.
     Request,
     /// The person gave an intent: the run proposes a plan.
@@ -109,6 +112,7 @@ impl RunKind {
         match self {
             RunKind::Triage => TRIAGE,
             RunKind::Brief => BRIEF,
+            RunKind::Wrap => WRAP,
             RunKind::Request => REQUEST,
             RunKind::Plan => PLAN,
         }
@@ -132,6 +136,10 @@ End with one short line saying what you did.";
 const BRIEF: &str = "This is the brief run. Write the person's brief: what changed since the last brief, what stalled or failed, and what needs them. \
 Gruntas numbers the open decisions itself and shows them under your text with their recommendations, so do not number or list them yourself; refer to one by its question if you need to. \
 Plain text, short paragraphs, no headings, at most 2,000 words. Your final message is the brief, exactly as the person will read it.";
+
+const WRAP: &str = "This is the evening wrap run. Write the person's wrap of the day: what finished today, what still waits on them, and what runs overnight with the next follow-ups. \
+Gruntas numbers the open decisions itself and shows them under your text with their recommendations, so do not number or list them yourself; refer to one by its question if you need to. \
+Plain text, short paragraphs, no headings, at most 600 words. Your final message is the wrap, exactly as the person will read it.";
 
 const REQUEST: &str = "This is a request run: the person asked you something (the request in the inputs). \
 Answer it from the inputs and your tools. If the person gives an intent that needs agents to act, propose a plan with assistant_propose_plan and say that `gruntas ok <plan>` approves it. \
@@ -483,12 +491,16 @@ pub enum Kept {
 /// counts start again from it (D15: the open decisions it numbered, and no
 /// rule answers or failed lists since); between briefs `caps::rule_answer`
 /// counts an answer, and `status::changed` takes list changes in.
+/// A wrap run's is kept the same way, marked a wrap, within the same
+/// `MAX_BRIEFS`, and leaves the status counts as they are: they count
+/// since the last brief.
 /// A request run's is the reply. Both are model-written text:
 /// kept without control or bidirectional characters (line breaks stay),
 /// within `MAX_BRIEF_TEXT` characters.
 pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, notebook: &mut Notebook) -> Kept {
     match kind {
-        RunKind::Brief => {
+        RunKind::Brief | RunKind::Wrap => {
+            let wrap = kind == RunKind::Wrap;
             let mut text = model_text(output);
             if text.is_empty() {
                 text = "(Gruntas wrote nothing this time.)".into();
@@ -507,8 +519,10 @@ pub fn keep(kind: RunKind, inputs: &Inputs, output: &str, id: &str, at: &str, no
                     options: d.decision.options.clone(),
                 })
                 .collect::<Vec<_>>();
-            notebook.counts = StatusCounts { open_decisions: decisions.len() as u32, rule_answers: 0, failed_lists: 0, at: Some(at.into()) };
-            let brief = Brief { id: id.into(), at: at.into(), text, decisions, gaps: inputs.gaps.clone() };
+            if !wrap {
+                notebook.counts = StatusCounts { open_decisions: decisions.len() as u32, rule_answers: 0, failed_lists: 0, at: Some(at.into()) };
+            }
+            let brief = Brief { id: id.into(), at: at.into(), text, decisions, gaps: inputs.gaps.clone(), wrap };
             notebook.briefs.push(brief.clone());
             let over = notebook.briefs.len().saturating_sub(MAX_BRIEFS);
             notebook.briefs.drain(..over);

@@ -90,13 +90,13 @@ fn show(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation, not
             "online": waits.is_none(),
             "renewalDue": designation::renewal_due(d, now),
         });
-        let summary = latest.map_or_else(|| "No brief yet".to_string(), |b| format!("Brief {}", clean(&b.id)));
+        let summary = latest.map_or_else(|| "No brief yet".to_string(), |b| format!("{} {}", if b.wrap { "Wrap" } else { "Brief" }, clean(&b.id)));
         return crate::cli::sessions::emit_data(ctx, data, summary);
     }
     let mut out = String::new();
     match latest {
         Some(b) => out += &brief_text(w, notebook, b),
-        None => out += &format!("No brief yet: Gruntas writes the first at {} on {} (its local time), or ask for one with `gruntas brief --refresh`.\n", clean(&d.brief), w.name(&d.device)),
+        None => out += &format!("No brief yet: Gruntas writes the first at {} on {} (its local time), or ask for one with `gruntas brief --refresh`.\n", clean(record.brief_time().unwrap_or(&d.brief)), w.name(&d.device)),
     }
     out += &format!("\n{score}\n");
     if let Some(p) = paused {
@@ -111,7 +111,7 @@ fn show(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation, not
 
 /// A brief as the terminal shows it.
 fn brief_text(w: &World, notebook: &Notebook, b: &Brief) -> String {
-    let mut out = format!("Brief {} · {}\n\n", clean(&b.id), when(&b.at));
+    let mut out = format!("{} {} · {}\n\n", if b.wrap { "Evening wrap" } else { "Brief" }, clean(&b.id), when(&b.at));
     for line in b.text.lines() {
         out += &format!("{}\n", clean(line));
     }
@@ -158,7 +158,7 @@ fn brief_json(w: &World, notebook: &Notebook, b: &Brief) -> serde_json::Value {
         .collect();
     let gaps: Vec<_> = b.gaps.iter().map(|g| json!({ "machine": w.name(&g.machine), "from": g.from, "to": g.to })).collect();
     let text: Vec<String> = b.text.lines().map(clean).collect();
-    json!({ "id": clean(&b.id), "at": b.at, "text": text.join("\n"), "decisions": decisions, "gaps": gaps })
+    json!({ "id": clean(&b.id), "at": b.at, "wrap": b.wrap, "text": text.join("\n"), "decisions": decisions, "gaps": gaps })
 }
 
 /// An RFC 3339 time as the terminal shows it.
