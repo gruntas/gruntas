@@ -217,6 +217,8 @@ pub(super) struct Telegram {
     pub link: String,
     /// The QR, drawn for the terminal.
     pub qr: String,
+    /// The Telegram devices' names already listed: the Mini App takes another.
+    pub taken: Vec<String>,
 }
 
 /// A device added: what `gruntas telegram` goes on from.
@@ -256,7 +258,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     let user = client.verify_key()?.user_id;
     let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()).map_err(|e| fail("pairing_failed", e.0))?;
     let opened = match tg {
-        Some(t) => client.open_telegram_pairing(&t.session)?,
+        Some(t) => client.open_telegram_pairing(&t.session, &t.taken)?,
         None => client.open_pairing()?,
     };
     let id = opened.id.clone();

@@ -15,7 +15,7 @@
 
 import { Bridge, type BiometryInfo } from "./bridge.ts";
 import { info, newSecret } from "./biometry.ts";
-import { deviceFor, launchParams, normalizeCode, NOT_A_DEVICE } from "./launch.ts";
+import { deviceFor, launchParams, nameApart, normalizeCode, NOT_A_DEVICE } from "./launch.ts";
 import { Relay, RelayError } from "./relay.ts";
 import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
@@ -62,7 +62,7 @@ async function unlock(): Promise<void> {
   say("Gruntas", "Unlocking with Face ID…");
   try {
     await vault.unlock(bridge);
-    say("Gruntas", `${device!.name} · one of your devices. Unlocked.`);
+    say("Gruntas", "One of your devices. Unlocked.");
   } catch (e) {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
@@ -100,13 +100,14 @@ form.addEventListener("submit", async (event) => {
   let seed: Uint8Array | null = null;
   try {
     const served = await relay.read();
+    const name = nameApart(device.name, served.names_taken);
     say("Pair this phone", "Allow Face ID for Gruntas, then look at your phone…");
     const made = await newSecret(bridge, biometry);
     seed = made.approvalSeed;
     await vault.call("enroll", { key: made.key });
     const deadline = Date.now() + PAIRING_MS;
     const done = carry(relay, deadline);
-    await vault.call("pairBegin", { name: device.name, os: device.os, userId: served.user_id, aDevice: served.initiator_device.id, code: typed });
+    await vault.call("pairBegin", { name, os: device.os, userId: served.user_id, aDevice: served.initiator_device.id, code: typed });
     say("Pair this phone", "Waiting for your terminal to confirm this phone…");
     await done;
     // The approval key, signed by the new device key, for the terminal's second yes to pin.
@@ -114,7 +115,7 @@ form.addEventListener("submit", async (event) => {
     seed = null;
     await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(published.published))).catch(() => {});
     paired = true;
-    say("This phone is paired", `${device.name} · one of your devices`);
+    say("This phone is paired", `${name} · one of your devices`);
     form.hidden = true;
   } catch (e) {
     failed(e instanceof Error ? e.message : String(e));

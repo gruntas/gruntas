@@ -623,7 +623,7 @@ pub fn catalog(version: &str) -> Catalog {
         ..cmd("remote", "gruntas remote [off|answer|steer|full]", "How much a phone or other browser device may do here")
     });
     #[cfg(feature = "harness")]
-    c.commands.push(cmd("telegram", "gruntas telegram", "Pair your phone from Telegram: a QR to scan, and a code to type in the Gruntas Mini App"));
+    c.commands.push(cmd("telegram", "gruntas telegram", "Pair your phone from Telegram: a QR, then a code"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],

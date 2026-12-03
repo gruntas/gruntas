@@ -1106,8 +1106,10 @@ impl Client {
     /// A's open for `gruntas telegram` (the Telegram spec, D6): the pairing
     /// routed to the Mini App by `session`, 128 random bits in hex that the
     /// QR carries. It routes; the code is the secret, and never travels.
-    pub fn open_telegram_pairing(&self, session: &str) -> Result<Pairing, Error> {
-        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session } })), 1, None)?.0)
+    /// `taken` names the Telegram devices already listed, so the Mini App
+    /// names itself apart from them.
+    pub fn open_telegram_pairing(&self, session: &str, taken: &[String]) -> Result<Pairing, Error> {
+        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session, "telegram_names": taken } })), 1, None)?.0)
     }
 
     /// The one open pairing of the person this key speaks for, as a new

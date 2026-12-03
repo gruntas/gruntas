@@ -248,9 +248,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.
-        (_, ["v1", "telegram", "pairing", session]) if get => pairings::telegram_show(a, req, session),
-        ("POST" | "PUT", ["v1", "telegram", "pairing", session, step]) => pairings::telegram_step(a, req, session, step),
-        ("OPTIONS", ["v1", "telegram", "pairing", ..]) => pairings::telegram_preflight(req),
+        (_, ["v1", "telegram", "pairing", rest @ ..]) => pairings::telegram_route(a, req, &m, rest).unwrap_or_else(no_such_endpoint),
         // Session reads are signed, as the registry has them: the key alone
         // reads nothing.
         (_, ["v1", "sessions"]) if get => sync::signed(a, req, |a, req, _| sync::list_sessions(a, req)),

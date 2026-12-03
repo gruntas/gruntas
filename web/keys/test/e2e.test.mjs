@@ -41,7 +41,8 @@ function headersFor(path) {
     else current.push(line.trim());
   }
   const out = new Map();
-  for (const rule of ["/*", path]) {
+  const own = rules.has(path) ? path : [...rules.keys()].find((r) => r !== "/*" && r.endsWith("/*") && path.startsWith(r.slice(0, -1)));
+  for (const rule of ["/*", own]) {
     for (const l of rules.get(rule) ?? []) {
       if (l.startsWith("!")) out.delete(l.slice(1).trim().toLowerCase());
       else out.set(l.slice(0, l.indexOf(":")).toLowerCase(), l.slice(l.indexOf(":") + 1).trim());
@@ -94,7 +95,7 @@ before(async () => {
     if (url.pathname === "/favicon.ico") return res.writeHead(204).end();
     const path = normalize(url.pathname).replace(/^\/+/, "");
     // Cloudflare Pages serves /pair from pair.html.
-    const file = path.startsWith("..") ? undefined : [join(dist, path), join(dist, `${path}.html`)].find((f) => existsSync(f) && statSync(f).isFile());
+    const file = path.startsWith("..") ? undefined : [join(dist, path), join(dist, `${path}.html`), join(dist, path, "index.html")].find((f) => existsSync(f) && statSync(f).isFile());
     if (!file || !existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
     res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream", ...headersFor(url.pathname) }).end(readFileSync(file));
   });
@@ -111,7 +112,7 @@ function startWorld() {
   const child = spawn(world, [], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
-  const ask = async (cmd) => (child.stdin.write(JSON.stringify({ cmd }) + "\n"), next());
+  const ask = async (cmd, extra = {}) => (child.stdin.write(JSON.stringify({ cmd, ...extra }) + "\n"), next());
   return next().then((info) => ({ ...info, ask, quit: () => child.stdin.end(JSON.stringify({ cmd: "quit" }) + "\n") }));
 }
 
@@ -300,6 +301,201 @@ test("a wrong code ends the pairing on both sides, and the browser keeps nothing
     assert.ok(!done.listed.some((d) => d[1] === "browser"), JSON.stringify(done.listed));
     const status = (await ask({ op: "status" })).result;
     assert.equal(status.paired, false);
+  } finally {
+    await s.close();
+  }
+});
+
+// ------------------------------------------------- the Telegram Mini App (TG08)
+
+/**
+ * Telegram, faked (the Telegram spec, D4, D5): `TelegramWebviewProxy`
+ * injected into the page as the iOS client does, answering through the
+ * receivers the bridge defines, and a biometric store that lives here, in
+ * the test, as Telegram's lives in the app and not in the page's origin.
+ */
+function fakeTelegram(native = { available: true, granted: false, token: "", auths: 0 }) {
+  const script = () => {
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { get: () => hidden });
+    Object.defineProperty(document, "visibilityState", { get: () => (hidden ? "hidden" : "visible") });
+    window.__setHidden = (h) => {
+      hidden = h;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    window.TelegramWebviewProxy = {
+      postEvent(name, data) {
+        window.tgNative(name, data).then((answer) => {
+          if (answer) window.Telegram.WebView.receiveEvent(answer[0], JSON.stringify(answer[1]));
+        });
+      },
+    };
+  };
+  const answer = (name, raw) => {
+    const data = JSON.parse(raw);
+    const about = () => ({ available: native.available, type: "face", access_requested: native.granted, access_granted: native.granted, token_saved: native.token !== "" });
+    switch (name) {
+      case "web_app_biometry_get_info":
+        return ["biometry_info_received", about()];
+      case "web_app_biometry_request_access":
+        native.granted = native.available;
+        return ["biometry_info_received", about()];
+      case "web_app_biometry_update_token":
+        native.token = data.token;
+        return ["biometry_token_updated", { status: "updated" }];
+      case "web_app_biometry_request_auth":
+        native.auths++;
+        return ["biometry_auth_requested", native.granted ? { status: "authorized", token: native.token } : { status: "failed" }];
+      default:
+        return null;
+    }
+  };
+  return { native, script, answer };
+}
+
+/** A Telegram page on the key origin: the fake bridge, the registry's API carried to the stand-in, every URL kept. */
+async function telegramScenario(world) {
+  const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    executablePath: process.env.CHROME || undefined,
+    args: ["--no-proxy-server", "--host-resolver-rules=MAP *.localhost 127.0.0.1"],
+  });
+  const tg = fakeTelegram();
+  await context.exposeFunction("tgNative", tg.answer);
+  await context.addInitScript(tg.script);
+  const urls = [];
+  context.on("request", (r) => urls.push(r.url()));
+  if (world) {
+    const base = world.api.replace(/\/v1$/, "");
+    await context.route("https://api.gruntas.localhost/**", async (route) => {
+      const r = route.request();
+      const u = new URL(r.url());
+      const answer = await new Promise((resolve, reject) => {
+        const req = request(new URL(base + u.pathname + u.search), { method: r.method(), headers: { ...r.headers(), host: "api.gruntas.localhost" } }, (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        });
+        req.on("error", reject);
+        req.end(r.postDataBuffer() ?? undefined);
+      });
+      await route.fulfill({ status: answer.status, headers: Object.fromEntries(Object.entries(answer.headers).map(([k, v]) => [k, String(v)])), body: answer.body });
+    });
+  }
+  const errors = [];
+  const open = async (fragment) => {
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(`${keysOrigin}/tg/#${fragment}`);
+    return page;
+  };
+  const said = (page, text, timeout = 30000) => page.waitForFunction((t) => document.body.textContent.includes(t), text, { timeout });
+  const close = async () => {
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
+  };
+  return { context, tg, urls, errors, open, said, close };
+}
+
+test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with Face ID, locks after 60 seconds hidden, and unwraps nothing from half its keys", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info);
+    const started = await info.ask("telegram", { answers: "y|y" });
+    assert.match(started.session ?? "", /^[0-9a-f]{32}$/);
+    assert.ok(started.code);
+    const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
+    const page = await s.open(launch);
+    await page.waitForSelector("#code", { state: "visible" });
+    assert.ok((await page.textContent("main")).includes("Pair this phone"));
+    await page.fill("#code", started.code.toLowerCase());
+    await page.click("#pair");
+    await s.said(page, "This phone is paired", 60000);
+    assert.ok((await page.textContent("main")).includes("Telegram on iPhone · one of your devices"));
+    const done = await info.ask("added");
+    assert.ok(done.ok, done.said);
+    const phone = done.listed.find((d) => d[0] === "Telegram on iPhone");
+    assert.deepEqual(phone, ["Telegram on iPhone", "browser"]);
+    // The second yes: remote full, and the approval key the phone published pinned.
+    assert.equal(done.config.remote, "full", JSON.stringify(done.config));
+    assert.equal(done.config.approvalPins?.length, 1, JSON.stringify(done.config));
+    assert.ok(done.said.includes("is pinned"), done.said);
+    assert.equal(s.tg.native.auths, 1, "pairing took one Face ID");
+    assert.match(s.tg.native.token, /^[0-9a-f]{64}$/);
+
+    // The code never travels in a URL: not the page's, not the CLI's link.
+    const forms = [started.code, started.code.replace(/-/g, ""), started.code.toLowerCase(), started.code.replace(/-/g, "").toLowerCase()];
+    for (const url of s.urls) for (const f of forms) assert.ok(!url.includes(f), `${url} carries the code`);
+    assert.ok(s.urls.some((u) => u.startsWith(`https://api.gruntas.localhost/v1/telegram/pairing/${started.session}`)));
+    for (const line of done.said.split("\n").filter((l) => l.includes("startapp="))) for (const f of forms) assert.ok(!line.includes(f), line);
+    await page.close();
+
+    // Opening again: one Face ID, no tap, and the keys are in memory.
+    const again = await s.open(launch);
+    await s.said(again, "Unlocked");
+    assert.equal(s.tg.native.auths, 2);
+    // Hidden for 59 seconds keeps them; for 60, the page locks, and Face ID opens it again on return.
+    await again.clock.install();
+    await again.evaluate(() => window.__setHidden(true));
+    await again.clock.fastForward(59_000);
+    await again.evaluate(() => window.__setHidden(false));
+    assert.ok((await again.textContent("main")).includes("Unlocked"));
+    assert.equal(s.tg.native.auths, 2);
+    await again.evaluate(() => window.__setHidden(true));
+    await again.clock.fastForward(61_000);
+    await s.said(again, "Gruntas locked while it was hidden.");
+    await again.evaluate(() => window.__setHidden(false));
+    await s.said(again, "Unlocked");
+    assert.equal(s.tg.native.auths, 3);
+    await again.close();
+
+    // The blob without the token: another token (a swapped page's, or none) unwraps nothing.
+    const kept = s.tg.native.token;
+    for (const token of ["ab".repeat(32), ""]) {
+      s.tg.native.token = token;
+      const p = await s.open(launch);
+      await s.said(p, "It didn't unlock");
+      assert.ok(!(await p.textContent("main")).includes("Unlocked"));
+      await p.close();
+    }
+    // The token without the blob: the key origin's storage gone, the token unwraps nothing, and the phone is unpaired.
+    s.tg.native.token = kept;
+    const wiper = await s.context.newPage();
+    await wiper.goto(`${keysOrigin}/pair`);
+    await wiper.evaluate(() => new Promise((resolve, reject) => {
+      const r = indexedDB.deleteDatabase("gruntas-telegram");
+      r.onsuccess = resolve;
+      r.onerror = reject;
+    }));
+    await wiper.close();
+    const auths = s.tg.native.auths;
+    const bare = await s.open(`tgWebAppPlatform=ios&tgWebAppVersion=9.6`);
+    await s.said(bare, "Run gruntas telegram on a machine you're signed into");
+    assert.equal(s.tg.native.auths, auths, "nothing to unwrap, so no Face ID was asked");
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+test("Telegram Desktop and Web are not devices: the Mini App says so and pairs nothing", async () => {
+  const s = await telegramScenario(null);
+  try {
+    s.tg.native.available = false;
+    for (const platform of ["tdesktop", "macos", "weba"]) {
+      const page = await s.open(`tgWebAppStartParam=${"0".repeat(32)}&tgWebAppPlatform=${platform}&tgWebAppVersion=9.6`);
+      await s.said(page, "Telegram on this computer can't hold your keys. Open Gruntas on your phone, or in your browser at keys.gruntas.com/inbox.");
+      assert.equal(await page.isVisible("#code"), false, platform);
+      await page.close();
+    }
+    // A phone's platform with no biometric store is refused the same way.
+    const page = await s.open(`tgWebAppStartParam=${"0".repeat(32)}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`);
+    await s.said(page, "can't hold your keys");
+    assert.ok(!s.urls.some((u) => u.includes("api.gruntas.localhost")), "nothing went to the registry");
+    assert.deepEqual(s.errors, []);
   } finally {
     await s.close();
   }

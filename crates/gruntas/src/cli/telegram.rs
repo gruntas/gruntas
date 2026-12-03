@@ -12,7 +12,9 @@
 //!
 //! - Before the code, a Telegram device already on the list is named, with
 //!   when it was paired: a page that asks to pair again without the person
-//!   doing anything may be fake.
+//!   doing anything may be fake. Its name goes into the pairing, for the
+//!   Mini App to take another ("Telegram on iPhone 2"): two devices on a
+//!   list never read alike.
 //! - The browser is added after D6's `[Y/n]`; then "Let this phone do
 //!   everything on this machine, approvals included? [y/N]" — a yes sets
 //!   `remote` full and pins the approval key the phone published into the
@@ -63,7 +65,8 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
-    let tg = Telegram { qr: qr(&link), link, session };
+    let taken = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| d.name.clone()).collect();
+    let tg = Telegram { qr: qr(&link), link, session, taken };
     let added = pairing::add_with(ctx, Some(&tg))?;
     let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
 

@@ -8,7 +8,9 @@
 //!
 //!   → (on start)  {"api", "user", "token", "reader", "host"}  (`token` is the browser's key, `reader` the session's)
 //!   ← {"cmd":"add"}      `gruntas devices add` starts: {"code", "machine"}
-//!   ← {"cmd":"added"}    waits for it to end: {"ok", "said", "listed": [[name, kind]…]}
+//!   ← {"cmd":"telegram", "answers"}  `gruntas telegram` starts, its questions
+//!                        answered by `answers` (`y|y`…): {"code", "session", "machine"}
+//!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers every
@@ -41,7 +43,7 @@ fn now() -> u64 {
     jiff::Timestamp::now().as_second() as u64
 }
 
-fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str]) -> Command {
+fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str], answers: &str) -> Command {
     let mut c = Command::new(bin);
     c.args(args)
         .env_clear()
@@ -53,6 +55,7 @@ fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str]) -> Command {
         .env("GRUNTAS_DEVICE_NAME", "studio")
         .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
         .env("GRUNTAS_TEST_NO_HOST_SECS", "3")
+        .env("GRUNTAS_TEST_ANSWERS", answers)
         .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -153,19 +156,22 @@ fn main() {
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let cmd: serde_json::Value = serde_json::from_str(&line).unwrap();
         match cmd["cmd"].as_str() {
-            Some("add") => {
-                let mut a = gruntas(&bin, &home, &api, &["devices", "add"]).spawn().unwrap();
+            Some(c @ ("add" | "telegram")) => {
+                let args: &[&str] = if c == "add" { &["devices", "add"] } else { &["telegram"] };
+                let mut a = gruntas(&bin, &home, &api, args, cmd["answers"].as_str().unwrap_or("")).spawn().unwrap();
                 let rx = lines(&mut a);
                 let deadline = Instant::now() + Duration::from_secs(30);
-                let mut code = None;
+                let (mut code, mut session) = (None, None);
                 while code.is_none() && Instant::now() < deadline {
-                    if let Ok(l) = rx.recv_timeout(Duration::from_millis(200))
-                        && let Some(c) = l.trim().strip_prefix("Code: ")
-                    {
+                    let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+                    if let Some(c) = l.trim().strip_prefix("Code: ") {
                         code = Some(c.split_whitespace().next().unwrap().to_string());
                     }
+                    if let Some((_, s)) = l.split_once("?startapp=") {
+                        session = Some(s.trim().to_string());
+                    }
                 }
-                out(serde_json::json!({ "code": code, "machine": host.to_string() }));
+                out(serde_json::json!({ "code": code, "session": session, "machine": host.to_string() }));
                 adding = Some((a, rx));
             }
             Some("added") => {
@@ -179,7 +185,8 @@ fn main() {
                 let said = rx.try_iter().collect::<Vec<_>>().join("\n");
                 let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
                 let listed: Vec<_> = chain.devices().iter().map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()])).collect();
-                out(serde_json::json!({ "ok": ok, "said": said, "listed": listed }));
+                let config: serde_json::Value = std::fs::read(home.join(".gruntas/config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                out(serde_json::json!({ "ok": ok, "said": said, "listed": listed, "config": config }));
             }
             _ => break,
         }

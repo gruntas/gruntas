@@ -90,6 +90,9 @@ pub struct Pairing {
     /// Telegram spec, D6): 32 lowercase hex digits, the Mini App's only way
     /// in, since no session cookie exists inside Telegram.
     pub telegram_session: Option<String>,
+    /// The Telegram devices' names A's list already holds, for the Mini App
+    /// to name itself apart from them (a re-pair, before the old is removed).
+    pub telegram_names: Vec<String>,
     /// The Mini App's approval key, as it published it, signed by its new
     /// device key: written once, after the acknowledgement, for A to pin.
     pub approval_key: Option<Vec<u8>>,
@@ -161,7 +164,7 @@ fn blob(body: &[u8], field: &str, max: usize) -> Result<Vec<u8>, Resp> {
 pub fn open(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let body = read_body(req)?;
-        let telegram_session = session_of(&body)?;
+        let (telegram_session, telegram_names) = session_of(&body)?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -192,6 +195,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             joiner_ack: None,
             joiner_key: None,
             telegram_session,
+            telegram_names,
             approval_key: None,
             expires_at: now + LIFETIME,
             order: s.sync.seq + 1,
@@ -390,15 +394,29 @@ fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str
 // ------------------------------------------------ the Mini App's way in (D6)
 
 /// `pairing[telegram_session]` from A's open, when there is one: 32
-/// lowercase hex digits (128 bits), or the open is refused.
-fn session_of(body: &[u8]) -> Result<Option<String>, Resp> {
+/// lowercase hex digits (128 bits), or the open is refused; and
+/// `pairing[telegram_names]`, at most 16 names of at most 64 bytes.
+fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
-    let Some(Value::Obj(_)) = v.get("pairing").map(|m| &m.value) else { return Ok(None) };
-    match v.get("pairing").and_then(|p| p.value.get("telegram_session")).map(|m| &m.value) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Str(s)) if session_shaped(s) => Ok(Some(s.clone())),
-        Some(_) => Err(crate::errors::invalid("telegram_session", "must be 32 lowercase hex digits")),
-    }
+    let Some(Value::Obj(_)) = v.get("pairing").map(|m| &m.value) else { return Ok((None, Vec::new())) };
+    let field = |name: &str| v.get("pairing").and_then(|p| p.value.get(name)).map(|m| &m.value);
+    let session = match field("telegram_session") {
+        None | Some(Value::Null) => None,
+        Some(Value::Str(s)) if session_shaped(s) => Some(s.clone()),
+        Some(_) => return Err(crate::errors::invalid("telegram_session", "must be 32 lowercase hex digits")),
+    };
+    let names = match field("telegram_names") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Arr(a)) if a.len() <= 16 => a
+            .iter()
+            .map(|n| match n {
+                Value::Str(s) if s.len() <= 64 => Ok(s.clone()),
+                _ => Err(crate::errors::invalid("telegram_names", "must be names of at most 64 bytes")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(crate::errors::invalid("telegram_names", "must be at most 16 names")),
+    };
+    Ok((session, names))
 }
 
 fn session_shaped(s: &str) -> bool {
@@ -420,6 +438,17 @@ fn cors(req: &Req, mut r: Resp) -> Resp {
         r.headers.push(("Vary", "Origin".to_owned()));
     }
     r
+}
+
+/// `/v1/telegram/pairing/…`: the Mini App's routes, or None for a path
+/// that is none of them.
+pub fn telegram_route(app: &App, req: &mut Req, method: &str, rest: &[&str]) -> Option<Resp> {
+    Some(match (method, rest) {
+        ("GET" | "HEAD", [session]) => telegram_show(app, req, session),
+        ("POST" | "PUT", [session, step]) => telegram_step(app, req, session, step),
+        ("OPTIONS", _) => telegram_preflight(req),
+        _ => return None,
+    })
 }
 
 /// The preflight of a Mini App request that is not a simple one.
@@ -451,6 +480,7 @@ pub fn telegram_show(app: &App, req: &Req, session: &str) -> Resp {
         }
         let Json::Obj(mut fields) = serialize(p) else { unreachable!("a pairing serializes to an object") };
         fields.push(("user_id".into(), Json::str(&p.person)));
+        fields.push(("names_taken".into(), Json::Arr(p.telegram_names.iter().map(Json::str).collect())));
         Ok(Resp::json(200, &Json::Obj(fields)))
     };
     cors(req, run().unwrap_or_else(|r| r))

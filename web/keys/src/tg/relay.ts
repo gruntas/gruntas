@@ -14,6 +14,8 @@ export interface Served {
   initiator_device: { id: string; name?: string };
   initiator_message: string | null;
   sealed_reply: string | null;
+  /** The Telegram devices' names already listed. */
+  names_taken?: string[];
 }
 
 export class RelayError extends Error {

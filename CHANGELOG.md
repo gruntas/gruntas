@@ -21,6 +21,25 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
+  that opens the Gruntas Mini App in Telegram, and an 8-character code you
+  type there; then Telegram's Face ID Allow, one Face ID, and two questions
+  at the terminal: add "Telegram on iPhone" to your devices, and let it do
+  everything on this machine, approvals included (a yes sets `remote` full
+  and pins the phone's approval key). The QR carries only a pairing session
+  id; the code never travels in a link. The phone's keys are split: sealed
+  in keys.gruntas.com's own storage inside Telegram, and unwrapped by a
+  secret in Telegram's biometric store, so a copied page gets the secret and
+  not the keys, and a copy of the phone's files the keys and not the secret.
+  They stay in memory only while the Mini App is open, and lock when it has
+  been hidden for 60 seconds. If a Telegram device is already listed,
+  `gruntas telegram` says so first (a page that asks you to pair again
+  without your doing anything may be fake) and offers to remove the old one
+  afterwards. Telegram Desktop and Web have no biometric store and can't be
+  devices; the Mini App says so. The Mini App, keys.gruntas.com/tg/, is the
+  key origin's own code with its own minimal Telegram bridge (Telegram's
+  script is never loaded); it alone may talk to the registry's API, and
+  every other key-origin page keeps `connect-src 'none'`.
 - **Each machine sets how much your phone may do there: `gruntas remote`.**
   A browser device (the dashboard's, and soon Telegram's) used to get a
   fixed set of commands everywhere. Now each machine has a `remote` setting:

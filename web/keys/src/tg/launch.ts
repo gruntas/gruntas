@@ -35,6 +35,21 @@ export function deviceFor(platform: string): { name: string; os: string } | null
   return null;
 }
 
+/**
+ * `base`, or `base 2`, `base 3`…: the first that none of `taken` reads as
+ * (a phone paired again, while its older pairing is still listed). The list
+ * comes through the registry; a lie at worst names this phone oddly, and the
+ * person confirms the name at the terminal.
+ */
+export function nameApart(base: string, taken: unknown): string {
+  const names = new Set((Array.isArray(taken) ? taken : []).filter((n): n is string => typeof n === "string").map((n) => n.replace(/\s+/g, " ").trim().toLowerCase()));
+  for (let i = 1; i < 100; i++) {
+    const name = i === 1 ? base : `${base} ${i}`;
+    if (!names.has(name.toLowerCase())) return name;
+  }
+  return base;
+}
+
 /** What Telegram Desktop and Web are told (D6, R-TG-4): they pair nothing. */
 export const NOT_A_DEVICE = "Telegram on this computer can't hold your keys. Open Gruntas on your phone, or in your browser at keys.gruntas.com/inbox.";
 

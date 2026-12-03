@@ -5,7 +5,7 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Bridge, BridgeError, type BridgeWindow } from "./bridge.ts";
-import { deviceFor, launchParams, normalizeCode, NOT_A_DEVICE, secretFromToken } from "./launch.ts";
+import { deviceFor, launchParams, nameApart, normalizeCode, NOT_A_DEVICE, secretFromToken } from "./launch.ts";
 import { lockWhenHidden, LOCK_AFTER_MS } from "./vault.ts";
 import { Relay } from "./relay.ts";
 import { info, newSecret, unlockKey } from "./biometry.ts";
@@ -68,6 +68,10 @@ test("the device is named from Telegram's platform; Desktop and Web are not devi
   assert.deepEqual(deviceFor("ios"), { name: "Telegram on iPhone", os: "iOS" });
   assert.deepEqual(deviceFor("android"), { name: "Telegram on Android", os: "Android" });
   for (const p of ["tdesktop", "macos", "web", "weba", "webk", "unigram", ""]) assert.equal(deviceFor(p), null, p);
+  assert.equal(nameApart("Telegram on iPhone", []), "Telegram on iPhone");
+  assert.equal(nameApart("Telegram on iPhone", ["telegram  on iphone"]), "Telegram on iPhone 2", "a re-pair while the old one is listed");
+  assert.equal(nameApart("Telegram on iPhone", ["Telegram on iPhone 2"]), "Telegram on iPhone");
+  assert.equal(nameApart("Telegram on iPhone", "nonsense"), "Telegram on iPhone");
   assert.match(NOT_A_DEVICE, /^Telegram on this computer can't hold your keys\. Open Gruntas on your phone, or in your browser at keys\.gruntas\.com\/inbox\.$/);
 });
 
