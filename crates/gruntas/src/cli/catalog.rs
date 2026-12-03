@@ -622,6 +622,8 @@ pub fn catalog(version: &str) -> Catalog {
         args: vec![arg("level", "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it", false)],
         ..cmd("remote", "gruntas remote [off|answer|steer|full]", "How much a phone or other browser device may do here")
     });
+    #[cfg(feature = "harness")]
+    c.commands.push(cmd("telegram", "gruntas telegram", "Pair your phone from Telegram: a QR, then a code"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("decision", "The decision's id, as gruntas_decisions lists it", true), arg("answer", "An option's id (a to f), or your answer in words", true)],
@@ -1566,6 +1568,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "devices",
             #[cfg(feature = "harness")]
             "remote",
+            #[cfg(feature = "harness")]
+            "telegram",
             #[cfg(all(feature = "harness", unix))]
             "host",
             #[cfg(all(feature = "harness", unix))]
@@ -1623,6 +1627,8 @@ pub const ALL_ONLY: &[&str] = &[
     "devices",
     #[cfg(feature = "harness")]
     "remote",
+    #[cfg(feature = "harness")]
+    "telegram",
     #[cfg(all(feature = "harness", unix))]
     "host",
     #[cfg(all(feature = "harness", unix))]

@@ -47,6 +47,8 @@ mod launcher;
 pub mod account;
 #[cfg(feature = "harness")]
 mod pairing;
+#[cfg(feature = "harness")]
+mod telegram;
 #[cfg(all(feature = "harness", unix))]
 mod pi;
 #[cfg(feature = "harness")]
@@ -568,6 +570,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["devices", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["devices", "remove", ..] => devices::remove(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["telegram", ..] => telegram::telegram(ctx, rest(1)),
         _ if missing(p) => Err(not_in_build(p)),
         _ => Err(unknown_command(p, typed)),
     }

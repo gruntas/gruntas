@@ -1579,6 +1579,12 @@ stdout:
       "hidden": true
     },
     {
+      "name": "telegram",
+      "usage": "gruntas telegram",
+      "summary": "Pair your phone from Telegram: a QR, then a code",
+      "hidden": true
+    },
+    {
       "name": "decide",
       "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
       "summary": "Answer one of this machine's decisions, or a brief's",
@@ -4036,6 +4042,12 @@ tty:
           "required": false
         }
       ],
+      "hidden": true
+    },
+    {
+      "name": "telegram",
+      "usage": "gruntas telegram",
+      "summary": "Pair your phone from Telegram: a QR, then a code",
       "hidden": true
     },
     {

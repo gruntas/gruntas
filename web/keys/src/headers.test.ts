@@ -3,7 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Cloudflare Pages' _headers: a path at the line's start, then indented `Name: value` or `! Name` lines. */
 function parse(file: string): Map<string, { set: Map<string, string>; detach: Set<string> }> {
@@ -30,10 +32,10 @@ function parse(file: string): Map<string, { set: Map<string, string>; detach: Se
   return rules;
 }
 
-/** The headers a path gets: `/*`'s, then its own rule's detaching and setting. */
+/** The headers a path gets: `/*`'s, then its own rule's (exact, or a `/dir/*` splat) detaching and setting. */
 function headersFor(rules: ReturnType<typeof parse>, path: string): Map<string, string> {
   const all = new Map(rules.get("/*")!.set);
-  const own = rules.get(path);
+  const own = rules.get(path) ?? [...rules].find(([rule]) => rule !== "/*" && rule.endsWith("/*") && path.startsWith(rule.slice(0, -1)))?.[1];
   if (own) {
     for (const d of own.detach) all.delete(d);
     for (const [k, v] of own.set) all.set(k, v);
@@ -47,14 +49,14 @@ function csp(value: string | undefined): Map<string, string> {
 }
 
 const files = [
-  { file: "_headers", ancestors: "https://app.gruntas.com" },
-  { file: "_headers.development", ancestors: "https://app.gruntas.localhost:* http://app.gruntas.localhost:*" },
+  { file: "_headers", ancestors: "https://app.gruntas.com", api: "https://api.gruntas.com" },
+  { file: "_headers.development", ancestors: "https://app.gruntas.localhost:* http://app.gruntas.localhost:*", api: "https://api.gruntas.localhost" },
 ];
 
-for (const { file, ancestors } of files) {
+for (const { file, ancestors, api } of files) {
   test(`${file} carries every header D11 lists`, () => {
     const rules = parse(file);
-    assert.deepEqual([...rules.keys()].sort(), ["/*", "/frame", "/frame.html"]);
+    assert.deepEqual([...rules.keys()].sort(), ["/*", "/frame", "/frame.html", "/tg/*"]);
     const strict = (p: Map<string, string>) => {
       assert.equal(p.get("default-src"), "'none'");
       assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
@@ -65,7 +67,7 @@ for (const { file, ancestors } of files) {
       for (const v of p.values()) assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*|data:|blob:/.test(v.replace(/:\*/g, "")), v);
     };
     // Every top-level page: the confirmation popup, the pairing page, and any other path.
-    for (const path of ["/confirm", "/confirm.html", "/pair", "/", "/worker.js", "/anything"]) {
+    for (const path of ["/confirm", "/confirm.html", "/pair", "/", "/worker.js", "/tg-worker.js", "/tg", "/anything"]) {
       const h = headersFor(rules, path);
       const p = csp(h.get("content-security-policy"));
       strict(p);
@@ -84,4 +86,46 @@ for (const { file, ancestors } of files) {
       assert.match(h.get("permissions-policy") ?? "", /publickey-credentials-get=\(self\)/);
     }
   });
+
+  // The Telegram spec, D5, R-TG-2: the Mini App's page talks to the
+  // registry's API and nothing else; everything else stays as it was.
+  test(`${file} gives /tg/ connect-src the registry's API alone`, () => {
+    const rules = parse(file);
+    for (const path of ["/tg/", "/tg/index.html"]) {
+      const h = headersFor(rules, path);
+      const p = csp(h.get("content-security-policy"));
+      assert.equal(p.get("connect-src"), api, path);
+      assert.equal(p.get("frame-ancestors"), "'none'", path);
+      assert.equal(p.get("default-src"), "'none'");
+      assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
+      assert.equal(p.get("worker-src"), "'self'");
+      assert.equal(p.get("require-trusted-types-for"), "'script'");
+      assert.equal(p.get("trusted-types"), "keys-worker");
+      assert.equal(h.get("cross-origin-opener-policy"), "same-origin", path);
+      assert.ok(rules.get("/tg/*")!.detach.has("content-security-policy"), "/tg/ replaces the CSP rather than adding a second one");
+      for (const v of p.values()) assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*|data:|blob:/.test(v), v);
+    }
+    // The key frame keeps connect-src 'none'.
+    for (const path of ["/frame", "/frame.html"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
+  });
 }
+
+// R-TG-2: no script from any other origin, anywhere on the key origin, and
+// telegram.org's own script never.
+test("every page loads its scripts from the key origin itself", () => {
+  const src = fileURLToPath(new URL(".", import.meta.url));
+  const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && /\.(html|ts)$/.test(d.name));
+  let pages = 0;
+  for (const d of files) {
+    const text = readFileSync(join(d.parentPath, d.name), "utf8");
+    if (!d.name.endsWith(".test.ts")) assert.ok(!/["'`](?:https?:)?\/\/[^"'`\n]*telegram\.org|["'`][^"'`\n]*telegram-web-app\.js/.test(text), `${d.name} loads telegram.org's script`);
+    if (!d.name.endsWith(".html")) continue;
+    pages++;
+    for (const m of text.matchAll(/<(script|link|img|iframe)\b[^>]*>/gi)) {
+      const tag = m[0];
+      assert.ok(!/<script\b(?![^>]*\bsrc=)/i.test(tag), `${d.name}: an inline script`);
+      for (const [, url] of tag.matchAll(/\b(?:src|href)="([^"]*)"/g)) assert.match(url!, /^\/(?!\/)/, `${d.name}: ${url} is not on the key origin`);
+    }
+  }
+  assert.ok(pages >= 5, "the pages were found");
+});

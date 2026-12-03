@@ -245,6 +245,10 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // for any key. Its device listing has no route left at all.
         ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // The Mini App's side of a pairing `gruntas telegram` opened, under
+        // the pairing session's id alone (the Telegram spec, D6): a stand-in
+        // for the registry train's route.
+        (_, ["v1", "telegram", "pairing", rest @ ..]) => pairings::telegram_route(a, req, &m, rest).unwrap_or_else(no_such_endpoint),
         // Session reads are signed, as the registry has them: the key alone
         // reads nothing.
         (_, ["v1", "sessions"]) if get => sync::signed(a, req, |a, req, _| sync::list_sessions(a, req)),

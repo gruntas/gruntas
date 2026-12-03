@@ -44,12 +44,12 @@ async function hkdf(secret: Uint8Array<ArrayBuffer>, info: string, bits: number)
 /**
  * The Mini App's daily unlock key, from the biometric token's 32-byte wrap
  * secret, which is wiped: a non-extractable AES-GCM key that unwraps the
- * sealed blob and nothing else.
+ * sealed blob and nothing else (pairing's also wraps it, `uses`).
  */
-export async function unlockKeyFromToken(secret: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+export async function unlockKeyFromToken(secret: Uint8Array<ArrayBuffer>, uses: KeyUsage[] = ["unwrapKey"]): Promise<CryptoKey> {
   const bits = new Uint8Array(await hkdf(secret, UNLOCK_LABEL, 256));
   try {
-    return await crypto.subtle.importKey("raw", bits, { name: "AES-GCM" }, false, ["unwrapKey"]);
+    return await crypto.subtle.importKey("raw", bits, { name: "AES-GCM" }, false, uses);
   } finally {
     bits.fill(0);
   }

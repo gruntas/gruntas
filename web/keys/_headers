@@ -5,7 +5,11 @@
 # frame-ancestors is the app origin and drops COOP (an iframe has no opener
 # policy). Every top-level page (the confirmation popup, the pairing page)
 # keeps frame-ancestors 'none' and COOP same-origin. connect-src 'none': the
-# key origin makes no network request; the module arrives as a script.
+# key origin makes no network request; the module arrives as a script. The
+# one exception is the Telegram Mini App, /tg/ (the Telegram spec, D5): the
+# same CSP with connect-src the registry's API alone, for its pairing's
+# messages under the pairing session's id. Its worker, /tg-worker.js, keeps
+# connect-src 'none'.
 
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
@@ -24,3 +28,7 @@
   ! Content-Security-Policy
   ! Cross-Origin-Opener-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors https://app.gruntas.com
+
+/tg/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'

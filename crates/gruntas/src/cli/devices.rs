@@ -92,7 +92,7 @@ fn removals<'a>(target: &'a ChainDevice, revoked: &[&'a ChainDevice], me: Device
 /// rotated to everything else on the list. `gruntas sync status` comes here
 /// too, to finish a dashboard Revoke.
 pub(super) fn finish(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Verified, targets: &[&ChainDevice]) -> Result<(), Error> {
-    use super::chain::{self, ask, describe, now, post_of};
+    use super::chain::{ask, describe};
     let gone = |d: &ChainDevice| targets.iter().any(|t| t.id() == d.id());
     let names = targets.iter().map(|t| format!("'{}'", printable(&t.name))).collect::<Vec<_>>().join(" and ");
     let kept: Vec<String> = v.chain.devices().iter().filter(|d| !gone(d)).map(|d| describe(d, &v.entries)).collect();
@@ -103,6 +103,15 @@ pub(super) fn finish(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Ver
     if !ask(ctx, "Remove?")? {
         return Err(fail("selection_cancelled", "not confirmed, so nothing was removed"));
     }
+    carry_out(ctx, me, v, targets)
+}
+
+/// The removal of `targets` once the person has said yes to it: signed in
+/// again, the key rotated to everything else on the list, and posted.
+/// `gruntas telegram` comes here after its own question (D6).
+pub(super) fn carry_out(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Verified, targets: &[&ChainDevice]) -> Result<(), Error> {
+    use super::chain::{self, now, post_of};
+    let names = targets.iter().map(|t| format!("'{}'", printable(&t.name))).collect::<Vec<_>>().join(" and ");
     let client = chain::signed_in(ctx, gruntas_api::LoginAction::RemoveDevice)?;
     let keys = chain::held_keys(ctx)?.ok_or_else(chain::not_set_up)?;
     let changes = targets.iter().map(|d| Change::Remove(Subject::of(d))).collect();
