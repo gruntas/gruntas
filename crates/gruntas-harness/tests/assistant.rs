@@ -227,6 +227,37 @@ fn tg04_an_unpinned_key_stops_its_entries_counting_on_the_next_refresh() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// TG04 review: an older release wrote the old kind on past the
+/// attributed record's revision; a machine holding the old kind still
+/// takes the attributed record, and follows it from its own revision on,
+/// an `off` included.
+#[test]
+fn tg04_the_attributed_record_is_taken_below_an_old_kind_revision_and_followed() {
+    use gruntas_client::assistant::attributed;
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    let on = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
+    r.set_row(RecordKind::Assistant, Stored { revision: 10, device: None, sealed: p.seal("laptop", &on, 10).unwrap() });
+    let dir = home("tg04-race");
+    let mut k = keeper(&p, "host", Some(dir.clone()));
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().revision, 10);
+    let laptop = p.device("laptop");
+    let v2 = |record: &AssistantRecord, revision: u64| {
+        let body = attributed::attribute(None, &AssistantRecord::default(), record, &p.id, &laptop.id(), &laptop.signing).unwrap();
+        r.set_row(RecordKind::AssistantV2, Stored { revision, device: None, sealed: p.seal("laptop", &body, revision).unwrap() });
+    };
+    v2(&on, 9);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().revision, 9, "taken below the old kind's revision");
+    let off = gruntas_client::assistant::designation::turn_off(&on).unwrap().0;
+    v2(&off, 10);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!((k.assistant().unwrap().revision, k.assistant().unwrap().record.epoch), (10, 2), "and followed: the off is seen");
+    assert_eq!(gruntas_harness::sync::records::seen_assistant(&dir, &p.id, &p.device("host").id()), 10);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn as03_an_unchanged_record_costs_no_download_on_a_presence_refresh() {
     let p = Person::new("person-1", &["laptop", "desktop", "host"]);
