@@ -608,7 +608,7 @@ impl Browser {
             let l = self.ready()?;
             let me = l.device.id();
             let row = sealed.map(|b| Stored { revision, device: None, sealed: b.to_vec() });
-            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0 };
+            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false };
             attributed::browser_put(row.as_ref(), &at, write, &me, &signing, key.as_ref(), now_ms)?
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&put.sealed), "revision": put.revision, "replaces": put.replaces } }).to_string();

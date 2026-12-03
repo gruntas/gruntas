@@ -436,6 +436,8 @@ pub fn follow(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Fol
     match store.get(RecordKind::AssistantV2, 0).map_err(ReadError::Store)? {
         Fetched::Record(row) => open_attributed(&row, at).map(Some).map_err(ReadError::Record),
         Fetched::Unchanged => Err(unchanged()),
+        // Withheld, once one was accepted here: never the old kind instead.
+        Fetched::Absent if at.attributed => Err(ReadError::Record(RecordRefusal::Unreadable("the registry holds no attributed assistant record, though this device accepted one".into()))),
         Fetched::Absent => match store.get(RecordKind::Assistant, 0).map_err(ReadError::Store)? {
             Fetched::Record(row) => open_old(&row, at).map(Some).map_err(ReadError::Record),
             Fetched::Unchanged => Err(unchanged()),

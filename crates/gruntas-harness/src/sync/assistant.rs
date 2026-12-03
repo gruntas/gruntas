@@ -120,7 +120,8 @@ pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String)
     let floor = home.map_or(0, |h| super::records::seen_assistant(h, &person, &a.device));
     let epoch = home.map_or(0, |h| super::records::seen_assistant_epoch(h, &person, &a.device));
     let pins = home.map_or_else(Vec::new, super::remote::pins_in);
-    let at = OpenRecord { person: &person, keys: &a.keys, chain: &a.chain, seen: (floor > 0).then_some(floor), pins: &pins, epoch };
+    let attributed = home.is_some_and(|h| super::records::seen_attributed(h, &person, &a.device));
+    let at = OpenRecord { person: &person, keys: &a.keys, chain: &a.chain, seen: (floor > 0).then_some(floor), pins: &pins, epoch, attributed };
     let record = reread(&super::records::Registry(&a.api), &at)?;
     Ok((record, a.device, person))
 }

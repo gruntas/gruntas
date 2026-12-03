@@ -1963,7 +1963,7 @@ mod as08 {
         let registry = MemoryRegistry::new();
         write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let (off, turned) = designation::update(&w, designation::turn_off).unwrap();
@@ -1976,7 +1976,7 @@ mod as08 {
         let server_want = designate(&p, "server", &["server", "desktop"]);
         write(&p, &registry, "server", |r| designation::turn_on(r, &server_want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let refused = designation::update(&w, designation::turn_off).unwrap_err();

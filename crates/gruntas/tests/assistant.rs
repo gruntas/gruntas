@@ -123,7 +123,7 @@ mod as08 {
         pub fn record(&self) -> Option<(AssistantRecord, u64)> {
             let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
             let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
-            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
+            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false };
             let followed = gruntas_client::assistant::attributed::follow(&gruntas_harness::sync::records::Registry(&self.laptop), &at).unwrap()?;
             Some((followed.opened.record, followed.opened.revision))
         }

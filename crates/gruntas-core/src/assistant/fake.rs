@@ -79,7 +79,7 @@ impl Person {
 
     /// What a reader of this person holds a record to, having seen `seen`.
     pub fn reader(&self, seen: Option<u64>) -> super::OpenRecord<'_> {
-        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen, pins: &[], epoch: 0 }
+        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen, pins: &[], epoch: 0, attributed: false }
     }
 
     /// An assistant record with the assistant on: `device` designated

@@ -704,7 +704,7 @@ pub fn writes_the_assistant_record_with_attribution<A: Api>() {
     let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
     assert_eq!((body["record"]["revision"].as_u64(), body["record"]["replaces"].as_u64()), (Some(2), Some(1)));
     let next = e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap();
-    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0 };
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false };
     let opened = open_record::<AttributedRecord>(&next, &at).unwrap();
     assert_eq!(opened.signer.to_string(), me);
     let pins = [Pin { device: me.clone(), fingerprint: ApprovalKey::from_seed(&seed).unwrap().fingerprint() }];

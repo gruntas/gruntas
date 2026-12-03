@@ -59,6 +59,8 @@ struct World {
     pins: Vec<gruntas_client::approval::Pin>,
     /// The highest assistant record epoch this machine accepted.
     epoch: u64,
+    /// Whether this machine accepted an attributed assistant record.
+    attributed: bool,
 }
 
 impl World {
@@ -103,7 +105,8 @@ impl World {
         let seen_notebook = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_notebook(h, &person, &k.device));
         let epoch = home.as_ref().map_or(0, |h| gruntas_harness::sync::records::seen_assistant_epoch(h, &person, &k.device));
         let pins = home.as_deref().map_or_else(Vec::new, gruntas_harness::sync::remote::pins_in);
-        Ok(World { k, person, machines, api, seen, online, seen_notebook, announced, outdated, pins, epoch })
+        let attributed = home.as_ref().is_some_and(|h| gruntas_harness::sync::records::seen_attributed(h, &person, &k.device));
+        Ok(World { k, person, machines, api, seen, online, seen_notebook, announced, outdated, pins, epoch, attributed })
     }
 
     fn store(&self) -> Registry<'_> {
@@ -115,7 +118,7 @@ impl World {
     }
 
     fn at(&self) -> OpenRecord<'_> {
-        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: Some(self.seen).filter(|&s| s > 0), pins: &self.pins, epoch: self.epoch }
+        OpenRecord { person: &self.person, keys: &self.k.user, chain: &self.k.chain, seen: Some(self.seen).filter(|&s| s > 0), pins: &self.pins, epoch: self.epoch, attributed: self.attributed }
     }
 
     fn name(&self, device: &str) -> String {

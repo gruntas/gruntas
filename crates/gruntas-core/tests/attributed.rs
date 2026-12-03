@@ -324,3 +324,17 @@ fn tg04_an_old_kind_record_a_browser_signed_is_refused() {
     let refused = attributed::follow(&registry.as_device(p.device("laptop").id()), &at(&p, &[])).unwrap_err();
     assert!(matches!(refused, attributed::ReadError::Record(gruntas_core::assistant::RecordRefusal::WrongSigner { .. })), "{refused:?}");
 }
+
+/// TG04 review: a device that accepted an attributed record never reads the
+/// old kind instead, as a registry withholding the attributed one would
+/// have it.
+#[test]
+fn tg04_a_withheld_attributed_record_is_never_read_as_the_old_kind() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    let old = p.designated("studio", &["laptop", "studio"], LEASE);
+    registry.set_row(RecordKind::Assistant, Stored { revision: 7, device: None, sealed: p.seal("studio", &old, 7).unwrap() });
+    let laptop = registry.as_device(p.device("laptop").id());
+    assert!(attributed::follow(&laptop, &at(&p, &[])).unwrap().is_some(), "before any was accepted, the old kind");
+    let accepted = OpenRecord { attributed: true, ..at(&p, &[]) };
+    assert!(matches!(attributed::follow(&laptop, &accepted), Err(attributed::ReadError::Record(_))));
+}

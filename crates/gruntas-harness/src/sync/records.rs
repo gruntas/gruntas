@@ -372,7 +372,7 @@ impl Keeper {
         // whatever its revision and taken above none: the two kinds'
         // revisions run on from one to the other, and an old kind written
         // past it (a race with an older release's write) must not hide it.
-        let asked_v2 = if v2 { asked } else { 0 };
+        let asked_v2 = if self.written.is_some() { asked } else { 0 };
         let (kind, row) = match store.get(RecordKind::AssistantV2, asked_v2).map_err(Problem::Store)? {
             Fetched::Record(row) => (RecordKind::AssistantV2, row),
             Fetched::Unchanged => return Ok(()),
@@ -606,7 +606,7 @@ fn fetch<T>(slot: &mut Slot<T>, store: &dyn RecordStore, kind: RecordKind) -> Re
 }
 
 fn reader<'a>(r: &Reader<'a>, seen: u64, epoch: u64, pins: &'a [Pin]) -> OpenRecord<'a> {
-    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen), pins, epoch }
+    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen), pins, epoch, attributed: false }
 }
 
 /// The highest assistant record revision `device` accepted for `person`,
@@ -616,6 +616,14 @@ pub fn seen_assistant(home: &std::path::Path, person: &str, device: &DeviceId) -
     let mut seen = Seen::of(person, device);
     seen.merge(&read_seen(home));
     seen.floor()
+}
+
+/// Whether `device` accepted an attributed assistant record for `person`
+/// (`OpenRecord::attributed`): from then on the old kind is never read.
+pub fn seen_attributed(home: &std::path::Path, person: &str, device: &DeviceId) -> bool {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.assistant_v2 > 0
 }
 
 /// The highest assistant record epoch `device` accepted for `person`, kept

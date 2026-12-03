@@ -991,6 +991,10 @@ pub struct OpenRecord<'a> {
     /// assistant record below it is refused, so no writer turns the
     /// assistant back on by lowering the epoch an `off` raised.
     pub epoch: u64,
+    /// Whether this device accepted an attributed assistant record: from
+    /// then on the old kind is never read, and `seen` is the attributed
+    /// record's floor (Telegram spec D14).
+    pub attributed: bool,
 }
 
 /// The record `sealed`, opened and checked (D3): within `MAX_SEALED`, of
