@@ -453,7 +453,7 @@
       ]
     },
     "Brief": {
-      "description": "A brief as the daemon kept it (D2): the run's final output, the\ndecisions it numbered itself, and the gaps it was handed.",
+      "description": "A brief as the daemon kept it (D2): the run's final output, the\ndecisions it numbered itself, and the gaps it was handed. An evening\nwrap (the Telegram spec, D13) is kept with the briefs, marked `wrap`.",
       "type": "object",
       "properties": {
         "id": {
@@ -476,6 +476,9 @@
           "items": {
             "$ref": "#/$defs/Gap"
           }
+        },
+        "wrap": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -58,7 +58,12 @@ breaking changes may affect it without notice.
   deletion counts everywhere, since it only narrows. A browser device can
   approve a plan, accept or delete a rule, renew the lease, resume, turn the
   assistant off, and set the focus and the brief's and wrap's times, but
-  never designate a machine. The first write from this release copies the
+  never designate a machine, and its `off` raises the epoch by one only. A
+  plan's approval covers the time it was approved, so its 30 minutes can't
+  be moved later. No device can bring back what a machine signed earlier: a
+  machine that saw a rule deleted never counts that entry again, and one
+  that accepted a narrower reach counts an older designation of the same
+  epoch as the assistant off. The first write from this release copies the
   old record and turns the assistant off for older releases, which refuse
   its actions until upgraded; `gruntas assistant on` and `gruntas assistant`
   name each machine in the reach that "needs updating before it takes the
@@ -89,6 +94,34 @@ breaking changes may affect it without notice.
   browser device may send, answers what it opened on. A registry that is down
   delays rings for up to a day and loses none. Telegram delivery comes with
   the registry's side.
+- **An evening wrap.** `gruntas assistant on --wrap 18:30` has the assistant
+  write a short wrap of the day at that time on its machine: what finished
+  today, what still waits on you, and what runs overnight with the next
+  follow-ups. It is off by default; `--wrap off` turns it off again. Like the
+  brief it starts once a day, late if its machine was down at that time, is
+  kept with the briefs (`gruntas brief` shows the latest of either), and
+  rings your phone. `gruntas assistant` now shows the brief's and the wrap's
+  times. The brief's and the wrap's times are kept in the assistant record
+  apart from the designation, so a phone can set them later.
+
+- **Answer a Claude Code permission prompt from your phone:
+  `gruntas config set permissions deny|allow`.** Off by default. Once a
+  person raises it on a terminal, the gruntas plugin holds each Claude Code
+  permission prompt on that machine for up to 9 minutes as a decision of
+  kind `permission` ("Allow once" or "Deny"), carrying the tool and its whole
+  input (up to 16 KB), and rings your phone: an unattended session's at once,
+  an attended one's only if its own dialog is still open after 2 minutes,
+  once either way. Only a person answers it, never an agent, a rule or the
+  assistant. Deny takes one tap. Allow needs `allow` here, `remote full` and
+  your phone's pinned approval key, signed over this session, tool and exact
+  input, and counts for that one prompt. `ExitPlanMode`, `AskUserQuestion`
+  and inputs over 16 KB can only be denied. The plugin never changes the
+  input and never adds an "always allow" rule. Whichever answers first wins,
+  the session's own dialog or the phone. With no answer in 9 minutes, Claude
+  Code's own handling takes over. With the setting off, the plugin answers no
+  prompt, as before. The plugin's `PermissionRequest` hook now has a
+  600-second timeout. Your phone lowers the setting with `lower`, as it does
+  `remote`.
 
 ## [2026.12.1] - 2026-12-01
 

@@ -31,7 +31,7 @@
 
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::approval::Pin;
-use gruntas_client::assistant::attributed::{self, AttributedRecord, Followed, WriteError};
+use gruntas_client::assistant::attributed::{self, AttributedRecord, Floors, Followed, WriteError};
 use gruntas_client::assistant::{self, AssistantRecord, Body, Fetched, Notebook, OpenRecord, Opened, PutError, RecordKind, RecordRefusal, RecordStore, Stored, StoreRefusal};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
@@ -161,6 +161,10 @@ struct Seen {
     /// written past it by an older release must not hide it.
     #[serde(default)]
     assistant_v2: u64,
+    /// The rule entries seen deleted and the designation accepted, against
+    /// an entry a machine signed before being put back (Telegram spec D14).
+    #[serde(default)]
+    floors: Floors,
 }
 
 impl Seen {
@@ -182,6 +186,7 @@ impl Seen {
             self.notebook_epoch = self.notebook_epoch.max(o.notebook_epoch);
             self.assistant_epoch = self.assistant_epoch.max(o.assistant_epoch);
             self.assistant_v2 = self.assistant_v2.max(o.assistant_v2);
+            self.floors.merge(&o.floors);
         }
     }
 }
@@ -287,7 +292,7 @@ impl Keeper {
             let mut next = before.as_ref().map(|f| f.opened.record.clone()).unwrap_or_default();
             change(&mut next);
             let seen = self.seen.clone();
-            let at = reader(r, seen.floor(), seen.assistant_epoch, &self.pins);
+            let at = reader(r, seen.floor(), seen.assistant_epoch, &self.pins, &seen.floors);
             match attributed::write(store, &at, &self.device, signing, before.as_ref(), &next, seen.floor()) {
                 Ok(wrote) => {
                     let revision = wrote.followed.opened.revision;
@@ -391,7 +396,7 @@ impl Keeper {
         self.assistant.asked = asked.max(row.revision);
         let seen = self.seen_now(r).clone();
         let floor = if kind == RecordKind::AssistantV2 { seen.assistant_v2 } else { seen.assistant };
-        let at = reader(r, floor, seen.assistant_epoch, &self.pins);
+        let at = reader(r, floor, seen.assistant_epoch, &self.pins, &seen.floors);
         let opened = match kind {
             RecordKind::AssistantV2 => attributed::open_attributed(&row, &at),
             _ => attributed::open_old(&row, &at),
@@ -406,6 +411,12 @@ impl Keeper {
     fn hold(&mut self, r: &Reader<'_>, f: Followed) {
         let (revision, epoch) = (f.opened.revision, f.opened.record.epoch);
         let was_old = self.written.is_none();
+        // The rule entries the record held dropped, and its designation:
+        // never counted again if put back (D14).
+        let mut floors = Floors::default();
+        if let Some(next) = &f.written {
+            floors.accepted(self.written.as_ref(), next, &f.opened.record);
+        }
         self.written = f.written;
         let was = self.assistant.held.replace(f.opened);
         self.assistant.asked = self.assistant.asked.max(revision);
@@ -422,6 +433,7 @@ impl Keeper {
             if v2 {
                 s.assistant_v2 = s.assistant_v2.max(revision);
             }
+            s.floors.merge(&floors);
         });
     }
 
@@ -464,7 +476,7 @@ impl Keeper {
         let Some(row) = fetch(&mut self.notebook, store, RecordKind::Notebook)? else { return Ok(()) };
         let Seen { notebook: seen, notebook_epoch, .. } = *self.seen_now(r);
         let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && notebook_epoch < d.epoch);
-        let opened = assistant::open_notebook(&row, &reader(r, seen, 0, &[]), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
+        let opened = assistant::open_notebook(&row, &reader(r, seen, 0, &[], Floors::NONE), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
         let (revision, epoch) = (opened.revision, opened.record.epoch);
         self.keep(r, RecordKind::Notebook, revision, &row.sealed);
         self.notebook.held = Some(opened);
@@ -490,8 +502,8 @@ impl Keeper {
             ((k.person.as_str(), k.device.as_str()) == (r.person, self.device.to_string().as_str())).then_some(Stored { revision: k.revision, device: None, sealed: gruntas_client::e2e::unhex(&k.sealed)? })
         };
         let followed = match kept(RecordKind::AssistantV2) {
-            Some(row) => attributed::open_attributed(&row, &reader(r, seen.assistant_v2, seen.assistant_epoch, &self.pins)).ok(),
-            None => kept(RecordKind::Assistant).and_then(|row| attributed::open_old(&row, &reader(r, seen.assistant, seen.assistant_epoch, &self.pins)).ok()),
+            Some(row) => attributed::open_attributed(&row, &reader(r, seen.assistant_v2, seen.assistant_epoch, &self.pins, &seen.floors)).ok(),
+            None => kept(RecordKind::Assistant).and_then(|row| attributed::open_old(&row, &reader(r, seen.assistant, seen.assistant_epoch, &self.pins, &seen.floors)).ok()),
         };
         if let Some(f) = followed {
             self.assistant = Slot { asked: f.opened.revision, held: Some(f.opened) };
@@ -500,7 +512,7 @@ impl Keeper {
         let Some(record) = self.assistant.held.as_ref().map(|o| o.record.clone()) else { return };
         let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && seen.notebook_epoch < d.epoch);
         if let Some(row) = kept(RecordKind::Notebook)
-            && let Ok(opened) = assistant::open_notebook(&row, &reader(r, seen.notebook, 0, &[]), &record, adopting)
+            && let Ok(opened) = assistant::open_notebook(&row, &reader(r, seen.notebook, 0, &[], Floors::NONE), &record, adopting)
         {
             self.notebook = Slot { asked: opened.revision, held: Some(opened) };
         }
@@ -605,8 +617,8 @@ fn fetch<T>(slot: &mut Slot<T>, store: &dyn RecordStore, kind: RecordKind) -> Re
     }
 }
 
-fn reader<'a>(r: &Reader<'a>, seen: u64, epoch: u64, pins: &'a [Pin]) -> OpenRecord<'a> {
-    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen), pins, epoch, attributed: false }
+fn reader<'a>(r: &Reader<'a>, seen: u64, epoch: u64, pins: &'a [Pin], floors: &'a Floors) -> OpenRecord<'a> {
+    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen), pins, epoch, attributed: false, floors }
 }
 
 /// The highest assistant record revision `device` accepted for `person`,
@@ -624,6 +636,15 @@ pub fn seen_attributed(home: &std::path::Path, person: &str, device: &DeviceId) 
     let mut seen = Seen::of(person, device);
     seen.merge(&read_seen(home));
     seen.assistant_v2 > 0
+}
+
+/// What `device` keeps for `person` against an entry a machine signed
+/// before being put back (`attributed::Floors`), kept as
+/// `seen_assistant`'s: the floors a record read here is held to.
+pub fn seen_floors(home: &std::path::Path, person: &str, device: &DeviceId) -> Floors {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.floors
 }
 
 /// The highest assistant record epoch `device` accepted for `person`, kept

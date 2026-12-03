@@ -198,7 +198,14 @@ pub struct RecordPut {
 pub enum CommandRequest {
     Ping { session: Option<String> },
     Lists { project: Option<String>, key: Option<String>, page: Option<String> },
-    Decide { decision: String, choice: Choice },
+    /// `approval`: a permission prompt's Allow, approved with `approve`
+    /// over its `permissionInputHash` (the Telegram spec, D12).
+    Decide {
+        decision: String,
+        choice: Choice,
+        #[serde(default)]
+        approval: Option<gruntas_core::approval::Approval>,
+    },
     Message { session: String, text: String },
     Interrupt { session: String },
 }
@@ -608,7 +615,7 @@ impl Browser {
             let l = self.ready()?;
             let me = l.device.id();
             let row = sealed.map(|b| Stored { revision, device: None, sealed: b.to_vec() });
-            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false };
+            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
             attributed::browser_put(row.as_ref(), &at, write, &me, &signing, key.as_ref(), now_ms)?
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&put.sealed), "revision": put.revision, "replaces": put.replaces } }).to_string();
@@ -725,7 +732,7 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
             }
             HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
         }
-        CommandRequest::Decide { decision, choice } => {
+        CommandRequest::Decide { decision, choice, approval } => {
             if !session_id_shaped(decision) {
                 return Err("that is not a decision id".into());
             }
@@ -734,7 +741,7 @@ fn command_of(r: &CommandRequest, origin: &Origin) -> Result<HostCommand, String
                 Choice::Text(t) if !(1..=lists::MAX_ANSWER_TEXT).contains(&lists::clean(t).chars().count()) => return Err(format!("the answer is empty or longer than {} characters", lists::MAX_ANSWER_TEXT)),
                 _ => {}
             }
-            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: origin.clone() })
+            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: origin.clone(), approval: approval.clone() })
         }
         CommandRequest::Message { session: s, text } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {

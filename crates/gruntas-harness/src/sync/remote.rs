@@ -45,6 +45,14 @@ fn level_in(raw: &Map<String, Value>) -> Remote {
     }
 }
 
+/// This machine's `permissions` setting (D12), as its global config's
+/// `permissionPrompts` names it: `off`, `deny` or `allow`; `off` when none
+/// is named or the config or the value does not read.
+pub fn permission_prompts(sessions: &Path) -> &'static str {
+    let named = config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map(|raw| current(&raw, Lowered::Permissions));
+    Lowered::Permissions.values().iter().copied().find(|v| named.as_deref() == Some(*v)).unwrap_or("off")
+}
+
 /// The approval keys this machine pinned on a terminal; none when the
 /// config does not read.
 pub fn pins(sessions: &Path) -> Vec<Pin> {
@@ -178,7 +186,7 @@ mod tests {
         assert_eq!(read(&sessions)["rollover"], "off");
         assert_eq!(read(&sessions)["permissions"], serde_json::json!({"deny": ["Bash(rm:*)"], "defaultMode": "plan"}), "Claude Code's permissions object is never written over");
         let before = read(&sessions);
-        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "on a terminal there.")] {
+        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "gruntas config set permissions allow")] {
             let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value) else { panic!("{setting:?} {value} widened") };
             assert_eq!(code, refusal::WIDEN_ON_TERMINAL);
             assert!(message.ends_with(raise) || message.contains(&format!("on box, run {raise}.")), "{message}");

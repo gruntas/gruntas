@@ -809,6 +809,17 @@
             }
           ]
         },
+        "permission": {
+          "description": "For a Claude Code permission prompt held for the phone (kind\n`permission`, Telegram spec D12): the tool and its whole input,\nbeside the text caps. Only gruntas's daemon opens one, and only a\nperson answers it (`Refusal::PersonOnly`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "resolvedAt": {
           "description": "When it was applied or withdrawn.",
           "type": [
@@ -1010,6 +1021,35 @@
           "type": "string",
           "const": "assistant"
         }
+      ]
+    },
+    "Prompt": {
+      "description": "What a permission decision carries beside its question.",
+      "type": "object",
+      "properties": {
+        "tool": {
+          "description": "The tool, as Claude Code names it (`Bash`, `mcp__github__merge`).",
+          "type": "string"
+        },
+        "input": {
+          "description": "Its whole input; none when over `MAX_INPUT`."
+        },
+        "denyOnly": {
+          "description": "Only Deny is taken: an excluded tool, or an input left out.",
+          "type": "boolean"
+        },
+        "attended": {
+          "description": "A person is at the session's terminal, whose own dialog races the\nphone: it rings only once the prompt is 2 minutes open.",
+          "type": "boolean"
+        },
+        "call": {
+          "description": "Its call's `call_key`, which the call's end names: the session's\nown dialog answered it.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "tool"
       ]
     },
     "ListsPage": {

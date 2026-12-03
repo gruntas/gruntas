@@ -12,7 +12,9 @@
 //! sign a registry request (`signRequest`), seal and sign a host command
 //! (`sealHostCommand`), approve a step-up act with the approval key and
 //! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10),
-//! write the assistant record (`recordWrite`, D14), and `lock`. No call returns a key, and none takes
+//! write the assistant record (`recordWrite`, D14), hash a permission
+//! prompt's input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
 //!
@@ -210,6 +212,17 @@ impl BrowserDevice {
         })();
         approval_seed.fill(0);
         out(&put?)
+    }
+
+    /// A permission prompt's input hash (Telegram spec D12): SHA-256 over
+    /// `session`, `tool` and `input`'s RFC 8785 canonical form, lowercase
+    /// hex, as the machine computes it. What an Allow approves (`approve`
+    /// with `{ type: "permission", inputHash }`): computed here from the
+    /// prompt shown, never taken from the machine.
+    #[wasm_bindgen(js_name = permissionInputHash)]
+    pub fn permission_input_hash(&self, session: &str, tool: &str, input: JsValue) -> Result<String, JsError> {
+        let input: serde_json::Value = from(input)?;
+        gruntas_core::permission::input_hash(session, tool, &input).map_err(js)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

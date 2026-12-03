@@ -1094,6 +1094,13 @@
             "toolCallId": {
               "type": "string"
             },
+            "prompt": {
+              "description": "The call's `permission::call_key`, from Claude Code's hook:\na prompt held for it was answered in the session's own dialog\n(the Telegram spec, D12).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "heavyEnd"
@@ -1128,6 +1135,13 @@
           "properties": {
             "sessionId": {
               "type": "string"
+            },
+            "prompt": {
+              "description": "As `HeavyEnd`'s.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -1166,12 +1180,19 @@
           ]
         },
         {
-          "description": "A permission prompt waits on the person: the session is\ninput-required until its next activity (D3).",
+          "description": "A permission prompt waits on the person: the session is\ninput-required until its next activity (D3). With the tool and its\ninput, the daemon may hold it for the phone (the Telegram spec, D12):\nit answers with the decision to wait on (`hold`).",
           "type": "object",
           "properties": {
             "sessionId": {
               "type": "string"
             },
+            "toolName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "toolInput": true,
             "type": {
               "type": "string",
               "const": "permissionRequest"

@@ -118,7 +118,7 @@ fn tg04_a_browser_rule_counts_only_with_an_approval_under_a_pin() {
     // An approval of another act (the rule's deletion) passes for nothing.
     let wrong = key().approve(&gruntas_core::approval::Act::RuleDelete { rule: rule("rule-4") }, written.epoch).unwrap();
     written.rules.push(attributed::sign(rule("rule-4"), written.epoch, PERSON, &phone.id(), &phone.signing, Some(wrong)).unwrap());
-    let r = written.counted(PERSON, &p.chain, &pins(&p)).unwrap();
+    let r = written.counted(PERSON, &p.chain, &pins(&p), attributed::Floors::NONE).unwrap();
     assert_eq!(r.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["rule-1", "rule-2"]);
 
     // A machine that does not count the phone's rule carries it when it
@@ -139,7 +139,7 @@ fn tg04_a_browser_designation_other_than_off_is_refused() {
     let mut d = written.designation.as_ref().unwrap().entry.clone();
     d.device = phone.id().to_string();
     written.designation = Some(attributed::sign(d, written.epoch, PERSON, &phone.id(), &phone.signing, None).unwrap());
-    let refused = written.counted(PERSON, &p.chain, &pins(&p)).unwrap_err();
+    let refused = written.counted(PERSON, &p.chain, &pins(&p), attributed::Floors::NONE).unwrap_err();
     assert_eq!(refused.code(), "wrong_signer", "{refused}");
 
     // `off` from the phone: the epoch up, the designation the studio's.
@@ -311,7 +311,7 @@ fn tg04_a_browser_resume_is_carried_and_holds_to_its_day() {
     let phone = p.device("phone");
     let moved = attributed::Resume { at: "2026-11-30T09:00:00Z".into(), ..s.entry.clone() };
     written.resume = Some(attributed::sign(moved, s.epoch, PERSON, &phone.id(), &phone.signing, s.approval.clone()).unwrap());
-    assert_eq!(written.counted(PERSON, &p.chain, &pins(&p)).unwrap().resumed_at, None);
+    assert_eq!(written.counted(PERSON, &p.chain, &pins(&p), attributed::Floors::NONE).unwrap().resumed_at, None);
 }
 
 /// TG04 review: the old kind was written only from a terminal, so one a
@@ -337,4 +337,136 @@ fn tg04_a_withheld_attributed_record_is_never_read_as_the_old_kind() {
     assert!(attributed::follow(&laptop, &at(&p, &[])).unwrap().is_some(), "before any was accepted, the old kind");
     let accepted = OpenRecord { attributed: true, ..at(&p, &[]) };
     assert!(matches!(attributed::follow(&laptop, &accepted), Err(attributed::ReadError::Record(_))));
+}
+
+/// The phone with only its daily device key, no approval key: `change`
+/// applied to the attributed record as written, sealed by the phone one
+/// revision up and put over it, as any paired device can.
+fn daily_key_writes(p: &Person, registry: &MemoryRegistry, change: impl FnOnce(&mut attributed::AttributedRecord)) {
+    let f = attributed::follow(&registry.as_device(p.device("phone").id()), &p.reader(None)).unwrap().unwrap();
+    let (mut written, revision) = (f.written.unwrap(), f.opened.revision);
+    change(&mut written);
+    registry.as_device(p.device("phone").id()).put(RecordKind::AssistantV2, &p.seal("phone", &written, revision + 1).unwrap(), revision + 1, revision).unwrap();
+}
+
+/// TG04 review (Minor b): a plan's approval covers when it was approved,
+/// so the daily key re-stamping a phone-approved plan a day later (to
+/// stretch its 30 minutes) leaves an approval that verifies for nothing:
+/// the plan counts nowhere, pinned or not.
+#[test]
+fn tg04_a_plan_approval_restamped_by_a_daily_key_does_not_count() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    on(&p, &registry);
+    phone_writes(&p, &registry, &BrowserWrite::ApprovePlan { plan: "plan-2".into(), steps: plan(&p).hashes() }, Some(&key())).unwrap();
+    let approved = followed(&p, &registry, &pins(&p)).opened.record.plans;
+    assert_eq!((approved.len(), approved[0].approved_at.as_str()), (1, NOW), "pinned: counted");
+    let phone = p.device("phone");
+    daily_key_writes(&p, &registry, |w| {
+        let s = w.plans[0].clone();
+        let later = gruntas_core::assistant::ApprovedPlan { approved_at: "2026-11-30T09:00:00Z".into(), ..s.entry.clone() };
+        // Signed again by the phone's daily key; the approval is the old one.
+        w.plans[0] = attributed::sign(later, s.epoch, PERSON, &phone.id(), &phone.signing, s.approval.clone()).unwrap();
+    });
+    let f = followed(&p, &registry, &pins(&p));
+    assert_eq!(f.opened.signer, phone.id());
+    assert!(f.opened.record.plans.is_empty(), "re-stamped: counted nowhere: {:?}", f.opened.record.plans);
+}
+
+/// TG04 review (Minor): the daily key can raise the epoch only as its
+/// `off` does, one above the designation's: a record it wrote with the
+/// epoch at its highest (so no `on` ever passes again) is refused, with or
+/// without the designation, and a machine's `off` writes over it with an
+/// epoch an `on` still rises above.
+#[test]
+fn tg04_a_daily_key_cannot_raise_the_epoch_to_its_highest() {
+    const MOST: u64 = 9_007_199_254_740_991;
+    let (p, registry) = (person(), MemoryRegistry::new());
+    on(&p, &registry);
+    let laptop = registry.as_device(p.device("laptop").id());
+    daily_key_writes(&p, &registry, |w| w.epoch = MOST);
+    let refused = attributed::follow(&laptop, &at(&p, &[])).unwrap_err();
+    assert!(matches!(&refused, attributed::ReadError::Record(gruntas_core::assistant::RecordRefusal::WrongSigner { why, .. }) if why.contains("only by one")), "{refused:?}");
+    // Without the designation, no higher than the revision.
+    let other = MemoryRegistry::new();
+    on(&p, &other);
+    daily_key_writes(&p, &other, |w| {
+        w.designation = None;
+        w.epoch = MOST;
+    });
+    assert!(attributed::follow(&other.as_device(p.device("laptop").id()), &at(&p, &[])).is_err());
+
+    // A machine's `off` writes over it, and `on` passes again.
+    let d = p.device("laptop");
+    let reader = at(&p, &[]);
+    let w = Writer { store: &laptop, at: &reader, me: &d.id(), signing: &d.signing };
+    let (off, _) = designation::overwrite_off(&w).unwrap();
+    assert!(off.record.epoch < 10, "{}", off.record.epoch);
+    let want = designation::Designate { device: p.device("studio").id().to_string(), account: "claude:work".into(), harness: None, reach: vec![], brief: "08:30".into() };
+    let (on_again, _) = designation::update(&w, |r| designation::turn_on(r, &want, r.epoch, now())).unwrap();
+    assert!(on_again.record.current().is_some());
+}
+
+/// TG04 review (Minor): until a device accepted an attributed record, it
+/// reads the attributed record above none, as the Keeper does, though the
+/// old kind's revision it holds (an older release wrote on past the first
+/// attributed one) is higher: so `gruntas assistant` and the host's
+/// `followed` take it during migration.
+#[test]
+fn tg04_the_attributed_record_is_read_below_the_old_kinds_floor_during_migration() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    let old = p.designated("studio", &["laptop", "studio"], LEASE);
+    registry.set_row(RecordKind::Assistant, Stored { revision: 10, device: None, sealed: p.seal("studio", &old, 10).unwrap() });
+    let studio = p.device("studio");
+    let body = attributed::attribute(None, &AssistantRecord::default(), &AssistantRecord { focus: Some("billing".into()), ..old }, PERSON, &studio.id(), &studio.signing).unwrap();
+    registry.set_row(RecordKind::AssistantV2, Stored { revision: 9, device: None, sealed: p.seal("studio", &body, 9).unwrap() });
+    let laptop = registry.as_device(p.device("laptop").id());
+    let migrating = OpenRecord { seen: Some(10), ..at(&p, &[]) };
+    let f = attributed::follow(&laptop, &migrating).unwrap().unwrap();
+    assert_eq!((f.opened.revision, f.opened.record.focus.as_deref()), (9, Some("billing")));
+    // Once one was accepted, its floor is the attributed record's own.
+    let accepted = OpenRecord { seen: Some(10), attributed: true, ..at(&p, &[]) };
+    assert!(matches!(attributed::follow(&laptop, &accepted), Err(attributed::ReadError::Record(gruntas_core::assistant::RecordRefusal::LowerRevision { .. }))));
+}
+
+/// A store that withholds the attributed record: it answers none, though it
+/// holds one.
+struct Withholding(gruntas_core::assistant::fake::MemoryClient);
+
+impl RecordStore for Withholding {
+    fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, gruntas_core::assistant::PutError> {
+        self.0.put(kind, sealed, revision, replaces)
+    }
+    fn get(&self, kind: RecordKind, known: u64) -> Result<gruntas_core::assistant::Fetched, gruntas_core::assistant::StoreRefusal> {
+        match kind {
+            RecordKind::AssistantV2 => Ok(gruntas_core::assistant::Fetched::Absent),
+            _ => self.0.get(kind, known),
+        }
+    }
+}
+
+/// TG04 review (Minor): `gruntas assistant off` on a device that accepted
+/// an attributed record, when the registry answers none, never falls back
+/// to the old kind (which answered "run again" forever): it writes the
+/// attributed record off in its place, and when the registry withholds it
+/// (refusing that write), says so.
+#[test]
+fn tg04_off_with_the_attributed_record_missing_never_falls_back_to_the_old_kind() {
+    let (p, registry) = (person(), MemoryRegistry::new());
+    let old = p.designated("studio", &["laptop", "studio"], LEASE);
+    registry.set_row(RecordKind::Assistant, Stored { revision: 7, device: None, sealed: p.seal("studio", &old, 7).unwrap() });
+    let d = p.device("laptop");
+    let accepted = OpenRecord { seen: Some(8), epoch: 1, attributed: true, ..at(&p, &[]) };
+    // Lost: the off is written as the attributed record, above what was seen.
+    let laptop = registry.as_device(d.id());
+    let w = Writer { store: &laptop, at: &accepted, me: &d.id(), signing: &d.signing };
+    let (off, replaced) = designation::overwrite_off(&w).unwrap();
+    assert_eq!((replaced, off.revision, off.record.current().is_none()), (0, 9, true));
+    let f = attributed::follow(&laptop, &accepted).unwrap().unwrap();
+    assert_eq!((f.opened.revision, f.opened.record.epoch), (9, 9));
+    assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, 7, "the old kind untouched");
+    // Withheld: the registry refuses the write, and the refusal says why.
+    let withholding = Withholding(registry.as_device(d.id()));
+    let w = Writer { store: &withholding, at: &accepted, me: &d.id(), signing: &d.signing };
+    let why = designation::overwrite_off(&w).unwrap_err().to_string();
+    assert!(why.contains("withholding"), "{why}");
 }

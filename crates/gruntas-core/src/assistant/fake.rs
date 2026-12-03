@@ -79,7 +79,7 @@ impl Person {
 
     /// What a reader of this person holds a record to, having seen `seen`.
     pub fn reader(&self, seen: Option<u64>) -> super::OpenRecord<'_> {
-        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen, pins: &[], epoch: 0, attributed: false }
+        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen, pins: &[], epoch: 0, attributed: false, floors: super::attributed::Floors::NONE }
     }
 
     /// An assistant record with the assistant on: `device` designated
@@ -124,6 +124,7 @@ pub fn decision(id: &str, project: &str, list: &str, kind: Option<&str>, labels:
         opened_at: "2026-11-29T08:00:00Z".into(),
         state: DecisionState::Open,
         answer: None,
+        permission: None,
         resolved_at: None,
         asked_again: None,
     }

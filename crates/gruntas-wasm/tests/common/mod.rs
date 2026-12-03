@@ -44,6 +44,7 @@ pub trait Api: Sized {
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
     fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
+    fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
     fn lock(&mut self);
 }
 
@@ -656,6 +657,18 @@ pub fn approves_as_the_shared_vectors_say<A: Api>() {
     assert!(b.approve(&seed, json!({ "type": "resume", "day": "tomorrow" }), 1).is_err());
 }
 
+/// TG05 (Telegram spec, D12): the module hashes a permission prompt's input
+/// as the core's shared vectors say (gruntas-core's tests/fixtures/
+/// permission_vectors.json), with no keys held.
+pub fn hashes_a_permission_input_as_the_shared_vectors_say<A: Api>() {
+    let v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/permission_vectors.json")).unwrap();
+    let b = A::new(ORIGIN).unwrap();
+    for c in v["vectors"].as_array().unwrap() {
+        let hash = b.permission_input_hash(c["session"].as_str().unwrap(), c["tool"].as_str().unwrap(), c["input"].clone()).unwrap();
+        assert_eq!(hash, c["hash"].as_str().unwrap(), "{}", c["tool"]);
+    }
+}
+
 /// TG03 (D10): a paired browser publishes its approval key signed by its
 /// own device key, which a machine takes from the person's record; an
 /// unpaired one publishes nothing.
@@ -704,12 +717,12 @@ pub fn writes_the_assistant_record_with_attribution<A: Api>() {
     let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
     assert_eq!((body["record"]["revision"].as_u64(), body["record"]["replaces"].as_u64()), (Some(2), Some(1)));
     let next = e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap();
-    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false };
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
     let opened = open_record::<AttributedRecord>(&next, &at).unwrap();
     assert_eq!(opened.signer.to_string(), me);
     let pins = [Pin { device: me.clone(), fingerprint: ApprovalKey::from_seed(&seed).unwrap().fingerprint() }];
-    assert_eq!(opened.record.counted(USER, &w.chain, &pins).unwrap().rules.len(), 1, "counted where the key is pinned");
-    assert!(opened.record.counted(USER, &w.chain, &[]).unwrap().rules.is_empty(), "and nowhere else");
+    assert_eq!(opened.record.counted(USER, &w.chain, &pins, gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.len(), 1, "counted where the key is pinned");
+    assert!(opened.record.counted(USER, &w.chain, &[], gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.is_empty(), "and nowhere else");
 
     let focus = b.record_write(USER, Some(&next), 2, json!({ "type": "focus", "focus": "billing" }), &[], NOW).unwrap();
     assert_eq!(focus["replaces"].as_u64(), Some(2));

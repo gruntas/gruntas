@@ -577,7 +577,8 @@ pub struct Gap {
 }
 
 /// A brief as the daemon kept it (D2): the run's final output, the
-/// decisions it numbered itself, and the gaps it was handed.
+/// decisions it numbered itself, and the gaps it was handed. An evening
+/// wrap (the Telegram spec, D13) is kept with the briefs, marked `wrap`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Brief {
@@ -588,6 +589,8 @@ pub struct Brief {
     pub decisions: Vec<BriefItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
 }
 
 /// A decision's fingerprint, lowercase hex: what a brief keeps of it
@@ -995,6 +998,9 @@ pub struct OpenRecord<'a> {
     /// then on the old kind is never read, and `seen` is the attributed
     /// record's floor (Telegram spec D14).
     pub attributed: bool,
+    /// What this device keeps against an entry a machine signed before
+    /// being put back by any writer (`attributed::Floors`, D14).
+    pub floors: &'a attributed::Floors,
 }
 
 /// The record `sealed`, opened and checked (D3): within `MAX_SEALED`, of

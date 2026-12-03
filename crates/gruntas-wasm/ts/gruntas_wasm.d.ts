@@ -68,7 +68,7 @@ export interface KeyWraps {
 export type CommandRequest =
 | { type: "ping"; session?: string | null }
 | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
-| { type: "decide"; decision: string; choice: { option: string } | { text: string } }
+| { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval }
 | { type: "message"; session: string; text: string }
 | { type: "interrupt"; session: string };
 
@@ -211,7 +211,7 @@ export interface Rule {
 
 /** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
 export type Act =
-| { type: "plan"; steps: string[] }
+| { type: "plan"; steps: string[]; approvedAt: string }
 | { type: "ruleAccept"; rule: Rule }
 | { type: "ruleDelete"; rule: Rule }
 | { type: "lease"; lapses: string }
@@ -322,6 +322,14 @@ export class BrowserDevice {
      */
     pairStart(name: string, os: string, userId: string, aDevice: string, code: string): Uint8Array;
     /**
+     * A permission prompt's input hash (Telegram spec D12): SHA-256 over
+     * `session`, `tool` and `input`'s RFC 8785 canonical form, lowercase
+     * hex, as the machine computes it. What an Allow approves (`approve`
+     * with `{ type: "permission", inputHash }`): computed here from the
+     * prompt shown, never taken from the machine.
+     */
+    permissionInputHash(session: string, tool: string, input: any): string;
+    /**
      * The approval key from `approvalSeed`, published: its public half
      * signed by this browser's device key for `userId`, and its fingerprint.
      * The seed is wiped by the call, as `approve` wipes it.
@@ -377,6 +385,7 @@ export interface InitOutput {
     readonly browserdevice_pairReceiveReply: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly browserdevice_permissionInputHash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;

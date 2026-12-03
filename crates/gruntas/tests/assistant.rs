@@ -123,7 +123,7 @@ mod as08 {
         pub fn record(&self) -> Option<(AssistantRecord, u64)> {
             let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
             let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
-            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false };
+            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
             let followed = gruntas_client::assistant::attributed::follow(&gruntas_harness::sync::records::Registry(&self.laptop), &at).unwrap()?;
             Some((followed.opened.record, followed.opened.revision))
         }
@@ -156,6 +156,7 @@ mod as08 {
                 opened_at: "2026-11-29T08:00:00Z".into(),
                 state: gruntas_client::lists::DecisionState::Open,
                 answer: None,
+                permission: None,
                 resolved_at: None,
                 asked_again: None,
             };
@@ -333,6 +334,45 @@ fn tg04_assistant_on_names_machines_in_reach_that_need_updating() {
     let got = w.gruntas("laptop", &["assistant", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
     assert_eq!(v["data"]["outdated"], serde_json::json!(["desktop"]), "{v}");
+}
+
+/// TG07 (the Telegram spec, D13): the wrap is off by default; `on --wrap`
+/// sets its time and `--wrap off` clears it, both as the record's own
+/// fields, and `gruntas assistant` shows the brief's and the wrap's times.
+/// A time that is not `HH:MM` is refused before anything is written.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn tg07_wrap_sets_and_clears_the_time_and_gruntas_assistant_shows_it() {
+    let w = as08::World::new("wrap");
+    let shown = |machine: &str| String::from_utf8_lossy(&w.gruntas(machine, &["assistant"]).output().unwrap().stdout).to_string();
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.brief_at.as_deref(), r.wrap_at.as_deref(), r.brief_time()), (None, None, Some("08:30")), "the wrap is off by default");
+    assert!(shown("desktop").contains("· brief 08:30 · wrap off"), "{}", shown("desktop"));
+
+    let bad = w.gruntas("laptop", &["assistant", "on", "--wrap", "25:00"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("not a wrap time"), "{bad:?}");
+    let off_flag = w.gruntas("laptop", &["assistant", "off", "--wrap", "18:30"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(!off_flag.status.success() && String::from_utf8_lossy(&off_flag.stderr).contains("`--wrap` is only a flag of `gruntas assistant on`"), "{off_flag:?}");
+    assert_eq!(w.record().unwrap().0.wrap_at, None, "nothing was written");
+
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--wrap", "18:30", "--brief", "07:15"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.wrap_at.as_deref(), r.brief_at.as_deref(), r.current().unwrap().brief.as_str()), (Some("18:30"), Some("07:15"), "07:15"));
+    assert!(shown("server").contains("· brief 07:15 · wrap 18:30"), "{}", shown("server"));
+    let json: serde_json::Value = serde_json::from_slice(&w.gruntas("server", &["assistant", "--json"]).output().unwrap().stdout).unwrap();
+    assert_eq!((json["data"]["brief"].as_str(), json["data"]["wrap"].as_str()), (Some("07:15"), Some("18:30")), "{json}");
+
+    // A renewal without --wrap keeps it; --wrap off clears it.
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok && w.record().unwrap().0.wrap_at.as_deref() == Some("18:30"), "{said}");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--wrap", "off"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.wrap_at.as_deref(), r.brief_time()), (None, Some("07:15")));
+    assert!(shown("desktop").contains("· wrap off"), "{}", shown("desktop"));
 }
 
 /// D13: the server, set to `steer: children` and not named at `on`, is
@@ -817,6 +857,7 @@ mod as14 {
             opened_at: "2026-11-29T08:00:00Z".into(),
             state: DecisionState::Open,
             answer: None,
+            permission: None,
             resolved_at: None,
             asked_again: None,
         }

@@ -25,7 +25,19 @@
 //! record: a browser writes only `off`, which raises the epoch and leaves
 //! the designation as it was. A reader refuses a record whose epoch is
 //! below one it accepted (`OpenRecord::epoch`), so no writer undoes an
-//! `off`.
+//! `off`; and one a browser wrote with its epoch raised more than its `off`
+//! raises it (one above the designation's; with none, never above the
+//! revision).
+//!
+//! **Replay.** Any device writes the whole record, so a writer holding
+//! only a browser's daily key could put back an entry a machine signed
+//! earlier. A reader keeps `Floors` against that: the signatures of the
+//! rule entries it saw deleted, never counted again; and the designation it
+//! accepted, its epoch and lease start, below which a designation of the
+//! same epoch counts as none (the assistant off), so a narrowed reach is
+//! never widened again. A machine signs each designation it changes with a
+//! lease start a second above the one before it at least
+//! (`attribute`), so every change of it is later than the last.
 //!
 //! **Writing.** A machine changes the record as it follows it and
 //! `attribute` writes the change: every entry unchanged keeps its signer,
@@ -115,7 +127,7 @@ impl Entry for Rule {
 impl Entry for ApprovedPlan {
     const TAG: u8 = 3;
     fn act(&self) -> Option<Act> {
-        Some(Act::Plan { steps: self.steps.clone() })
+        Some(Act::Plan { steps: self.steps.clone(), approved_at: self.approved_at.clone() })
     }
 }
 
@@ -192,6 +204,80 @@ fn counts<T: Entry>(s: &Signed<T>, person: &str, chain: &Chain, pins: &[Pin]) ->
     }
 }
 
+/// What a reader keeps of the attributed records it accepted, past their
+/// revision and epoch, so no writer replays an entry a machine signed
+/// before (D14): kept with them, for one person and device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Floors {
+    /// The signatures (hex) of the rule entries it saw deleted: in a record
+    /// it accepted, and gone from the next one it accepted. Such an entry
+    /// put back never counts again; a rule accepted again is a new entry
+    /// (a new id, a new acceptance time).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
+    /// The designation it accepted last, as its machine signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designation: Option<DesignationFloor>,
+}
+
+/// A designation accepted: one of the same epoch with an earlier lease
+/// start is an older one put back, and counts as none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignationFloor {
+    pub epoch: u64,
+    /// RFC 3339.
+    pub lease_start: String,
+}
+
+impl Floors {
+    /// No floors: a reader that keeps none (a test's, a one-off read).
+    pub const NONE: &'static Floors = &Floors { deleted: Vec::new(), designation: None };
+
+    /// Raised for `next`, accepted over `before` (the record held before
+    /// it, as written): each rule entry of `before` that `next` dropped is
+    /// deleted, and `next`'s designation, if it counted (`counted`), is the
+    /// floor when it is later than the one kept.
+    pub fn accepted(&mut self, before: Option<&AttributedRecord>, next: &AttributedRecord, counted: &AssistantRecord) {
+        for r in before.map_or(&[][..], |b| &b.rules) {
+            if !next.rules.iter().any(|n| n.signature == r.signature) && !self.deleted.contains(&r.signature) {
+                self.deleted.push(r.signature.clone());
+            }
+        }
+        if let Some(s) = next.designation.as_ref().filter(|_| counted.designation.is_some())
+            && self.designation.as_ref().is_none_or(|f| (s.entry.epoch, start(&s.entry.lease_start)) > (f.epoch, start(&f.lease_start)))
+        {
+            self.designation = Some(DesignationFloor { epoch: s.entry.epoch, lease_start: s.entry.lease_start.clone() });
+        }
+    }
+
+    /// The highest of each, joined with `o`.
+    pub fn merge(&mut self, o: &Floors) {
+        for d in &o.deleted {
+            if !self.deleted.contains(d) {
+                self.deleted.push(d.clone());
+            }
+        }
+        if let Some(f) = &o.designation
+            && self.designation.as_ref().is_none_or(|m| (f.epoch, start(&f.lease_start)) > (m.epoch, start(&m.lease_start)))
+        {
+            self.designation = Some(f.clone());
+        }
+    }
+
+    /// Whether `d`, as its machine signed it, is older than the designation
+    /// accepted: the same epoch, an earlier lease start.
+    fn older(&self, d: &Designation) -> bool {
+        self.designation.as_ref().is_some_and(|f| f.epoch == d.epoch && start(&d.lease_start) < start(&f.lease_start))
+    }
+}
+
+/// A lease start as it orders: none (the earliest) when it does not read.
+fn start(s: &str) -> Option<jiff::Timestamp> {
+    s.parse().ok()
+}
+
 /// The assistant record of kind `assistantV2` as written (D14): every
 /// entry, whether or not it counts here. Unknown fields are ignored, as in
 /// the record before it.
@@ -247,9 +333,10 @@ impl AttributedRecord {
     /// renewal and resume a machine on the list signed, or a browser on it
     /// with an approval under one of `pins`; the top-level fields as
     /// written. A designation a browser signed refuses the record, as does
-    /// one whose signature does not verify; one whose machine left the list
-    /// counts as none, the assistant off.
-    pub fn counted(&self, person: &str, chain: &Chain, pins: &[Pin]) -> Result<AssistantRecord, RecordRefusal> {
+    /// one whose signature does not verify; one whose machine left the list,
+    /// or older than the one `floors` holds, counts as none, the assistant
+    /// off. A rule entry `floors` saw deleted never counts.
+    pub fn counted(&self, person: &str, chain: &Chain, pins: &[Pin], floors: &Floors) -> Result<AssistantRecord, RecordRefusal> {
         let mut r = AssistantRecord { epoch: self.epoch, focus: self.focus.clone(), brief_asked: self.brief_asked.clone(), brief_at: self.brief_at.clone(), wrap_at: self.wrap_at.clone(), ..AssistantRecord::default() };
         if let Some(s) = &self.designation {
             match signer(s, person, chain) {
@@ -257,12 +344,15 @@ impl AttributedRecord {
                     return Err(RecordRefusal::WrongSigner { signer: s.device.clone(), why: "a browser device writes no designation, only off".into() });
                 }
                 Ok(_) if s.epoch != s.entry.epoch => return Err(RecordRefusal::Unreadable(format!("its designation is signed under epoch {}, not its own {}", s.epoch, s.entry.epoch))),
+                // An older one of the same epoch, put back: a reach, an
+                // account or a harness narrowed since, widened again.
+                Ok(_) if floors.older(&s.entry) => {}
                 Ok(_) => r.designation = Some(s.entry.clone()),
                 Err(Uncounted::Unlisted) => {}
                 Err(Uncounted::Bad(why)) => return Err(RecordRefusal::Unreadable(format!("its designation does not verify: {why}"))),
             }
         }
-        r.rules = self.rules.iter().filter(|s| counts(*s, person, chain, pins).is_some()).map(|s| s.entry.clone()).collect();
+        r.rules = self.rules.iter().filter(|s| !floors.deleted.contains(&s.signature) && counts(*s, person, chain, pins).is_some()).map(|s| s.entry.clone()).collect();
         // A browser's approval names the browser as the approving device: a
         // target counts the delegated starts of those (D10). A machine's may
         // name another machine, the terminal that approved it before the
@@ -320,7 +410,10 @@ fn resume_on_day(r: &Resume) -> bool {
 /// unchanged keeps the signer it had, each changed or new one is signed by
 /// `me`, and the entries `before` left out are carried as written. A
 /// designation changed is signed with the lease `written` gave it, so a
-/// browser's renewal this machine counts is never signed as a machine's.
+/// browser's renewal this machine counts is never signed as a machine's;
+/// and, under the epoch `written`'s was signed under, with a lease start a
+/// second above that one's at least, whatever this machine's clock says, so
+/// a reader holds it later than the one before (`Floors`).
 pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, next: &AssistantRecord, person: &str, me: &DeviceId, signing: &SigningKey) -> Result<AttributedRecord, String> {
     let empty = AttributedRecord::default();
     let w = written.unwrap_or(&empty);
@@ -334,6 +427,12 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
                 && before.designation.as_ref().is_some_and(|b| b.lease_start == d.lease_start)
             {
                 d.lease_start = k.entry.lease_start.clone();
+            }
+            if let Some(k) = kept.as_ref().filter(|k| k.entry.epoch == d.epoch)
+                && let Some(least) = start(&k.entry.lease_start).and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(1)).ok())
+                && start(&d.lease_start).is_none_or(|t| t < least)
+            {
+                d.lease_start = least.to_string();
             }
             Some(sign(d.clone(), d.epoch, person, me, signing, None)?)
         }
@@ -397,7 +496,18 @@ pub struct Followed {
 /// `at`'s revision and epoch.
 pub fn open_attributed(row: &Stored, at: &OpenRecord<'_>) -> Result<Followed, RecordRefusal> {
     let o = stored::<AttributedRecord>(row, at)?;
-    let record = o.record.counted(at.person, at.chain, at.pins)?;
+    // A browser raises the epoch only with `off`, by one above the
+    // designation's (`browser_write`): one raised further (to the highest,
+    // so no `on` ever passes again) is refused. With no designation, it
+    // raises none: the epoch stays within the revision it was written at,
+    // as every writer's does.
+    if at.chain.devices().iter().any(|d| d.id() == o.signer && d.kind == Kind::Browser) {
+        let most = o.record.designation.as_ref().map_or(o.revision, |d| d.entry.epoch.saturating_add(1));
+        if o.record.epoch > most {
+            return Err(RecordRefusal::WrongSigner { signer: o.signer.to_string(), why: format!("a browser device raises the epoch only by one, with off: not to {} (at most {most})", o.record.epoch) });
+        }
+    }
+    let record = o.record.counted(at.person, at.chain, at.pins, at.floors)?;
     let followed = Followed { opened: Opened { record, revision: o.revision, signer: o.signer }, written: Some(o.record) };
     epoch_floor(followed, at)
 }
@@ -434,10 +544,14 @@ pub enum ReadError {
 pub fn follow(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Followed>, ReadError> {
     let unchanged = || ReadError::Store(StoreRefusal { code: "unchanged".into(), message: "the registry answered unchanged to a device holding no record".into() });
     match store.get(RecordKind::AssistantV2, 0).map_err(ReadError::Store)? {
-        Fetched::Record(row) => open_attributed(&row, at).map(Some).map_err(ReadError::Record),
+        // Until one was accepted here, `at.seen` is the old kind's floor,
+        // which an older release's write may have raised past the first
+        // attributed revision: the attributed record is taken above none,
+        // as the Keeper takes it.
+        Fetched::Record(row) => open_attributed(&row, &OpenRecord { seen: at.seen.filter(|_| at.attributed), ..*at }).map(Some).map_err(ReadError::Record),
         Fetched::Unchanged => Err(unchanged()),
         // Withheld, once one was accepted here: never the old kind instead.
-        Fetched::Absent if at.attributed => Err(ReadError::Record(RecordRefusal::Unreadable("the registry holds no attributed assistant record, though this device accepted one".into()))),
+        Fetched::Absent if at.attributed => Err(ReadError::Record(RecordRefusal::Unreadable(WITHHELD.into()))),
         Fetched::Absent => match store.get(RecordKind::Assistant, 0).map_err(ReadError::Store)? {
             Fetched::Record(row) => open_old(&row, at).map(Some).map_err(ReadError::Record),
             Fetched::Unchanged => Err(unchanged()),
@@ -445,6 +559,9 @@ pub fn follow(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Fol
         },
     }
 }
+
+/// Why a device that accepted an attributed record reads none.
+pub const WITHHELD: &str = "the registry holds no attributed assistant record, though this device accepted one";
 
 /// Why a write did not land.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,7 +606,7 @@ pub fn write(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signin
     if let Some(old) = before.filter(|f| f.written.is_none()) {
         let _ = retire(store, at, me, signing, &old.opened);
     }
-    let record = body.counted(at.person, at.chain, at.pins).map_err(WriteError::Record)?;
+    let record = body.counted(at.person, at.chain, at.pins, at.floors).map_err(WriteError::Record)?;
     Ok(Wrote { followed: Followed { opened: Opened { record, revision, signer: *me }, written: Some(body) }, sealed })
 }
 

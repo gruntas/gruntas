@@ -396,6 +396,8 @@ pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), U
     // The attributed record once one was written, else the old kind's.
     let (kind, row) = match w.store.get(RecordKind::AssistantV2, 0).map_err(refused)? {
         Fetched::Record(row) => (RecordKind::AssistantV2, row),
+        // Once one was accepted here, never the old kind instead.
+        Fetched::Absent if w.at.attributed => return off_in_place(w),
         _ => match w.store.get(RecordKind::Assistant, 0).map_err(refused)? {
             Fetched::Record(row) => (RecordKind::Assistant, row),
             _ => return Err(UpdateError::Refused(DesignationRefusal::Off)),
@@ -419,7 +421,11 @@ pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), U
         Err(_) => {}
     }
     let written = refused_content.map(|o| o.record).unwrap_or_default();
-    let epoch = row.revision.max(w.at.epoch).max(written.epoch).saturating_add(1);
+    // Its own epoch only within the revision it was written at, as every
+    // writer's: one past it (a browser's raised to the highest, refused
+    // for it) would leave no epoch above it for the next `on`.
+    let own = if written.epoch <= row.revision { written.epoch } else { 0 };
+    let epoch = row.revision.max(w.at.epoch).max(own).saturating_add(1);
     let off = AttributedRecord { epoch, designation: None, plans: Vec::new(), lease: None, resume: None, brief_asked: None, ..written };
     let sealed = match kind {
         RecordKind::AssistantV2 => seal_record(&off, w.at.person, row.revision + 1, w.me, w.signing, w.at.keys, w.at.chain.generation()),
@@ -427,12 +433,33 @@ pub fn overwrite_off(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), U
     }
     .map_err(UpdateError::Record)?;
     let record = match kind {
-        RecordKind::AssistantV2 => off.counted(w.at.person, w.at.chain, w.at.pins).map_err(UpdateError::Record)?,
+        RecordKind::AssistantV2 => off.counted(w.at.person, w.at.chain, w.at.pins, w.at.floors).map_err(UpdateError::Record)?,
         _ => AssistantRecord { epoch, ..AssistantRecord::default() },
     };
     match w.store.put(kind, &sealed, row.revision + 1, row.revision) {
         Ok(_) => Ok((Opened { record, revision: row.revision + 1, signer: *w.me }, row.revision)),
         Err(PutError::Conflict { stored }) => Err(UpdateError::Conflict { stored }),
+        Err(PutError::Refused(r)) => Err(refused(r)),
+    }
+}
+
+/// `overwrite_off` when the registry holds no attributed record though this
+/// device accepted one (`attributed::WITHHELD`): one with the assistant off
+/// written in its place, as the first of its kind, above the revision and
+/// the epoch this device accepted. A registry that withholds the record
+/// refuses it as a conflict, said as the withholding it is; the old kind is
+/// never read or written instead. Returns the revision replaced: 0.
+fn off_in_place(w: &Writer<'_>) -> Result<(Opened<AssistantRecord>, u64), UpdateError<DesignationRefusal>> {
+    let revision = w.at.seen.unwrap_or(0).max(w.at.epoch).saturating_add(1);
+    let off = AttributedRecord { epoch: revision, ..AttributedRecord::default() };
+    let sealed = seal_record(&off, w.at.person, revision, w.me, w.signing, w.at.keys, w.at.chain.generation()).map_err(UpdateError::Record)?;
+    let record = off.counted(w.at.person, w.at.chain, w.at.pins, w.at.floors).map_err(UpdateError::Record)?;
+    match w.store.put(RecordKind::AssistantV2, &sealed, revision, 0) {
+        Ok(_) => Ok((Opened { record, revision, signer: *w.me }, 0)),
+        Err(PutError::Conflict { stored }) => Err(UpdateError::Record(RecordRefusal::Unreadable(format!(
+            "{}, and it refused one with the assistant off in its place as it holds revision {stored}: it is withholding the record, so nothing was changed; turn the assistant off from another machine, or once the registry answers it",
+            attributed::WITHHELD
+        )))),
         Err(PutError::Refused(r)) => Err(refused(r)),
     }
 }

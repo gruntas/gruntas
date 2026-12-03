@@ -66,7 +66,7 @@ export interface KeyWraps {
 export type CommandRequest =
   | { type: "ping"; session?: string | null }
   | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
-  | { type: "decide"; decision: string; choice: { option: string } | { text: string } }
+  | { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval }
   | { type: "message"; session: string; text: string }
   | { type: "interrupt"; session: string };
 
@@ -209,7 +209,7 @@ export interface Rule {
 
 /** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
 export type Act =
-  | { type: "plan"; steps: string[] }
+  | { type: "plan"; steps: string[]; approvedAt: string }
   | { type: "ruleAccept"; rule: Rule }
   | { type: "ruleDelete"; rule: Rule }
   | { type: "lease"; lapses: string }
