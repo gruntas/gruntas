@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(read(&sessions)["rollover"], "off");
         assert_eq!(read(&sessions)["permissions"], serde_json::json!({"deny": ["Bash(rm:*)"], "defaultMode": "plan"}), "Claude Code's permissions object is never written over");
         let before = read(&sessions);
-        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "on a terminal there.")] {
+        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "gruntas config set permissions allow")] {
             let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value) else { panic!("{setting:?} {value} widened") };
             assert_eq!(code, refusal::WIDEN_ON_TERMINAL);
             assert!(message.ends_with(raise) || message.contains(&format!("on box, run {raise}.")), "{message}");

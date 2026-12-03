@@ -17,9 +17,13 @@
 //! - a session input-required for over `STALL`, once per stall: it rings
 //!   again only after it left input-required.
 //!
+//! - a permission prompt held for the phone (D12, `daemon::held`), class
+//!   `permission`: an unattended session's at once, an attended one's once
+//!   it is `ATTENDED_WAIT` open, and only then; its session's wait never
+//!   rings as a stall.
+//!
 //! The designated daemon rings the brief and a failed plan step through
-//! `ring` (`super::designated`); a held permission prompt (TG05) is to ring
-//! through it too, with class `permission`.
+//! `ring` (`super::designated`).
 //!
 //! **What a ring carries** is `ring::RingRequest`: the class, a count (the
 //! open decisions for `decision`, the stalled sessions for `stalled`, else
@@ -63,6 +67,9 @@ pub const NONCES: &str = "ring-nonces.json";
 pub const FILE: &str = "rings.json";
 /// How long a session is input-required before it rings (D7).
 pub const STALL: SignedDuration = SignedDuration::from_mins(5);
+/// How long an attended session's permission prompt waits for its own
+/// dialog before it rings (D12).
+pub const ATTENDED_WAIT: SignedDuration = SignedDuration::from_mins(2);
 /// How long a decision a rule could answer waits for the assistant's rule
 /// check: a collection and its batch (`triggers::BATCH_MOST`, after the
 /// 2-minute collection), and a run (`assistant::RUN_LIMIT`).
@@ -350,6 +357,8 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
             let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, c.at);
             match l.event {
                 ListEvent::DecisionOpened => match find(&l.decision) {
+                    // A held permission prompt rings as one, below.
+                    Some(d) if d.permission.is_some() => {}
                     Some(d) if d.state == DecisionState::Open && ruled(record, me, d) => {
                         o.checking.push(Checking { decision: d.id.clone(), until: (now + RULE_CHECK).to_string() });
                     }
@@ -387,7 +396,19 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         }
     }
 
-    // The stalls. An empty board (`status.json` unread) changes none.
+    // The permission prompts held for the phone (D12): an unattended
+    // session's at once, an attended one's once its own dialog has had
+    // `ATTENDED_WAIT`; each once.
+    let held: Vec<&Decision> = store.map(|s| s.decisions().iter().filter(|d| d.permission.is_some() && d.state == DecisionState::Open).collect()).unwrap_or_default();
+    for d in &held {
+        let attended = d.permission.as_ref().is_some_and(|p| p.attended);
+        if !attended || at(&d.opened_at).is_some_and(|t| now.duration_since(t) >= ATTENDED_WAIT) {
+            queue(n, o, Class::Permission, held.len() as u32, decision_item(d), &format!("permission:{}", d.id), now);
+        }
+    }
+
+    // The stalls. An empty board (`status.json` unread) changes none. A
+    // session waiting on a held prompt rang for it, never as a stall.
     if !tasks.is_empty() {
         o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
         for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
@@ -397,6 +418,12 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         let count = o.stalls.values().filter(|s| stalled(s)).count() as u32;
         let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
         for (id, since) in due {
+            if held.iter().any(|d| d.opened_by == id) {
+                if let Some(s) = o.stalls.get_mut(&id) {
+                    s.rung = true;
+                }
+                continue;
+            }
             queue(n, o, Class::Stalled, count, Item::Session { session: id.clone() }, &format!("stalled:{id}:{since}"), now);
             if let Some(s) = o.stalls.get_mut(&id) {
                 s.rung = true;
