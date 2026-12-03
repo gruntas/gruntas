@@ -67,6 +67,11 @@ export class Vault {
     return w;
   }
 
+  /** Whether a worker is running: false once locked, until the next call starts one. */
+  get running(): boolean {
+    return this.worker !== null;
+  }
+
   /** One request to the worker; its result, or a `VaultError`. */
   call<T = unknown>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> {
     const w = this.ensure();
