@@ -27,9 +27,13 @@ pub(super) struct State {
     local: bool,
     /// Signed in, and not yet registered or handed to the add-a-machine flow.
     pending: bool,
-    /// The always-on question was asked, and answered or left unanswered at
-    /// the end of input: not asked again.
+    /// The server question was asked, and answered or left unanswered at
+    /// the end of input: not asked again. (Its older name, kept on disk.)
     always_on_asked: bool,
+    /// Set with `always_on_asked` by this release's server step, whatever
+    /// the answer: its no is in `server.declined`, so only an
+    /// `always_on_asked` without it is an older gruntas's question.
+    server_asked: bool,
     /// The recovery kit was offered once, made or put off: not offered again
     /// (`gruntas machines recovery` makes one, and the reminder stays).
     kit_offered: bool,
@@ -47,6 +51,15 @@ fn save(ctx: &mut Ctx, s: &State) {
     if let Err(e) = path(ctx).and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e))) {
         ctx.warn(&format!("could not keep where setup is: {}", e.fix()));
     }
+}
+
+/// Whether first run asked the server question here: `always_on_asked`,
+/// and `server_asked` when it was this release's step. Doctor reads an older
+/// gruntas's no, which it did not record, from the two.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) fn asked_server(ctx: &Ctx) -> (bool, bool) {
+    let state = load(ctx);
+    (state.always_on_asked, state.server_asked)
 }
 
 /// Whether the person chose to use gruntas locally, without an account.
@@ -235,8 +248,9 @@ fn after_model_step(ctx: &mut Ctx) {
     // Marked once answered, not before: Ctrl-C at the question leaves it to be
     // asked next time.
     if !state.always_on_asked {
-        always_on(ctx);
+        server(ctx);
         state.always_on_asked = true;
+        state.server_asked = true;
         save(ctx, &state);
     }
     // Only a machine that is on a device list has a kit to offer on it: one
@@ -250,29 +264,57 @@ fn after_model_step(ctx: &mut Ctx) {
     }
 }
 
-/// Whether the always-on step defaults to yes: on a desktop, not on a
-/// laptop (R-EASE-3).
+/// The server step (R-SRV-11, D6): install the server, yes by default on
+/// every machine, laptops too, since one on battery takes no one else's
+/// work. A no is recorded as `gruntas server uninstall` records it. A
+/// machine whose person already answered — the server installed, or
+/// declined — is not asked.
 #[cfg(unix)]
-fn always_on(ctx: &mut Ctx) {
-    let default_yes = !super::power::has_battery();
-    let title = format!("Keep this machine available while you're away?\nIt syncs your sessions and takes work from your other machines. {}", if default_yes { "[Y/n]" } else { "[y/N]" });
-    let yes = match super::chain::ask_key(ctx, &title, &[]).as_str() {
-        "" => default_yes,
-        "y" | "yes" => true,
-        _ => false,
-    };
-    if !yes {
-        let _ = writeln!(ctx.io.stderr, "Not enabled. `gruntas machines always-on on` does it later.");
+fn server(ctx: &mut Ctx) {
+    use gruntas_harness::daemon::service;
+    if super::server::declined() || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+        return;
+    }
+    let title = "Keep this machine available while you're away?\nIt syncs your sessions and takes work from your other machines, never on battery. [Y/n]";
+    let key = super::chain::ask_key(ctx, title, &[]);
+    if !said_yes(&key) {
+        // The end of input is no answer: nothing is declined.
+        if key != "esc"
+            && let Err(e) = super::server::decline(true)
+        {
+            ctx.warn(&format!("could not keep your answer: {}", e.fix()));
+        }
+        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
         return;
     }
     match super::host::set_service(ctx, true) {
         Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "This machine stays available: the host runs as a service ({}).", file.display());
+            let _ = writeln!(ctx.io.stderr, "This machine stays available: the server starts on its own ({}).", file.display());
         }
-        Err(e) => ctx.warn(&format!("the always-on service did not start: {} — `gruntas machines always-on on` tries again", e.fix())),
+        Err(e) => ctx.warn(&format!("the server did not start: {} — `gruntas server install` tries again", e.fix())),
     }
 }
 
-/// No service to keep a host in on this platform: nothing to ask.
+/// The answer at the server step: Enter is yes on every machine, with a
+/// battery or without (D6).
+fn said_yes(key: &str) -> bool {
+    matches!(key, "" | "y" | "yes")
+}
+
+/// No service to run the server in on this platform: nothing to ask.
 #[cfg(not(unix))]
-fn always_on(_: &mut Ctx) {}
+fn server(_: &mut Ctx) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R-SRV-11, D6: Enter installs the server on every machine — the rule
+    /// reads no battery, so a laptop's default is a desktop's.
+    #[test]
+    fn r_srv_11_enter_is_yes_with_a_battery_or_without() {
+        assert!(said_yes(""));
+        assert!(said_yes("y") && said_yes("yes"));
+        assert!(!said_yes("n") && !said_yes("no") && !said_yes("esc"));
+    }
+}

@@ -1502,7 +1502,7 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renamed_to: Option<String>,
     },
-    /// Asks the daemon to exit — `gruntas host stop`, or `gruntas machines always-on on`
+    /// Asks the daemon to exit — `gruntas server stop`, or `gruntas server install`
     /// handing over to the service. Refused with `host_busy` while a turn
     /// runs, and with `host_in_use` while another client is connected
     /// unless `force` (an interactive client connected to it reconnects to the next one);
@@ -1512,6 +1512,21 @@ pub enum ClientFrame {
         #[serde(default)]
         force: bool,
     },
+    /// `gruntas server install` while a turn runs (R-SRV-6): the daemon
+    /// gruntas started on demand keeps running, and once no turn runs it
+    /// stops listening, starts the service through the service manager and
+    /// exits. `cancel` (`gruntas server uninstall`) takes a pending handover
+    /// back. Taken only on the unix socket; answered by `done`. A daemon
+    /// that does not know it skips the line and answers nothing.
+    Handover {
+        id: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancel: bool,
+    },
+    /// Asks the daemon to drop its idle exit and stay up until it is
+    /// stopped — `gruntas server start` (R-SRV-7). Its mode becomes
+    /// `started`; a service's stays `service`. Answered by `done`.
+    Stay { id: u64 },
     /// Stops following a session: the client moved to another
     /// session. Its frames no longer come, and a request only this
     /// client could have answered is denied.
@@ -1882,7 +1897,7 @@ pub enum OfferStage {
     Failed,
 }
 
-/// How the host daemon is: `gruntas host status`.
+/// How the host daemon is: `gruntas server status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
@@ -1926,6 +1941,21 @@ pub struct HostStatus {
     /// daemon that has no supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridged: Option<Vec<String>>,
+    /// How it was started (R-SRV-1): `on_demand` (by the first gruntas that
+    /// needed it, exiting when idle), `started` (to stay up with no idle
+    /// exit), or `service` (by the service `gruntas server install` wrote).
+    /// None from a daemon older than the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// How long ago, in milliseconds, it last announced this machine to
+    /// the person's other machines (R-SRV-1). None when it has not, or
+    /// took its announcement down, or is older than the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_announced_ms: Option<u64>,
+    /// It was told to hand over to the service once its turns finish
+    /// (`handover`), and has not yet (R-SRV-6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takeover_pending: bool,
     /// The sessions it has run since it started, newest first.
     pub sessions: Vec<HostSession>,
 }

@@ -1,6 +1,6 @@
 //! What `gruntas doctor` checks about the person's setup beyond the store, the
 //! prices and the providers (D9, R-EASE-8): the gruntas account, this machine's
-//! registration for sync, the always-on service, repository trust, the
+//! registration for sync, the server (`gruntas server`), repository trust, the
 //! recovery kit, and the plan with its machine limit. Each is one line with
 //! its state and, when it needs fixing, the visible command that fixes it.
 //!
@@ -128,16 +128,53 @@ pub(super) fn registered(signed_in: bool, machine: &Machine) -> Check {
     }
 }
 
-/// `service`: whether the service file is installed, or `None` where this
-/// platform has none. It keeps a registered machine syncing, so a machine
-/// that is not one has nothing to keep on.
-pub(super) fn always_on(machine: &Machine, service: Option<bool>) -> Check {
-    const FIX: &str = "gruntas machines always-on on";
-    match (machine, service) {
-        (_, None) => Check::new("always_on", Status::Skip, "The always-on service is not available on this platform", None),
-        (Machine::Registered { .. }, Some(true)) => Check::new("always_on", Status::Pass, "Always-on service is on", None),
-        (Machine::Registered { .. }, Some(false)) => Check::new("always_on", Status::Fail, "Always-on service off", Some(FIX)),
-        _ => Check::new("always_on", Status::Skip, "The always-on service syncs your sessions, which needs a machine registered for sync", None),
+/// What the `server` line is made from: the server record as `gruntas
+/// server status` reads it, where there is one to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+// A build with the server reads the record, one without has no service.
+#[allow(dead_code)]
+pub(super) enum Served {
+    /// No service to run the server on this platform, or in this build.
+    NoService,
+    /// The person said no to it (`server.declined`).
+    Declined,
+    /// The record's state, whether the person's other machines see this
+    /// one, and its blockers' codes, messages and fixes, most fundamental
+    /// first.
+    Record { state: &'static str, reachable: bool, blockers: Vec<(&'static str, String, Option<String>)> },
+    /// The record could not be read: why.
+    Unreadable(String),
+}
+
+/// `server` (R-SRV-12): passes when this machine serves, or is held back
+/// only by its battery; else fails with the first blocker's fix. Skipped
+/// when the person declined the server, when the machine is not registered
+/// for sync (it serves the person's other machines, so it needs to be one
+/// of them), and where there is no service.
+pub(super) fn server(machine: &Machine, served: &Served) -> Check {
+    const NAME: &str = "server";
+    match served {
+        Served::NoService => return Check::new(NAME, Status::Skip, "There is no service to run the server on this platform", None),
+        Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: `gruntas server install` sets it up", None),
+        _ => {}
+    }
+    if !matches!(machine, Machine::Registered { .. }) {
+        return Check::new(NAME, Status::Skip, "The server takes work from your other machines, which needs this machine registered for sync", None);
+    }
+    match served {
+        Served::Record { state: "serving", .. } => Check::new(NAME, Status::Pass, "The server is on and taking work", None),
+        // On battery passes only while the other machines see it: one whose
+        // announcement lapsed is not limited by its battery alone.
+        Served::Record { state: "limited", reachable: true, blockers } if !blockers.is_empty() && blockers.iter().all(|(code, ..)| *code == "on_battery") => {
+            Check::new(NAME, Status::Pass, "The server is on; on battery, it takes work again on mains power", None)
+        }
+        Served::Record { blockers, .. } => match blockers.first() {
+            Some((_, message, fix)) => Check::new(NAME, Status::Fail, format!("Server: {message}"), fix.as_deref()),
+            // Running, but not announced yet: the record says why.
+            None => Check::new(NAME, Status::Fail, "The server is on, but your other machines do not see it yet", Some("gruntas server status")),
+        },
+        Served::Unreadable(why) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
+        Served::NoService | Served::Declined => unreachable!("answered above"),
     }
 }
 
@@ -209,9 +246,11 @@ pub(super) fn plan(plan: Option<&str>, machine: &Machine) -> Check {
 
 /// The checks that read the disk only, in the order of importance: what the
 /// overview picks from, and the first part of the doctor's report.
-pub(super) fn local(ctx: &Ctx, signed_in: bool, lookup: &Lookup) -> (Vec<Check>, Machine) {
+/// `accounts_ready` is whether any account here is ready, as doctor read it
+/// for its own `providers` line (`None` when that could not be read).
+pub(super) fn local(ctx: &Ctx, signed_in: bool, lookup: &Lookup, accounts_ready: Option<bool>) -> (Vec<Check>, Machine) {
     let machine = Machine::here(ctx, signed_in);
-    let checks = vec![account(signed_in, chose_local(ctx), lookup), registered(signed_in, &machine), always_on(&machine, service_installed(ctx))];
+    let checks = vec![account(signed_in, chose_local(ctx), lookup), registered(signed_in, &machine), server(&machine, &served(ctx, &machine, accounts_ready))];
     (checks, machine)
 }
 
@@ -222,7 +261,7 @@ pub(super) fn local(ctx: &Ctx, signed_in: bool, lookup: &Lookup) -> (Vec<Check>,
 /// asked), and a key the registry rejects is found by asking it, which is
 /// doctor's. Left out on purpose: the recovery kit (the overview's own
 /// reminder line), repository trust (`gruntas -p` asks it before it runs), and
-/// the always-on service (a person may have said no).
+/// the server (it reads the daemon and the accounts, which costs a wait).
 pub(super) fn top_problem(ctx: &Ctx) -> Option<String> {
     let client = super::agent::new_client(ctx).ok()?;
     let signed_in = client.authenticated() && ctx.env("GRUNTAS_TOKEN").is_empty();
@@ -243,15 +282,44 @@ fn chose_local(_: &Ctx) -> bool {
     false
 }
 
+/// The server record, read only when the line asks for it: not for a
+/// person who declined it, nor on a machine not registered for sync.
+/// `accounts_ready` is doctor's own read of the accounts, not read again.
 #[cfg(all(feature = "harness", unix))]
-fn service_installed(ctx: &Ctx) -> Option<bool> {
+fn served(ctx: &Ctx, machine: &Machine, accounts_ready: Option<bool>) -> Served {
     use gruntas_harness::daemon::service;
-    Some(service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()))
+    let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    let (asked, server_asked) = super::first_run::asked_server(ctx);
+    if declined_before(super::server::declined(), asked, server_asked, installed) {
+        return Served::Declined;
+    }
+    if !matches!(machine, Machine::Registered { .. }) {
+        // `server` skips it whatever the record says.
+        return Served::Record { state: "off", reachable: false, blockers: Vec::new() };
+    }
+    match super::server::Inputs::with_accounts(ctx, accounts_ready) {
+        Ok(inputs) => {
+            let blockers = inputs.blockers();
+            Served::Record { state: inputs.state(&blockers), reachable: inputs.reachable(), blockers: blockers.into_iter().map(|b| (b.code, b.message, b.fix)).collect() }
+        }
+        Err(e) => Served::Unreadable(e.fix()),
+    }
 }
 
 #[cfg(not(all(feature = "harness", unix)))]
-fn service_installed(_: &Ctx) -> Option<bool> {
-    None
+fn served(_: &Ctx, _: &Machine, _: Option<bool>) -> Served {
+    Served::NoService
+}
+
+/// Whether the person declined the server: `server.declined`, or — a no
+/// to an older gruntas, which did not record it — asked at that older first
+/// run (`always_on_asked` without `server_asked`) with no service installed
+/// since. This release's first run records its no, so its question left
+/// unanswered, or a yes whose install failed, is no decline. Read so, never
+/// written: the older answer stays theirs.
+#[cfg_attr(not(all(feature = "harness", unix)), allow(dead_code))]
+fn declined_before(declined: bool, always_on_asked: bool, server_asked: bool, installed: bool) -> bool {
+    declined || (always_on_asked && !server_asked && !installed)
 }
 
 impl Machine {
@@ -357,16 +425,76 @@ mod tests {
         assert_eq!(registered(true, &Machine::NotApplicable("a key")).status, Status::Skip);
     }
 
+    fn record(state: &'static str, blockers: &[(&'static str, Option<&str>)]) -> Served {
+        // Reachable, as a running server announced in time is.
+        Served::Record { state, reachable: state != "off" && state != "stopped", blockers: blockers.iter().map(|(code, fix)| (*code, format!("{code} says"), fix.map(str::to_string))).collect() }
+    }
+
+    /// R-SRV-12: the `server` line passes serving, and limited only by the
+    /// battery.
     #[test]
-    fn the_always_on_line_passes_with_the_service_and_fails_without_it() {
+    fn r_srv_12_the_server_line_passes_serving_and_on_battery() {
         let here = registered_machine("desk", 2, true);
-        assert_eq!(always_on(&here, Some(true)).status, Status::Pass);
-        let off = always_on(&here, Some(false));
-        assert_eq!((off.status, off.fix.as_deref(), off.message.as_str()), (Status::Fail, Some("gruntas machines always-on on"), "Always-on service off"));
+        let serving = server(&here, &record("serving", &[]));
+        assert_eq!((serving.name, serving.status, serving.fix), ("server", Status::Pass, None));
+        let battery = server(&here, &record("limited", &[("on_battery", None)]));
+        assert_eq!((battery.status, battery.fix), (Status::Pass, None));
+        assert!(battery.message.contains("mains power"), "{}", battery.message);
+    }
+
+    /// R-SRV-12: otherwise it fails with the first blocker's fix.
+    #[test]
+    fn r_srv_12_the_server_line_fails_with_the_first_blockers_fix() {
+        let here = registered_machine("desk", 2, true);
+        let off = server(&here, &record("off", &[("not_installed", Some("gruntas server install"))]));
+        assert_eq!((off.status, off.fix.as_deref(), off.message.as_str()), (Status::Fail, Some("gruntas server install"), "Server: not_installed says"));
         assert_fixed_by_a_visible_command(&off);
-        assert_eq!(always_on(&Machine::NotApplicable("a key"), Some(false)).status, Status::Skip);
-        assert_eq!(always_on(&Machine::NotRegistered, Some(false)).status, Status::Skip);
-        assert_eq!(always_on(&here, None).status, Status::Skip);
+        let linger = server(&here, &record("limited", &[("linger_off", Some("sudo loginctl enable-linger ada")), ("on_battery", None)]));
+        assert_eq!((linger.status, linger.fix.as_deref()), (Status::Fail, Some("sudo loginctl enable-linger ada")));
+        let stopped = server(&here, &record("stopped", &[("not_running", Some("gruntas server start")), ("accept_off", Some("gruntas server accept on"))]));
+        assert_eq!((stopped.status, stopped.fix.as_deref()), (Status::Fail, Some("gruntas server start")));
+        // Not announced yet has no blocker: the record says why.
+        let unseen = server(&here, &record("limited", &[]));
+        assert_eq!((unseen.status, unseen.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
+        // On battery and seen by no other machine (its announcement lapsed,
+        // or was never sent) is not held back by its battery alone.
+        let unseen_on_battery = server(&here, &Served::Record { state: "limited", reachable: false, blockers: vec![("on_battery", "On battery".into(), None)] });
+        assert_eq!(unseen_on_battery.status, Status::Fail);
+        let unread = server(&here, &Served::Unreadable("the socket is not ours".into()));
+        assert_eq!((unread.status, unread.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
+    }
+
+    /// R-SRV-12: skipped when declined, when the machine is not registered
+    /// for sync, and where there is no service.
+    #[test]
+    fn r_srv_12_the_server_line_skips_declined_unregistered_and_no_service() {
+        let here = registered_machine("desk", 2, true);
+        let declined = server(&here, &Served::Declined);
+        assert_eq!((declined.status, declined.fix), (Status::Skip, None));
+        assert!(declined.message.contains("declined"), "{}", declined.message);
+        let off = record("off", &[("not_installed", Some("gruntas server install"))]);
+        for m in [Machine::NotRegistered, Machine::NotApplicable("a key"), Machine::Removed, Machine::Unreadable] {
+            assert_eq!(server(&m, &off).status, Status::Skip, "{m:?}");
+        }
+        assert_eq!(server(&here, &Served::NoService).status, Status::Skip);
+        assert_eq!(server(&Machine::NotRegistered, &Served::Declined).status, Status::Skip);
+    }
+
+    /// R-SRV-12, D6: a no said to an older gruntas's first run, which did
+    /// not record it (`always_on_asked` alone, no service, no
+    /// `server.declined`), reads as declined; a service installed since, or
+    /// never asked, does not. This release's step (`server_asked`) records
+    /// its no, so its question left unanswered, or a yes whose install
+    /// failed, is no decline.
+    #[test]
+    fn r_srv_12_only_a_recorded_no_or_an_older_no_reads_as_declined() {
+        assert!(declined_before(false, true, false, false), "older first run asked, nothing installed");
+        assert!(declined_before(true, false, false, false), "server.declined");
+        assert!(declined_before(true, true, true, false), "no at this release's first run");
+        assert!(!declined_before(false, true, false, true), "older first run asked, and installed since");
+        assert!(!declined_before(false, false, false, false), "never asked");
+        assert!(!declined_before(false, true, true, false), "asked by this release, left unanswered");
+        assert!(!declined_before(false, true, true, false), "said yes, and the install failed");
     }
 
     #[test]

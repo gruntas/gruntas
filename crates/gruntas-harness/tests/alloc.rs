@@ -50,6 +50,7 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
         capacity: Some(capacity),
         repositories: vec![AnnouncedRepository { directory: format!("/{name}/app"), origin: ORIGIN.into() }],
         accepting: true,
+        not_accepting_reason: None,
         steer: None,
         form: None,
         assistant_record: 0,

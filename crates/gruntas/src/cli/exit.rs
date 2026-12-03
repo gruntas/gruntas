@@ -72,6 +72,24 @@ fn client(code: &str) -> Option<i32> {
         "no_agent" => NOT_FOUND,
         #[cfg(feature = "harness")]
         "host_outdated" => REFUSED,
+        // `gruntas server status --check` (R-SRV-2): running, with something
+        // in the way; or not running at all, so no machine reaches it.
+        #[cfg(feature = "harness")]
+        "server_limited" => REFUSED,
+        #[cfg(feature = "harness")]
+        "server_down" => UNREACHABLE,
+        // `gruntas server stop --if-idle` with a turn running or another
+        // client connected (R-SRV-7); `server logs` with no log yet.
+        #[cfg(feature = "harness")]
+        "server_in_use" => REFUSED,
+        #[cfg(feature = "harness")]
+        "no_log" => NOT_FOUND,
+        // `gruntas server start` against a daemon of an older release, or
+        // one that never answered its `stay`.
+        #[cfg(feature = "harness")]
+        "stale_daemon" => REFUSED,
+        #[cfg(feature = "harness")]
+        "host_unresponsive" => UNREACHABLE,
         "authorization_expired" => GONE,
         _ => return None,
     })

@@ -80,7 +80,7 @@ impl Scratch {
         let (mut child, at) = spawn_at(
             Command::new(env!("CARGO_BIN_EXE_gruntas"))
                 .args(["hook", harness, event])
-                .env_clear()
+                .env_clear().env("GRUNTAS_TEST_POWER", "ac")
                 .envs(vars.iter().copied())
                 .env("HOME", self.0.join("home"))
                 .env("XDG_RUNTIME_DIR", self.0.join("run"))
@@ -101,7 +101,7 @@ impl Drop for Scratch {
         // A daemon a hook started, stopped before its directory goes.
         if self.socket().exists() {
             // Never a panic here: this may run as a failed test unwinds.
-            if let Ok((c, _)) = spawn_at(Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["host", "stop", "--force"]).env_clear().env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())) {
+            if let Ok((c, _)) = spawn_at(Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["host", "stop", "--force"]).env_clear().env("GRUNTAS_TEST_POWER", "ac").env("HOME", self.0.join("home")).env("XDG_RUNTIME_DIR", self.0.join("run")).env("PATH", std::env::var("PATH").unwrap_or_default()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())) {
                 let _ = c.wait_with_output();
             }
         }
@@ -377,7 +377,7 @@ fn kt04_session_info_answers_the_calling_sessions_registration() {
             cmd.args(["-c", &format!("'{}'; true", env!("CARGO_BIN_EXE_gruntas-mcp"))]);
         }
         let mut child = spawn(
-            cmd.env_clear()
+            cmd.env_clear().env("GRUNTAS_TEST_POWER", "ac")
                 .env("HOME", s.0.join("home"))
                 .env("XDG_RUNTIME_DIR", s.0.join("run"))
                 .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -478,7 +478,7 @@ fn kt05_worktree_create_and_remove_go_through_gruntas_worktrees() {
     git(&["add", "a.txt"]);
     git(&["commit", "-q", "-m", "one"]);
     let listed = || -> Vec<serde_json::Value> {
-        let o = output(Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["worktrees", "--json"]).env_clear().env("HOME", s.0.join("home")).env("PATH", std::env::var("PATH").unwrap_or_default()).current_dir(&repo));
+        let o = output(Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["worktrees", "--json"]).env_clear().env("GRUNTAS_TEST_POWER", "ac").env("HOME", s.0.join("home")).env("PATH", std::env::var("PATH").unwrap_or_default()).current_dir(&repo));
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
         v["data"]["worktrees"].as_array().unwrap().clone()
@@ -580,7 +580,7 @@ fn kt07_doctor_reports_the_sandbox_block() {
             Command::new(env!("CARGO_BIN_EXE_gruntas"))
                 .arg("doctor")
                 .args(args)
-                .env_clear()
+                .env_clear().env("GRUNTAS_TEST_POWER", "ac")
                 .env("HOME", &home)
                 .env("XDG_RUNTIME_DIR", s.0.join("run"))
                 .env("PATH", "/usr/bin:/bin")

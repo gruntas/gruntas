@@ -267,7 +267,7 @@ const MACHINES_ABOUT: &str = "\
 One row per machine of yours: online or not, its load per core, free memory,
 build and agent slots in use, and whether it accepts tasks other machines hand
 it. In a clone with an origin, a second list says for each other machine
-`ready`, or the one fix it needs: `gruntas machines accept on`,
+`ready`, or the one fix it needs: `gruntas server accept on`,
 `run: git clone <origin>`, or the account to sign in. `--json` (the default
 when piped) carries the same, and `gruntas hosts` is this command.
 
@@ -278,13 +278,13 @@ Managing them:
                                      asks you to confirm the new one by name
                                      before anything is added
   gruntas machines remove NAME       take one off and rotate your key
-  gruntas machines always-on on|off  keep this machine available while you're
-                                     away
   gruntas machines recovery          whether you have a recovery kit; `new`,
                                      `check` or `discard-old` act on it
 
-`gruntas devices`, `gruntas host enable|disable` and `gruntas sync recovery` are
-older names for these and still work.
+This machine takes work from the others while its server runs: `gruntas
+server` says whether it does and what is in the way, and `gruntas server
+install` starts it at boot. `gruntas devices` and `gruntas sync recovery` are
+older names and still work.
 
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
@@ -593,6 +593,8 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.extend(connect_commands());
     #[cfg(feature = "harness")]
     c.commands.push(providers_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(server_command());
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(host_command());
     #[cfg(all(feature = "harness", unix))]
@@ -971,7 +973,7 @@ fn machines_subcommands() -> Vec<Command> {
         machines_accept(),
         cmd("add", "gruntas machines add", "Show a code that adds another machine"),
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
-        Command { args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "Keep this machine available while you're away") },
+        Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
             subcommands: vec![
                 Command { flags: vec![flag("save", STRING, "Write the new kit to this file (0600) instead of showing it")], ..cmd("new", "gruntas machines recovery new [--save FILE]", "Make a new recovery kit") },
@@ -985,29 +987,69 @@ fn machines_subcommands() -> Vec<Command> {
 
 #[cfg(all(feature = "harness", unix))]
 fn machines_accept() -> Command {
-    Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas machines accept on|off", "Take work from your other machines, or not") }
+    Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "The same as gruntas server accept") }
+}
+
+/// `gruntas server`: this machine's host daemon, as people and agents name
+/// it (D2, R-SRV-1). `gruntas host` is its older, low-level name.
+#[cfg(all(feature = "harness", unix))]
+fn server_command() -> Command {
+    Command {
+        subcommands: vec![
+            Command {
+                flags: vec![flag("check", BOOL, "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off")],
+                ..cmd("status", "gruntas server [status] [--check]", "Whether this machine serves, and what is in the way")
+            },
+            Command {
+                flags: vec![flag("login", BOOL, "Start at login instead of at boot, and leave linger alone")],
+                ..cmd("install", "gruntas server install [--login]", "Start the server at boot, and keep it running")
+            },
+            cmd("uninstall", "gruntas server uninstall", "Stop the server and no longer start it on its own"),
+            Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
+            cmd("start", "gruntas server start", "Keep it running now, with no idle exit, until stopped"),
+            Command {
+                flags: vec![
+                    flag("if-idle", BOOL, "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"),
+                    flag("force", BOOL, "Stop it though other clients are connected; each reconnects to the next daemon"),
+                ],
+                ..cmd("stop", "gruntas server stop [--if-idle] [--force]", "Stop it now, once no turn runs in it")
+            },
+            cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
+            Command {
+                flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
+                ..cmd("logs", "gruntas server logs [--follow] [-n N]", "The last lines of its log, host.log")
+            },
+        ],
+        ..cmd("server", "", "This machine as a server for your other machines")
+    }
 }
 
 /// `gruntas host`: the per-user daemon sessions run in (R-HOST-1, R-HOST-2).
 /// `serve` is what the first `gruntas` that needs the daemon starts, and what
-/// the service runs; it is not listed.
+/// the service runs. Its verbs are `gruntas server`'s now (D10): `status`,
+/// `stop` and `serve` are hidden aliases.
 #[cfg(all(feature = "harness", unix))]
 fn host_command() -> Command {
     Command {
         subcommands: vec![
-            cmd("status", "gruntas host status", "Whether the daemon runs: socket, pid, uptime, sessions"),
+            Command { hidden: true, ..cmd("status", "gruntas host status", "The same as gruntas server status") },
             Command {
+                hidden: true,
                 args: vec![arg("session", "The session id a result names", true)],
                 ..cmd("attach", "gruntas host attach <session>", "Follow a session in the daemon, live, as stream-json")
             },
             Command {
+                hidden: true,
                 flags: vec![flag("force", BOOL, "Stop it though other clients are connected; each reconnects to the next daemon")],
-                ..cmd("stop", "gruntas host stop [--force]", "Stop the daemon, once no turn runs in it")
+                ..cmd("stop", "gruntas host stop [--force]", "The same as gruntas server stop")
             },
-            Command { hidden: true, ..cmd("enable", "gruntas host enable", "Run the daemon as a systemd or launchd user service") },
-            Command { hidden: true, ..cmd("disable", "gruntas host disable", "Stop the service and remove it") },
+            Command { hidden: true, ..cmd("serve", "gruntas host serve", "The same as gruntas server run") },
+            Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
+            Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
-        ..cmd("host", "", "The daemon sessions run in, which outlives the terminal")
+        // Every name under it is the server's now, or kept hidden (D10).
+        hidden: true,
+        ..cmd("host", "", "The daemon sessions run in: gruntas server is its name now")
     }
 }
 
@@ -1425,8 +1467,8 @@ synced by itself. `sync.auto: false` in ~/.gruntas/config.json turns that off,
 and `sync.exclude` or a `.gruntas/no-sync` file keeps a directory off sync. A
 session idle for `sync.idleMinutes` (10), with no other device watching it,
 stops syncing until its next prompt here, or until another device opens it
-while the host daemon runs and has stayed online (`gruntas machines always-on
-on` keeps it running).",
+while this machine's server runs and has stayed online (`gruntas server
+install` keeps it running).",
         #[cfg(feature = "harness")]
         "devices" => "\
 Adding a machine: `gruntas machines add` here shows a code, valid 10 minutes and
@@ -1496,12 +1538,21 @@ does not apply cleanly nothing changes, both are kept, and the files are
 named. A worktree that changed submodules is not applied. The checkout must
 be one of the same repository. Files in .git, .claude, .codex and .gruntas
 directories, which an agent's changes leave to you, are applied.",
+        #[cfg(all(feature = "harness", unix))]
+        "server install" => "\
+Each command is printed before it runs. On Linux the server is a systemd user
+unit, and `loginctl enable-linger` makes it start at boot and keep running
+while you are logged out; where linger needs root the server still runs, and
+the record names the sudo command. `--login` starts it at login instead and
+leaves linger alone. On macOS it is a launchd agent, which starts at login.
+Run again, it repairs what is missing and changes nothing else.",
         #[cfg(feature = "harness")]
         "host" => "\
-The first gruntas that needs it starts the daemon, and it exits after ten idle
-minutes (host.idleMinutes in config.json, or GRUNTAS_HOST_IDLE seconds).
-`gruntas machines always-on on` keeps it running instead, for an
-always-on machine.",
+The daemon is this machine's server, and `gruntas server` is its name now:
+`gruntas server` says how it is, and `gruntas server install` starts it at
+boot and keeps it running. Not installed, the first gruntas that needs it
+starts the daemon, and it exits after ten idle minutes (host.idleMinutes in
+config.json, or GRUNTAS_HOST_IDLE seconds).",
         _ => "",
     }
 }
@@ -1532,6 +1583,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "sessions",
             #[cfg(all(feature = "harness", unix))]
             "machines",
+            #[cfg(all(feature = "harness", unix))]
+            "server",
             #[cfg(feature = "harness")]
             "worktrees",
             #[cfg(feature = "harness")]
@@ -1695,11 +1748,11 @@ mod tests {
             .filter(|n| !ALL_ONLY.contains(n))
             .collect();
         let want: &[&str] = if cfg!(feature = "harness") {
-            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
+            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
         } else {
             &["login", "whoami", "billing", "sessions", "push", "doctor", "upgrade", "config"]
         };
-        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
+        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
         assert_eq!(shown, want);
         // The catalog says the same: every other command is hidden.
         // (A build without `sessions` still names `sessions` and `pricing`.)
@@ -1744,6 +1797,69 @@ mod tests {
         assert!(checked >= 10, "{checked}");
         // `help` routes before dispatch.
         assert!(source.contains("positionals[0] == \"help\""));
+    }
+
+    /// The old names of the server's commands (D10), as a message or a
+    /// help text would teach them.
+    const OLD_SERVER_NAMES: [&str; 6] = ["gruntas machines always-on", "gruntas host enable", "gruntas host disable", "gruntas host status", "gruntas host stop", "gruntas host serve"];
+
+    fn says_an_old_server_name(text: &str) -> Option<&'static str> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        OLD_SERVER_NAMES.into_iter().find(|old| text.contains(old))
+    }
+
+    /// R-SRV-13: no help names an old server command but the hidden
+    /// aliases' own entries — every visible command's usage, summary,
+    /// arguments and flags, and every long help text.
+    #[test]
+    fn r_srv_13_no_help_names_an_old_server_command() {
+        fn walk(c: &Command, path: &str) {
+            let name = if path.is_empty() { c.name.clone() } else { format!("{path} {}", c.name) };
+            assert_eq!(says_an_old_server_name(about(&name)), None, "the long help of `gruntas {name}`");
+            if !c.hidden {
+                let own = serde_json::to_string(&Command { subcommands: Vec::new(), ..c.clone() }).unwrap();
+                assert_eq!(says_an_old_server_name(&own), None, "`gruntas {name}`: {own}");
+            }
+            for sub in &c.subcommands {
+                walk(sub, &name);
+            }
+        }
+        for c in &catalog("dev").commands {
+            walk(c, "");
+        }
+    }
+
+    /// R-SRV-13: no message names an old server command. Read from the
+    /// sources, outside comments, tests and the catalog's alias entries,
+    /// with lines joined so a name wrapped across two is found. The
+    /// protocol's doc comments are read too: the harness's JSON Schema
+    /// publishes them.
+    #[test]
+    fn r_srv_13_no_message_names_an_old_server_command() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for (dir, docs) in [("src", false), ("../gruntas-harness/src", false), ("../gruntas-core/src", true)] {
+            let mut found = Vec::new();
+            sources(&root.join(dir), &mut found);
+            files.extend(found.into_iter().map(|f| (f, docs)));
+        }
+        assert!(files.len() > 50, "{}", files.len());
+        for (file, docs) in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            let code = source.split("mod tests {").next().unwrap();
+            let said: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
+            assert_eq!(says_an_old_server_name(&said.join(" ")), None, "{}", file.display());
+        }
     }
 
     #[test]

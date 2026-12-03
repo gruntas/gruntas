@@ -67,7 +67,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer), form: None, assistant_record: if outdated.contains(&machine) { 0 } else { gruntas_client::assistant::attributed::FORMAT } };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer), form: None, not_accepting_reason: None, assistant_record: if outdated.contains(&machine) { 0 } else { gruntas_client::assistant::attributed::FORMAT } };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
@@ -90,7 +90,7 @@ mod as08 {
             let home = self.home(machine);
             let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
             c.args(args)
-                .env_clear()
+                .env_clear().env("GRUNTAS_TEST_POWER", "ac")
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", &home)
                 .env("GRUNTAS_NO_UPDATE_CHECK", "1")
@@ -505,7 +505,7 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     let command = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         c.args(args)
-            .env_clear()
+            .env_clear().env("GRUNTAS_TEST_POWER", "ac")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &laptop_home)
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
@@ -663,7 +663,7 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_gruntas"))
             .args(args)
-            .env_clear()
+            .env_clear().env("GRUNTAS_TEST_POWER", "ac")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &laptop_home)
             .env("XDG_RUNTIME_DIR", root.join("run"))
@@ -1169,6 +1169,7 @@ mod as15 {
                 ("PATH".into(), "/usr/bin:/bin".into()),
                 ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
                 ("GRUNTAS_HOST_IDLE".into(), "0".into()),
+                ("GRUNTAS_TEST_POWER".into(), "ac".into()),
                 ("GRUNTAS_API_URL".into(), self.api.clone()),
                 ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, ["desk", "laptop", "gone"][i])),
                 ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),

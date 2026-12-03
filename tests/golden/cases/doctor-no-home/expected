@@ -49,9 +49,9 @@ stdout:
       "message": "This machine is not registered for sync: there is no account"
     },
     {
-      "name": "always_on",
+      "name": "server",
       "status": "skip",
-      "message": "The always-on service is not available on this platform"
+      "message": "There is no service to run the server on this platform"
     },
     {
       "name": "providers",

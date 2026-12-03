@@ -33,12 +33,24 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     report.insert("config".into(), json!(config_summary()));
     report.insert("store".into(), store_check(ctx));
     report.insert("pricing".into(), pricing_check(ctx));
-    report.insert("providers".into(), providers_check(ctx));
+    // The accounts are read once: each vendor CLI is asked here, and the
+    // providers, rollover and server lines all read the answer.
     #[cfg(feature = "harness")]
-    report.insert("rollover".into(), rollover_check(ctx));
+    let reports = super::status::reports(ctx);
+    #[cfg(feature = "harness")]
+    let accounts_ready = reports.as_ref().ok().map(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
+    #[cfg(not(feature = "harness"))]
+    let accounts_ready = None;
+    #[cfg(feature = "harness")]
+    {
+        report.insert("providers".into(), providers_check(&reports));
+        report.insert("rollover".into(), rollover_check(&reports));
+    }
+    #[cfg(not(feature = "harness"))]
+    report.insert("providers".into(), providers_check(ctx));
     report.insert("sandbox".into(), sandbox_check(ctx));
     report.insert("context".into(), serde_json::to_value(crate::runctx::detect(ctx.io.env)).expect("context serializes"));
-    let checks = all_checks(ctx, &report, signed_in, &verified);
+    let checks = all_checks(ctx, &report, signed_in, &verified, accounts_ready);
     let failing = checks.iter().filter(|c| c["status"] == "fail").count();
     report.insert("checks".into(), Value::Array(checks));
 
@@ -58,7 +70,7 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
 
 /// Every check, in the order of importance, each as `name`, `status`,
 /// `message` and — for anything that did not pass — the `fix`.
-fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified: &Option<Result<gruntas_api::types::Key, gruntas_api::Error>>) -> Vec<Value> {
+fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified: &Option<Result<gruntas_api::types::Key, gruntas_api::Error>>, accounts_ready: Option<bool>) -> Vec<Value> {
     let lookup = match verified {
         None => Lookup::Unchecked,
         Some(Ok(k)) => Lookup::Ok { email: k.email.clone(), workspace: k.workspace.clone() },
@@ -67,7 +79,7 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
         Some(Err(e)) if matches!(e.status, 401 | 403) => Lookup::Rejected(e.code()),
         Some(Err(_)) => Lookup::Offline,
     };
-    let (mut ours, machine) = health::local(ctx, signed_in, &lookup);
+    let (mut ours, machine) = health::local(ctx, signed_in, &lookup, accounts_ready);
     let plan = verified.as_ref().and_then(|v| v.as_ref().ok()).map(|k| k.plan.as_str());
     ours.extend([health::trusted(&health::trust_here(ctx)), health::recovery_kit(&machine), health::plan(plan, &machine)]);
     let mut out: Vec<Value> = ours.iter().map(Check::json).collect();
@@ -196,13 +208,17 @@ fn pricing_check(_: &Ctx) -> Value {
     json!({ "name": "pricing", "status": "skip", "message": "this build carries no prices" })
 }
 
+/// The accounts as `status::reports` reads them.
+#[cfg(feature = "harness")]
+type Reports = (gruntas_harness::instances::InstancesConfig, gruntas_harness::instances::Registry, Vec<gruntas_harness::readiness::Report>);
+
 /// Whether any provider instance can run a turn here, by the readiness
 /// check `gruntas providers list --check` prints — each instance's state, and the command
 /// with the sources and fixes. A warning, not a failure, when none is: a
 /// machine that only pushes evidence needs no provider.
 #[cfg(feature = "harness")]
-fn providers_check(ctx: &Ctx) -> Value {
-    let reports = match super::status::reports(ctx) {
+fn providers_check(reports: &Result<Reports, gruntas_api::Error>) -> Value {
+    let reports = match reports {
         Ok((_, _, r)) => r,
         Err(e) => return json!({ "name": "providers", "status": "warn", "message": e.fix() }),
     };
@@ -226,8 +242,8 @@ fn providers_check(_: &Ctx) -> Value {
 /// What rollover ignores in `rolloverOrder` (D5): a warning naming each
 /// entry, so a list written for an older rule is not silently half-used.
 #[cfg(feature = "harness")]
-fn rollover_check(ctx: &Ctx) -> Value {
-    let ignored = match super::status::reports(ctx) {
+fn rollover_check(reports: &Result<Reports, gruntas_api::Error>) -> Value {
+    let ignored = match reports {
         Ok((_, registry, _)) => registry.ignored_rollover_entries(),
         Err(e) => return json!({ "name": "rollover", "status": "warn", "message": e.fix() }),
     };

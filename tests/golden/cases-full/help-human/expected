@@ -23,6 +23,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -77,11 +78,19 @@ Work
   sessions take       Move a live session here, uncommitted work and all
   sessions new        Start a session on another machine of yours and follow it
   machines list       Your machines, and what each can take
-  machines accept     Take work from your other machines, or not
+  machines accept     The same as gruntas server accept
   machines add        Show a code that adds another machine
   machines remove     Take a machine off your list and rotate your key
-  machines always-on  Keep this machine available while you're away
+  machines always-on  The same as gruntas server install, or uninstall
   machines recovery   Your recovery kit: see it, make a new one, test it
+  server status       Whether this machine serves, and what is in the way
+  server install      Start the server at boot, and keep it running
+  server uninstall    Stop the server and no longer start it on its own
+  server accept       Take work from your other machines, or not
+  server start        Keep it running now, with no idle exit, until stopped
+  server stop         Stop it now, once no turn runs in it
+  server run          Run it in the foreground, for a supervisor of your own
+  server logs         The last lines of its log, host.log
   worktrees list      Each one: branch, commits ahead, changes, session, age
   worktrees add       Make one for an agent to work in; print its directory
   worktrees remove    Remove one, branch kept; not while its session runs
@@ -146,11 +155,12 @@ More
   devices remove      Take a device off your list and rotate your key
   remote              How much a phone or other browser device may do here
   telegram            Pair your phone from Telegram: a QR, then a code
-  host status         Whether the daemon runs: socket, pid, uptime, sessions
+  host status         The same as gruntas server status
   host attach         Follow a session in the daemon, live, as stream-json
-  host stop           Stop the daemon, once no turn runs in it
-  host enable         Run the daemon as a systemd or launchd user service
-  host disable        Stop the service and remove it
+  host stop           The same as gruntas server stop
+  host serve          The same as gruntas server run
+  host enable         The same as gruntas server install
+  host disable        The same as gruntas server uninstall
   hosts               The same as gruntas machines
   run                 Start Claude Code, Codex or pi on one of your accounts
   t3                  Write T3 Code a launcher per Claude Code and Codex account

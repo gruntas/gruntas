@@ -157,6 +157,7 @@ impl World {
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "0".into()),
+            ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, NAMES[i])),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),

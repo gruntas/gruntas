@@ -23,6 +23,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -1281,14 +1282,123 @@ stdout:
       "hidden": true
     },
     {
+      "name": "server",
+      "summary": "This machine as a server for your other machines",
+      "subcommands": [
+        {
+          "name": "status",
+          "usage": "gruntas server [status] [--check]",
+          "summary": "Whether this machine serves, and what is in the way",
+          "flags": [
+            {
+              "name": "check",
+              "type": "bool",
+              "default": "false",
+              "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "install",
+          "usage": "gruntas server install [--login]",
+          "summary": "Start the server at boot, and keep it running",
+          "flags": [
+            {
+              "name": "login",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start at login instead of at boot, and leave linger alone"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "uninstall",
+          "usage": "gruntas server uninstall",
+          "summary": "Stop the server and no longer start it on its own",
+          "hidden": false
+        },
+        {
+          "name": "accept",
+          "usage": "gruntas server accept on|off",
+          "summary": "Take work from your other machines, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "start",
+          "usage": "gruntas server start",
+          "summary": "Keep it running now, with no idle exit, until stopped",
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas server stop [--if-idle] [--force]",
+          "summary": "Stop it now, once no turn runs in it",
+          "flags": [
+            {
+              "name": "if-idle",
+              "type": "bool",
+              "default": "false",
+              "usage": "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"
+            },
+            {
+              "name": "force",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas server run",
+          "summary": "Run it in the foreground, for a supervisor of your own",
+          "hidden": false
+        },
+        {
+          "name": "logs",
+          "usage": "gruntas server logs [--follow] [-n N]",
+          "summary": "The last lines of its log, host.log",
+          "flags": [
+            {
+              "name": "follow",
+              "type": "bool",
+              "default": "false",
+              "usage": "Keep printing what it writes, until interrupted"
+            },
+            {
+              "name": "lines",
+              "aliases": [
+                "n"
+              ],
+              "type": "int",
+              "default": "200",
+              "usage": "How many of its last lines"
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
           "usage": "gruntas host status",
-          "summary": "Whether the daemon runs: socket, pid, uptime, sessions",
-          "hidden": false
+          "summary": "The same as gruntas server status",
+          "hidden": true
         },
         {
           "name": "attach",
@@ -1301,12 +1411,12 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",
           "usage": "gruntas host stop [--force]",
-          "summary": "Stop the daemon, once no turn runs in it",
+          "summary": "The same as gruntas server stop",
           "flags": [
             {
               "name": "force",
@@ -1315,18 +1425,24 @@ stdout:
               "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
             }
           ],
-          "hidden": false
+          "hidden": true
+        },
+        {
+          "name": "serve",
+          "usage": "gruntas host serve",
+          "summary": "The same as gruntas server run",
+          "hidden": true
         },
         {
           "name": "enable",
           "usage": "gruntas host enable",
-          "summary": "Run the daemon as a systemd or launchd user service",
+          "summary": "The same as gruntas server install",
           "hidden": true
         },
         {
           "name": "disable",
           "usage": "gruntas host disable",
-          "summary": "Stop the service and remove it",
+          "summary": "The same as gruntas server uninstall",
           "hidden": true
         }
       ],
@@ -1396,8 +1512,8 @@ stdout:
         },
         {
           "name": "accept",
-          "usage": "gruntas machines accept on|off",
-          "summary": "Take work from your other machines, or not",
+          "usage": "gruntas server accept on|off",
+          "summary": "The same as gruntas server accept",
           "args": [
             {
               "name": "state",
@@ -1405,7 +1521,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "add",
@@ -1429,7 +1545,7 @@ stdout:
         {
           "name": "always-on",
           "usage": "gruntas machines always-on on|off",
-          "summary": "Keep this machine available while you're away",
+          "summary": "The same as gruntas server install, or uninstall",
           "args": [
             {
               "name": "state",
@@ -1437,7 +1553,7 @@ stdout:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "recovery",
@@ -2438,6 +2554,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -2489,6 +2606,7 @@ tty:
 \e[1mWork\e[0m
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
   trust         Trust a repository to run its hooks and MCP servers
@@ -3747,14 +3865,123 @@ tty:
       "hidden": true
     },
     {
+      "name": "server",
+      "summary": "This machine as a server for your other machines",
+      "subcommands": [
+        {
+          "name": "status",
+          "usage": "gruntas server [status] [--check]",
+          "summary": "Whether this machine serves, and what is in the way",
+          "flags": [
+            {
+              "name": "check",
+              "type": "bool",
+              "default": "false",
+              "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "install",
+          "usage": "gruntas server install [--login]",
+          "summary": "Start the server at boot, and keep it running",
+          "flags": [
+            {
+              "name": "login",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start at login instead of at boot, and leave linger alone"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "uninstall",
+          "usage": "gruntas server uninstall",
+          "summary": "Stop the server and no longer start it on its own",
+          "hidden": false
+        },
+        {
+          "name": "accept",
+          "usage": "gruntas server accept on|off",
+          "summary": "Take work from your other machines, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "start",
+          "usage": "gruntas server start",
+          "summary": "Keep it running now, with no idle exit, until stopped",
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas server stop [--if-idle] [--force]",
+          "summary": "Stop it now, once no turn runs in it",
+          "flags": [
+            {
+              "name": "if-idle",
+              "type": "bool",
+              "default": "false",
+              "usage": "Only when no turn runs and no other client is connected; else exit 4 naming what uses it"
+            },
+            {
+              "name": "force",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas server run",
+          "summary": "Run it in the foreground, for a supervisor of your own",
+          "hidden": false
+        },
+        {
+          "name": "logs",
+          "usage": "gruntas server logs [--follow] [-n N]",
+          "summary": "The last lines of its log, host.log",
+          "flags": [
+            {
+              "name": "follow",
+              "type": "bool",
+              "default": "false",
+              "usage": "Keep printing what it writes, until interrupted"
+            },
+            {
+              "name": "lines",
+              "aliases": [
+                "n"
+              ],
+              "type": "int",
+              "default": "200",
+              "usage": "How many of its last lines"
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
       "name": "host",
-      "summary": "The daemon sessions run in, which outlives the terminal",
+      "summary": "The daemon sessions run in: gruntas server is its name now",
       "subcommands": [
         {
           "name": "status",
           "usage": "gruntas host status",
-          "summary": "Whether the daemon runs: socket, pid, uptime, sessions",
-          "hidden": false
+          "summary": "The same as gruntas server status",
+          "hidden": true
         },
         {
           "name": "attach",
@@ -3767,12 +3994,12 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "stop",
           "usage": "gruntas host stop [--force]",
-          "summary": "Stop the daemon, once no turn runs in it",
+          "summary": "The same as gruntas server stop",
           "flags": [
             {
               "name": "force",
@@ -3781,18 +4008,24 @@ tty:
               "usage": "Stop it though other clients are connected; each reconnects to the next daemon"
             }
           ],
-          "hidden": false
+          "hidden": true
+        },
+        {
+          "name": "serve",
+          "usage": "gruntas host serve",
+          "summary": "The same as gruntas server run",
+          "hidden": true
         },
         {
           "name": "enable",
           "usage": "gruntas host enable",
-          "summary": "Run the daemon as a systemd or launchd user service",
+          "summary": "The same as gruntas server install",
           "hidden": true
         },
         {
           "name": "disable",
           "usage": "gruntas host disable",
-          "summary": "Stop the service and remove it",
+          "summary": "The same as gruntas server uninstall",
           "hidden": true
         }
       ],
@@ -3862,8 +4095,8 @@ tty:
         },
         {
           "name": "accept",
-          "usage": "gruntas machines accept on|off",
-          "summary": "Take work from your other machines, or not",
+          "usage": "gruntas server accept on|off",
+          "summary": "The same as gruntas server accept",
           "args": [
             {
               "name": "state",
@@ -3871,7 +4104,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "add",
@@ -3895,7 +4128,7 @@ tty:
         {
           "name": "always-on",
           "usage": "gruntas machines always-on on|off",
-          "summary": "Keep this machine available while you're away",
+          "summary": "The same as gruntas server install, or uninstall",
           "args": [
             {
               "name": "state",
@@ -3903,7 +4136,7 @@ tty:
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": true
         },
         {
           "name": "recovery",
