@@ -66,11 +66,17 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
       // and the approval seed kept here until the device can publish it.
       const seed = m.approvalSeed;
       if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new KeyError("bad_request", "reset takes the unlock key and the approval seed");
-      await k.forgetAll();
-      const status = await k.enroll(TOKEN_CREDENTIAL, m.key);
       approvalSeed?.fill(0);
-      approvalSeed = seed;
-      return status;
+      approvalSeed = null;
+      try {
+        await k.forgetAll();
+        const status = await k.enroll(TOKEN_CREDENTIAL, m.key);
+        approvalSeed = seed;
+        return status;
+      } catch (e) {
+        seed.fill(0);
+        throw e;
+      }
     }
     case "unlock":
       return k.unlockWith(m.key);

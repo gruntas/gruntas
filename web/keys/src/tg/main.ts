@@ -136,6 +136,9 @@ form.addEventListener("submit", async (event) => {
     if (!acknowledged) failed(e instanceof Error ? e.message : String(e), relay);
   } finally {
     pairing = false;
+    // A lock skipped while the pairing ran is not re-armed by any event:
+    // hidden still, it locks now.
+    if (document.hidden) vault.lock();
   }
 });
 
