@@ -554,7 +554,9 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     assert.ok(done.ok && done.config.remote === "full" && done.config.approvalPins?.length === 1, JSON.stringify(done.config));
     await pairing.close();
 
-    const page = await s.open(launch);
+    // Opened again as a ring's Open opens it: no pairing session.
+    const opened = "tgWebAppPlatform=ios&tgWebAppVersion=9.6";
+    const page = await s.open(opened);
     await page.waitForSelector("#tell", { state: "visible", timeout: 30000 });
     const faceIds = () => s.tg.native.auths;
     let before = await until(info, (a) => a.on);
@@ -659,7 +661,7 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await page.close();
 
     // Opened again: the preferences as saved; the phone's own approval key under Settings.
-    const again = await s.open(launch);
+    const again = await s.open(opened);
     await again.waitForSelector("#ring-stalled");
     assert.equal(await again.isChecked("#ring-stalled"), false);
     assert.equal(await again.inputValue("#budget"), "4");
