@@ -73,6 +73,8 @@ export class GruntasTab {
   private asked = false;
   /** Its refusal, as last answered: said at the top of the tab. */
   private remoteSaid: string | null = null;
+  /** Counts the asks: only the latest answer is said. */
+  private asks = 0;
 
   constructor(root: HTMLElement, g: Gruntas, machines: Machine[], fingerprint: string | null) {
     this.root = root;
@@ -112,10 +114,15 @@ export class GruntasTab {
    * judges it when it is back.
    */
   private async askRemote(designated: string, waitMs: number): Promise<string | null> {
+    const ask = ++this.asks;
     const answer = await this.g.command(designated, { type: "ledger" }, waitMs).catch(() => null);
-    this.remoteSaid = answer?.type === "refused" && answer.code === "remote_too_low" ? answer.message : null;
-    if (!this.disposed) document.getElementById("remote-too-low")?.replaceChildren(this.remoteSaid ?? "");
-    return this.remoteSaid;
+    const refused = answer?.type === "refused" && answer.code === "remote_too_low" ? answer.message : null;
+    // No answer says nothing new; a later ask's answer is the one said.
+    if (answer && ask === this.asks && !this.disposed) {
+      this.remoteSaid = refused;
+      document.getElementById("remote-too-low")?.replaceChildren(refused ?? "");
+    }
+    return refused;
   }
 
   /** A step-up act, unless the machine, asked now, would refuse it: then its refusal, and no Face ID. */
@@ -126,6 +133,8 @@ export class GruntasTab {
       const refused = await this.askRemote(designated, 20_000);
       if (refused) throw new Error(refused);
     }
+    // Locked while asking: the act belongs to a tab that is gone.
+    if (this.disposed) throw new Error("Gruntas locked: open it again, then ask again");
     return f();
   }
 

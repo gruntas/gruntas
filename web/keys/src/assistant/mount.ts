@@ -37,12 +37,16 @@ export async function mountGruntas(vault: Vault, bridge: Bridge): Promise<void> 
     return;
   }
   if (mine !== generation) return;
-  const machines = (status.state?.devices ?? []).filter((d) => d.kind === "device").map((d) => ({ id: d.id, name: d.name }));
-  // A step-up's second Face ID, at the moment of the act (D10).
-  const stepUp = (reason: string) => approvalSeed(bridge, reason);
-  const g = new Gruntas(vault, new Registry(registryOrigin()), person.userId, stepUp);
-  shown = new GruntasTab(root, g, machines, person.fingerprint);
-  await shown.show();
+  try {
+    const machines = (status.state?.devices ?? []).filter((d) => d.kind === "device").map((d) => ({ id: d.id, name: d.name }));
+    // A step-up's second Face ID, at the moment of the act (D10).
+    const stepUp = (reason: string) => approvalSeed(bridge, reason);
+    const g = new Gruntas(vault, new Registry(registryOrigin()), person.userId, stepUp);
+    shown = new GruntasTab(root, g, machines, person.fingerprint);
+    await shown.show();
+  } catch (e) {
+    if (mine === generation) root.textContent = `The Gruntas tab didn't open: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 export function unmountGruntas(): void {
