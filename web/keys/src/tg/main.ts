@@ -12,14 +12,25 @@
 // parameter is the pairing session's id), asks for the code; the code goes
 // to the worker alone, never into a URL. Agent-written text is drawn with
 // textContent only.
+//
+// Unlocked, it opens the inbox (TG09, `inbox/inbox.ts`): Needs you and
+// Sessions, on a ring's item when it was opened from one (`?m=&r=`). The
+// person's user id, which the registry's paths name, is kept in this
+// origin's localStorage at pairing: not a secret, and a wrong one opens
+// nothing, since every record and answer is checked against the person.
 
 import { Bridge, type BiometryInfo } from "./bridge.ts";
-import { info, newSecret } from "./biometry.ts";
+import { approvalSeed, info, newSecret } from "./biometry.ts";
 import { deviceFor, launchParams, nameApart, normalizeCode, NOT_A_DEVICE } from "./launch.ts";
 import { Relay, RelayError } from "./relay.ts";
 import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
+import { Inbox } from "../inbox/inbox.ts";
+import { ringOf } from "../inbox/model.ts";
+
+/** Where the person's user id is kept, from pairing on. */
+const USER_KEY = "gruntas-telegram-user";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -28,6 +39,7 @@ const form = $<HTMLFormElement>("form");
 const code = $<HTMLInputElement>("code");
 const pair = $<HTMLButtonElement>("pair");
 const unlockButton = $<HTMLButtonElement>("unlock");
+const inboxRoot = $("inbox");
 
 const bridge = new Bridge(window as never);
 const vault = new Vault();
@@ -40,6 +52,7 @@ function say(heading: string, text: string): void {
 }
 
 let biometry: BiometryInfo | null = null;
+let inbox: Inbox | null = null;
 let paired = false;
 /** A pairing's outcome, said again after an unlock if a lock covered it. */
 let outcome: string | null = null;
@@ -74,11 +87,29 @@ async function unlock(): Promise<void> {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
     unlockButton.hidden = false;
+    return;
+  }
+  const userId = localStorage.getItem(USER_KEY);
+  if (!userId || !/^[A-Za-z0-9_-]{1,64}$/.test(userId)) return say("Gruntas", "Unlocked, but this phone doesn't know your account yet: pair it again with gruntas telegram.");
+  title.hidden = message.hidden = true;
+  inboxRoot.hidden = false;
+  inbox?.close();
+  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp: (reason) => approvalSeed(bridge, reason), api: registryOrigin(), userId });
+  try {
+    await inbox.open(ringOf(location.search));
+  } catch (e) {
+    title.hidden = message.hidden = false;
+    say("Gruntas", `The inbox didn't open: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
 vault.onLock = () => {
   if (!paired) return;
+  inbox?.close();
+  inbox = null;
+  inboxRoot.hidden = true;
+  inboxRoot.replaceChildren();
+  title.hidden = message.hidden = false;
   say("Locked", "Gruntas locked while it was hidden.");
   unlockButton.hidden = false;
 };
@@ -126,6 +157,7 @@ form.addEventListener("submit", async (event) => {
     say("Pair this phone", "Waiting for your terminal to confirm this phone…");
     await done;
     acknowledged = true;
+    localStorage.setItem(USER_KEY, served.user_id);
     paired = true;
     say("This phone is paired", `${name} · one of your devices`);
     form.hidden = true;

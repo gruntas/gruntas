@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 22] = [
+const OPERATIONS: [&str; 23] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -29,6 +29,7 @@ const OPERATIONS: [&str; 22] = [
     "publish_approval_key", // …and that key, signed by this device
     "record_write",    // the assistant record, attributed (Telegram D14)
     "permission_input_hash", // what a permission prompt's Allow approves (Telegram D12)
+    "open_assistant", // the assistant's epoch and recommendations, for the inbox (Telegram D9)
     "lock",
 ];
 

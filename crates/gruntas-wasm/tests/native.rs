@@ -86,6 +86,9 @@ impl Api for Native {
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
         gruntas_core::permission::input_hash(session, tool, &input)
     }
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
+        v(self.0.open_assistant(user, record, notebook))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -111,6 +114,7 @@ scenarios!(
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
     writes_the_assistant_record_with_attribution,
+    opens_the_assistants_epoch_and_recommendations,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's
@@ -137,7 +141,7 @@ fn the_signing_input_is_the_registrys_lines() {
 
 /// The allowlist is the four routes D4 names and nothing more.
 #[test]
-fn the_allowlist_is_the_four_routes() {
+fn the_allowlist_is_the_four_routes_and_the_inboxs_reads() {
     let me = "0123456789abcdef0123456789abcdef";
     let host = "fedcba9876543210fedcba9876543210";
     let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
@@ -152,4 +156,9 @@ fn the_allowlist_is_the_four_routes() {
     assert!(!allowed("GET", "/v1/users/u1/devices/x/commands/y", me));
     assert!(!allowed("GET", "/v1/users/u 1/devices", me));
     assert!(!allowed("GET", "/v1/users/u1/devices/", me));
+    // The inbox's reads (the Telegram spec, D15): a board, and the person's two records.
+    assert!(allowed("GET", &format!("/v1/users/u1/devices/{host}/status_board"), me));
+    assert!(allowed("GET", "/v1/users/u1/records/notebook", me));
+    assert!(allowed("GET", "/v1/users/u1/records/assistantV2", me));
+    assert!(!allowed("GET", "/v1/users/u1/records/approvalKeys", me));
 }

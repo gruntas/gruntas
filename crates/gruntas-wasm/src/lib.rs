@@ -13,7 +13,9 @@
 //! (`sealHostCommand`), approve a step-up act with the approval key and
 //! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10),
 //! write the assistant record (`recordWrite`, D14), hash a permission
-//! prompt's input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! prompt's input for an Allow (`permissionInputHash`, D12), open the
+//! assistant record and notebook for the inbox (`openAssistant`, D9), and
+//! `lock`. No
 //! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
@@ -223,6 +225,18 @@ impl BrowserDevice {
     pub fn permission_input_hash(&self, session: &str, tool: &str, input: JsValue) -> Result<String, JsError> {
         let input: serde_json::Value = from(input)?;
         gruntas_core::permission::input_hash(session, tool, &input).map_err(js)
+    }
+
+    /// What the inbox shows of the assistant (Telegram spec D9, D10): the
+    /// assistant record (`record`, at `recordRevision`) and the notebook,
+    /// as the registry holds them, opened and checked here; the record's
+    /// epoch, which a step-up is approved under, and the notebook's
+    /// recommendations. Either absent is none held.
+    #[wasm_bindgen(js_name = openAssistant, unchecked_return_type = "AssistantView")]
+    pub fn open_assistant(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, notebook: Option<Vec<u8>>, #[wasm_bindgen(js_name = notebookRevision)] notebook_revision: f64) -> Result<JsValue, JsError> {
+        let revision = |n: f64| if n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n) { Ok(n as u64) } else { Err(JsError::new("a revision is not a whole number")) };
+        let (r, n) = (revision(record_revision)?, revision(notebook_revision)?);
+        out(&self.0.open_assistant(user_id, record.as_deref().map(|b| (b, r)), notebook.as_deref().map(|b| (b, n))).map_err(js)?)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.
