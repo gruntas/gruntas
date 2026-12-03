@@ -233,6 +233,9 @@ pub struct SyncStore {
     /// The rings machines asked for, once per (person, digest) (the
     /// Telegram spec, D7).
     pub rings: Vec<crate::rings::Ring>,
+    /// Person → their ring preferences as last written, JSON (the
+    /// Telegram spec, D8): kept, never applied here.
+    pub ring_preferences: std::collections::HashMap<String, String>,
     /// Command id → the command one of a person's devices sent another
     /// (R-HOST-4). Dropped when either device is revoked or removed from
     /// its list (`commands::drop_device`).

@@ -148,6 +148,82 @@ pub fn machine_name(name: &str) -> String {
     if n.chars().all(|c| c == '-') { "machine".into() } else { n }
 }
 
+/// The person's ring preferences (D8): not security, so the registry keeps
+/// and applies them; the Mini App edits them. `classes` switches each class
+/// on or off by its wire name (one not named keeps the registry's default);
+/// `quiet` makes rings between its two times silent, in `time_zone`, the
+/// phone's; `budget` is the loud rings an hour before the rest fold into a
+/// digest every 15 minutes. None turns either off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Preferences {
+    #[serde(default)]
+    pub classes: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub quiet: Option<Quiet>,
+    #[serde(default)]
+    pub budget: Option<u32>,
+    pub time_zone: String,
+}
+
+/// Quiet hours, `HH:MM`, 24-hour: from `from` until `to`, across midnight
+/// when `to` is earlier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Quiet {
+    pub from: String,
+    pub to: String,
+}
+
+/// The most loud rings an hour a budget names.
+pub const MAX_BUDGET: u32 = 60;
+
+impl Preferences {
+    /// D8's defaults: every class on but a rule answer and a finished list,
+    /// quiet from 22:00 to 08:00, 6 loud rings an hour.
+    pub fn defaults(time_zone: &str) -> Preferences {
+        let classes = Class::ALL.iter().map(|c| (c.as_str().to_string(), !matches!(c, Class::RuleAnswer | Class::ListFinished))).collect();
+        Preferences { classes, quiet: Some(Quiet { from: "22:00".into(), to: "08:00".into() }), budget: Some(6), time_zone: time_zone.into() }
+    }
+
+    /// The body the registry takes, `{"preferences": …}`, read and checked:
+    /// how the development registry's stand-in reads a write.
+    pub fn from_body(body: &[u8]) -> Result<Preferences, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Body {
+            preferences: Preferences,
+        }
+        let b: Body = serde_json::from_slice(body).map_err(|e| format!("the preferences do not read: {e}"))?;
+        b.preferences.check()?;
+        Ok(b.preferences)
+    }
+
+    /// As JSON, the way the registry keeps them.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("preferences always encode")
+    }
+
+    /// Whether the registry takes them: classes of the fixed list, times of
+    /// day, a budget of 1 to `MAX_BUDGET`, and a zone shaped as an IANA name.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(c) = self.classes.keys().find(|c| !Class::ALL.iter().any(|k| k.as_str() == c.as_str())) {
+            return Err(format!("{:?} is not a ring class", c.escape_debug().to_string()));
+        }
+        if let Some(t) = self.quiet.iter().flat_map(|q| [&q.from, &q.to]).find(|t| crate::assistant::designation::brief_time(t).is_err()) {
+            return Err(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", t.escape_debug().to_string()));
+        }
+        if self.budget.is_some_and(|b| !(1..=MAX_BUDGET).contains(&b)) {
+            return Err(format!("the budget is 1 to {MAX_BUDGET} loud rings an hour, or none"));
+        }
+        let zone = &self.time_zone;
+        if zone.is_empty() || zone.len() > 64 || !zone.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+')) {
+            return Err("the time zone is not an IANA name".into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +257,27 @@ mod tests {
         for c in Class::ALL {
             assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(c.as_str()));
         }
+    }
+
+    #[test]
+    fn preferences_hold_to_d8s_shapes() {
+        let mut p = Preferences::defaults("Europe/Vilnius");
+        assert_eq!(p.check(), Ok(()));
+        assert_eq!(p.classes.get("rule_answer"), Some(&false));
+        assert_eq!(p.classes.get("decision"), Some(&true));
+        p.quiet = None;
+        p.budget = None;
+        assert_eq!(p.check(), Ok(()));
+        let bad = |f: &dyn Fn(&mut Preferences)| {
+            let mut q = Preferences::defaults("UTC");
+            f(&mut q);
+            q.check().is_err()
+        };
+        assert!(bad(&|q| {
+            q.classes.insert("title".into(), true);
+        }));
+        assert!(bad(&|q| q.quiet = Some(Quiet { from: "25:00".into(), to: "08:00".into() })));
+        assert!(bad(&|q| q.budget = Some(0)));
+        assert!(bad(&|q| q.time_zone = "<b>".into()));
     }
 }

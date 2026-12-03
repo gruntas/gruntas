@@ -28,6 +28,10 @@ export interface InboxDeps {
   api: string;
   /** The person's user id, as the registry names them. */
   userId: string;
+  /** The Gruntas tab's section (TG11, `assistant/mount.ts`): shown in place of the panel when its tab is chosen. */
+  gruntas?: HTMLElement;
+  /** What a step-up asks for on this device: "Face ID", or "your passkey" at /inbox. */
+  proof?: string;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -57,7 +61,7 @@ export class Inbox {
   private machines: Opened[] = [];
   private recommendations: StoredRecommendation[] = [];
   private ringed: { machine: string; decision?: string; session?: string } | null = null;
-  private readonly tabs: { needs: HTMLButtonElement; sessions: HTMLButtonElement };
+  private readonly tabs: { needs: HTMLButtonElement; sessions: HTMLButtonElement; gruntas: HTMLButtonElement };
   private readonly panel: HTMLElement;
   private readonly arming = new Set<HTMLButtonElement>();
   /** The decisions and sessions whose act is waiting on its machine: their cards stay off, however often they are drawn. */
@@ -75,11 +79,12 @@ export class Inbox {
     const needs = el("button", { class: "tab", data: { tab: "needs" } }, "Needs you");
     const sessions = el("button", { class: "tab", data: { tab: "sessions" } }, "Sessions");
     const gruntas = el("button", { class: "tab", data: { tab: "gruntas" } }, "Gruntas");
-    gruntas.disabled = true;
+    gruntas.disabled = deps.gruntas === undefined;
     needs.type = sessions.type = gruntas.type = "button";
     needs.addEventListener("click", () => this.show("needs"));
     sessions.addEventListener("click", () => this.show("sessions"));
-    this.tabs = { needs, sessions };
+    gruntas.addEventListener("click", () => this.showGruntas());
+    this.tabs = { needs, sessions, gruntas };
     this.panel = el("section", { class: "panel" });
     this.panel.id = "panel";
     deps.root.replaceChildren(el("nav", { class: "tabs" }, needs, sessions, gruntas), this.panel);
@@ -168,7 +173,7 @@ export class Inbox {
     const [record, notebook] = await Promise.all([this.record("assistantV2"), this.record("notebook")]);
     const view = await this.d
       .call<AssistantView>("inboxOpenAssistant", { userId: this.d.userId, record: record?.sealed, recordRevision: record?.revision ?? 0, notebook: notebook?.sealed, notebookRevision: notebook?.revision ?? 0 })
-      .catch(() => ({ epoch: 0, recommendations: [] }));
+      .catch(() => ({ epoch: 0, recommendations: [] }) as Pick<AssistantView, "epoch" | "recommendations">);
     this.recommendations = view.recommendations;
   }
 
@@ -217,11 +222,24 @@ export class Inbox {
 
   // ---------------------------------------------------------------- drawing
 
+  /** The Gruntas tab: its own section, drawn by `assistant/tab.ts`; the panel hidden meanwhile. */
+  private showGruntas(): void {
+    if (!this.d.gruntas) return;
+    this.tabs.needs.classList.remove("on");
+    this.tabs.sessions.classList.remove("on");
+    this.tabs.gruntas.classList.add("on");
+    this.panel.hidden = true;
+    this.d.gruntas.hidden = false;
+  }
+
   private show(tab: "needs" | "sessions"): void {
     const cards = needsYou(this.machines, this.recommendations);
     this.tabs.needs.textContent = `Needs you · ${cards.length}`;
     this.tabs.needs.classList.toggle("on", tab === "needs");
     this.tabs.sessions.classList.toggle("on", tab === "sessions");
+    this.tabs.gruntas.classList.remove("on");
+    this.panel.hidden = false;
+    if (this.d.gruntas) this.d.gruntas.hidden = true;
     this.arming.clear();
     const problems = [this.listProblem, ...this.machines.map((m) => m.problem)].filter((p): p is string => p !== null);
     const body = tab === "needs" ? this.needsYou(cards) : this.sessionsTab();
@@ -272,7 +290,7 @@ export class Inbox {
         if (d.id === this.ringed?.decision) card.dataset.ringed = "";
         const deny = this.button("Deny", () => this.decide(c.machine, d, card, { option: "b" }, "Deny"));
         const actions = el("p", { class: "actions" }, deny);
-        if (!p.denyOnly) actions.append(this.button("Allow with Face ID", () => this.allow(c.machine, d, card)));
+        if (!p.denyOnly) actions.append(this.button(`Allow with ${this.d.proof ?? "Face ID"}`, () => this.allow(c.machine, d, card)));
         card.append(actions);
         return card;
       }

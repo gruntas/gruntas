@@ -340,6 +340,10 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("PUT", ["statistics", id]) => status::put_statistics(a, req, id),
         // A machine's ring, on its key alone (the Telegram spec, D7, D15).
         ("POST", ["rings"]) => rings::create(a, req),
+        // The person's ring preferences, from the Mini App (D8), signed by
+        // one of their devices: a stand-in for the registry train's route.
+        ("PUT", ["ring_preferences"]) => sync::signed(a, req, |a, req, _| rings::put_preferences(a, req)),
+        (_, ["ring_preferences"]) if get => sync::signed(a, req, |a, req, _| rings::show_preferences(a, req)),
         // The person's sealed records, the assistant's and its notebook
         // (the assistant's spec, D3), signed by one of their devices.
         ("PUT", ["records", _]) if records::oversized(req) => records::too_large(),

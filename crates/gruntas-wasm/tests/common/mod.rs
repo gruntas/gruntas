@@ -433,6 +433,10 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"}),
         json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "page": "p2"}),
         json!({"type": "ring", "nonce": "00112233445566778899aabbccddeeff"}),
+        // The Mini App's Gruntas tab's (Telegram spec D9, D10).
+        json!({"type": "assistantRequest", "text": "rerun the storefront's tests"}),
+        json!({"type": "ledger", "page": "20"}),
+        json!({"type": "lower", "setting": "remote", "value": "steer"}),
     ];
     let mut seen = Vec::new();
     for (i, c) in cases.iter().enumerate() {
@@ -468,7 +472,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
             // The channel is a label the sender names (the Telegram spec, D10).
             assert_eq!(origin.get("via"), cases[i].get("via"), "{origin}");
         } else {
-            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "read" | "ring"));
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "read" | "ring" | "ledger" | "lower"));
         }
         if cases[i]["type"] != "decide" {
             // What the host reads is what was asked, field for field.
@@ -480,7 +484,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
         }
         assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
     }
-    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.len(), 14);
     // What a command may not be.
     let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
     bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
@@ -494,6 +498,12 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "decide", "decision": "nope", "choice": {"option": "a"}}));
     bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}));
     bad(json!({"type": "interrupt"}));
+    bad(json!({"type": "assistantRequest", "text": " "}));
+    bad(json!({"type": "assistantRequest", "text": "x".repeat(9000)}));
+    bad(json!({"type": "assistantRequest", "text": "hi", "origin": {"kind": "agent"}}));
+    bad(json!({"type": "ledger", "page": "a\u{7}"}));
+    bad(json!({"type": "lower", "setting": "remote", "value": "max"}));
+    bad(json!({"type": "lower", "setting": "account", "value": "off"}));
     bad(json!({"type": "ping", "session": ""}));
     bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "via": ""}));
     bad(json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "tele\u{202e}gram"}));
@@ -504,8 +514,6 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "ring", "nonce": "00112233445566778899AABBCCDDEEFF"}));
     bad(json!({"type": "ring", "nonce": "0011"}));
     bad(json!({"type": "changes", "since": "2026-01-01T00:00:00Z"}));
-    bad(json!({"type": "ledger"}));
-    bad(json!({"type": "assistantRequest", "text": "hi"}));
     bad(json!({"nothing": 1}));
     // Where it may go: a machine on the list, and no one else.
     for to in [me.to_string(), w.kit.id().to_string(), "00112233445566778899aabbccddeeff".to_string(), "nope".to_string()] {
@@ -780,7 +788,8 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let mut w = World::new();
     let (mut b, _, _) = paired::<A>(&mut w);
     let host = w.host.id();
-    assert_eq!(b.open_assistant(USER, None, None).unwrap(), json!({ "epoch": 0, "recommendations": [] }));
+    let none = b.open_assistant(USER, None, None).unwrap();
+    assert_eq!((&none["epoch"], &none["recommendations"]), (&json!(0), &json!([])));
     let on = AssistantRecord {
         epoch: 3,
         designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: 3, previous: None, reach: vec![host.to_string()], lease_start: "2026-09-21T00:00:00Z".into(), brief: "08:30".into() }),

@@ -13,12 +13,12 @@
 //!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
 //!   ← {"cmd":"remote", "level"}  the host's `remote` setting from now: {"remote"}
 //!   ← {"cmd":"heard"}    the commands the host took, as it read them: {"heard": […]}
+//!   ← {"cmd":"assistant"} what the designated machine follows now (below)
 //!   ← {"cmd":"quit"}
 //!
-//! The host publishes a presence and a status board, the assistant record
-//! that designates it and a notebook with a recommendation, and answers
-//! what a browser device sends it as a host does, under its `remote`
-//! setting (steer until told, or `gruntas telegram`'s second yes): `ping`;
+//! The host publishes a presence and a status board, and answers what a
+//! browser device sends it as a host does, under the `remote` setting in
+//! its config (steer until told, or `gruntas telegram`'s second yes): `ping`;
 //! `lists`, with an open decision whose question carries markup, an answer
 //! under a rule still to be overridden, a permission prompt and a failed
 //! list; `decide` (an Allow held to the approval key pinned in its config);
@@ -26,14 +26,32 @@
 //! one nonce (`RING_NONCE`) that names the open decision. The Mini App's
 //! test (TG09) drives it.
 //!
+//! It is the assistant's designated machine too (the Telegram spec, D9,
+//! TG11), standing in for the daemon and its runs: it writes the
+//! attributed assistant record designating itself and a notebook holding a
+//! cap pause, a rule proposal and a brief; it answers `assistantRequest`
+//! (a plan of one step for a request, the brief for one that asks for it),
+//! `ledger` and `lower`; and it follows the record as a machine does, under
+//! the approval keys it pinned (`attributed::follow`), carrying out each
+//! plan approved there whose steps hash as the notebook's. `assistant`
+//! answers what that following counts: {"on", "epoch", "rules", "lapses",
+//! "resumedAt", "focus", "briefAt", "wrapAt", "carried", "remote"}.
+//!
+//! The notebook holds Gruntas's recommendation for the open decision too.
+//!
 //! The stand-in registry cannot yet take a browser the way the real one will
 //! (the session-held pairing relay is the registry's to build): the browser
 //! test relays the pairing itself, as the browser's own key, which is how
 //! `gruntas sync join` talks to it too.
 
+use gruntas_client::approval::{Pin, PINS_KEY};
+use gruntas_client::assistant::attributed::{self, Floors};
+use gruntas_client::assistant::{self as assistant, AssistantRecord, Brief, Designation, LedgerEntry, Notebook, OpenRecord, Pause, PauseReason, Plan, RecordKind, RecordStore, RuleProposal, Step, StoredRecommendation};
 use gruntas_client::device_chain::{Chain, Kind, SignedEntry, Subject};
 use gruntas_client::e2e::{self, DeviceId, DeviceSigner};
-use gruntas_client::host_command::{self, HostAnswer, HostCommand};
+use gruntas_client::host_command::{self, AssistantReply, HostAnswer, HostCommand, LedgerPage};
+use gruntas_client::remote::Remote;
+use gruntas_harness::sync::records::Registry;
 use gruntas_client::keystore::Keystore;
 use gruntas_client::presence::{self, Announcement};
 use gruntas_client::recovery::RecoveryKit;
@@ -123,28 +141,17 @@ fn main() {
 
     // The assistant record that designates the studio, and its notebook,
     // with Gruntas's recommendation for the open decision.
-    {
-        use gruntas_client::assistant::{attributed, seal_record, AssistantRecord, Designation, Notebook, StoredRecommendation};
-        let keys = store.user_keys().unwrap().unwrap();
-        let generation = Chain::verify(&entries(&api, LAPTOP), None).unwrap().generation();
-        let on = AssistantRecord {
-            epoch: EPOCH,
-            designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: EPOCH, previous: None, reach: vec![host.to_string()], lease_start: "2026-11-30T00:00:00Z".into(), brief: "08:30".into() }),
-            ..AssistantRecord::default()
-        };
-        let written = attributed::attribute(None, &AssistantRecord::default(), &on, &user, &host, &signing).unwrap();
-        client.put_person_record("assistantV2", &seal_record(&written, &user, 1, &host, &signing, &keys, generation).unwrap(), 1, 0).unwrap();
-        let recommendation = StoredRecommendation { machine: host.to_string(), decision: OPEN.into(), option: "b".into(), why: "Adyen already settles the EU accounts.".into(), evidence: vec![] };
-        let notebook = Notebook { epoch: EPOCH, recommendations: vec![recommendation], ..Notebook::default() };
-        client.put_person_record("notebook", &seal_record(&notebook, &user, 1, &host, &signing, &keys, generation).unwrap(), 1, 0).unwrap();
-    }
+    let config = home.join(".gruntas/config.json");
+    let mut designated = Designated::start(&api, &home.join(".gruntas"), &user, host);
+    let follows = Arc::new(Mutex::new(serde_json::json!({})));
+    let following = Arc::clone(&follows);
 
     // The host: a presence and a board, refreshed, and every command a
     // browser may send answered as a host answers it.
-    let world = Arc::new(Mutex::new(Host { remote: gruntas_client::remote::Remote::Steer, heard: Vec::new(), lists: fixture() }));
+    let world = Arc::new(Mutex::new(Host { heard: Vec::new(), lists: fixture() }));
     let host_api = api.clone();
     let host_world = Arc::clone(&world);
-    let host_home = home.clone();
+    let host_config = config.clone();
     std::thread::spawn(move || {
         let announcement = Announcement {
             device: host.to_string(),
@@ -181,16 +188,21 @@ fn main() {
             let generation = chain.generation();
             let put = client.put_presence(&presence::seal(&announcement, &keys, generation, &host).unwrap(), 30);
             let _ = client.put_status_board(&status::seal_board(&board, &keys, generation, &host).unwrap());
+            let raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&host_config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let remote = raw.get("remote").and_then(|r| r.as_str()).and_then(|r| Remote::parse(r).ok()).unwrap_or(Remote::Steer);
+            let pins = Pin::read(raw.get(PINS_KEY));
             for c in put.map(|p| p.commands).unwrap_or_default() {
                 let Some(from) = DeviceId::parse(&c.from) else { continue };
                 let mut w = host_world.lock().unwrap();
-                let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain, w.remote) {
+                let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain, remote) {
                     Err(_) => continue,
                     Ok(Err(refused)) => refused,
                     Ok(Ok(command)) => {
                         w.heard.push(serde_json::to_value(&command).unwrap());
-                        let pins = gruntas_client::approval::Pin::read(std::fs::read(host_home.join(".gruntas/config.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).as_ref().and_then(|c| c.get(gruntas_client::approval::PINS_KEY)));
-                        w.answer(command, &from, &chain, &pins)
+                        match command {
+                            HostCommand::AssistantRequest(_) | HostCommand::Ledger(_) | HostCommand::Lower { .. } => designated.answer(command, &host_config, &keys, &chain),
+                            command => w.answer(command, &from, &chain, &pins, remote),
+                        }
                     }
                 };
                 let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host, &from, &keys, generation).unwrap();
@@ -199,6 +211,7 @@ fn main() {
                 }
                 let _ = client.answer_host_command(&c.id, &sealed);
             }
+            *following.lock().unwrap() = designated.follow(&keys, &chain, &pins, remote);
             drop(chain);
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -233,11 +246,14 @@ fn main() {
                 adding = Some((a, rx));
             }
             Some("remote") => {
-                let level = gruntas_client::remote::Remote::parse(cmd["level"].as_str().unwrap_or_default()).unwrap();
-                world.lock().unwrap().remote = level;
+                let level = Remote::parse(cmd["level"].as_str().unwrap_or_default()).unwrap();
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                raw.insert("remote".into(), level.name().into());
+                std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "remote": level.name() }));
             }
             Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
+            Some("assistant") => out(follows.lock().unwrap().clone()),
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");
                 let deadline = Instant::now() + Duration::from_secs(60);
@@ -249,10 +265,7 @@ fn main() {
                 let said = rx.try_iter().collect::<Vec<_>>().join("\n");
                 let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
                 let listed: Vec<_> = chain.devices().iter().map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()])).collect();
-                let config: serde_json::Value = std::fs::read(home.join(".gruntas/config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                if let Some(level) = config.get("remote").and_then(|r| r.as_str()).and_then(|r| gruntas_client::remote::Remote::parse(r).ok()) {
-                    world.lock().unwrap().remote = level;
-                }
+                let config: serde_json::Value = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
                 out(serde_json::json!({ "ok": ok, "said": said, "listed": listed, "config": config }));
             }
             _ => break,
@@ -277,7 +290,6 @@ const RING_NONCE: &str = "00112233445566778899aabbccddeeff";
 
 /// What the studio's host holds, as the test drives it.
 struct Host {
-    remote: gruntas_client::remote::Remote,
     heard: Vec<serde_json::Value>,
     lists: gruntas_client::lists::ListsPage,
 }
@@ -322,7 +334,7 @@ fn fixture() -> gruntas_client::lists::ListsPage {
 
 impl Host {
     /// A command the host took, answered as a host answers it.
-    fn answer(&mut self, command: HostCommand, from: &DeviceId, chain: &Chain, pins: &[gruntas_client::approval::Pin]) -> HostAnswer {
+    fn answer(&mut self, command: HostCommand, from: &DeviceId, chain: &Chain, pins: &[Pin], remote: Remote) -> HostAnswer {
         use gruntas_client::lists::{Answer, Answerer, Choice, DecisionState};
         match command {
             HostCommand::Ping { .. } => HostAnswer::Pong { session: None },
@@ -336,7 +348,7 @@ impl Host {
                 {
                     let Some(approval) = d.approval.as_ref() else { return HostAnswer::refused("not_permitted", "Allow is a step-up") };
                     let input_hash = gruntas_client::permission::input_hash(&decision.opened_by, &p.tool, p.input.as_ref().unwrap()).unwrap();
-                    let target = gruntas_client::approval::Target { machine: "studio", remote: self.remote, pins, epoch: EPOCH, chain };
+                    let target = gruntas_client::approval::Target { machine: "studio", remote, pins, epoch: EPOCH, chain };
                     if let Err(e) = gruntas_client::approval::accept(&target, from, &gruntas_client::approval::Act::Permission { input_hash }, approval) {
                         return HostAnswer::refused(e.code(), e.to_string());
                     }
@@ -357,5 +369,145 @@ impl Host {
             HostCommand::Ring(_) => HostAnswer::refused("unknown_ring", "this machine rang no such nonce in the last 7 days"),
             _ => HostAnswer::refused("unknown_command", "the studio's stand-in host answers only what a browser sends"),
         }
+    }
+}
+
+/// The session the host's board shows, which a plan's step messages.
+const SESSION: &str = WORKING;
+
+/// The designated machine's part (TG11): the records it writes, the
+/// commands it answers for the assistant, and the plans it carried out.
+struct Designated {
+    client: gruntas_api::Client,
+    store: Keystore,
+    person: String,
+    me: DeviceId,
+    notebook: Notebook,
+    notebook_revision: u64,
+    ledger: Vec<LedgerEntry>,
+    carried: Vec<String>,
+}
+
+impl Designated {
+    /// The record designating `me` (its lease in its last 3 days, so the
+    /// renewal is asked) and the notebook beside it.
+    fn start(api: &str, dir: &std::path::Path, person: &str, me: DeviceId) -> Designated {
+        let store = Keystore::new(dir);
+        let client = gruntas_api::Client::new(api, LAPTOP).signed_by(DeviceSigner::new(me, store.signing_key().unwrap()).shared());
+        let keys = store.user_keys().unwrap().unwrap();
+        let chain = store.device_list().unwrap().unwrap();
+        let now = jiff::Timestamp::now();
+        let ago = |hours: i64| now.checked_sub(jiff::SignedDuration::from_hours(hours)).unwrap().to_string();
+        let record = AssistantRecord {
+            epoch: 1,
+            designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: ago(28 * 24), brief: "08:30".into() }),
+            ..AssistantRecord::default()
+        };
+        let floors = Floors::default();
+        let at = OpenRecord { person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: true, floors: &floors };
+        attributed::write(&Registry(&client), &at, &me, &store.signing_key().unwrap(), None, &record, 0).unwrap();
+        let notebook = Notebook {
+            epoch: 1,
+            pause: Some(Pause { reason: PauseReason::Runs, since: ago(1) }),
+            rule_proposals: vec![RuleProposal {
+                id: "q1".into(),
+                project: "github.com/acme/storefront".into(),
+                kind: "dependency-bump".into(),
+                labels: vec!["Merge it".into(), "Wait".into()],
+                answer: "Merge it".into(),
+                statement: "Merge a patch bump of a dependency once its checks pass.".into(),
+                from: vec!["d1".into(), "d2".into()],
+                proposed_at: ago(2),
+            }],
+            recommendations: vec![StoredRecommendation { machine: me.to_string(), decision: OPEN.into(), option: "b".into(), why: "Adyen already settles the EU accounts.".into(), evidence: vec![] }],
+            ..Notebook::default()
+        };
+        let mut d = Designated { client, store, person: person.into(), me, notebook, notebook_revision: 0, ledger: vec![], carried: vec![] };
+        d.note("assistant_status", "read the person's machines", "ok");
+        d.save_notebook(&keys, &chain);
+        d
+    }
+
+    fn save_notebook(&mut self, keys: &gruntas_client::user_key::UserKeys, chain: &Chain) {
+        let revision = self.notebook_revision + 1;
+        let sealed = assistant::seal_record(&self.notebook, &self.person, revision, &self.me, &self.store.signing_key().unwrap(), keys, chain.generation()).unwrap();
+        Registry(&self.client).put(RecordKind::Notebook, &sealed, revision, self.notebook_revision).unwrap();
+        self.notebook_revision = revision;
+    }
+
+    fn note(&mut self, tool: &str, summary: &str, outcome: &str) {
+        let prev = self.ledger.last().map(LedgerEntry::hash);
+        let entry = LedgerEntry { seq: self.ledger.len() as u64, at: jiff::Timestamp::now().to_string(), run: "r1".into(), tool: tool.into(), summary: summary.into(), outcome: outcome.into(), why: None, prev };
+        self.ledger.push(entry);
+    }
+
+    /// An assistant's command, answered as the designated daemon does.
+    fn answer(&mut self, command: HostCommand, config: &std::path::Path, keys: &gruntas_client::user_key::UserKeys, chain: &Chain) -> HostAnswer {
+        let now = jiff::Timestamp::now().to_string();
+        match command {
+            HostCommand::AssistantRequest(ask) if ask.text.to_lowercase().contains("brief") => {
+                let brief = Brief { id: "b1".into(), at: now, text: "Your brief: 4 answered by your rules overnight, 2 waiting on you.".into(), ..Brief::default() };
+                self.notebook.briefs.push(brief.clone());
+                self.save_notebook(keys, chain);
+                HostAnswer::Reply(Box::new(AssistantReply { text: brief.text, plan: None, brief: Some(brief.id) }))
+            }
+            HostCommand::AssistantRequest(ask) => {
+                let id = format!("p{}", self.notebook.plans.len() + 1);
+                let step = Step::Message { machine: self.me.to_string(), session: SESSION.into(), text: format!("Do as the person asked: {}", ask.text.trim()) };
+                self.notebook.plans.push(Plan { id: id.clone(), steps: vec![step], proposed_at: now });
+                self.save_notebook(keys, chain);
+                self.note("assistant_propose_plan", &format!("proposed plan {id}"), "ok");
+                HostAnswer::Reply(Box::new(AssistantReply { text: "I can do that: one message to the storefront session. Review the plan.".into(), plan: Some(id), brief: None }))
+            }
+            HostCommand::Ledger(q) => {
+                let entries: Vec<LedgerEntry> = self.ledger.iter().rev().cloned().collect();
+                let page = q.page.as_deref().and_then(|p| p.parse::<usize>().ok()).unwrap_or(0);
+                let next = (entries.len() > page + 20).then(|| (page + 20).to_string());
+                HostAnswer::Ledger(Box::new(LedgerPage { entries: entries.into_iter().skip(page).take(20).collect(), next }))
+            }
+            HostCommand::Lower { setting, value } => {
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                let current = raw.get(setting.key()).and_then(|v| v.as_str()).unwrap_or("steer").to_string();
+                if !setting.narrows(&value, &current) {
+                    return HostAnswer::refused(host_command::refusal::WIDEN_ON_TERMINAL, format!("{value} is wider than {current}: only a terminal raises it"));
+                }
+                raw.insert(setting.key().into(), value.clone().into());
+                std::fs::write(config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+                HostAnswer::Lowered { setting, value }
+            }
+            other => HostAnswer::refused(host_command::refusal::UNKNOWN_COMMAND, format!("the browser world's host does not run {other:?}")),
+        }
+    }
+
+    /// The record as this machine follows it, under `pins`: each plan
+    /// approved there whose steps hash as the notebook's proposal carried
+    /// out once; what counts, for the test to read.
+    fn follow(&mut self, keys: &gruntas_client::user_key::UserKeys, chain: &Chain, pins: &[Pin], remote: Remote) -> serde_json::Value {
+        let floors = Floors::default();
+        let at = OpenRecord { person: &self.person, keys, chain, seen: None, pins, epoch: 0, attributed: true, floors: &floors };
+        let record = match attributed::follow(&Registry(&self.client), &at) {
+            Ok(Some(f)) => f.opened.record,
+            Ok(None) => AssistantRecord::default(),
+            Err(e) => return serde_json::json!({ "error": format!("{e:?}") }),
+        };
+        let now = jiff::Timestamp::now();
+        let due: Vec<Plan> = self.notebook.plans.iter().filter(|p| !self.carried.contains(&p.id) && assistant::plans::in_force(&record, &p.id, now).is_some_and(|a| a.steps == p.hashes())).cloned().collect();
+        for p in due {
+            self.note("assistant_plan_step", &format!("plan {} step 1: a message to session {SESSION}", p.id), "ok");
+            self.carried.push(p.id);
+        }
+        let d = record.current();
+        serde_json::json!({
+            "on": d.is_some(),
+            "epoch": record.epoch,
+            "rules": record.rules.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            "lapses": d.and_then(assistant::designation::lease_lapses).map(|t| t.to_string()),
+            "resumedAt": record.resumed_at,
+            "focus": record.focus,
+            "briefAt": record.brief_at,
+            "wrapAt": record.wrap_at,
+            "carried": self.carried,
+            "remote": remote.name(),
+        })
     }
 }

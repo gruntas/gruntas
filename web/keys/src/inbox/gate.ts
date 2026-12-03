@@ -51,10 +51,10 @@ export class InboxGate {
   /** The assistant record's epoch, as last opened: what a step-up is approved under. */
   private epoch: number | null = null;
   private readonly keys: Keys;
-  private readonly via: string;
+  private readonly via: string | null;
   private readonly now: () => number;
 
-  constructor(keys: Keys, via: string, now: () => number = Date.now) {
+  constructor(keys: Keys, via: string | null, now: () => number = Date.now) {
     this.keys = keys;
     this.via = via;
     this.now = now;
@@ -96,7 +96,7 @@ export class InboxGate {
         const opt = (v: unknown) => (v === null || v === undefined ? undefined : bytes(v) ? v : bad("a record is its sealed bytes"));
         const rev = (v: unknown) => (typeof v === "number" ? v : 0);
         return this.keys.use((d) => {
-          const view = d.openAssistant(userId as string, opt(record), rev(recordRevision), opt(notebook), rev(notebookRevision));
+          const view = d.openAssistant(userId as string, opt(record), rev(recordRevision), opt(notebook), rev(notebookRevision), this.now());
           this.epoch = view.epoch;
           return view;
         });

@@ -37,6 +37,21 @@ breaking changes may affect it without notice.
   only for a decision or session the Mini App itself opened from that
   machine, and everything an agent wrote is drawn as text, never as markup.
   Commands from the Mini App say `via: telegram`.
+- **Talk to Gruntas from your phone: the Mini App's Gruntas tab.** Type to
+  Gruntas ("Tell Gruntas…") and its reply shows when the run ends; your
+  words go sealed to the assistant's machine, which only it and your devices
+  can open. A proposed plan links to its review: the exact steps, each with
+  its machine, session and text, "Expires 30 min after approval. Each step
+  runs once.", and Approve with Face ID. Rules show their fields and
+  statement, and you accept or delete them; you renew the lease (asked when
+  it is due), resume after a cap pause, turn the assistant off, set the
+  focus and the brief's and wrap's times, read the ledger, lower any setting
+  on any machine, switch each ring on or off and set the quiet hours and the
+  budget, and see this phone's approval-key fingerprint. Approving a plan,
+  accepting or deleting a rule, renewing the lease and resuming each ask a
+  second Face ID at that moment, and a machine counts them only under the
+  approval key it pinned at a terminal. A machine below `remote full` is
+  named in the refusal with the command that raises it there.
 - **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
   that opens the Gruntas Mini App in Telegram, and an 8-character code you
   type there; then Telegram's Face ID Allow, one Face ID, and two questions

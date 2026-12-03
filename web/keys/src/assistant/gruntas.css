@@ -1,0 +1,12 @@
+/* The Mini App's Gruntas tab (assistant/tab.ts). Agents' words wrap and keep their own direction. */
+#gruntas section { margin: 1.25rem 0; }
+#gruntas h2 { font-size: 1rem; }
+#gruntas h3 { font-size: .95rem; margin-bottom: .25rem; }
+#gruntas li, #gruntas blockquote, #gruntas .agent, #gruntas-said { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+#gruntas form { display: flex; gap: .5rem; }
+#gruntas form input { flex: 1; font: inherit; padding: .4rem; }
+#gruntas .talk { list-style: none; padding: 0; }
+#gruntas .fields { font-size: .85rem; opacity: .8; }
+#gruntas .rule { border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); padding-top: .5rem; }
+#gruntas blockquote { margin: .5rem 0; padding-left: .75rem; border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent); }
+nav#tabs { display: flex; gap: .5rem; }

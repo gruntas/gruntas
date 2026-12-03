@@ -72,11 +72,14 @@ export type CommandRequest =
 | { type: "message"; session: string; text: string; via?: string | null }
 | { type: "interrupt"; session: string; via?: string | null }
 | { type: "read"; session: string; page?: string | null }
-| { type: "ring"; nonce: string };
+| { type: "ring"; nonce: string }
+| { type: "assistantRequest"; text: string }
+| { type: "ledger"; page?: string | null }
+| { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {
-    method: "GET" | "POST";
+    method: "GET" | "POST" | "PUT";
     /** Path and query as sent, with the API's `/v1`. */
     target: string;
     /** The body as sent; null for a GET. */
@@ -198,7 +201,10 @@ export type HostAnswer =
 | { type: "delivered"; session: string }
 | { type: "lists"; [key: string]: Json }
 | { type: "decided"; [key: string]: Json }
-| { type: "ring"; class: string; item: RingItem; at: string };
+| { type: "ring"; class: string; item: RingItem; at: string }
+| { type: "reply"; text: string; plan?: string | null; brief?: string | null }
+| { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
+| { type: "lowered"; setting: string; value: string };
 
 /** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
 export type RingItem =
@@ -219,10 +225,16 @@ export interface StoredRecommendation {
     evidence?: string[];
 }
 
-/** What the inbox reads of the assistant: the record's epoch, which a step-up is approved under, and the notebook's recommendations. */
-export interface AssistantView {
-    epoch: number;
-    recommendations: StoredRecommendation[];
+/** One entry of the assistant's ledger: a call a run made. `summary` and `why` are a run's words, untrusted. */
+export interface LedgerEntry {
+    seq: number;
+    at: string;
+    run: string;
+    tool: string;
+    summary: string;
+    outcome: string;
+    why?: string | null;
+    prev?: string | null;
 }
 
 /** A rule of the assistant record, as an approval signs it. */
@@ -276,6 +288,56 @@ export interface ApprovalPublication {
     fingerprint: string;
 }
 
+/** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
+export type Step =
+| { type: "message"; machine: string; session: string; text: string }
+| { type: "interrupt"; machine: string; session: string }
+| { type: "delegate"; machine: string; repository: string; directory: string; harness: string; account: string; model: string; text: string };
+
+/** A rule the assistant proposes: every field but the statement derived from two answers. */
+export interface RuleProposal {
+    id: string;
+    project: string;
+    kind: string;
+    labels: string[];
+    answer: string;
+    statement: string;
+    from: string[];
+    proposedAt: string;
+}
+
+/** The assistant as the Mini App's Gruntas tab shows it (`openAssistant`, Telegram spec D9). */
+export interface AssistantView {
+    revision: number;
+    epoch: number;
+    on: boolean;
+    designated: string | null;
+    reach: string[];
+    since: string | null;
+    lapses: string | null;
+    renewalDue: boolean;
+    focus: string | null;
+    briefAt: string | null;
+    wrapAt: string | null;
+    paused: { reason: string; since: string } | null;
+    rules: Rule[];
+    proposals: RuleProposal[];
+    plans: { id: string; proposedAt: string; steps: Step[]; hashes: string[] }[];
+    approved: string[];
+    brief: { id: string; at: string; text: string; wrap?: boolean } | null;
+    notebookRefused: string | null;
+    /** Gruntas's recommendations for open decisions, from the notebook (the inbox's Needs you). */
+    recommendations: StoredRecommendation[];
+}
+
+/** The person's ring preferences (Telegram spec D8): each class on or off by its wire name, quiet hours (`HH:MM`) and the loud rings an hour; null turns either off. */
+export interface RingPreferences {
+    classes: Record<string, boolean>;
+    quiet: { from: string; to: string } | null;
+    budget: number | null;
+    timeZone: string;
+}
+
 
 
 /**
@@ -321,13 +383,13 @@ export class BrowserDevice {
      */
     openAnswer(command: string, host: string, sealed: Uint8Array): HostAnswer;
     /**
-     * What the inbox shows of the assistant (Telegram spec D9, D10): the
-     * assistant record (`record`, at `recordRevision`) and the notebook,
-     * as the registry holds them, opened and checked here; the record's
-     * epoch, which a step-up is approved under, and the notebook's
-     * recommendations. Either absent is none held.
+     * The assistant as the Mini App's Gruntas tab shows it (Telegram spec
+     * D9): the attributed record and the notebook as the registry holds
+     * them, each at its revision (none: it holds none), opened and their
+     * writers checked; the notebook's plans with their steps' hashes, and
+     * its recommendations for open decisions (the inbox's Needs you).
      */
-    openAssistant(userId: string, record: Uint8Array | null | undefined, recordRevision: number, notebook: Uint8Array | null | undefined, notebookRevision: number): AssistantView;
+    openAssistant(userId: string, record: Uint8Array | null | undefined, recordRevision: number, notebook: Uint8Array | null | undefined, notebookRevision: number, nowMs: number): AssistantView;
     /**
      * A host's status board, opened.
      */
@@ -387,6 +449,11 @@ export class BrowserDevice {
      */
     sealHostCommand(userId: string, to: string, command: CommandRequest, nowMs: number): CommandPost;
     /**
+     * The person's ring preferences (Telegram spec D8), checked and signed
+     * as the PUT that writes them to the registry.
+     */
+    signPreferences(userId: string, preferences: RingPreferences, nowMs: number): SignedRequest;
+    /**
      * Signs a GET of the device list, this browser's own wrapped key, or a
      * command's answer or answer record; refuses any other request.
      */
@@ -414,7 +481,7 @@ export interface InitOutput {
     readonly browserdevice_new: (a: number, b: number, c: number) => void;
     readonly browserdevice_openAnswer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_openAnswerRecord: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
-    readonly browserdevice_openAssistant: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly browserdevice_openAssistant: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly browserdevice_openBoard: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_openPresence: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_pairAcknowledge: (a: number, b: number) => void;
@@ -426,6 +493,7 @@ export interface InitOutput {
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
     readonly browserdevice_takeWrites: (a: number, b: number) => void;
