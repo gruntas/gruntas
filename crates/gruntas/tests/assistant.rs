@@ -310,7 +310,9 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     // A machine that accepted a later revision than the registry now holds
     // (rolled back) refuses to build on it, and says so, rather than
     // writing a revision its daemons would never take.
-    let seen = serde_json::json!({ "person": w.person(), "device": w.device("laptop").to_string(), "assistant": 99 });
+    // The laptop already follows the attributed record (TG04), so its
+    // floor is that kind's own.
+    let seen = serde_json::json!({ "person": w.person(), "device": w.device("laptop").to_string(), "assistant": 99, "assistantV2": 99 });
     std::fs::write(w.home("laptop").join(".gruntas").join(gruntas_harness::sync::records::SEEN_FILE), seen.to_string()).unwrap();
     let stale = w.gruntas("laptop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
     assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("lower than revision 99"), "{stale:?}");
@@ -990,7 +992,16 @@ fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal(
     let lease_started = |days: i64| {
         let started = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(days * 24)).unwrap().to_string();
         as14::as_machine(&w, "laptop", |k, store, reader, signing| {
-            k.update_assistant(store, reader, signing, |r| r.designation.as_mut().unwrap().lease_start = started.clone()).unwrap()
+            // Under a new epoch: within one, a lease start only moves
+            // forward (TG04, D14), so a lease aged in place would be held
+            // to the one before it.
+            k.update_assistant(store, reader, signing, |r| {
+                r.epoch += 1;
+                let d = r.designation.as_mut().unwrap();
+                d.epoch = r.epoch;
+                d.lease_start = started.clone();
+            })
+            .unwrap()
         });
         started
     };
@@ -1008,11 +1019,12 @@ fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal(
     assert!(ok && said.contains("The assistant has been on since") && said.contains("on laptop") && said.contains("Not renewed"), "{said}");
     assert_eq!(w.record().unwrap().1, revision, "Enter is a no");
 
+    let epoch = w.record().unwrap().0.epoch;
     let (said, ok) = w.on_terminal("desktop", &["brief"], "Keep it on for 30 more days? [y/N]", "y");
-    assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
+    assert!(ok && said.contains(&format!("The epoch is unchanged ({epoch})")), "{said}");
     let (r, _) = w.record().unwrap();
     let d = r.current().unwrap();
-    assert!(r.epoch == 1 && d.lease_start > started, "renewed, the epoch kept: {r:?}");
+    assert!(r.epoch == epoch && d.lease_start > started, "renewed, the epoch kept: {r:?}");
     let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
     assert!(ok && !said.contains("Keep it on"), "renewed, it asks no more: {said}");
 }
