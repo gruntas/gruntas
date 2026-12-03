@@ -66,9 +66,9 @@ pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Valu
     }
 }
 
-/// `session`'s open held prompts withdrawn, those for the call whose
-/// input hash is `prompt`, or all: the session's own dialog answered them.
-/// Their ids.
+/// `session`'s open held prompts withdrawn, those for the call `call`
+/// names (`permission::call_key`), or all: the session's own dialog
+/// answered them. Their ids.
 pub fn withdraw(dir: &Path, session: &str, call: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
     // Read first: most calls' ends withdraw nothing, and write nothing.
     let any = Store::read(dir, now).map_or(true, |s| s.decisions().iter().any(|d| d.opened_by == session && d.state == DecisionState::Open && d.permission.as_ref().is_some_and(|p| call.is_none_or(|c| p.call == c))));

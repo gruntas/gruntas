@@ -210,9 +210,10 @@ fn closest(digits: String, exp: i32, v: f64) -> String {
 }
 
 /// What names one tool call, at its prompt and at its end, whatever the
-/// input's size: SHA-256 of `session`, `tool` and the input as serde_json
-/// writes it (both ends parse the same JSON). Without the input for the
-/// deny-only tools, whose own dialog writes the answer into it.
+/// input's size: SHA-256 of `session`, `tool` and the input with its
+/// objects' members sorted, numbers as serde_json writes them (cheap at
+/// any size, unlike `canonical`'s). Without the input for the deny-only
+/// tools, whose own dialog writes the answer into it.
 pub fn call_key(session: &str, tool: &str, input: &Value) -> String {
     let mut h = Sha256::new();
     for f in [session, tool] {
@@ -220,9 +221,23 @@ pub fn call_key(session: &str, tool: &str, input: &Value) -> String {
         h.update(f.as_bytes());
     }
     if !DENY_ONLY_TOOLS.contains(&tool) {
-        h.update(input.to_string().as_bytes());
+        h.update(sorted(input).to_string().as_bytes());
     }
     crate::e2e::hex(&h.finalize())
+}
+
+/// `v` with every object's members in order of their names, whatever
+/// order serde_json keeps them in.
+fn sorted(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+        Value::Object(o) => {
+            let mut members: Vec<(&String, &Value)> = o.iter().collect();
+            members.sort_by(|a, b| a.0.cmp(b.0));
+            Value::Object(members.into_iter().map(|(k, x)| (k.clone(), sorted(x))).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// SHA-256 of `session`, `tool` (each length-prefixed, 4 bytes big-endian)
