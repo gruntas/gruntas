@@ -21,6 +21,19 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The same inbox in your browser: keys.gruntas.com/inbox.** A browser
+  you paired as a device opens Needs you, Sessions and the Gruntas tab
+  top-level at keys.gruntas.com/inbox, for a desk, or for a phone whose
+  Telegram can't keep keys. Its passkey unlocks it, for the same 24 hours
+  as the dashboard's key frame, and a ring's link (`?m=&r=`) opens its
+  decision or session. Answers and steers go on the page's own buttons,
+  armed after 800 ms. Approving a plan, accepting or deleting a rule,
+  renewing the lease, resuming and allowing a permission prompt ask your
+  passkey again at that moment, under a second PRF salt, for this
+  browser's approval key; Settings shows that key's fingerprint, which
+  `gruntas remote full` pins. A browser that isn't paired is told so, with
+  a link to pairing. The page talks to the registry's API alone and runs no
+  Telegram code.
 - **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
   Mini App shows what needs you across your machines: open decisions with
   Gruntas's recommendation (from the assistant's notebook) and the asking

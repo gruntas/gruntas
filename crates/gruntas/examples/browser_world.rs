@@ -14,6 +14,9 @@
 //!   ← {"cmd":"remote", "level"}  the host's `remote` setting from now: {"remote"}
 //!   ← {"cmd":"heard"}    the commands the host took, as it read them: {"heard": […]}
 //!   ← {"cmd":"assistant"} what the designated machine follows now (below)
+//!   ← {"cmd":"pin", "name", "fingerprint"}  pins the approval key `fingerprint`
+//!                        for the browser device `name`, as `gruntas remote full`
+//!                        does once it lists it (the desktop inbox, TG10): {"pins"}
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
@@ -254,6 +257,16 @@ fn main() {
             }
             Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
             Some("assistant") => out(follows.lock().unwrap().clone()),
+            Some("pin") => {
+                let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
+                let device = chain.devices().iter().find(|d| d.kind == Kind::Browser && Some(d.name.as_str()) == cmd["name"].as_str()).map(|d| d.id().to_string()).expect("a browser device of that name");
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                let mut pins: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|p| p.device != device).collect();
+                pins.push(Pin { device, fingerprint: cmd["fingerprint"].as_str().unwrap_or_default().to_string() });
+                raw.insert(PINS_KEY.into(), serde_json::to_value(&pins).unwrap());
+                std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+                out(serde_json::json!({ "pins": pins.len() }));
+            }
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");
                 let deadline = Instant::now() + Duration::from_secs(60);

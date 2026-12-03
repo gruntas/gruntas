@@ -69,6 +69,8 @@ export class Inbox {
   private armedAt = 0;
   private armTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly visibility = () => this.rearm();
+  /** The tab shown, once one is. */
+  private tab: "needs" | "sessions" | "gruntas" | null = null;
   /** Why the device list was not brought up to date, if it was not. */
   private listProblem: string | null = null;
 
@@ -217,7 +219,10 @@ export class Inbox {
         else if (item.what === "session" && m.sessions.some((s) => s.id === item.session.toLowerCase())) this.ringed = { machine: m.machine.id, session: item.session.toLowerCase() };
       }
     }
+    // The Gruntas tab, chosen while the machines were read, stays chosen.
+    const chosen = this.tab;
     this.show(this.ringed?.session ? "sessions" : "needs");
+    if (chosen === "gruntas") this.showGruntas();
   }
 
   // ---------------------------------------------------------------- drawing
@@ -225,6 +230,7 @@ export class Inbox {
   /** The Gruntas tab: its own section, drawn by `assistant/tab.ts`; the panel hidden meanwhile. */
   private showGruntas(): void {
     if (!this.d.gruntas) return;
+    this.tab = "gruntas";
     this.tabs.needs.classList.remove("on");
     this.tabs.sessions.classList.remove("on");
     this.tabs.gruntas.classList.add("on");
@@ -233,6 +239,7 @@ export class Inbox {
   }
 
   private show(tab: "needs" | "sessions"): void {
+    this.tab = tab;
     const cards = needsYou(this.machines, this.recommendations);
     this.tabs.needs.textContent = `Needs you · ${cards.length}`;
     this.tabs.needs.classList.toggle("on", tab === "needs");

@@ -16,6 +16,14 @@
 //    (`popup/confirmations.ts`). The gate also takes every `hostCommand`:
 //    a steer or a decision answer is signed only on a popup port's
 //    `confirm`, never on a frame's word.
+//  - **inbox**: the desktop inbox, `/inbox` (the Telegram spec, D9, TG10):
+//    `status`, `unlock` with the passkey's key as the frame's, the inbox's
+//    ops (`inbox/gate.ts`, one gate a port, so a steer or an answer is
+//    signed only for what that page opened, on its own button: the page is
+//    a top-level key-origin window, as the popup is), the Gruntas tab's
+//    (`assistant/ops.ts`), and `publishApprovalKey {userId, seed}`, the
+//    seed from a passkey ceremony under the approval salt, wiped. It hears
+//    `locked` and `unlocked` as the frames do.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.
@@ -26,15 +34,19 @@ import { KeyError, Keys } from "./keys";
 import { Store } from "./store";
 import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
+import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
+import { gruntasOp } from "../assistant/ops.ts";
 
-type Role = "frame" | "popup" | "pairing";
+type Role = "frame" | "popup" | "pairing" | "inbox";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 
 const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
+const inboxes = new Set<MessagePort>();
 
 function broadcast(event: FrameEvent): void {
   for (const port of frames) port.postMessage(event);
+  if (event.event === "locked" || event.event === "unlocked") for (const port of inboxes) port.postMessage(event);
 }
 
 const gate = new Confirmations({
@@ -176,12 +188,45 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
   throw new KeyError("refused", `${String(m.op)} is not an operation the pairing page has`);
 }
 
+/** The desktop inbox's request, answered: what it opened is held to its port (`gate`). */
+async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
+  switch (m.op) {
+    case "status":
+      return k.status();
+    case "unlock": {
+      const status = await k.unlockWith(m.key);
+      broadcast({ kind: "event", event: "unlocked", status });
+      return status;
+    }
+    case "publishApprovalKey": {
+      const { userId, seed } = m;
+      try {
+        if (!text(userId) || !bytes(seed) || seed.length !== 32) bad("publishApprovalKey takes a user and the approval seed");
+        return await k.use((d) => d.publishApprovalKey(userId, seed));
+      } finally {
+        if (bytes(seed)) seed.fill(0);
+      }
+    }
+    default: {
+      if ((INBOX_OPS as readonly unknown[]).includes(m.op)) return gate.answer(m);
+      const tab = gruntasOp(k, m);
+      if (tab) return tab;
+      throw new KeyError("refused", `${String(m.op)} is not an operation the inbox has`);
+    }
+  }
+}
+
 function serve(port: MessagePort, role: Role): void {
   if (role === "frame") {
     frames.add(port);
     port.addEventListener("close", () => frames.delete(port));
   }
   if (role === "pairing") pairingPages.add(port);
+  let gate: InboxGate | null = null;
+  if (role === "inbox") {
+    inboxes.add(port);
+    port.addEventListener("close", () => inboxes.delete(port));
+  }
   port.onmessage = async (event: MessageEvent) => {
     const m = (event.data ?? {}) as Incoming;
     const id = text(m.id) ? m.id : "";
@@ -191,7 +236,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= new InboxGate(k, null))) : await pairing(k, m);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });
@@ -204,7 +249,7 @@ function serve(port: MessagePort, role: Role): void {
   if (!port) return;
   port.onmessage = (first: MessageEvent) => {
     const hello = (first.data as { hello?: unknown } | null)?.hello;
-    if (hello === "frame" || hello === "popup" || hello === "pairing") serve(port, hello);
+    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox") serve(port, hello);
     else port.close();
   };
   port.start();
