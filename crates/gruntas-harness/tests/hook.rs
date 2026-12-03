@@ -440,7 +440,7 @@ mod held {
         let s = Store::read(&w.dir, jiff::Timestamp::now()).unwrap();
         assert_eq!(s.decisions()[0].state, DecisionState::Withdrawn);
         let id = w.hold("Bash", &input()).unwrap();
-        assert_eq!(held::withdraw(&w.dir, SESSION, jiff::Timestamp::now()), [id.clone()]);
+        assert_eq!(held::withdraw(&w.dir, SESSION, jiff::Timestamp::now()), std::slice::from_ref(&id));
         assert_eq!(w.wait(&id, Duration::from_secs(5)), Held::Nothing);
         assert_eq!(w.answer(&id, permission::DENY, person(), None).unwrap_err().code(), "decision_closed");
     }

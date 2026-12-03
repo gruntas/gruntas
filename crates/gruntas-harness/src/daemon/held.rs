@@ -44,6 +44,7 @@ const NO_PROJECT: &str = "local";
 /// machine's `permissions` (in the config beside `sessions`) is on: the
 /// decision's id; none when it is off or the tool is never held. `attendance`
 /// and `repository` are the session's registration's.
+#[allow(clippy::too_many_arguments)]
 pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Value, attendance: Option<Attendance>, repository: Option<&str>, now: jiff::Timestamp) -> Result<Option<String>, String> {
     if crate::sync::remote::permission_prompts(sessions) == "off" {
         return Ok(None);

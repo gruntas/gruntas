@@ -1166,12 +1166,19 @@
           ]
         },
         {
-          "description": "A permission prompt waits on the person: the session is\ninput-required until its next activity (D3).",
+          "description": "A permission prompt waits on the person: the session is\ninput-required until its next activity (D3). With the tool and its\ninput, the daemon may hold it for the phone (the Telegram spec, D12):\nit answers with the decision to wait on (`hold`).",
           "type": "object",
           "properties": {
             "sessionId": {
               "type": "string"
             },
+            "toolName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "toolInput": true,
             "type": {
               "type": "string",
               "const": "permissionRequest"
