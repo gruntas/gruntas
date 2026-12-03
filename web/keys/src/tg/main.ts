@@ -41,6 +41,8 @@ function say(heading: string, text: string): void {
 
 let biometry: BiometryInfo | null = null;
 let paired = false;
+/** A pairing's outcome, said again after an unlock if a lock covered it. */
+let outcome: string | null = null;
 
 async function start(): Promise<void> {
   if (!bridge.present) return say("Gruntas", "Open this page from @GruntasBot in Telegram.");
@@ -65,7 +67,9 @@ async function unlock(): Promise<void> {
   say("Gruntas", "Unlocking with Face ID…");
   try {
     await vault.unlock(bridge);
-    say("Gruntas", "One of your devices. Unlocked.");
+    if (outcome) say("This phone is paired", outcome);
+    else say("Gruntas", "One of your devices. Unlocked.");
+    outcome = null;
   } catch (e) {
     vault.lock();
     say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
@@ -138,6 +142,7 @@ form.addEventListener("submit", async (event) => {
     pairing = false;
     // A lock skipped while the pairing ran is not re-armed by any event:
     // hidden still, it locks now.
+    if (paired) outcome = message.textContent;
     if (document.hidden) vault.lock();
   }
 });
