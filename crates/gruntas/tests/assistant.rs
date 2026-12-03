@@ -23,7 +23,7 @@ mod as08 {
     use super::device_list::{self, People};
     use super::pty::Pty;
     use gruntas_client::assistant::basis::{self, Basis, BasisRefusal, Cites, Sent, Setting, Target};
-    use gruntas_client::assistant::{open_record, AssistantRecord, OpenRecord};
+    use gruntas_client::assistant::{AssistantRecord, OpenRecord};
     use gruntas_client::keystore::Keystore;
     use gruntas_client::presence::{self, Announcement, Steer};
     use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
@@ -45,6 +45,12 @@ mod as08 {
 
     impl World {
         pub fn new(name: &str) -> World {
+            World::with_outdated(name, &[])
+        }
+
+        /// A world in which the machines named `outdated` announce a build
+        /// older than the attributed assistant record (Telegram spec D14).
+        pub fn with_outdated(name: &str, outdated: &[&str]) -> World {
             let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
             let api = format!("{}/v1", registry.url());
             let root = std::env::temp_dir().join(format!("gruntas-as08-{name}-{}", std::process::id()));
@@ -61,7 +67,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer), form: None };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer), form: None, assistant_record: if outdated.contains(&machine) { 0 } else { gruntas_client::assistant::attributed::FORMAT } };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
@@ -115,13 +121,11 @@ mod as08 {
         /// The assistant record as the registry stand-in holds it, opened
         /// on the laptop; none before one was written.
         pub fn record(&self) -> Option<(AssistantRecord, u64)> {
-            use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
-            let Fetched::Record(row) = gruntas_harness::sync::records::Registry(&self.laptop).get(RecordKind::Assistant, 0).unwrap() else { return None };
-            let sealed = row.sealed;
             let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
             let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
-            let opened = open_record::<AssistantRecord>(&sealed, &OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None }).unwrap();
-            Some((opened.record, opened.revision))
+            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
+            let followed = gruntas_client::assistant::attributed::follow(&gruntas_harness::sync::records::Registry(&self.laptop), &at).unwrap()?;
+            Some((followed.opened.record, followed.opened.revision))
         }
 
         pub fn names(&self, devices: &[String]) -> Vec<&'static str> {
@@ -310,6 +314,25 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     let stale = w.gruntas("laptop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
     assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("lower than revision 99"), "{stale:?}");
     assert_eq!(w.record().unwrap().0.epoch, 2, "nothing was written");
+}
+
+/// TG04 (Telegram spec D14): `gruntas assistant on` and `gruntas
+/// assistant` name each machine in the reach that announced a build older
+/// than the attributed record; one outside the reach is not named.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn tg04_assistant_on_names_machines_in_reach_that_need_updating() {
+    let w = as08::World::with_outdated("outdated", &["desktop", "server"]);
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    assert!(said.contains("desktop needs updating before it takes the assistant's actions."), "{said}");
+    assert!(!said.contains("server needs updating"), "the server is not in the reach: {said}");
+    let got = w.gruntas("laptop", &["assistant"]).output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&got.stderr));
+    assert!(out.contains("desktop needs updating before it takes the assistant's actions."), "{out}");
+    let got = w.gruntas("laptop", &["assistant", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
+    assert_eq!(v["data"]["outdated"], serde_json::json!(["desktop"]), "{v}");
 }
 
 /// D13: the server, set to `steer: children` and not named at `on`, is

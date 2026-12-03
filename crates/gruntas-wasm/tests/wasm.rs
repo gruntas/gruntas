@@ -104,6 +104,12 @@ impl Api for Wasm {
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
+    fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.record_write(user, sealed.map(<[u8]>::to_vec), revision as f64, to_js(&write), &mut copy, now as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -131,4 +137,5 @@ scenarios!(
     a_pairing_is_ended_by_what_changes_under_it,
     approves_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
+    writes_the_assistant_record_with_attribution,
 );

@@ -133,7 +133,7 @@ fn as03_two_terminals_changing_the_focus_and_a_rule_at_once_both_land() {
     };
     let busy = Busy { inner: store(&p, &r, "laptop"), other: &other };
     let written = laptop.update_assistant(&busy, &reader(&p), &p.device("laptop").signing, |rec| rec.focus = None);
-    assert!(matches!(written, Err(Problem::Conflict { kind: RecordKind::Assistant, .. })), "{written:?}");
+    assert!(matches!(written, Err(Problem::Conflict { kind: RecordKind::AssistantV2, .. })), "{written:?}");
     assert!(written.unwrap_err().to_string().contains("kept changing"));
 }
 
@@ -169,12 +169,14 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     drop(k);
     // Even with the record it kept gone (a terminal's process shares the
     // home, not the memory), what it saw is kept.
-    std::fs::remove_file(dir.join("assistant-assistant-record.json")).unwrap();
+    std::fs::remove_file(dir.join("assistant-assistantV2-record.json")).unwrap();
     let old = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
-    r.set_row(RecordKind::Assistant, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
+    let laptop = p.device("laptop");
+    let old = gruntas_client::assistant::attributed::attribute(None, &AssistantRecord::default(), &old, &p.id, &laptop.id(), &laptop.signing).unwrap();
+    r.set_row(RecordKind::AssistantV2, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
     let mut restarted = keeper(&p, "host", Some(dir.clone()));
     let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
-    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Assistant, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }, ..]), "{problems:?}");
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::AssistantV2, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }, ..]), "{problems:?}");
     assert!(problems[0].to_string().contains("lower_revision"), "{}", problems[0]);
     assert!(restarted.assistant().is_none(), "nothing older than seen is taken");
     // A device with nothing seen takes it: the check is this device's memory.
@@ -1743,10 +1745,10 @@ mod as08 {
         judge(p, desktop, "desktop", "desktop", 4, Setting::On, renewed_at).unwrap();
 
         // A hostile registry replaying the first revision is refused, the record held kept.
-        let first = registry.row(RecordKind::Assistant).unwrap();
+        let first = registry.row(RecordKind::AssistantV2).unwrap();
         let mut replay = first.clone();
         replay.revision = 99;
-        registry.set_row(RecordKind::Assistant, replay);
+        registry.set_row(RecordKind::AssistantV2, replay);
         assert!(desktop.refresh(p, registry).is_err(), "the replay is refused");
         assert_eq!(desktop.record().epoch, 4);
     }
@@ -1850,8 +1852,8 @@ mod as08 {
         write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 2, at(T0)));
         assert!(refresh(&p, &registry, &mut desktop));
         assert!(desktop.record().current().is_some());
-        let row = registry.row(RecordKind::Assistant).unwrap();
-        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { sealed: vec![0; 64], ..row.clone() });
+        let row = registry.row(RecordKind::AssistantV2).unwrap();
+        registry.set_row(RecordKind::AssistantV2, gruntas_client::assistant::Stored { sealed: vec![0; 64], ..row.clone() });
         let d = p.device("server");
         let store = registry.as_device(d.id());
         let at_ = p.reader(None);
@@ -1868,14 +1870,14 @@ mod as08 {
         let body = r#"{"epoch":"a newer shape"}"#;
         let laptop = p.device("laptop");
         let revision = written.revision + 1;
-        let message = gruntas_client::assistant::signed_message(RecordKind::Assistant, &p.id, revision, &laptop.id(), body.as_bytes());
-        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::Assistant, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
-        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecord, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
-        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
+        let message = gruntas_client::assistant::signed_message(RecordKind::AssistantV2, &p.id, revision, &laptop.id(), body.as_bytes());
+        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::AssistantV2, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
+        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecordV2, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
+        registry.set_row(RecordKind::AssistantV2, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
         assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
         let kept = designation::overwrite_off(&w).unwrap_err();
         assert!(kept.to_string().contains("not overwritten") && kept.to_string().contains("upgrade"), "{kept}");
-        assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, revision, "nothing was written");
+        assert_eq!(registry.row(RecordKind::AssistantV2).unwrap().revision, revision, "nothing was written");
     }
 
     /// After a device's removal rotates the user key: a record its writer,
@@ -1900,12 +1902,12 @@ mod as08 {
         let registry = MemoryRegistry::new();
         write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let (off, turned) = designation::update(&w, designation::turn_off).unwrap();
         assert_eq!((turned, off.record.epoch, off.revision), (Turned::Off, 2, 2));
-        let row = registry.row(RecordKind::Assistant).unwrap();
+        let row = registry.row(RecordKind::AssistantV2).unwrap();
         assert_eq!(gruntas_client::e2e::person_generation(&row.sealed).unwrap(), chain.generation(), "sealed under the new generation");
 
         // The server wrote it and is removed: no device vouches for it, so `off` writes over it.
@@ -1913,14 +1915,14 @@ mod as08 {
         let server_want = designate(&p, "server", &["server", "desktop"]);
         write(&p, &registry, "server", |r| designation::turn_on(r, &server_want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0 };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let refused = designation::update(&w, designation::turn_off).unwrap_err();
         assert!(refused.to_string().contains("not on your device list"), "{refused}");
         let (written, replaced) = designation::overwrite_off(&w).expect("no listed device vouches for it");
         assert_eq!((replaced, written.record.epoch, written.record.current()), (1, 2, None));
-        let opened = gruntas_client::assistant::open_stored(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
+        let opened = gruntas_client::assistant::attributed::open_attributed(&registry.row(RecordKind::AssistantV2).unwrap(), &at_).unwrap().opened;
         assert_eq!((opened.revision, opened.record.epoch), (2, 2), "the new list opens the record that stops it");
     }
 
@@ -2481,10 +2483,10 @@ mod as10 {
         assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, .. }]), "{problems:?}");
         assert!(gruntas_harness::sync::assistant::unjudgeable(&problems).is_none());
         let stranger = Person::new("person-1", &["elsewhere"]);
-        let revision = r.row(RecordKind::Assistant).unwrap().revision + 1;
-        r.set_row(RecordKind::Assistant, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &AssistantRecord::default(), revision).unwrap() });
+        let revision = r.row(RecordKind::AssistantV2).unwrap().revision + 1;
+        r.set_row(RecordKind::AssistantV2, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &gruntas_client::assistant::attributed::AttributedRecord::default(), revision).unwrap() });
         let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
-        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
+        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::AssistantV2, .. })), "{problems:?}");
 
         // This machine's `assistant` setting: none named is on; off, or a
         // value that does not read, refuses everything the assistant sends.

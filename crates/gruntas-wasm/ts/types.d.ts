@@ -222,6 +222,24 @@ export interface Approval {
   signature: string;
 }
 
+/** A browser's write of the assistant record (Telegram spec, D11, D14). Step-up writes (approvePlan, acceptRule, deleteRule, renewLease, resume) are made with the approval key; times are `HH:MM`, 24-hour. */
+export type RecordWrite =
+  | { type: "approvePlan"; plan: string; steps: string[] }
+  | { type: "acceptRule"; rule: Rule }
+  | { type: "deleteRule"; rule: string }
+  | { type: "renewLease" }
+  | { type: "resume" }
+  | { type: "off" }
+  | { type: "focus"; focus: string | null }
+  | { type: "times"; briefAt: string | null; wrapAt: string | null };
+
+/** A write of the assistant record, ready to send: the revision it writes, the one it replaces, and the signed PUT. */
+export interface RecordPut {
+  revision: number;
+  replaces: number;
+  request: SignedRequest;
+}
+
 /** An approval key published: the entry for the person's `approvalKeys` record (hex), and the key's fingerprint, which the device shows under Settings. */
 export interface ApprovalPublication {
   published: { device: string; key: string; signature: string };

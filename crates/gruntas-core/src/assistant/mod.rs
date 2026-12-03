@@ -31,6 +31,7 @@
 //! holds the in-memory record store and the scripted run the slices test
 //! with.
 
+pub mod attributed;
 pub mod basis;
 pub mod designation;
 #[cfg(feature = "fakes")]
@@ -88,6 +89,10 @@ pub enum RecordKind {
     // D10): any device but the kit writes it, each key in it signed by its
     // own browser device.
     ApprovalKeys,
+    // The assistant record in the attributed format (`attributed`,
+    // Telegram spec D14): a kind of its own, so a build older than it
+    // finds none and refuses the assistant's actions.
+    AssistantV2,
 }
 
 impl RecordKind {
@@ -97,6 +102,7 @@ impl RecordKind {
             RecordKind::Assistant => "assistant",
             RecordKind::Notebook => "notebook",
             RecordKind::ApprovalKeys => "approvalKeys",
+            RecordKind::AssistantV2 => "assistantV2",
         }
     }
 
@@ -105,6 +111,7 @@ impl RecordKind {
             RecordKind::Assistant => Label::AssistantRecord,
             RecordKind::Notebook => Label::Notebook,
             RecordKind::ApprovalKeys => Label::ApprovalKeys,
+            RecordKind::AssistantV2 => Label::AssistantRecordV2,
         }
     }
 
@@ -113,6 +120,7 @@ impl RecordKind {
             RecordKind::Assistant => 1,
             RecordKind::Notebook => 2,
             RecordKind::ApprovalKeys => 3,
+            RecordKind::AssistantV2 => 4,
         }
     }
 }
@@ -370,12 +378,27 @@ pub struct AssistantRecord {
     /// offline starts it on its return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_asked: Option<String>,
+    /// The brief's time, `HH:MM` in the designated machine's local time,
+    /// outside the designation (the Telegram spec, D11, D13): none falls
+    /// back to the designation's (`AssistantRecord::brief_time`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_at: Option<String>,
+    /// The evening wrap's time, `HH:MM` in the designated machine's local
+    /// time (the Telegram spec, D13): none while the wrap is off, as it is
+    /// by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_at: Option<String>,
 }
 
 impl AssistantRecord {
     /// The designation in force: none when the assistant is off.
     pub fn current(&self) -> Option<&Designation> {
         self.designation.as_ref().filter(|d| d.epoch == self.epoch)
+    }
+
+    /// The brief's time: the record's own, else the current designation's.
+    pub fn brief_time(&self) -> Option<&str> {
+        self.brief_at.as_deref().or(self.current().map(|d| d.brief.as_str()))
     }
 
     pub fn rule(&self, id: &str) -> Option<&Rule> {
@@ -395,6 +418,9 @@ impl AssistantRecord {
         }
         if let Some(f) = &self.focus {
             text("the focus", f, MAX_FOCUS, false)?;
+        }
+        if let Some(t) = self.brief_at.iter().chain(&self.wrap_at).find(|t| designation::brief_time(t).is_err()) {
+            return Err(Refusal::Invalid(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", clean(t))));
         }
         if let Some(d) = &self.designation {
             if d.epoch > self.epoch {
@@ -870,6 +896,9 @@ pub enum RecordRefusal {
     WrongSigner { signer: String, why: String },
     /// A revision lower than one this device has seen.
     LowerRevision { seen: u64, got: u64 },
+    /// An assistant record whose epoch is below one this device accepted:
+    /// an `off` undone.
+    LowerEpoch { seen: u64, got: u64 },
     /// Over a cap, or a part out of bounds.
     Content(Refusal),
 }
@@ -880,6 +909,7 @@ impl RecordRefusal {
             RecordRefusal::Unreadable(_) => "record_unreadable",
             RecordRefusal::WrongSigner { .. } => "wrong_signer",
             RecordRefusal::LowerRevision { .. } => "lower_revision",
+            RecordRefusal::LowerEpoch { .. } => "lower_epoch",
             RecordRefusal::Content(r) => r.code(),
         }
     }
@@ -891,6 +921,7 @@ impl std::fmt::Display for RecordRefusal {
             RecordRefusal::Unreadable(why) => write!(f, "the record does not read: {why}"),
             RecordRefusal::WrongSigner { signer, why } => write!(f, "the record is signed by device {signer}, which may not write it: {why}"),
             RecordRefusal::LowerRevision { seen, got } => write!(f, "the record is at revision {got}, lower than revision {seen} this device has seen"),
+            RecordRefusal::LowerEpoch { seen, got } => write!(f, "the assistant record is at epoch {got}, lower than epoch {seen} this device accepted: it would undo an off"),
             RecordRefusal::Content(r) => write!(f, "the record is refused: {r}"),
         }
     }
@@ -952,6 +983,14 @@ pub struct OpenRecord<'a> {
     /// The highest revision of this kind this device has seen, if any: a
     /// lower one is refused.
     pub seen: Option<u64>,
+    /// The approval keys this machine pinned (`approval::PINS_KEY`): a
+    /// widening entry of the attributed assistant record a browser added
+    /// counts only under one of them (`attributed`, Telegram spec D14).
+    pub pins: &'a [crate::approval::Pin],
+    /// The highest assistant record epoch this device accepted: an
+    /// assistant record below it is refused, so no writer turns the
+    /// assistant back on by lowering the epoch an `off` raised.
+    pub epoch: u64,
 }
 
 /// The record `sealed`, opened and checked (D3): within `MAX_SEALED`, of
@@ -1024,7 +1063,7 @@ pub fn open_notebook(row: &Stored, at: &OpenRecord<'_>, record: &AssistantRecord
 /// `row` opened and held to the revision the registry gave it: a registry
 /// that relabels an old record with a higher revision would otherwise have
 /// the device take later real revisions for unchanged.
-fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
+pub(crate) fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let opened = open_record::<T>(&row.sealed, at)?;
     if opened.revision != row.revision {
         return Err(RecordRefusal::Unreadable(format!("it is signed at revision {} but the registry holds it as revision {}", opened.revision, row.revision)));

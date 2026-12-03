@@ -23,6 +23,8 @@
 //!   plaintext go out.
 
 use gruntas_core::Zeroizing;
+use gruntas_core::assistant::attributed;
+pub use gruntas_core::assistant::attributed::BrowserWrite;
 use gruntas_core::device_chain::{Chain, Kind, SignedEntry};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, DeviceSigner};
 use gruntas_core::host_command::{self, DecideRequest, HostAnswer, HostCommand, ListsQuery, MAX_SESSION_ID, MAX_STEER_TEXT, session_id_shaped};
@@ -175,6 +177,16 @@ pub struct CommandPost {
     /// The command's id, which the dashboard polls its answer by.
     pub command_id: String,
     pub to: String,
+    pub request: SignedRequest,
+}
+
+/// A write of the assistant record (`record_write`): the revision it
+/// writes, the one it replaces, and the signed PUT that carries it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordPut {
+    pub revision: u64,
+    pub replaces: u64,
     pub request: SignedRequest,
 }
 
@@ -577,6 +589,32 @@ impl Browser {
         let me = self.ready()?.device.id();
         let signing = self.keystore.signing_key()?;
         Ok(ApprovalPublication { published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?, fingerprint: key.fingerprint() })
+    }
+
+    /// The assistant record (`sealed`, as the registry holds it at
+    /// `revision`; none when it holds no attributed one) changed as `write`
+    /// says (Telegram spec D11, D14), sealed one revision up and signed as
+    /// the PUT that replaces exactly that revision. A step-up write takes
+    /// the approval key from `seed`, which only its own unlock derived;
+    /// the rest take none.
+    pub fn record_write(&mut self, user_id: &str, sealed: Option<&[u8]>, revision: u64, write: &BrowserWrite, seed: Option<&[u8]>, now_ms: i64) -> Result<RecordPut, String> {
+        use gruntas_core::assistant::{OpenRecord, RecordKind, Stored};
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = seed.map(|s| gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(s.to_vec()))).transpose()?;
+        let signing = self.keystore.signing_key()?;
+        let put = {
+            let l = self.ready()?;
+            let me = l.device.id();
+            let row = sealed.map(|b| Stored { revision, device: None, sealed: b.to_vec() });
+            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0 };
+            attributed::browser_put(row.as_ref(), &at, write, &me, &signing, key.as_ref(), now_ms)?
+        };
+        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&put.sealed), "revision": put.revision, "replaces": put.replaces } }).to_string();
+        let target = format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::AssistantV2.wire());
+        let request = self.sign("PUT", target, Some(body), now_ms)?;
+        Ok(RecordPut { revision: put.revision, replaces: put.replaces, request })
     }
 
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {

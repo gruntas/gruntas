@@ -53,6 +53,20 @@
         "string",
         "null"
       ]
+    },
+    "briefAt": {
+      "description": "The brief's time, `HH:MM` in the designated machine's local time,\noutside the designation (the Telegram spec, D11, D13): none falls\nback to the designation's (`AssistantRecord::brief_time`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wrapAt": {
+      "description": "The evening wrap's time, `HH:MM` in the designated machine's local\ntime (the Telegram spec, D13): none while the wrap is off, as it is\nby default.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "$defs": {

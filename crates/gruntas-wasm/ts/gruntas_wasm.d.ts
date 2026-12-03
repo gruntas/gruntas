@@ -224,6 +224,24 @@ export interface Approval {
     signature: string;
 }
 
+/** A browser's write of the assistant record (Telegram spec, D11, D14). Step-up writes (approvePlan, acceptRule, deleteRule, renewLease, resume) are made with the approval key; times are `HH:MM`, 24-hour. */
+export type RecordWrite =
+| { type: "approvePlan"; plan: string; steps: string[] }
+| { type: "acceptRule"; rule: Rule }
+| { type: "deleteRule"; rule: string }
+| { type: "renewLease" }
+| { type: "resume" }
+| { type: "off" }
+| { type: "focus"; focus: string | null }
+| { type: "times"; briefAt: string | null; wrapAt: string | null };
+
+/** A write of the assistant record, ready to send: the revision it writes, the one it replaces, and the signed PUT. */
+export interface RecordPut {
+    revision: number;
+    replaces: number;
+    request: SignedRequest;
+}
+
 /** An approval key published: the entry for the person's `approvalKeys` record (hex), and the key's fingerprint, which the device shows under Settings. */
 export interface ApprovalPublication {
     published: { device: string; key: string; signature: string };
@@ -310,6 +328,16 @@ export class BrowserDevice {
      */
     publishApprovalKey(userId: string, approvalSeed: Uint8Array): ApprovalPublication;
     /**
+     * The assistant record changed as `write` says (Telegram spec D11,
+     * D14): `sealed` as the registry holds it at `revision` (none: it holds
+     * no record in this release's format, which is refused), sealed one
+     * revision up and signed as the PUT that replaces exactly that one. A
+     * step-up write (a plan approved, a rule accepted or deleted, the lease
+     * renewed, resume) takes `approvalSeed`, wiped by the call as `approve`
+     * wipes it; the rest take an empty one.
+     */
+    recordWrite(userId: string, sealed: Uint8Array | null | undefined, revision: number, write: RecordWrite, approvalSeed: Uint8Array, nowMs: number): RecordPut;
+    /**
      * Builds, seals and signs a host command from typed fields, with the
      * person as its origin.
      */
@@ -350,6 +378,7 @@ export interface InitOutput {
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;

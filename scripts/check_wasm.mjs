@@ -23,7 +23,7 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 const OPERATIONS = [
   "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
-  "sealHostCommand", "approve", "publishApprovalKey", "lock",
+  "sealHostCommand", "approve", "publishApprovalKey", "recordWrite", "lock",
 ];
 // What wasm-bindgen adds to every class, and to every module.
 const GENERATED = ["free", "[Symbol.dispose]"];
@@ -33,7 +33,7 @@ const INTERNAL = /^(memory|__wbindgen_\w+|__abort_handler|__instance_terminated|
 // taken off: the language's own built-ins it reads and writes values with, an
 // error to throw, and the browser's random numbers. A new one is a new
 // capability, and fails here until it is read and added. `copy_to_typed_array`
-// writes a `&mut [u8]` back into the caller's array: how `approve` and
+// writes a `&mut [u8]` back into the caller's array: how `approve`, `recordWrite` and
 // `publishApprovalKey` wipe the approval seed there too.
 const IMPORT_STEMS = new Set([
   "__wbindgen_object_drop_ref", "__wbindgen_object_clone_ref", "__wbindgen_generic",

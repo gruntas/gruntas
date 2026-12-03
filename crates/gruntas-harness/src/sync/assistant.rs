@@ -23,7 +23,8 @@
 
 use super::auto::Config;
 use gruntas_client::assistant::basis::{Setting, Target};
-use gruntas_client::assistant::{open_stored, AssistantRecord, Fetched, OpenRecord, RecordKind, RecordRefusal, RecordStore};
+use gruntas_client::assistant::attributed::{self, ReadError};
+use gruntas_client::assistant::{AssistantRecord, OpenRecord, RecordRefusal, RecordStore};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
 use std::path::Path;
@@ -115,8 +116,11 @@ pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String)
     let Some(o) = c.announce.as_ref() else { return Err(HostAnswer::refused("host_failed", "this host takes no commands")) };
     let a = (o.keys)(false).map_err(|(_, why)| unread("records_unreachable", why))?;
     let person = a.api.user_id().map_err(|e| unread("records_unreachable", e.fix()))?;
-    let floor = c.gruntas_home.as_deref().map_or(0, |h| super::records::seen_assistant(h, &person, &a.device));
-    let at = OpenRecord { person: &person, keys: &a.keys, chain: &a.chain, seen: (floor > 0).then_some(floor) };
+    let home = c.gruntas_home.as_deref();
+    let floor = home.map_or(0, |h| super::records::seen_assistant(h, &person, &a.device));
+    let epoch = home.map_or(0, |h| super::records::seen_assistant_epoch(h, &person, &a.device));
+    let pins = home.map_or_else(Vec::new, super::remote::pins_in);
+    let at = OpenRecord { person: &person, keys: &a.keys, chain: &a.chain, seen: (floor > 0).then_some(floor), pins: &pins, epoch };
     let record = reread(&super::records::Registry(&a.api), &at)?;
     Ok((record, a.device, person))
 }
@@ -127,11 +131,12 @@ pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String)
 /// refuse; none ever written is the default record, which refuses every
 /// action.
 pub fn reread(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<AssistantRecord, HostAnswer> {
-    match store.get(RecordKind::Assistant, 0) {
-        Err(r) => Err(unread(&r.code, format!("{}: {}", r.code, r.message))),
-        Ok(Fetched::Record(row)) => open_stored(&row, at).map(|o| o.record).map_err(|r| unread(r.code(), r.to_string())),
-        Ok(Fetched::Absent) if at.seen.is_none() => Ok(AssistantRecord::default()),
-        Ok(_) => Err(unread(RecordRefusal::LowerRevision { seen: at.seen.unwrap_or_default(), got: 0 }.code(), format!("the registry holds no assistant record, though this machine accepted revision {}", at.seen.unwrap_or_default()))),
+    match attributed::follow(store, at) {
+        Err(ReadError::Store(r)) => Err(unread(&r.code, format!("{}: {}", r.code, r.message))),
+        Err(ReadError::Record(r)) => Err(unread(r.code(), r.to_string())),
+        Ok(Some(f)) => Ok(f.opened.record),
+        Ok(None) if at.seen.is_none() => Ok(AssistantRecord::default()),
+        Ok(None) => Err(unread(RecordRefusal::LowerRevision { seen: at.seen.unwrap_or_default(), got: 0 }.code(), format!("the registry holds no assistant record, though this machine accepted revision {}", at.seen.unwrap_or_default()))),
     }
 }
 

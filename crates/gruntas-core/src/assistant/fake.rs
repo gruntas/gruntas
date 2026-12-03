@@ -48,13 +48,19 @@ pub struct Person {
 
 impl Person {
     pub fn new(id: &str, names: &[&str]) -> Person {
+        Person::with_browsers(id, names, &[])
+    }
+
+    /// A person as `new` makes one, with browser devices named `browsers`
+    /// on the list after the machines.
+    pub fn with_browsers(id: &str, names: &[&str], browsers: &[&str]) -> Person {
         assert!(!names.is_empty(), "a person has a device");
-        let devices: Vec<Device> = names.iter().map(|n| Device { name: n.to_string(), key: DeviceKey::generate(), signing: SigningKey::generate() }).collect();
+        let devices: Vec<Device> = names.iter().chain(browsers).map(|n| Device { name: n.to_string(), key: DeviceKey::generate(), signing: SigningKey::generate() }).collect();
         let k = RecoveryKit::generate().device();
         let kit = Device { name: "recovery kit".into(), key: k.key, signing: k.signing };
         let first = &devices[0];
         let (chain, start) = Chain::start(first.subject(Kind::Device), &first.signing, Some((kit.subject(Kind::Recovery), &kit.signing)), T).expect("a device list starts");
-        let adds = devices[1..].iter().map(|d| Change::Add(d.subject(Kind::Device))).collect::<Vec<_>>();
+        let adds = devices[1..].iter().enumerate().map(|(i, d)| Change::Add(d.subject(if i + 1 < names.len() { Kind::Device } else { Kind::Browser }))).collect::<Vec<_>>();
         let chain = if adds.is_empty() { chain } else { chain.batch(&start.newest, adds, first.id(), &first.signing, T + 1).expect("devices are added").0 };
         let keys = UserKeys::new(start.newest, []).expect("the user key");
         Person { id: id.into(), devices, kit, chain, keys }
@@ -73,7 +79,7 @@ impl Person {
 
     /// What a reader of this person holds a record to, having seen `seen`.
     pub fn reader(&self, seen: Option<u64>) -> super::OpenRecord<'_> {
-        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen }
+        super::OpenRecord { person: &self.id, keys: &self.keys, chain: &self.chain, seen, pins: &[], epoch: 0 }
     }
 
     /// An assistant record with the assistant on: `device` designated
