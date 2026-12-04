@@ -422,6 +422,10 @@ struct Client {
     /// On the unix socket, which only this user can open: the WebSocket,
     /// whose token is a file's, is not (`pairingOffer`, `pairingAnswer`).
     local: bool,
+    /// List changes made off the thread and not yet answered: a hook that
+    /// closed its side after asking is answered before it is let go.
+    pending: Rc<std::cell::Cell<u32>>,
+    settled: Rc<Notify>,
 }
 
 pub(super) type Shared = Rc<RefCell<State>>;
@@ -867,7 +871,7 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
     let id = s.next_client;
     let outbox = Rc::new(Outbox::new(s.opts.caps));
     outbox.push("", control(&ServerFrame::Welcome { protocol_version: PROTOCOL_VERSION, gruntas_version: s.opts.gruntas_version.clone(), pid: std::process::id(), epoch: s.epoch }));
-    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none() });
+    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default() });
     s.wake.notify_one();
     Ok((id, outbox))
 }
@@ -919,6 +923,14 @@ async fn connection(stream: UnixStream, state: Shared) {
         match serde_json::from_str::<ClientFrame>(&line) {
             Ok(f) => dispatch(&state, id, f),
             Err(e) => eprintln!("client {id}: a line that is no frame ({e}): {}", line.chars().take(200).collect::<String>()),
+        }
+    }
+    // A list change still being made is answered first: the hook closes
+    // its side once it has asked.
+    let waiting = state.borrow().clients.get(&id).map(|c| (c.pending.clone(), c.settled.clone()));
+    if let Some((pending, settled)) = waiting {
+        while pending.get() > 0 {
+            settled.notified().await;
         }
     }
     gone(&state, id);
@@ -1070,23 +1082,17 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         }
         ClientFrame::Activity { id: cmd_id, activity } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due, mut list, mut answered, mut renewed, mut hold) = (None, false, None, Vec::new(), false, None);
+            let (mut task, mut report_due, mut answered, mut renewed, mut hold) = (None, false, Vec::new(), false, None);
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
                 true if s.stopping => Some(error_info(&stopping_error())),
-                // A list's change (lists-and-decisions D2, D3): this daemon
-                // is its single writer, and judges who may make it.
+                // A list's change (lists-and-decisions D2, D3; central
+                // state D4): this daemon judges who may make it, and makes
+                // it off its thread, through the store when there is one.
                 true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. }) => {
-                    let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
-                    let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
-                    match super::lists::take(&dir, &activity, &s.registry, &s.tasks, sessions.as_deref(), jiff::Timestamp::now()) {
-                        Ok((l, a)) => {
-                            (list, answered) = (Some(Box::new(l)), a);
-                            None
-                        }
-                        Err(r) => Some(error_info(&EngineError::new(r.code(), r.to_string()))),
-                    }
+                    drop(s);
+                    return list_activity(state, id, cmd_id, activity);
                 }
                 // A report is the session's own: one that is not registered
                 // (or whose harness is gone) has no status to keep.
@@ -1120,7 +1126,7 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list, answered, renewed, hold }));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list: None, answered, renewed, hold }));
         }
         ClientFrame::Lists { id: cmd_id, call } => {
             let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
@@ -1292,7 +1298,12 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
         let failed = |e: std::io::Error| Refusal::Invalid(format!("this machine's lists could not be read or written: {e}"));
         match &call {
             LocalCall::Decisions { .. } => Store::read(&dir, now).map_err(failed).and_then(|mut s| super::lists::local(&mut s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)),
-            _ => Store::update(&dir, now, |s| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e))),
+            // Asking and resolving change the list record: through the
+            // store when there is one (central state D4).
+            _ => {
+                let shared = crate::sync::shared_lists::installed();
+                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e)))
+            }
         }
     })
     .await
@@ -1301,6 +1312,51 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
     if s.clients.contains_key(&client) {
         s.send(client, "", control(&lists_frame(cmd_id, answer)));
     }
+}
+
+/// A list's change (lists-and-decisions D2, D3; central state D4) from
+/// client `id`: this daemon judges who may make it, and makes it off its
+/// thread (`list_change`), through the store when there is one.
+fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
+    let mut s = state.borrow_mut();
+    let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+    match super::lists::asker(&activity, &s.registry, &s.tasks, sessions.as_deref()) {
+        Ok(who) => {
+            let Some(c) = s.clients.get(&id) else { return };
+            let held = (c.pending.clone(), c.settled.clone());
+            held.0.set(held.0.get() + 1);
+            drop(s);
+            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, activity, who, held));
+        }
+        Err(r) => {
+            let error = Some(error_info(&EngineError::new(r.code(), r.to_string())));
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task: None, report_due: false, list: None, answered: Vec::new(), renewed: false, hold: None }));
+        }
+    }
+}
+
+/// A session's list change (`Activity::List` or `ListTask`) by `who`, made
+/// off the daemon's thread (`lists::take`: it may read and write the
+/// store), answered on `client`.
+async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, activity: Activity, who: super::lists::Asker, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
+    let done = tokio::task::spawn_blocking(move || {
+        let shared = crate::sync::shared_lists::installed();
+        super::lists::take(&dir, &activity, &who, shared.as_deref(), jiff::Timestamp::now())
+    })
+    .await
+    .unwrap_or_else(|e| Err(gruntas_client::lists::Refusal::Invalid(format!("the list's change failed: {e}"))));
+    let (list, answered, error) = match done {
+        Ok((l, a)) => (Some(Box::new(l)), a, None),
+        Err(r) => (None, Vec::new(), Some(error_info(&EngineError::new(r.code(), r.to_string())))),
+    };
+    let mut s = state.borrow_mut();
+    if s.clients.contains_key(&client) {
+        s.send(client, "", control(&ServerFrame::Activity { id: cmd_id, error, task: None, report_due: false, list, answered, renewed: false, hold: None }));
+    }
+    // Whether or not the client is still here, so its connection is let go.
+    pending.set(pending.get().saturating_sub(1));
+    settled.notify_one();
 }
 
 /// A `line` frame around `json`, the line already encoded: built by hand so

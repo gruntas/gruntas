@@ -131,6 +131,9 @@ struct World {
     account: AccountKey,
     /// The person's device list, which every machine is put on.
     people: std::sync::Mutex<People>,
+    /// How far the registry's clock runs ahead: a test lets a lease lapse
+    /// without waiting it out.
+    shift: std::sync::Arc<std::sync::atomic::AtomicI64>,
     _registry: gruntas_devregistry::Running,
 }
 
@@ -151,7 +154,8 @@ impl World {
         let root = std::env::temp_dir().join(format!("gruntas-sync-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+        let shift = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), ..Default::default() }).unwrap();
         let api = format!("{}/v1", registry.url());
         let relay = TcpListener::bind("127.0.0.1:0").unwrap();
         let relay_url = format!("ws://{}", relay.local_addr().unwrap());
@@ -161,7 +165,7 @@ impl World {
         let root = root.canonicalize().unwrap();
         let scenario = root.join("scenario.jsonl");
         std::fs::write(&scenario, scenario_text()).unwrap();
-        World { name: name.into(), root, api, relay: relay_url, scenario, account: AccountKey::generate(), people: Default::default(), _registry: registry }
+        World { name: name.into(), root, api, relay: relay_url, scenario, account: AccountKey::generate(), people: Default::default(), shift, _registry: registry }
     }
 
     /// The environment that gives a machine's home Claude Code — the fake,
@@ -1431,13 +1435,18 @@ impl Moving {
 
     /// `ask`, the take carrying `origin`.
     fn ask_as(&self, w: &World, n: u32, cwd: &std::path::Path, origin: Option<gruntas_client::protocol::Origin>) -> gruntas_client::host_command::HostAnswer {
-        use gruntas_client::host_command::{self, HostCommand};
+        let take = gruntas_client::host_command::HostCommand::Take { session_id: self.session.clone(), cwd: cwd.display().to_string(), origin, from_log: None };
+        self.send(w, n, &take)
+    }
+
+    /// C's `take` `n`, sent to B, and B's answer, opened.
+    fn send(&self, w: &World, n: u32, take: &gruntas_client::host_command::HostCommand) -> gruntas_client::host_command::HostAnswer {
+        use gruntas_client::host_command;
         let [_, b, c] = &self.ids;
         let keys = Keystore::new(&self.c.home.join(".gruntas")).user_keys().unwrap().unwrap();
         let chain = w.people.lock().unwrap().chain().clone();
         let id = format!("0190f3c1-8a2b-4c4d-9e5f-{n:012x}");
-        let take = HostCommand::Take { session_id: self.session.clone(), cwd: cwd.display().to_string(), origin };
-        let sealed = host_command::seal_command(&take, &id, c, b, &keys, chain.generation()).unwrap();
+        let sealed = host_command::seal_command(take, &id, c, b, &keys, chain.generation()).unwrap();
         self.c.api.send_host_command(&b.to_string(), &id, &sealed).unwrap();
         // B sees it at its next refresh, within 10 s, and the take waits on
         // A's handoff: a loaded runner is given room for both.
@@ -1490,6 +1499,53 @@ fn r_hand_4_a_third_device_moves_a_session_from_a_to_b() {
     assert!(b_log().contains("hello from c on b"), "the turn ran on B: {}", b_log());
     let a_log = std::fs::read_to_string(m.a.home.join(".gruntas/sessions").join(&session).join("events.jsonl")).unwrap_or_default();
     assert!(!a_log.contains("hello from c on b"), "and not on A");
+}
+
+/// Central state D18, D16 (CS09): A's machine asleep — its host gone, its
+/// lease lapsed — a person continues the session on B from its synced log:
+/// a `take` with `fromLog` naming the repository. While A's lease holds, B's
+/// `gruntas sync take --from-log` refuses, since a handoff can move the work;
+/// once it lapses, B picks its own clone of that repository, continues the
+/// session there in a fresh worktree at the pushed commits, keeping its id
+/// (so a list it holds follows it), and hosts it.
+#[test]
+fn cs09_a_session_whose_host_sleeps_continues_on_another_machine_from_its_synced_log() {
+    use gruntas_client::host_command::{HostAnswer, HostCommand};
+    use gruntas_client::protocol::{Attendance, Origin, OriginKind};
+    let w = World::new("fromlog");
+    let mut m = Moving::new(&w, |_| {});
+    // B's clone names the repository by a remote that normalises (a local
+    // path does not), fetched from the local origin.
+    let origin = w.root.join("origin").display().to_string();
+    git(&m.b.repo, &["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"]);
+    git(&m.b.repo, &["config", &format!("url.{origin}.insteadOf"), "https://git.example.invalid/acme/app.git"]);
+    let person = Some(Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: Some(Attendance::Attended), via: None });
+    let cont = |project: &str| HostCommand::Take { session_id: m.session.clone(), cwd: String::new(), origin: person.clone(), from_log: Some(project.into()) };
+
+    let none = m.send(&w, 1, &cont("git.example.invalid/acme/other"));
+    assert!(matches!(&none, HostAnswer::Refused { code, .. } if code == "no_clone"), "{none:?}");
+    let awake = m.send(&w, 2, &cont("git.example.invalid/acme/app"));
+    let HostAnswer::Refused { code, message } = &awake else { panic!("not refused while A hosts: {awake:?}") };
+    assert!(code == "take_refused" && message.contains("has a host that is up"), "a host that is up hands its work over instead: {message}");
+    assert_eq!(m.holder(), Some(m.ids[0].to_string()), "nothing moved");
+
+    // A sleeps: its host gone without a word, its lease lapsed.
+    let _ = m._host_a.child.kill();
+    let _ = m._host_a.child.wait();
+    w.shift.store((gruntas_harness::sync::host::LEASE_TTL as i64 + 5) * 1000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(m.holder(), None, "A's lease lapsed");
+
+    let taken = m.send(&w, 3, &cont("git.example.invalid/acme/app"));
+    assert_eq!(taken, HostAnswer::Taken { session_id: m.session.clone() }, "B's take.log: {}", std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while m.holder() != Some(m.ids[1].to_string()) {
+        assert!(Instant::now() < deadline, "B never took the lease");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let take_log = std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default();
+    assert!(take_log.contains("from its synced log") && take_log.contains("uncommitted work on its last machine stays there"), "{take_log}");
+    let b_log = std::fs::read_to_string(m.b.home.join(".gruntas/sessions").join(&m.session).join("events.jsonl")).unwrap_or_default();
+    assert!(b_log.contains("\"session.moved\""), "the session keeps its id and its log on B: {b_log}");
 }
 
 /// R-CRED-1, R-HAND-4: B has no Claude Code for the instance the session runs on.

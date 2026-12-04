@@ -118,6 +118,24 @@ pub const LABEL_APPROVAL_V1: &[u8] = b"gruntas/approval/v1";
 /// (`assistant::signed_message`): sealing to the person proves the person,
 /// not the device.
 pub const LABEL_RECORD_SIGNATURE_V1: &[u8] = b"gruntas/record-signature/v1";
+/// A record of the central store (`store`, central state D7, D9): every
+/// kind is sealed under this one label, its kind and id bound beside it.
+pub const LABEL_STORE_RECORD_V1: &[u8] = b"gruntas/store-record/v1";
+pub const LABEL_STORE_RECORD_V1_KEY: &[u8] = b"gruntas/store-record/v1-key";
+/// The store's id key, a person record (`store::id_key`, central state D6).
+pub const LABEL_STORE_ID_KEY_V1: &[u8] = b"gruntas/store-id-key/v1";
+pub const LABEL_STORE_ID_KEY_V1_KEY: &[u8] = b"gruntas/store-id-key/v1-key";
+/// What the writing device signs inside a store record
+/// (`store::signed_message`, central state D7).
+pub const LABEL_STORE_SIGNATURE_V1: &[u8] = b"gruntas/store-signature/v1";
+/// The HMAC that names a store record (`store::IdKey`, central state D6).
+pub const LABEL_STORE_ID_V1: &[u8] = b"gruntas/store-id/v1";
+/// What a remote surface's approval key signs over an answer intent
+/// (`store::intent`, central state D12).
+pub const LABEL_ANSWER_APPROVAL_V1: &[u8] = b"gruntas/answer-approval/v1";
+/// A decision's question and options as an answer intent hashes them
+/// (`store::intent::question_hash`, central state D11).
+pub const LABEL_QUESTION_V1: &[u8] = b"gruntas/question/v1";
 /// A plan step's hash (`assistant::step_hash`) and a ledger entry's
 /// (`assistant::LedgerEntry::hash`).
 pub const LABEL_PLAN_STEP_V1: &[u8] = b"gruntas/plan-step/v1";
@@ -584,6 +602,10 @@ pub enum Label {
     AssistantRecord,
     /// The assistant's notebook (`assistant`).
     Notebook,
+    /// A record of the central store (`store`).
+    StoreRecord,
+    /// The central store's id key (`store::id_key`).
+    StoreIdKey,
     /// The person's published approval keys (`approval`).
     ApprovalKeys,
     /// The assistant record, attributed (`assistant::attributed`).
@@ -600,6 +622,8 @@ impl Label {
             Label::AnswerRecord => LABEL_ANSWER_RECORD_V1,
             Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1,
             Label::Notebook => LABEL_NOTEBOOK_V1,
+            Label::StoreRecord => LABEL_STORE_RECORD_V1,
+            Label::StoreIdKey => LABEL_STORE_ID_KEY_V1,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
         }
@@ -614,6 +638,8 @@ impl Label {
             Label::AnswerRecord => LABEL_ANSWER_RECORD_V1_KEY,
             Label::AssistantRecord => LABEL_ASSISTANT_RECORD_V1_KEY,
             Label::Notebook => LABEL_NOTEBOOK_V1_KEY,
+            Label::StoreRecord => LABEL_STORE_RECORD_V1_KEY,
+            Label::StoreIdKey => LABEL_STORE_ID_KEY_V1_KEY,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1_KEY,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
         }
@@ -1338,6 +1364,18 @@ impl SigningKey {
         Ok(self.0.sign(message).to_bytes())
     }
 
+    /// Signs a message that starts with `label`, one of the store's
+    /// (`LABEL_STORE_SIGNATURE_V1` for a record, `LABEL_ANSWER_APPROVAL_V1`
+    /// for an approval key's signature over an answer intent), so neither
+    /// is ever another kind of signature.
+    pub fn sign_labelled(&self, label: StoreSignature, message: &[u8]) -> Result<[u8; 64], Error> {
+        use ed25519_dalek::Signer as _;
+        if !message.starts_with(label.bytes()) {
+            return Err(err("a store signature signs a message under its own label"));
+        }
+        Ok(self.0.sign(message).to_bytes())
+    }
+
     /// Signs one entry of the attributed assistant record
     /// (`assistant::attributed::entry_message`, which starts with
     /// `LABEL_RECORD_ENTRY_V1`), so it is never a whole record's.
@@ -1359,6 +1397,33 @@ impl SigningKey {
         }
         Ok(self.0.sign(message).to_bytes())
     }
+}
+
+/// The labels the store's signatures sign under (`SigningKey::sign_labelled`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreSignature {
+    /// A store record, by its writing device.
+    Record,
+    /// An answer intent, by a remote surface's approval key.
+    AnswerApproval,
+}
+
+impl StoreSignature {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            StoreSignature::Record => LABEL_STORE_SIGNATURE_V1,
+            StoreSignature::AnswerApproval => LABEL_ANSWER_APPROVAL_V1,
+        }
+    }
+}
+
+/// HMAC-SHA-256 of `message` under `key`: the store's record ids
+/// (`store::IdKey`), so nothing outside this crate names a MAC.
+pub fn hmac_sha256(key: &[u8; KEY], message: &[u8]) -> [u8; 32] {
+    use hmac::Mac as _;
+    let mut m = hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    m.update(message);
+    m.finalize().into_bytes().into()
 }
 
 /// A device's signing key, signing the registry calls that act as the
@@ -1430,6 +1495,17 @@ impl SigningPublic {
         let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
         let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
         key.verify_strict(&relay_join_message(role, session, nonce, device, &origin), &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
+    }
+
+    /// Checks a store signature (`SigningKey::sign_labelled`), strictly.
+    pub fn verify_labelled(&self, label: StoreSignature, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+        let bad = || err("the signature does not verify");
+        if !message.starts_with(label.bytes()) {
+            return Err(bad());
+        }
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
+        let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
+        key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
     }
 
     /// Checks a record's signature (`SigningKey::sign_record`), strictly.

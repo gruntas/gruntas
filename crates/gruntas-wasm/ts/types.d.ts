@@ -73,7 +73,8 @@ export type CommandRequest =
   | { type: "ring"; nonce: string }
   | { type: "assistantRequest"; text: string }
   | { type: "ledger"; page?: string | null }
-  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
+  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string }
+  | { type: "continue"; session: string; project: string; via?: string | null };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {
@@ -342,4 +343,75 @@ export interface RingPreferences {
   quiet: { from: string; to: string } | null;
   budget: number | null;
   timeZone: string;
+}
+
+/**
+ * An answer's progress (central state D19): sent, queued for the holder's machine, accepted or refused by it; or,
+ * said by this reader and never by the holder, replaced by a later answer or set aside (expired, retracted, not
+ * verifying).
+ */
+export interface Progress {
+  /** The answer id, hex. */
+  answer: string;
+  state: "sent" | "queued" | "accepted" | "refused" | "replaced" | "set_aside";
+  /** A person's answer, or an agent's; null when unknown. */
+  by: "person" | "agent" | null;
+  choice: { option: string } | { text: string } | null;
+  /** This browser gave it. */
+  mine: boolean;
+  /** Why it was refused, replaced or set aside, in words. */
+  reason: string | null;
+}
+
+/** One decision of a list in the store, folded. `decision` is the `lists` module's shape, left open here. */
+export interface StoreDecision {
+  decision: Record<string, unknown>;
+  effective: Progress | null;
+  answers: Progress[];
+}
+
+/** A list in the store. `list` is the `lists` module's shape, left open here. */
+export interface StoreList {
+  /** Its record id, hex. */
+  id: string;
+  list: Record<string, unknown>;
+  decisions: StoreDecision[];
+  holderDevice: string | null;
+  holderName: string | null;
+  holderOnline: boolean;
+  /** How long the holder's machine has been offline, ms. */
+  holderOfflineMs: number | null;
+  /** Offline ten minutes or more: Continue on another machine is offered. */
+  continueOffered: boolean;
+}
+
+/** A machine as the store shows it. */
+export interface StoreMachine {
+  device: string;
+  name: string;
+  /** It has a head in the store. */
+  capable: boolean;
+  /** Its head was written within the presence lapse. */
+  fresh: boolean;
+  headMs: number | null;
+  board: Board;
+}
+
+/** What the inbox draws from the central store. */
+export interface StoreView {
+  /** The feed's cursor, to ask with next. */
+  cursor: number;
+  /** A page was cut at its size: ask again at once. */
+  more: boolean;
+  /** The store's id key is held, so lists and sessions read. */
+  keyed: boolean;
+  machines: StoreMachine[];
+  lists: StoreList[];
+  problems: string[];
+}
+
+/** An answer intent, signed as the PUT that writes it. */
+export interface AnswerPut {
+  answer: string;
+  request: SignedRequest;
 }

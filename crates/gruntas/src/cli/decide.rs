@@ -1,6 +1,15 @@
 //! `gruntas decide <decision> <option|text…>` (lists-and-decisions R-DEC-8,
-//! D9, D10): an answer to one of this machine's decisions, given as its
-//! owning daemon takes every answer (`sync::lists::answer`).
+//! D9, D10): an answer to a decision. When the central store holds it, the
+//! answer is a signed intent there (central state D11–D13,
+//! `sync::answers`), which the daemon hosting the list's holder rules on
+//! and applies — at once when that is this machine's — and the command
+//! says where it stands (D19). A person's answer from a terminal counts as
+//! a person's only on the holder's own machine (D12), so elsewhere it is
+//! refused, pointing there or at the phone. A decision no longer open (a
+//! rule's answer a person replaces until it is applied, the assistant's
+//! D10), or one the store does not hold, is answered as before the store,
+//! as this machine's owning daemon takes every answer
+//! (`sync::lists::answer`).
 //!
 //! Run from within an agent's session (its harness among this process's
 //! ancestors), it is that agent's answer, terminal or not, held to the
@@ -55,6 +64,13 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
+    super::synced::install_store_lists(ctx);
+    if let Some(shared) = gruntas_harness::sync::shared_lists::installed()
+        && let Ok(Some((held, d))) = gruntas_harness::sync::answers::find(&shared, decision.trim())
+        && d.state == DecisionState::Open
+    {
+        return through_store(ctx, &shared, &held, &dir, &sessions, decision.trim(), choice, &origin);
+    }
     let request = DecideRequest { decision: decision.trim().to_string(), choice, origin, approval: None };
     let decided = gruntas_harness::sync::lists::answer(&dir, &sessions, &user, &k.device.to_string(), &request, jiff::Timestamp::now())
         .map_err(|e| fail("lists_unreadable", format!("this machine's lists could not be read or written: {e}")))?;
@@ -72,6 +88,67 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Ok(());
     }
     let data = json!({ "decision": d.id, "state": d.state, "answer": d.answer });
+    super::sessions::emit_data(ctx, data, summary)
+}
+
+/// `choice` on the store's decision `decision`, of the list record `held`,
+/// written as an intent (central state D11), ruled on and applied at once
+/// when this machine hosts the holder; where it stands said.
+#[allow(clippy::too_many_arguments)]
+fn through_store(ctx: &mut Ctx, shared: &gruntas_harness::sync::shared_lists::Shared, held: &gruntas_harness::sync::shared_lists::Held, dir: &std::path::Path, sessions: &std::path::Path, decision: &str, choice: Choice, origin: &Origin) -> Result<(), Error> {
+    use gruntas_harness::sync::answers;
+    let holder = held.record.list.holder.session.clone();
+    let now = jiff::Timestamp::now;
+    let host = shared.host_of(&holder, now()).ok().flatten();
+    // The holder's machine as its ruler takes it (`answers::holds`): the
+    // one whose head names the holder, else the one that hosted it.
+    let (here, hosted) = (|s: &str| gruntas_harness::sync::lists::here(dir, s), |s: &str| gruntas_harness::sync::lists::hosted(dir, s));
+    let h = answers::Holder { dir, sessions, here: &here, hosted: &hosted };
+    let mine = answers::holds(&h, shared, held, now());
+    let person = origin.kind == OriginKind::Person;
+    if person && !mine {
+        let at = host.map_or(held.signer, |(d, _)| d);
+        let machine = shared.chain().devices().iter().find(|d| d.id() == at).map_or_else(|| "the machine holding its list".to_string(), |d| clean(&d.name));
+        return Err(fail("not_holders_machine", format!("decision {} is held on {machine}: a person answers it on {machine}'s terminal (`gruntas decide` there) or from your phone; from this terminal it would count as an agent's answer", clean(decision))));
+    }
+    let attended = origin.attendance != Some(gruntas_client::protocol::Attendance::Unattended);
+    let intent_origin = match person {
+        true => gruntas_client::store::intent::IntentOrigin { kind: OriginKind::Person, session: None, attended: true, via: None, role: None, ancestry: Vec::new() },
+        false => answers::origin_of(origin.kind, origin.session_id.as_deref(), attended, None, sessions),
+    };
+    let a = answers::Answering { decision: decision.to_string(), choice, origin: intent_origin, verified: false };
+    let mut st = match answers::send(shared, &a, None, now()) {
+        Ok(Ok(st)) => st,
+        Ok(Err(r)) => return Err(fail(r.code(), r.to_string())),
+        Err(why) => return Err(fail("store_unreachable", format!("the answer could not be written to the store: {why}"))),
+    };
+    // This machine hosts the holder: its ruling, and the apply, now.
+    if mine {
+        if let Err(why) = answers::rule(&h, shared, now()) {
+            eprintln!("gruntas: the answer is in the store, and this machine could not rule on it yet ({why}); its daemon does");
+        }
+        if let Ok(Some(again)) = answers::status(shared, &st.answer, now()) {
+            st = again;
+        }
+    } else {
+        // A machine online rules within a few seconds: its word.
+        st = answers::settle(shared, st, std::time::Duration::from_secs(8));
+    }
+    if let Some(code) = answers::refusal_code(&st.progress) {
+        return Err(fail(code, format!("decision {}: {}", clean(decision), st.line())));
+    }
+    let mut summary = format!("Decision {}: {}", clean(decision), st.line());
+    if matches!(st.progress, gruntas_client::store::fold::Progress::Accepted { applied: true, .. }) {
+        summary = format!("Decision {} is answered: {} — {}", clean(decision), won(&st.decision), st.line());
+        if let Some(by) = answers::answered_by(&st.decision).filter(|_| !person) {
+            summary += &format!(" ({by})");
+        }
+    }
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    let data = json!({ "decision": clean(decision), "answer": st.answer, "progress": st.progress, "line": st.line(), "machine": st.machine, "state": st.decision.state, "answered": st.decision.answer });
     super::sessions::emit_data(ctx, data, summary)
 }
 
@@ -125,6 +202,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
+    super::synced::install_store_lists(ctx);
     let mut outcomes = Vec::new();
     for (i, item) in b.decisions.iter().enumerate() {
         let mut o = Outcome { number: item.number, decision: clean(&item.decision), answered: None, skipped: None };

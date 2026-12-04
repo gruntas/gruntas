@@ -23,6 +23,10 @@
 //!   that published it and checked against the device list.
 //! - `status`: each agent session's A2A Task, the sealed board a machine
 //!   publishes of them, and the counts the registry sees.
+//! - `store`: the central store's records — sealed to the person, signed
+//!   by the writing device, named by HMACs under the id key, chained and
+//!   pinned — the answer intent, the head, and the fold that says each
+//!   decision's effective answer.
 //! - `approval`: a browser device's approval key, the step-up acts it
 //!   signs, the pins a machine keeps, and the check a target runs.
 //! - `assistant`: the assistant's two records sealed to the person, its
@@ -87,6 +91,7 @@ pub mod remote;
 pub mod ring;
 pub mod session_record;
 pub mod status;
+pub mod store;
 pub mod user_key;
 
 /// A secret the caller holds for a moment — the kit's words — wiped on drop.

@@ -8,18 +8,21 @@
 //! ever hold ciphertext (R-E2E-1).
 
 pub mod announce;
+pub mod answers;
 pub mod assistant;
 pub mod auto;
 pub mod boards;
 pub mod commands;
 pub mod designated;
 pub mod direct;
+pub mod feed;
 pub mod fleet;
 pub mod god;
 pub mod handoff;
 pub mod host;
 pub mod hosts;
 pub mod introduce;
+pub mod list_outbox;
 pub mod lists;
 pub mod load;
 pub mod mdns;
@@ -29,6 +32,8 @@ pub mod records;
 pub mod remote;
 pub mod rings;
 pub mod rules;
+pub mod shared_lists;
+pub mod status_store;
 pub mod store;
 pub mod tailscale;
 pub mod triggers;

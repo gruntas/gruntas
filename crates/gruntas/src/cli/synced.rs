@@ -562,6 +562,35 @@ pub(super) fn announcer(ctx: &mut Ctx, fresh: bool) -> Result<gruntas_harness::s
     Ok(gruntas_harness::sync::announce::Announcer { api, keys: k.user, chain: k.chain, device: k.device })
 }
 
+/// This device's handle on the store's lists (central state D4): its keys
+/// as the list leaves them current, its signed client, and the person's id
+/// key, read or minted. Not set up here, or the registry unreachable, is
+/// an error. Asks the registry: never on the daemon's thread.
+pub(crate) fn shared_lists(ctx: &mut Ctx) -> Result<gruntas_harness::sync::shared_lists::Shared, Error> {
+    ready(ctx)?;
+    let k = keys(ctx)?;
+    let api = Arc::new(signed(ctx, &k, "the store's lists")?);
+    let signing = k.signing()?;
+    let keys = gruntas_harness::sync::shared_lists::Keys { api, device: k.device, signing, keys: k.user, chain: k.chain };
+    gruntas_harness::sync::shared_lists::Shared::connect(keys).map_err(|why| fail("store_unreachable", format!("the store's lists could not be reached: {why}")))
+}
+
+/// The store's lists installed for this process (`gruntas decide`), so an
+/// answer given here lands in the list record, not only in `lists.json`,
+/// which the next change from the store would write over (central state
+/// D4). Connected when first needed.
+pub(super) fn install_store_lists(ctx: &Ctx) {
+    let f = ctx.f.clone();
+    gruntas_harness::sync::shared_lists::install(Box::new(move || super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())));
+}
+
+/// This machine's handle on the store's lists, for a reader outside the
+/// daemon (gruntas_lists): none when sync is not set up here or the
+/// registry is not reached.
+pub(crate) fn store_lists() -> Option<gruntas_harness::sync::shared_lists::Shared> {
+    super::host::own_ctx(&super::flags::Flags::default(), |ctx| shared_lists(ctx).ok())
+}
+
 /// The `Placer` gruntas-mcp's delegation places by (R-ALLOC-11), made on
 /// the first call that asks and then kept, so its placements of the last 30
 /// seconds count: none when sync is not set up here. When `local`, its
@@ -657,8 +686,14 @@ fn log_id_for(ctx: &Ctx, id: &str) -> Option<String> {
 /// its repository. Nothing moves until this machine has shown it can run
 /// the session — its instance here by name, signed in, its model reachable,
 /// a backend's repository trusted — so a refusal leaves it on its host.
+///
+/// `--from-log` continues it here instead, for a session whose host is
+/// asleep (central state D18): with no host to bundle its uncommitted
+/// work, it goes on from its synced log and the repository's pushed
+/// commits, and its uncommitted work stays on the sleeping machine.
 pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use gruntas_harness::sync::{handoff, store};
+    let from_log = ctx.f.from_log;
     let session = one(args, "take")?;
     if !gruntas_harness::log::valid_id(&session) {
         return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
@@ -676,8 +711,10 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     match api.show_sync_session(&session).ok().and_then(|s| s.lease) {
         Some(l) if l.device == me => return Err(fail("already_here", format!("this machine hosts session {session} already"))),
+        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sync take {session}` without --from-log"))),
         Some(_) => {}
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again"))),
+        None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again — or `gruntas sync take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -742,6 +779,49 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}); hosting it until interrupted", gruntas_harness::sync::commands::moved_line(&session), applied.cwd.display(), applied.worktree.branch());
     let _held = applied.held;
     host_loop(ctx, &session, &applied.cwd, Some(handed))
+}
+
+/// `gruntas sync take --from-log` (central state D18): the session, whose
+/// host is asleep, continued here from its synced log in a fresh worktree
+/// of this clone at its pushed commits (`origin/HEAD` once fetched, else
+/// `HEAD`), then hosted. Its uncommitted work stays on the sleeping
+/// machine. The session keeps its id, so a list it holds follows it
+/// (D16): this machine's daemon rules on it from now on.
+fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &Client, events: Vec<serde_json::Value>) -> Result<(), Error> {
+    use gruntas_harness::sync::handoff;
+    let home = ready_here(ctx, session, &events, cwd)?;
+    let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
+    handoff::check_local_log(&sessions, session, &events).map_err(|e| fail("handoff_refused", e))?;
+    let git = |args: &[&str]| gruntas_api::git::command(cwd).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let _ = git(&["fetch", "--quiet", "origin"]);
+    let base = git(&["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"]).or_else(|| git(&["rev-parse", "--verify", "HEAD^{commit}"])).ok_or_else(|| fail("handoff_failed", format!("{} is not a clone with a commit to continue session {session} from", cwd.display())))?;
+    // The machine it last ran on, as its index names it: what the moved
+    // line says it came from.
+    let k = keys(ctx)?;
+    let from = api
+        .show_sync_session(session)
+        .ok()
+        .and_then(|s| {
+            let key = gruntas_harness::sync::store::open_session_key(&s, session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).ok()?;
+            gruntas_harness::sync::store::open_index(&key, session, &s.sealed_index).ok()
+        })
+        .and_then(|i| i.host.map(|h| h.device))
+        .unwrap_or_default();
+    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() };
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
+    let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
+    let undo = |e: Error| {
+        let _ = gruntas_harness::worktree::discard(&applied.worktree);
+        e
+    };
+    if let Some(home) = &home {
+        handoff::place_transcript(&bundle, home, &applied.cwd).map_err(|e| undo(fail("handoff_failed", e)))?;
+    }
+    let me = k.device.to_string();
+    handoff::restore_log(&sessions, session, &events, &applied.cwd, &me, &from).map_err(|e| undo(fail("handoff_failed", e)))?;
+    let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}) from its synced log; uncommitted work on its last machine stays there; hosting it until interrupted", gruntas_harness::sync::commands::moved_line(session), applied.cwd.display(), applied.worktree.branch());
+    let _held = applied.held;
+    host_loop(ctx, session, &applied.cwd, None)
 }
 
 /// Whether the session can run here (R-INST-5, R-CRED-1): the instance its
@@ -1042,7 +1122,7 @@ mod tests {
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0 };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         assert_eq!(super::announced_lines(&a, now), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
@@ -1061,7 +1141,7 @@ mod tests {
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0 };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {

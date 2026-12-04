@@ -228,6 +228,12 @@ pub struct SyncStore {
     /// (Person, kind) → the person's sealed record of that kind (the
     /// assistant's spec, D3), latest only.
     pub person_records: HashMap<(String, String), crate::records::PersonRecord>,
+    /// Person → their central state store (R-CST-1): sealed records by
+    /// HMAC id, and the feed's sequence (`state.rs`).
+    pub state: HashMap<String, crate::state::Store>,
+    /// Every store keeps every write, its first included: a test asked
+    /// (`state::hostile`, `record`).
+    pub state_recorded: bool,
     /// (Person, statistics id) → a machine's latest counts (R-STA-6).
     pub statistics: HashMap<(String, String), crate::status::Statistics>,
     /// The rings machines asked for, once per (person, digest) (the
@@ -260,6 +266,9 @@ pub struct HostCommand {
     /// sealed to the sender, and when it expires, ten minutes from its
     /// first write.
     pub record: Option<(Vec<u8>, Timestamp)>,
+    /// Its place in the person's state feed (`state.rs`), which carries it
+    /// to the target's long-poll (central state D20, R-CST-18).
+    pub seq: u64,
 }
 
 /// A host's presence as the registry keeps it: the bytes, opaque, and when
@@ -1000,6 +1009,9 @@ pub fn revoke(app: &App, req: &Req, id: &str) -> Resp {
     s.sync.presences.remove(&device);
     s.sync.status_boards.remove(&device);
     crate::commands::drop_device(&mut s.sync, |d| d == device);
+    drop(s);
+    // A state feed poll it holds is woken, to be refused (`state::feed`).
+    app.woken.notify_all();
     Resp::json(200, &Json::map([("device", Json::str(device))]))
 }
 

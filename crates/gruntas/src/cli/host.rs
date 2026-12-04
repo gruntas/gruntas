@@ -118,6 +118,15 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), announced.clone()), turns_rx);
+    // The store's lists (central state D4): this daemon's handle on them,
+    // connected at the first list change that needs it, off its thread.
+    super::synced::install_store_lists(ctx);
+    // Its list changes kept while the registry was not reached, and its
+    // lists.json's one-time upload, sent from a thread of their own
+    // (central state D17, D22).
+    if let Some(dir) = socket.parent() {
+        gruntas_harness::sync::list_outbox::keep_flushing(dir.to_path_buf());
+    }
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
     let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
     // The accounts and ladder an attended launched session moves on by (D5),
@@ -239,7 +248,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
 fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
     let exe = std::env::current_exe().ok()?;
     let dir = gruntas_api::home::dir(ctx.io.env).ok()?.join("takes");
-    Some(Box::new(move |session: &str, cwd: &std::path::Path| {
+    Some(Box::new(move |session: &str, cwd: &std::path::Path, from_log: bool| {
         use std::os::unix::fs::DirBuilderExt;
         use std::os::unix::fs::PermissionsExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("{} can't be made: {e}", dir.display()))?;
@@ -253,7 +262,8 @@ fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
             Err(e) => return Err(format!("{} can't be replaced: {e}", log.display())),
         }
         // Its error as JSON whatever the config says: the daemon reads the fix.
-        let child = daemon::spawn_detached_in(&exe, &["sync", "take", session, "--format", "json"], cwd, &log)?;
+        let args: &[&str] = if from_log { &["sync", "take", session, "--from-log", "--format", "json"] } else { &["sync", "take", session, "--format", "json"] };
+        let child = daemon::spawn_detached_in(&exe, args, cwd, &log)?;
         Ok((child, log))
     }))
 }

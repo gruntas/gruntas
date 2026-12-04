@@ -16,7 +16,11 @@
 //! write the assistant record (`recordWrite`, D14), open it and the
 //! notebook for the Mini App's Gruntas tab (`openAssistant`, D9), sign the
 //! ring preferences (`signPreferences`, D8), hash a permission prompt's
-//! input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! input for an Allow (`permissionInputHash`, D12), read the central store
+//! from the cache the key origin keeps and its feed (`storeOpen`,
+//! `storeKeys`, `storeFeed`, `storeView`, `storeCache`, central state
+//! D20) and answer a decision there as a signed intent the approval key
+//! signs (`storeAnswer`, `storeUnsent`, D12, D15), and `lock`. No
 //! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
@@ -33,6 +37,7 @@
 use wasm_bindgen::prelude::*;
 
 pub mod device;
+pub mod store;
 
 use device::{Browser, CommandRequest, KeyWraps, ListEntry};
 
@@ -258,6 +263,66 @@ impl BrowserDevice {
     pub fn permission_input_hash(&self, session: &str, tool: &str, input: JsValue) -> Result<String, JsError> {
         let input: serde_json::Value = from(input)?;
         gruntas_core::permission::input_hash(session, tool, &input).map_err(js)
+    }
+
+    /// The central store for `userId` from the cache the key origin kept
+    /// (none: a first read), and what it shows: the inbox draws it before
+    /// the network answers (central state D20).
+    #[wasm_bindgen(js_name = storeOpen, unchecked_return_type = "StoreView")]
+    pub fn store_open(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, cache: Option<Vec<u8>>, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.store_open(user_id, cache.as_deref(), millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The store's id key record and the approval keys record as the
+    /// registry holds them, each at its revision (none: not read), opened
+    /// and kept; and the view.
+    #[wasm_bindgen(js_name = storeKeys, unchecked_return_type = "StoreView")]
+    pub fn store_keys(&mut self, #[wasm_bindgen(js_name = idKey)] id_key: Option<Vec<u8>>, #[wasm_bindgen(js_name = idKeyRevision)] id_key_revision: f64, #[wasm_bindgen(js_name = approvalKeys)] approval_keys: Option<Vec<u8>>, #[wasm_bindgen(js_name = approvalRevision)] approval_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let (i, a) = (whole(id_key_revision)?, whole(approval_revision)?);
+        out(&self.0.store_keys(id_key.as_deref().map(|b| (b, i)), approval_keys.as_deref().map(|b| (b, a)), millis(now_ms)?).map_err(js)?)
+    }
+
+    /// A page of the store's feed as the registry answered it, asked
+    /// `since` (the view's cursor; 0 starts again), applied; and the view.
+    #[wasm_bindgen(js_name = storeFeed, unchecked_return_type = "StoreView")]
+    pub fn store_feed(&mut self, since: f64, body: &[u8], #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.store_feed(whole(since)?, body, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The store as it shows now: a holder's machine goes offline with
+    /// time alone.
+    #[wasm_bindgen(js_name = storeView, unchecked_return_type = "StoreView")]
+    pub fn store_view(&mut self, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.store_view(millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The store's cache, for the key origin to keep as it is.
+    #[wasm_bindgen(js_name = storeCache)]
+    pub fn store_cache(&self) -> Result<Vec<u8>, JsError> {
+        self.0.store_cache().map_err(js)
+    }
+
+    /// The person's answer to a decision the store holds, as a signed
+    /// intent approved by the key from `approvalSeed` (a passkey or Face
+    /// ID ceremony's, wiped by the call; empty: refused, central state
+    /// D12, D15), signed as the PUT that writes it.
+    #[wasm_bindgen(js_name = storeAnswer, unchecked_return_type = "AnswerPut")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_answer(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, list: &str, decision: &str, #[wasm_bindgen(unchecked_param_type = "{ option: string } | { text: string }")] choice: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], via: Option<String>, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = (|| {
+            let choice: gruntas_core::lists::Choice = from(choice)?;
+            let seed = (!approval_seed.is_empty()).then_some(&approval_seed[..]);
+            self.0.store_answer(user_id, list, decision, &choice, seed, via, millis(now_ms)?).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
+    /// The answer `answer`, which the registry did not take, no longer
+    /// shown Sent: the person can answer again.
+    #[wasm_bindgen(js_name = storeUnsent)]
+    pub fn store_unsent(&mut self, answer: &str) -> Result<(), JsError> {
+        self.0.store_unsent(answer).map_err(js)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

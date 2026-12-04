@@ -27,7 +27,8 @@ import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
 import { Registry, unhex } from "../assistant/gruntas.ts";
 import { BROWSER_KEY, remember, remembered, type Person } from "../assistant/person.ts";
 import { Inbox } from "./inbox.ts";
-import { ringOf } from "./model.ts";
+import { itemOf, ringOf } from "./model.ts";
+import { idbCache } from "./store.ts";
 
 export const NOT_PAIRED = "Pair this browser to see what your machines are doing.";
 const PROOF = "your passkey";
@@ -134,7 +135,7 @@ async function open(): Promise<void> {
   unlockButton.hidden = true;
   inboxRoot.hidden = false;
   inbox?.close();
-  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => worker.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: me.userId, gruntas: gruntasRoot, proof: PROOF });
+  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => worker.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: me.userId, gruntas: gruntasRoot, proof: PROOF, cache: idbCache });
   // This browser's approval key, published where `gruntas remote full` lists it (D10): the person's
   // `approvalKeys` record, read, this key put in it by the worker, and written back.
   const reveal = async () => {
@@ -150,7 +151,7 @@ async function open(): Promise<void> {
   };
   const gruntas = mountGruntas({ worker, stepUp, person: me, words: { proof: PROOF, device: "browser" }, reveal });
   try {
-    await inbox.open(ringOf(location.search));
+    await inbox.open(ringOf(location.search), itemOf(location.search));
   } catch (e) {
     title.hidden = message.hidden = false;
     say("Gruntas", `The inbox didn't open: ${words(e)}`);

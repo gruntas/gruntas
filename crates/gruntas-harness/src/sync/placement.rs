@@ -1148,7 +1148,7 @@ mod tests {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: None,
+            form: None, capabilities: Vec::new(),
             assistant_record: 0,
         };
         Candidate { announcement, online: true, here, placed_recently: 0 }

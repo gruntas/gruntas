@@ -95,7 +95,7 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
 /// the same change (`gruntas decide --brief`: still open, and unchanged
 /// since the brief showed it), so nothing lands on a decision that moved on
 /// after it was judged.
-pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
+pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl Fn(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     answer_with(dir, sessions, user, device, request, now, None, fits)
 }
 
@@ -112,12 +112,22 @@ pub struct StepUp {
 /// `answer_if`, a permission prompt's Allow judged under `step_up`: none,
 /// as on a terminal, refuses it.
 #[allow(clippy::too_many_arguments)]
-pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, step_up: Option<&StepUp>, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
+pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, step_up: Option<&StepUp>, fits: impl Fn(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     let o = &request.origin;
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
     let by = Answerer { role: None, user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
-    let done = Store::update(dir, now, |s| {
+    // A copy of the list from the store, its holder's machine another, is
+    // not this machine's to answer (central state D12, D13).
+    if !super::shared_lists::judges(dir, &request.decision, |s| here(dir, s), |s| hosted(dir, s), now) {
+        return Ok(Err(Refusal::UnknownDecision(lists::clean(&request.decision))));
+    }
+    // Through the store when this process has it, so the answer is in
+    // the list record the next write reads (central state D4).
+    // A permission prompt's list is the session's own, never the store's.
+    let project = Store::read(dir, now).ok().and_then(|s| s.decision(&request.decision).filter(|d| !d.list.starts_with(permission::LIST_PREFIX)).map(|d| d.project.clone()));
+    let shared = project.as_ref().and_then(|_| super::shared_lists::installed());
+    let done = super::shared_lists::update(dir, now, shared.as_deref(), project.as_deref(), |s, _| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         fits(d)?;
         // A permission prompt is a person's alone (D12), whatever else
@@ -125,7 +135,7 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
         if d.permission.is_some() && (o.kind != OriginKind::Person || o.role.is_some()) {
             return Err(Refusal::PersonOnly);
         }
-        permitted(s, d, o, &request.choice, sessions)?;
+        permitted(s, d, o, &[], &request.choice, sessions)?;
         let before = d.answer.clone();
         // A permission prompt's Allow, once (the Telegram spec, D12): its
         // approval spent in this same change, so an answer refused below
@@ -135,7 +145,7 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
             let signature = allow(d, request, sessions, step_up)?;
             s.spend(&signature)?;
         }
-        let d = s.answer(&request.decision, &request.choice, by, now)?.clone();
+        let d = s.answer(&request.decision, &request.choice, by.clone(), now)?.clone();
         // The first answer, or a person's replacing a rule answer (the
         // assistant's D10): either is news to the holder.
         let holder = s.list(&d.project, &d.list).map(|l| l.holder.session.clone()).filter(|_| d.answer != before);
@@ -170,11 +180,21 @@ fn allow(d: &Decision, request: &DecideRequest, sessions: &Path, step_up: Option
     Ok(approval.signature.clone())
 }
 
+/// Whether this daemon has `session` registered now.
+pub fn here(dir: &Path, session: &str) -> bool {
+    crate::daemon::registry::Registry::read(dir).get(session).is_some()
+}
+
+/// Whether this daemon hosted `session`: its tasks keep it.
+pub fn hosted(dir: &Path, session: &str) -> bool {
+    crate::daemon::tasks::Tasks::read(dir).get(session).is_some()
+}
+
 /// The first answer to `d`, or one replacing a rule answer, told to its
 /// list's holder in one line through its steer inbox, when the holder is
 /// registered, idle, and `origin` may steer it (D7): best effort, never the
 /// delivery, which the holder pulls.
-fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
+pub(crate) fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
     let idle = crate::daemon::registry::Registry::read(dir).get(holder).is_some() && crate::daemon::tasks::Tasks::read(dir).idle(holder);
     if !idle || steer::allow(steer::read(sessions), Some(origin), holder, sessions).is_err() {
         return;
@@ -186,16 +206,18 @@ fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origi
 }
 
 /// Whether `origin` may answer `d` with `choice` (D9): never the session
-/// that opened it or one it started; then the `decide` setting, judged as a
-/// steer of the list's holder, and for free text `steer` too.
-fn permitted(s: &Store, d: &Decision, origin: &Origin, choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
+/// that opened it or one it started (by this machine's start records, or
+/// the `ancestry` an answer intent names, central state D13); then the
+/// `decide` setting, judged as a steer of the list's holder, and for free
+/// text `steer` too.
+pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[String], choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::NotPermitted { why };
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
         let Some(from) = origin.session_id.as_deref() else {
             return Err(refuse("an agent's answer names its session, so it is never the asking session's own: answer from a session gruntas knows, or as a person on a terminal".into()));
         };
-        if from == d.opened_by || started_by(sessions, from, &d.opened_by) {
+        if from == d.opened_by || ancestry.contains(&d.opened_by) || started_by(sessions, from, &d.opened_by) {
             return Err(refuse(format!("session {from} asked decision {}, or was started by the session that did: its answer comes from someone else", d.id)));
         }
     }

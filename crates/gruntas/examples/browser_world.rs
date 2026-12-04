@@ -172,7 +172,7 @@ fn main() {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: Some(presence::Form::Laptop),
+            form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 1,
         };
         let task = |id: &str, state: status::TaskState, said: &str| status::Task {

@@ -93,6 +93,11 @@ pub enum RecordKind {
     // Telegram spec D14): a kind of its own, so a build older than it
     // finds none and refuses the assistant's actions.
     AssistantV2,
+    /// The central store's id key (`store::id_key`, central state D6). Not
+    /// one of the assistant's: it rides the same person records. Its wire
+    /// name is the stand-in registry's (`id_key`).
+    #[serde(rename = "id_key")]
+    StoreIdKey,
 }
 
 impl RecordKind {
@@ -103,6 +108,7 @@ impl RecordKind {
             RecordKind::Notebook => "notebook",
             RecordKind::ApprovalKeys => "approvalKeys",
             RecordKind::AssistantV2 => "assistantV2",
+            RecordKind::StoreIdKey => "id_key",
         }
     }
 
@@ -112,6 +118,7 @@ impl RecordKind {
             RecordKind::Notebook => Label::Notebook,
             RecordKind::ApprovalKeys => Label::ApprovalKeys,
             RecordKind::AssistantV2 => Label::AssistantRecordV2,
+            RecordKind::StoreIdKey => Label::StoreIdKey,
         }
     }
 
@@ -121,6 +128,7 @@ impl RecordKind {
             RecordKind::Notebook => 2,
             RecordKind::ApprovalKeys => 3,
             RecordKind::AssistantV2 => 4,
+            RecordKind::StoreIdKey => 5,
         }
     }
 }

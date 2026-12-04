@@ -24,7 +24,10 @@ use std::path::Path;
 pub fn answer(dir: &Path, user: &str, t: &Target<'_>, from: &DeviceId, req: &RuleAnswerRequest) -> std::io::Result<Result<Decision, HostAnswer>> {
     let sent = Sent { from, origin: &req.origin, basis: &req.basis };
     let mut basis_refused: Option<BasisRefusal> = None;
-    let done = Store::update(dir, t.now, |s| {
+    // Through the store when this process has it (central state D4).
+    let project = Store::read(dir, t.now).ok().and_then(|s| s.decision(&req.decision).map(|d| d.project.clone()));
+    let shared = project.as_ref().and_then(|_| super::shared_lists::installed());
+    let done = super::shared_lists::update(dir, t.now, shared.as_deref(), project.as_deref(), |s, _| {
         let d = s.decision(&req.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&req.decision)))?;
         // A permission prompt (the Telegram spec, D12): never a rule's.
         if d.permission.is_some() {
@@ -34,6 +37,11 @@ pub fn answer(dir: &Path, user: &str, t: &Target<'_>, from: &DeviceId, req: &Rul
             let why = b.to_string();
             basis_refused = Some(b);
             return Err(Refusal::NotPermitted { why });
+        }
+        // A copy of the list from the store, its holder's machine another,
+        // is not this machine's to answer (central state D13).
+        if !super::shared_lists::judges(dir, &req.decision, |s| super::lists::here(dir, s), |s| super::lists::hosted(dir, s), t.now) {
+            return Err(Refusal::UnknownDecision(lists::clean(&req.decision)));
         }
         let by = Answerer { user: user.into(), device: from.to_string(), kind: req.origin.kind, session: None, via: None, role: Some(OriginRole::Assistant) };
         s.answer(&req.decision, &req.choice, by, t.now).cloned()

@@ -1,7 +1,7 @@
 //! The commands another of the person's devices sends this host (R-HOST-4;
 //! engineering/harness.md → Sync → Starting a session from another device),
 //! delivered in each presence refresh's answer (`announce`) until the host
-//! answers: `start`, a session in a directory this host announced, on a
+//! answers, and over the registry's feed as it is sent (`feed`): `start`, a session in a directory this host announced, on a
 //! model it has ready, in the host's own default permission mode for that
 //! directory, whatever the command says; and `take`, a session another host
 //! holds moved here (R-HAND-1, R-HAND-4).
@@ -140,9 +140,11 @@ struct Record {
     failed: Vec<u8>,
 }
 
-/// The commands this host has taken, across its publisher's runs.
+/// The commands this host has taken, across its publisher's runs; the
+/// second lock makes one `take` at a time, as two paths deliver (the
+/// presence refresh and the feed, `super::feed`).
 #[derive(Default)]
-pub(crate) struct Commands(Mutex<State>);
+pub(crate) struct Commands(Mutex<State>, Mutex<()>);
 
 #[derive(Default)]
 struct State {
@@ -227,6 +229,9 @@ impl Commands {
     /// list, named in a refusal. Nothing here waits on the network: an
     /// answer goes from a thread of its own.
     pub(crate) fn take(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, delivered: Vec<DeliveredCommand>) {
+        // One at a time: the same command delivered by both paths at once
+        // is checked against what the first did, never started twice.
+        let _one = me.1.lock().unwrap_or_else(|e| e.into_inner());
         for d in delivered {
             // The registry's, so said escaped.
             let id = d.id.to_ascii_lowercase();
@@ -443,7 +448,19 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
-        HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, .. } => cwd.clone(),
+        HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
+        // A continue names the repository: the host's own clone of it is
+        // where the session goes (central state D18).
+        HostCommand::Take { from_log: Some(ref project), .. } => {
+            let policy = match (c.policy)() {
+                Ok(p) if p.on => p,
+                _ => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to continue sessions from your other devices"))),
+            };
+            match repositories(&offered(c, o, &policy)).into_iter().find(|r| r.origin == *project) {
+                Some(r) => r.directory,
+                None => return tell(HostAnswer::refused("no_clone", format!("{host} offers no clone of {project}: clone it there and run `gruntas trust` in it, or pick another machine"))),
+            }
+        }
     };
     let policy = match (c.policy)() {
         Ok(p) if p.on => p,
@@ -457,13 +474,13 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     }
     let (model, prompt, sending_session) = match command {
         HostCommand::Start { model, prompt, sending_session, .. } => (model, prompt, sending_session),
-        HostCommand::Take { session_id, origin, .. } if crate::log::valid_id(&session_id) => {
+        HostCommand::Take { session_id, origin, from_log, .. } if crate::log::valid_id(&session_id) => {
             // The signature said whose command it is; the `steer` setting
             // says whether its origin may move this session (D4, R-SEC-4).
             if let Err(why) = crate::steer::allow(crate::steer::read(&c.sessions), origin.as_ref(), &session_id, &c.sessions) {
                 return tell(HostAnswer::refused("steer_refused", why));
             }
-            return take(me, c, o, host, &session_id, &cwd, tell);
+            return take(me, c, o, host, &session_id, &cwd, from_log.is_some(), tell);
         }
         HostCommand::Take { session_id, .. } => return tell(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string()))),
         _ => unreachable!("only a start or a take gets here"),
@@ -1045,7 +1062,11 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
 /// client of the daemon is held meanwhile, so it does not exit idle with
 /// the answer unsent. Past `TAKE_WAIT` the take is left to finish, never
 /// stopped: it may hold the session's lease by then.
-fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, cwd: &str, tell: &dyn Fn(HostAnswer)) {
+///
+/// `from_log`: continued from the session's synced log and pushed commits
+/// (`gruntas sync take --from-log`), its host asleep (central state D18).
+#[allow(clippy::too_many_arguments)]
+fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, cwd: &str, from_log: bool, tell: &dyn Fn(HostAnswer)) {
     let Some(up) = &o.take else { return tell(HostAnswer::refused("take_unavailable", format!("{host} doesn't take sessions up from your other devices — upgrade gruntas there"))) };
     if std::mem::replace(&mut me.lock().taking, true) {
         return tell(HostAnswer::refused("busy", format!("{host} is taking another session up — try again once it has")));
@@ -1064,7 +1085,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the take — try again")));
     };
-    let (mut child, log) = match up(session, Path::new(cwd)) {
+    let (mut child, log) = match up(session, Path::new(cwd), from_log) {
         Ok(started) => started,
         Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sync take: {e}"))),
     };
