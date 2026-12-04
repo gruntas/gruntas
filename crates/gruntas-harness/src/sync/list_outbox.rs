@@ -25,7 +25,7 @@
 
 use super::shared_lists::{self, Round, Shared};
 use crate::daemon::lists::Store;
-use gruntas_client::lists::{Decision, DecisionState, ListTask, Refusal};
+use gruntas_client::lists::{Decision, DecisionState, ListTask};
 use gruntas_client::permission;
 use gruntas_client::store::fold::ListRecord;
 use serde::{Deserialize, Serialize};
@@ -188,6 +188,7 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
     let ours = &q.record;
     let Some(theirs) = round.stored(&q.key) else {
         s.adopt([ours], now);
+        round.send(&q.key);
         return Replay::Sent;
     };
     let base = q.before.as_ref();
@@ -254,7 +255,10 @@ pub fn upload(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
             for o in ours.values() {
                 match round.stored(&o.list.key) {
                     Some(t) => s.adopt([&merged(t, o, None, false)], now),
-                    None => s.adopt([o], now),
+                    None => {
+                        s.adopt([o], now);
+                        round.send(&o.list.key);
+                    }
                 }
             }
             Ok(())
@@ -286,4 +290,69 @@ pub fn keep_flushing(dir: std::path::PathBuf) {
         })
         .map(|_| ())
         .unwrap_or_else(|e| eprintln!("gruntas: the list outbox's thread did not start: {e}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruntas_client::lists::{Holder, List, ListState, ListTaskState};
+
+    fn record(holder: &str, title: &str, at: &str, tasks: &[(&str, ListTaskState)]) -> ListRecord {
+        let tasks = tasks.iter().map(|(id, state)| ListTask { id: (*id).into(), title: (*id).into(), reference: None, depends_on: vec![], state: *state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: vec![], decision: None }).collect();
+        let holder = Holder { session: holder.into(), started_by: None, since: at.into(), health: None, last_activity: None };
+        ListRecord { list: List { project: "p".into(), key: "k".into(), title: title.into(), reference: None, state: ListState::Working, holder, pr: None, tasks, created_at: at.into(), updated_at: at.into(), finished_at: None }, decisions: vec![], rulings: vec![] }
+    }
+
+    fn states(r: &ListRecord) -> Vec<(String, ListTaskState)> {
+        r.list.tasks.iter().map(|t| (t.id.clone(), t.state)).collect()
+    }
+
+    const T1: &str = "2026-12-04T10:00:00Z";
+    const T2: &str = "2026-12-04T10:05:00Z";
+    const T3: &str = "2026-12-04T10:10:00Z";
+    use ListTaskState::{Done, Pending, Working};
+
+    #[test]
+    fn a_task_one_side_changed_since_the_base_is_that_sides_and_one_both_changed_the_later_copys() {
+        let base = record("s", "t", T1, &[("a", Pending), ("b", Pending), ("c", Pending)]);
+        // Offline here (earlier): a done, c working. There (later): b done, c done.
+        let ours = record("s", "ours", T2, &[("a", Done), ("b", Pending), ("c", Working), ("d", Pending)]);
+        let theirs = record("s", "theirs", T3, &[("a", Pending), ("b", Done), ("c", Done)]);
+        let m = merged(&theirs, &ours, Some(&base), false);
+        assert_eq!(states(&m), [("a".into(), Done), ("b".into(), Done), ("c".into(), Done), ("d".into(), Pending)]);
+        assert_eq!((m.list.title.as_str(), m.list.updated_at.as_str()), ("theirs", T3));
+        // Ours changed later: c is ours, and so are the list's fields.
+        let ours = record("s2", "ours", "2026-12-04T10:20:00Z", &[("c", Working)]);
+        let m = merged(&theirs, &ours, Some(&base), false);
+        assert_eq!(states(&m)[2], ("c".into(), Working));
+        assert_eq!((m.list.title.as_str(), m.list.holder.session.as_str()), ("ours", "s2"));
+    }
+
+    #[test]
+    fn without_a_base_the_later_copy_wins_each_task_and_a_join_keeps_the_stores_holder_and_title() {
+        let theirs = record("there", "theirs", T1, &[("a", Pending), ("shared", Pending)]);
+        let ours = record("here", "ours", T2, &[("b", Pending), ("shared", Done)]);
+        let m = merged(&theirs, &ours, None, false);
+        assert_eq!(states(&m), [("a".into(), Pending), ("shared".into(), Done), ("b".into(), Pending)]);
+        assert_eq!((m.list.holder.session.as_str(), m.list.title.as_str()), ("here", "ours"));
+        let j = merged(&theirs, &ours, None, true);
+        assert_eq!((j.list.holder.session.as_str(), j.list.title.as_str()), ("there", "theirs"));
+        assert_eq!(states(&j), states(&m), "the tasks merge the same");
+    }
+
+    #[test]
+    fn every_decision_is_kept_and_one_both_moved_is_the_one_further_along() {
+        let d = |id: &str, state| -> Decision { serde_json::from_value(serde_json::json!({ "id": id, "key": id, "project": "p", "list": "k", "question": "q", "options": [{"id": "a", "label": "a"}], "openedBy": "s", "openedAt": T1, "state": state })).unwrap() };
+        let mut base = record("s", "t", T1, &[]);
+        base.decisions = vec![d("x", "open")];
+        let mut theirs = base.clone();
+        theirs.list.updated_at = T3.into();
+        theirs.decisions = vec![d("x", "withdrawn"), d("y", "open")];
+        let mut ours = base.clone();
+        ours.list.updated_at = T2.into();
+        ours.decisions = vec![d("x", "answered"), d("z", "open")];
+        let m = merged(&theirs, &ours, Some(&base), false);
+        let got: Vec<(String, DecisionState)> = m.decisions.iter().map(|d| (d.id.clone(), d.state)).collect();
+        assert_eq!(got, [("x".into(), DecisionState::Withdrawn), ("y".into(), DecisionState::Open), ("z".into(), DecisionState::Open)]);
+    }
 }

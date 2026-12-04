@@ -381,6 +381,9 @@ pub struct Round<'a> {
     raced: HashSet<String>,
     /// The project's list records the round read, by key.
     stored: HashMap<String, &'a ListRecord>,
+    /// The keys the change sends whether or not it moved them in
+    /// `lists.json` (`send`).
+    send: std::cell::RefCell<HashSet<String>>,
 }
 
 impl Round<'_> {
@@ -417,6 +420,13 @@ impl Round<'_> {
     /// The store's copy of the list `key`, as this round read it.
     pub fn stored(&self, key: &str) -> Option<&ListRecord> {
         self.stored.get(key).copied()
+    }
+
+    /// The list `key` written to the store by this change even when
+    /// `lists.json` held it so already: one kept here, not in the store
+    /// yet (the outbox's, D17, D22).
+    pub(crate) fn send(&self, key: &str) {
+        self.send.borrow_mut().insert(key.to_string());
     }
 }
 
@@ -479,14 +489,14 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
         // or later: the winner's, not one a registry hid and then showed.
         let raced = read.held.iter().filter(|h| lost.get(&h.record.list.key).is_some_and(|v| h.version >= *v)).map(|h| h.record.list.key.clone()).collect();
         let stored = read.held.iter().map(|h| (h.record.list.key.clone(), &h.record)).collect();
-        let round = Round { ids: Some(&sh.ids), live: read.live.clone(), heads: read.heads, raced, stored };
+        let round = Round { ids: Some(&sh.ids), live: read.live.clone(), heads: read.heads, raced, stored, send: Default::default() };
         let mut conflicted = false;
         let done = Store::update(dir, now, |s| {
             s.adopt(read.held.iter().map(|h| &h.record), now);
             let before = s.records(project);
             let t = change(s, &round)?;
             for (key, record) in s.records(project) {
-                if before.get(&key) == Some(&record) {
+                if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) {
                     continue;
                 }
                 let over = read.held.iter().find(|h| h.record.list.key == key);

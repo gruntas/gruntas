@@ -41,6 +41,16 @@ breaking changes may affect it without notice.
   publishes there. A machine that is offline still lists its changes, up to
   what it last published, marked `last known <age> ago`.
 
+- **List changes made while the registry is unreachable are sent when it is
+  back.** An agent keeps working on its list offline; its changes are kept
+  in an outbox beside `lists.json` (it survives a restart) and merged into
+  the one list on reconnect, task by task, so nothing becomes a duplicate.
+  If the list was taken over by another session meanwhile, the offline
+  changes are dropped and that session's next `gruntas_list` call says so.
+  On the first start with the store, the lists each machine already keeps
+  upload once: the same list on several machines becomes one, its tasks
+  merged and every open decision kept.
+
 ### Changed
 
 - **Steering a session on another machine takes effect within a second or
