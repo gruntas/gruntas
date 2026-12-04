@@ -346,7 +346,7 @@ pub fn seal(w: &Write<'_>, by: &Writer<'_>) -> Result<Sealed, Refusal> {
         return Err(Refusal::BrokenChain { version: w.version });
     }
     if w.kind == Kind::Answer && w.version != FIRST_VERSION {
-        return Err(Refusal::Unreadable("an answer is written once, at version 1".into()));
+        return Err(Refusal::BrokenChain { version: w.version });
     }
     let previous = w.previous.map_or([0u8; 32], sealed_hash);
     let message = signed_message(w.kind, &w.id, w.version, &previous, &by.device, w.body);
@@ -394,11 +394,14 @@ impl Opened {
 /// `stored`, opened and checked against the reader's device list and the
 /// pin it kept for the id, if any (D7, R-CST-3). Refused, each with its
 /// own reason: over `MAX_SEALED` or not padded; sealed under a generation
-/// older than the list's current one; not opening, or saying inside
-/// another kind, id or version than the registry served it as; signed by
-/// a device not on the list, or the recovery kit; a signature that does
-/// not verify; below the pinned version; the pinned version with other
-/// bytes; the next version not chaining from the pinned one. A version
+/// older than the list's current one, but for an answer, which is written
+/// once and so cannot be resealed (it still needs a signer on the current
+/// list, and an intent its `notAfter`); not opening, or saying inside
+/// another kind or id than the registry served it as; signed by a device
+/// not on the list, or the recovery kit; a signature that does not
+/// verify; below the pinned version; the pinned version with other bytes;
+/// the next version not chaining from the pinned one; a signed version
+/// other than the one the registry served it as. A version
 /// more than one past the pin is taken: the store keeps only the latest,
 /// so the versions between are gone (`docs/security/crypto.md` names what
 /// that leaves).
@@ -411,13 +414,13 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
         return Err(Refusal::Unpadded { kind, size });
     }
     let generation = e2e::person_generation(&stored.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
-    if generation < r.chain.generation() {
+    if generation < r.chain.generation() && kind != Kind::Answer {
         return Err(Refusal::OlderGeneration { got: generation, current: r.chain.generation() });
     }
     let plain = e2e::open_from_person(&stored.sealed, Label::StoreRecord, &binding(kind, &stored.id), r.keys).map_err(|e| Refusal::Unreadable(e.0))?;
     let signed: Signed = serde_json::from_slice(&plain).map_err(|e| Refusal::Unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;
-    if signed.kind != kind || signed.id != stored.id.to_string() || signed.version != stored.version {
-        return Err(Refusal::Unreadable(format!("it is signed as {} {} version {}, but the registry served it as {} {} version {}", signed.kind.wire(), signed.id.escape_debug(), signed.version, kind.wire(), stored.id, stored.version)));
+    if signed.kind != kind || signed.id != stored.id.to_string() {
+        return Err(Refusal::Unreadable(format!("it is signed as {} {}, but the registry served it as {} {}", signed.kind.wire(), signed.id.escape_debug(), kind.wire(), stored.id)));
     }
     let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
     let listed = r.chain.devices().iter().find(|d| d.id() == signer && d.kind != DeviceKind::Recovery).ok_or(Refusal::UnlistedSigner { signer: signer.to_string() })?;
@@ -440,6 +443,11 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
         if p.version.checked_add(1) == Some(version) && previous != p.hash {
             return Err(Refusal::BrokenChain { version });
         }
+    }
+    // After the pin, so old bytes served as a newer version read as the
+    // rollback they are.
+    if version != stored.version {
+        return Err(Refusal::Unreadable(format!("it is signed as version {version}, but the registry served it as version {}", stored.version)));
     }
     Ok(Opened { kind, id: stored.id, version, signer, generation, body: signed.body, pin: mine })
 }

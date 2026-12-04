@@ -85,7 +85,9 @@ pub enum RecordKind {
     Assistant,
     Notebook,
     /// The central store's id key (`store::id_key`, central state D6). Not
-    /// one of the assistant's: it rides the same person records.
+    /// one of the assistant's: it rides the same person records. Its wire
+    /// name is the stand-in registry's (`id_key`).
+    #[serde(rename = "id_key")]
     StoreIdKey,
 }
 
@@ -95,7 +97,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => "assistant",
             RecordKind::Notebook => "notebook",
-            RecordKind::StoreIdKey => "storeIdKey",
+            RecordKind::StoreIdKey => "id_key",
         }
     }
 

@@ -13,11 +13,15 @@
 //!
 //! - A decision applied (a ruling `applied`, or the decision `applied`)
 //!   keeps the answer applied; every other intent for it reads
-//!   `already_applied`. A withdrawn decision takes none (`closed`).
+//!   `already_applied`. A withdrawn decision takes none (`closed`), even
+//!   one a ruling says was applied.
 //! - An intent is ignored, with its reason, when its question hash is not
 //!   the decision's (`question_changed`), its `notAfter` has passed or is
 //!   more than seven days after its creation (`expired`, `invalid`), its
-//!   choice is not one the decision takes (`invalid`), its approval does
+//!   choice is not one the decision takes, or its creation is more than
+//!   `CLOCK_SKEW_SECONDS` ahead of the reader's clock (`invalid`: a signed
+//!   time in the future would outlive seven days and win every later
+//!   person's answer), its approval does
 //!   not verify (`approval_invalid`), or it is a remote surface's
 //!   person's free-text answer, or answer to a decision not marked
 //!   reversible, without the fresh passkey or Face ID
@@ -36,6 +40,10 @@
 //!   yet ruled is `queued`.
 //! - A retraction by the device that sent the intent removes it, unless
 //!   the holder ruled on it or applied it first.
+//!
+//! The result does not hang on the order the answers come in: an answer
+//! id given twice counts once, and `queued`, `replaced` and `ignored` are
+//! in answer id order.
 
 use super::intent::{Answer, Answered, AnswerIntent, INTENT_SECONDS, PersonKey, approved, question_hash};
 use super::RecordId;
@@ -44,7 +52,11 @@ use crate::lists::{Choice, Decision, DecisionState, List};
 use crate::protocol::OriginKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How far ahead of the reader's clock an intent's creation may be (a
+/// device's clock a little fast), before it is `invalid`.
+pub const CLOCK_SKEW_SECONDS: i64 = 5 * 60;
 
 /// A list record's body (D4): the list, its decisions, and the holder's
 /// rulings on the answer intents for them.
@@ -191,33 +203,45 @@ struct Candidate<'a> {
 /// those for another list are left out.
 pub fn fold(record: &ListRecord, answers: &[Answered], cx: &Context<'_>) -> Vec<Folded> {
     let list = cx.list.to_string();
-    let retracted: BTreeMap<&str, DeviceId> = answers
+    let retracted: BTreeSet<(&str, [u8; 16])> = answers
         .iter()
         .filter_map(|a| match &a.what {
-            Answer::Retraction { answer, .. } => Some((answer.as_str(), a.signer)),
+            Answer::Retraction { answer, .. } => Some((answer.as_str(), a.signer.0)),
             Answer::Intent { .. } => None,
         })
         .collect();
+    // One intent per answer id, whatever order they came in (an answer id
+    // names one write-once record, so a second is a copy).
+    let mut intents: Vec<_> = answers
+        .iter()
+        .filter_map(|a| match &a.what {
+            Answer::Intent { intent, json, approval } if intent.list == list => Some((a.signer, &**intent, json, approval)),
+            _ => None,
+        })
+        .collect();
+    intents.sort_by(|a, b| (a.1.answer.as_str(), a.2.as_str(), a.0.0).cmp(&(b.1.answer.as_str(), b.2.as_str(), b.0.0)));
+    intents.dedup_by(|a, b| a.1.answer == b.1.answer);
     record
         .decisions
         .iter()
         .map(|d| {
-            let intents = answers.iter().filter_map(|a| match &a.what {
-                Answer::Intent { intent, json, approval } if intent.list == list && intent.decision == d.id => Some((a.signer, &**intent, json, approval)),
-                _ => None,
-            });
-            fold_decision(record, d, intents, &retracted, cx)
+            let mut f = fold_decision(record, d, intents.iter().copied().filter(|i| i.1.decision == d.id), &retracted, cx);
+            f.queued.sort();
+            f.replaced.sort();
+            f.ignored.sort_by(|a, b| a.0.cmp(&b.0));
+            f
         })
         .collect()
 }
 
-fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<Item = (DeviceId, &'a AnswerIntent, &'a String, &'a Option<super::intent::Approval>)>, retracted: &BTreeMap<&str, DeviceId>, cx: &Context<'_>) -> Folded {
+fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<Item = (DeviceId, &'a AnswerIntent, &'a String, &'a Option<super::intent::Approval>)>, retracted: &BTreeSet<(&str, [u8; 16])>, cx: &Context<'_>) -> Folded {
     let mut out = Folded { decision: d.id.clone(), effective: None, queued: Vec::new(), replaced: Vec::new(), ignored: Vec::new() };
     let rulings: BTreeMap<&str, &Verdict> = record.rulings.iter().filter(|r| r.decision == d.id).rev().map(|r| (r.answer.as_str(), &r.verdict)).collect();
-    let applied = record.rulings.iter().find(|r| r.decision == d.id && r.verdict == Verdict::Applied).map(|r| r.answer.as_str());
+    let withdrawn = d.state == DecisionState::Withdrawn;
+    let applied = record.rulings.iter().find(|r| r.decision == d.id && r.verdict == Verdict::Applied && !withdrawn).map(|r| r.answer.as_str());
     let closed = matches!(d.state, DecisionState::Applied | DecisionState::Withdrawn) || applied.is_some();
     let question = e2e::hex(&question_hash(d));
-    let after = if d.state == DecisionState::Withdrawn { Reason::Closed } else { Reason::AlreadyApplied };
+    let after = if withdrawn { Reason::Closed } else { Reason::AlreadyApplied };
     let mut candidates: Vec<Candidate<'a>> = Vec::new();
     for (signer, intent, json, approval) in intents {
         let is_applied = Some(intent.answer.as_str()) == applied;
@@ -246,7 +270,7 @@ fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<I
     if closed {
         out.effective = match candidates.first() {
             Some(c) => Some(Effective { answer: Some(c.intent.answer.clone()), choice: c.intent.choice.clone(), by: c.by, applied: true }),
-            None if d.state != DecisionState::Withdrawn => d.answer.as_ref().map(|a| Effective { answer: applied.map(String::from), choice: a.choice.clone(), by: if a.by.kind == OriginKind::Person { By::Person } else { By::Agent }, applied: true }),
+            None if !withdrawn => d.answer.as_ref().map(|a| Effective { answer: applied.map(String::from), choice: a.choice.clone(), by: if a.by.kind == OriginKind::Person { By::Person } else { By::Agent }, applied: true }),
             None => None,
         };
         return out;
@@ -256,7 +280,7 @@ fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<I
     let mut accepted: Vec<&Candidate<'a>> = Vec::new();
     for c in &candidates {
         let ruling = rulings.get(c.intent.answer.as_str()).copied();
-        let by_sender = retracted.get(c.intent.answer.as_str()).is_some_and(|s| *s == c.signer);
+        let by_sender = retracted.contains(&(c.intent.answer.as_str(), c.signer.0));
         if by_sender && ruling.is_none() {
             out.ignored.push((c.intent.answer.clone(), Reason::Retracted));
             continue;
@@ -290,6 +314,9 @@ fn standing(d: &Decision, signer: DeviceId, intent: &AnswerIntent, json: &str, a
     let lifetime = not_after.as_second() - created.as_second();
     if !(0..=INTENT_SECONDS).contains(&lifetime) {
         return Err(Reason::Invalid(format!("its notAfter is not within {} days of its creation", INTENT_SECONDS / 86_400)));
+    }
+    if created.as_second() > cx.now.as_second().saturating_add(CLOCK_SKEW_SECONDS) {
+        return Err(Reason::Invalid(format!("it was created more than {} minutes ahead of this machine's clock", CLOCK_SKEW_SECONDS / 60)));
     }
     if cx.now > not_after {
         return Err(Reason::Expired);

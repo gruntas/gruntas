@@ -156,6 +156,49 @@ fn cs01_every_fold_vector_gives_its_effective_answer() {
     }
 }
 
+/// Every fold vector's answers, reversed and given twice: the same result
+/// (every reader folds alike, whatever order the feed gave them in). And
+/// read by a clock well behind the answers' creation, every intent is
+/// `invalid`, so a future signed time wins nothing.
+#[test]
+fn cs01_the_fold_hangs_on_no_order_and_takes_no_future_time() {
+    let v = vectors();
+    let w = World::from(&v);
+    for c in v["fold"].as_array().unwrap() {
+        let record: ListRecord = serde_json::from_value(c["record"].clone()).unwrap();
+        let list = id(&c["list"]);
+        let answers: Vec<intent::Answered> = c["answers"].as_array().unwrap().iter().map(|a| intent::open_answer(&stored(a), &w.person, &w.ids, &w.reader()).unwrap()).collect();
+        let keys: Vec<PersonKey> = c["approvalKeys"].as_array().unwrap().iter().map(|k| PersonKey { device: DeviceId(unhex(&k["device"]).try_into().unwrap()), key: SigningPublic(unhex(&k["key"]).try_into().unwrap()) }).collect();
+        let now: jiff::Timestamp = c["now"].as_str().unwrap().parse().unwrap();
+        let cx = Context { list: &list, holder_device: Some(DeviceId(unhex(&c["holderDevice"]).try_into().unwrap())), approval_keys: &keys, now };
+        let mut shuffled: Vec<_> = answers.iter().rev().cloned().collect();
+        shuffled.extend(answers.iter().cloned());
+        assert_eq!(fold::fold(&record, &shuffled, &cx), fold::fold(&record, &answers, &cx), "{}", c["case"]);
+
+        // Withdrawn, a decision takes no answer, even one ruled applied.
+        let mut withdrawn = record.clone();
+        withdrawn.decisions.iter_mut().for_each(|d| d.state = gruntas_core::lists::DecisionState::Withdrawn);
+        for f in fold::fold(&withdrawn, &answers, &cx) {
+            assert!(f.effective.is_none() && f.queued.is_empty() && f.replaced.is_empty(), "{}: {f:?}", c["case"]);
+            assert!(f.ignored.iter().all(|(_, r)| r.code() == "closed"), "{}: {f:?}", c["case"]);
+        }
+
+        let earliest = answers.iter().filter_map(|a| match &a.what {
+            intent::Answer::Intent { intent, .. } => Some(intent.created_at.parse::<jiff::Timestamp>().unwrap()),
+            intent::Answer::Retraction { .. } => None,
+        }).min();
+        let Some(earliest) = earliest else { continue };
+        let behind = Context { now: earliest - jiff::SignedDuration::from_hours(1), ..cx };
+        for f in fold::fold(&record, &answers, &behind) {
+            if f.effective.as_ref().is_some_and(|e| e.applied) {
+                continue;
+            }
+            assert!(f.effective.is_none() && f.queued.is_empty(), "{}: {f:?}", c["case"]);
+            assert!(f.ignored.iter().all(|(_, r)| matches!(r.code(), "invalid" | "already_applied" | "closed" | "question_changed")), "{}: {f:?}", c["case"]);
+        }
+    }
+}
+
 /// A fold's result as the vectors write it.
 fn folded_json(f: &fold::Folded) -> Value {
     json!({
@@ -242,6 +285,8 @@ mod native {
         let project = key.project("git@github.com:gruntas/gruntas.git").unwrap();
         let before = [key.list(&project, "cs01"), key.session("s-1"), key.head(&p.device("bravo").id())];
         let list_v1 = store::seal(&store::Write { kind: Kind::List, id: before[0], version: 1, previous: None, body: b"{\"v\":1}" }, &writer(&p, "bravo")).unwrap();
+        let answer_v1 = store::seal(&store::Write { kind: Kind::Answer, id: key.answer(&[5; 16]), version: 1, previous: None, body: b"{\"a\":1}" }, &writer(&p, "bravo")).unwrap();
+        let charlies = store::seal(&store::Write { kind: Kind::Answer, id: key.answer(&[6; 16]), version: 1, previous: None, body: b"{\"a\":2}" }, &writer(&p, "charlie")).unwrap();
 
         // Charlie is removed: the user key goes to generation 2.
         let charlie = p.device("charlie");
@@ -268,6 +313,13 @@ mod native {
         let list_v2 = store::seal(&store::Write { kind: Kind::List, id: before[0], version: 2, previous: Some(&list_v1.bytes), body: b"{\"v\":2}" }, &writer(&p, "bravo")).unwrap();
         let opened = store::open(&Stored { id: before[0], kind: Kind::List, version: 2, sealed: list_v2.bytes }, Some(&list_v1.pin), &r).unwrap();
         assert_eq!(opened.body, "{\"v\":2}");
+
+        // An answer is written once, so it cannot be resealed: one sealed
+        // before the rotation still opens while its signer is listed.
+        let answer = Stored { id: key.answer(&[5; 16]), kind: Kind::Answer, version: 1, sealed: answer_v1.bytes };
+        assert_eq!(store::open(&answer, None, &r).unwrap().generation, 1);
+        let by_charlie = Stored { id: key.answer(&[6; 16]), kind: Kind::Answer, version: 1, sealed: charlies.bytes };
+        assert_eq!(store::open(&by_charlie, None, &r).unwrap_err().code(), "unlisted_signer", "a removed device's answer does not");
     }
 
     #[test]
