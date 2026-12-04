@@ -21,6 +21,20 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The inbox and the Telegram Mini App read your decisions from the sealed
+  store.** They draw what this browser last saw at once, then catch up from
+  the registry's feed and follow it. An answer is a signed intent, unlocked
+  by your passkey or Face ID each time, and shows `Sent`, `Queued for
+  <machine>`, then `Accepted by <machine>` or `Refused by <machine>:
+  <reason>`. A machine on an older gruntas still shows through its board,
+  marked `<machine> needs updating to show here live.` A push names only
+  `A decision needs you` or `An agent finished`, never what the record holds.
+- **Continue a session on another machine while its machine is off.** When
+  the machine holding a session has been offline for ten minutes, the inbox
+  offers to continue it on another of your machines, which picks the
+  session up from its synced log (`gruntas sync take <id> --from-log`) on
+  the project's default branch. Uncommitted work on the sleeping machine
+  stays there.
 - **`gruntas status` and `gruntas_status` read your sessions from one sealed
   store.** Each machine now publishes every session's status as its own
   signed, end-to-end sealed record, with a signed summary of what it holds
