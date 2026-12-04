@@ -4741,10 +4741,12 @@ async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
-/// D20: a dropped poll reconnects and loses nothing. A's registry is cut
-/// while its daemon polls the feed, a start is sent A while it is, and once
-/// the registry is back the feed carries it — A's presence refresh is a
-/// minute away — and it starts one session.
+/// D20: a dropped poll reconnects and loses nothing. A has taken one start
+/// over the feed, so it holds the feed from a cursor; its registry is cut,
+/// a write wakes the held poll so the next one drops, and a start is sent
+/// while it is cut. Once the registry is back the feed carries that start
+/// from the cursor it kept (A's presence refresh is a minute away), and it
+/// starts one session.
 #[tokio::test]
 async fn d20_a_dropped_poll_reconnects_and_its_command_runs_once() {
     let w = World::new("feed-drop");
@@ -4756,19 +4758,27 @@ async fn d20_a_dropped_poll_reconnects_and_its_command_runs_once() {
     o.keys = Box::new(move |_| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device }));
     let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
     w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
-    // Nothing in the feed yet, so it is asked again every second: cut, a
-    // poll drops, the command is sent, and it is tried again.
+    let (cwd, model) = (offered_dir(&w), w.model());
+    let first = command_id();
+    send_command(&w, &b, &a, &first, &start_json(&cwd, &model, "hello from b"));
+    let HostAnswer::Started { session_id: one } = answer_of(&w, &b, &a, &first, Instant::now() + Duration::from_secs(10)).await else { panic!("refused") };
+    // A's poll is held from a cursor now. Cut, and a write wakes it: the
+    // one after it drops.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let tried = w.reg_refused.load(Ordering::SeqCst);
     w.reg_mode.store(CUT, Ordering::SeqCst);
+    let record = "ab".repeat(32);
+    let put = gruntas_api::state::Put { id: &record, kind: gruntas_api::state::Kind::Session, version: 1, replaces: 0, hint: gruntas_api::state::Hint::None, sealed: b"s" };
+    w.as_device(&b).put_state_record(&put).unwrap();
     w.refused_more(tried, 1).await;
     let id = command_id();
-    send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "hello from b"));
+    send_command(&w, &b, &a, &id, &start_json(&cwd, &model, "hello again from b"));
     w.refused_more(tried, 2).await;
     w.reg_mode.store(PASS, Ordering::SeqCst);
-    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("refused") };
+    let HostAnswer::Started { session_id: two } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("refused") };
     // A moment for a second start, were one to come.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(daemon_sessions(&w).await, [session_id]);
+    assert_eq!(daemon_sessions(&w).await.into_iter().collect::<BTreeSet<_>>(), BTreeSet::from([one, two]));
     auto.stop(Duration::from_secs(10)).await;
 }
 
