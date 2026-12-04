@@ -86,7 +86,12 @@ breaking changes may affect it without notice.
   `sudo loginctl enable-linger <you>`. `--login` starts it at login instead
   and leaves linger alone. On macOS it stays a launchd agent that starts at
   login. The systemd unit now appends the daemon's output to `host.log` in
-  gruntas's home, as the launchd agent does. The unit and the agent run
+  gruntas's home, as the launchd agent does. Both carry the `PATH` of the
+  shell you install from (its absolute entries), so the server finds Claude
+  Code and Codex where you do, at boot and under launchd; on macOS a `PATH`
+  that changed alone does not reload a running agent, and applies at its
+  next load (`gruntas server uninstall`, then `install`, applies it now).
+  The unit and the agent run
   `gruntas server run`; one installed earlier, running `host serve`, keeps
   working until `install` rewrites it. `uninstall` stops the service,
   removes its file, leaves linger alone, and records that you declined the
