@@ -152,7 +152,10 @@ pub(super) enum Served {
 /// for sync (it serves the person's other machines, so it needs to be one
 /// of them), and where there is no service.
 pub(super) fn server(machine: &Machine, served: &Served) -> Check {
-    const NAME: &str = "server";
+    // Named `always_on` in `doctor --json` until 2026-12-11, as it was
+    // before the server, so a script that reads it keeps working; then
+    // `server` (announced in CHANGELOG.md under 2026.12.2, Deprecated).
+    const NAME: &str = "always_on";
     match served {
         Served::NoService => return Check::new(NAME, Status::Skip, "There is no service to run the server on this platform", None),
         Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: `gruntas server install` sets it up", None),
@@ -436,7 +439,7 @@ mod tests {
     fn r_srv_12_the_server_line_passes_serving_and_on_battery() {
         let here = registered_machine("desk", 2, true);
         let serving = server(&here, &record("serving", &[]));
-        assert_eq!((serving.name, serving.status, serving.fix), ("server", Status::Pass, None));
+        assert_eq!((serving.name, serving.status, serving.fix), ("always_on", Status::Pass, None));
         let battery = server(&here, &record("limited", &[("on_battery", None)]));
         assert_eq!((battery.status, battery.fix), (Status::Pass, None));
         assert!(battery.message.contains("mains power"), "{}", battery.message);

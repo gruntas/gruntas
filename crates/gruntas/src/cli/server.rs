@@ -378,6 +378,22 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     emit(ctx, &inputs, &socket)
 }
 
+/// `gruntas host` and `host status`, the old names: the record as
+/// `server status` prints it, but with `service` the service file's path
+/// (or null), as `host status --json` had it, until 2026-12-11 (announced
+/// in CHANGELOG.md under 2026.12.2, Deprecated).
+pub(super) fn host_status(ctx: &mut Ctx) -> Result<(), Error> {
+    let inputs = Inputs::here(ctx)?;
+    let socket = daemon::socket(ctx.io.env).map(|p| p.display().to_string()).unwrap_or_default();
+    if ctx.format == Format::Human || ctx.f.check {
+        return emit(ctx, &inputs, &socket);
+    }
+    let mut record = inputs.record(&socket);
+    record["service"] = json!(inputs.service_file);
+    let summary = format!("the server is {}", record["state"].as_str().unwrap_or_default());
+    super::sessions::emit_data(ctx, record, summary)
+}
+
 /// Prints the record, and with `--check` answers its state as the exit
 /// status: 0 serving, 4 limited, 6 stopped or off (R-SRV-2).
 pub(super) fn emit(ctx: &mut Ctx, inputs: &Inputs, socket: &str) -> Result<(), Error> {
