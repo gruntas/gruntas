@@ -35,13 +35,17 @@ const refuse = (what: string): never => {
 export const VIA_TELEGRAM = "telegram";
 
 /** The ops the gate answers; the worker passes anything else on, or refuses it. */
-export const INBOX_OPS = ["inboxState", "inboxSign", "inboxAdoptDeviceList", "inboxOpenBoard", "inboxOpenAnswer", "inboxOpenAssistant", "inboxCommand"] as const;
+export const INBOX_OPS = ["inboxState", "inboxSign", "inboxAdoptDeviceList", "inboxOpenBoard", "inboxOpenAnswer", "inboxOpenAssistant", "inboxCommand", "inboxStoreOpen", "inboxStoreKeys", "inboxStoreFeed", "inboxStoreView", "inboxStoreCache", "inboxStoreAnswer"] as const;
 
-/** A board's or a record's GET, beyond the routes the key frame signs: what the inbox reads. */
+/** A board's or a record's GET, beyond the routes the key frame signs: what the inbox reads, the central store's feed and its id key among them. */
 function inboxTarget(target: string): boolean {
   if (allowedTarget(target)) return true;
-  return /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/(devices\/[0-9a-f]{32}\/status_board|records\/(notebook|assistantV2))$/.test(target);
+  return /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/(devices\/[0-9a-f]{32}\/status_board|records\/(notebook|assistantV2|approvalKeys|id_key)|state\/feed\?since=\d{1,18}&wait=\d{1,2})$/.test(target);
 }
+
+/** A revision or a cursor as the module takes it: a whole number, 0 for none. */
+const whole = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);
+const optBytes = (v: unknown): Uint8Array | undefined => (v === null || v === undefined ? undefined : bytes(v) ? v : bad("a record is its sealed bytes"));
 
 export class InboxGate {
   /** Sessions by machine, from the boards opened. */
@@ -110,6 +114,22 @@ export class InboxGate {
       }
       case "inboxCommand":
         return this.command(m);
+      // The central store (central state D20): opened from the cache the page kept, keyed, caught up, drawn, kept.
+      case "inboxStoreOpen": {
+        if (!text(m.userId)) bad("the store opens for a user");
+        return this.keys.use((d) => d.storeOpen(m.userId as string, optBytes(m.cache), this.now()));
+      }
+      case "inboxStoreKeys":
+        return this.keys.use((d) => d.storeKeys(optBytes(m.idKey), whole(m.idKeyRevision), optBytes(m.approvalKeys), whole(m.approvalRevision), this.now()));
+      case "inboxStoreFeed":
+        if (!bytes(m.body)) bad("a feed page is the registry's answer, as bytes");
+        return this.keys.use((d) => d.storeFeed(whole(m.since), m.body as Uint8Array, this.now()));
+      case "inboxStoreView":
+        return this.keys.use((d) => d.storeView(this.now()));
+      case "inboxStoreCache":
+        return this.keys.use((d) => d.storeCache());
+      case "inboxStoreAnswer":
+        return this.storeAnswer(m);
       default:
         return refuse(`${String(m.op)} is not an operation the inbox has`);
     }
@@ -124,6 +144,24 @@ export class InboxGate {
     } else if (a.type === "decided") {
       const d = listsOf({ type: "lists", decisions: [a as never] } as HostAnswer).decisions[0];
       if (d) this.decisions.get(host)?.set(d.id, d);
+    }
+  }
+
+  /**
+   * A person's answer to a decision in the store (central state D12, D15): an intent the module seals only
+   * for a list it opened, approved by the key from `seed`, which a fresh passkey or Face ID ceremony derived.
+   * With no seed there is nothing to approve it with, so nothing is sealed: free text or an option alike.
+   */
+  private async storeAnswer(m: Incoming): Promise<unknown> {
+    const { userId, list, decision, choice, seed } = m;
+    try {
+      if (!text(userId) || !text(list) || !text(decision) || typeof choice !== "object" || choice === null) bad("an answer takes a user, a list, a decision and a choice");
+      if (!bytes(seed) || seed.length !== 32) refuse("an answer from here is approved with your passkey or Face ID: confirm it first");
+      const c = choice as Record<string, unknown>;
+      const typed = text(c.option) ? { option: c.option } : text(c.text) ? { text: c.text } : refuse("an answer is one of the options, or words of your own");
+      return await this.keys.use((d) => d.storeAnswer(userId as string, list as string, decision as string, typed, seed as Uint8Array, this.via ?? undefined, this.now()));
+    } finally {
+      if (bytes(seed)) seed.fill(0);
     }
   }
 
@@ -172,8 +210,14 @@ export class InboxGate {
           }
           break;
         }
+        case "continue":
+          // A list's holder, its machine asleep, continued here from its synced log (central state D18): the module
+          // seals it only for a holder of a list of that project in the store it opened.
+          if (!text(c.session) || !text(c.project)) bad("a continue names the session and its list's project");
+          request = { type: "continue", session: c.session as string, project: c.project as string, via: this.via };
+          break;
         default:
-          return refuse("the inbox sends only lists, ring, decide, message, interrupt and read");
+          return refuse("the inbox sends only lists, ring, decide, continue, message, interrupt and read");
       }
       if (allow && !bytes(seed)) refuse("Allow is a step-up: it needs a fresh Face ID");
       return await this.keys.use((d: BrowserDevice) => {

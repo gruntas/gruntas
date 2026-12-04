@@ -69,8 +69,53 @@ test("a ring's launch is read only as it is shaped: a fingerprint and a nonce, e
 
 test("the inbox and the Mini App never set HTML: agent-written text is drawn with textContent only (D5)", async () => {
   const { readFile } = await import("node:fs/promises");
-  for (const f of ["./inbox.ts", "./model.ts", "./gate.ts", "../tg/main.ts"]) {
+  for (const f of ["./inbox.ts", "./model.ts", "./gate.ts", "./store.ts", "../tg/main.ts"]) {
     const src = await readFile(new URL(f, import.meta.url), "utf8");
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser|setHTML/, f);
   }
+});
+
+test("the store's view: machines with a head read from it, each list's decisions under its holder's machine, with their answers' progress (central state D19, D22)", async () => {
+  const { fromStore, progressLine, storeLines, itemOf, needsYou } = await import("./model.ts");
+  const board = { device: machine.id, publishedAt: "", sessions: [], tasks: [{ id: "S9", status: { state: "TASK_STATE_WORKING", timestamp: "" }, metadata: {} }] };
+  const view = {
+    cursor: 7,
+    more: false,
+    keyed: true,
+    problems: [],
+    machines: [
+      { device: machine.id, name: "studio", capable: true, fresh: false, headMs: 1, board },
+      { device: "b".repeat(32), name: "laptop", capable: false, fresh: false, headMs: null, board: { ...board, tasks: [] } },
+    ],
+    lists: [
+      {
+        id: "c".repeat(64),
+        list: { project: "github.com/acme/app", key: "l", title: "T", state: "working", holder: { session: "S9" } },
+        holderDevice: machine.id,
+        holderName: "studio",
+        holderOnline: false,
+        holderOfflineMs: 12 * 60_000,
+        continueOffered: true,
+        decisions: [{ decision: decision("d1", { question: "Which?‮" }), effective: null, answers: [{ answer: "a1", state: "queued", by: "person", choice: { option: "a" }, mine: true, reason: null }] }],
+      },
+    ],
+  } as never;
+  const { opened, capable } = fromStore(view);
+  assert.deepEqual([...capable], [machine.id], "the laptop has no head: read through its board");
+  assert.equal(opened.length, 1);
+  const d = opened[0]!.decisions[0]!;
+  assert.equal(d.question, "Which?", "an agent's words are cleaned as a lists answer's are");
+  assert.equal(d.store?.list, "c".repeat(64));
+  assert.deepEqual(storeLines(d), ["Waiting for studio (offline 12 min)"]);
+  assert.equal(needsYou(opened, [])[0]!.kind, "decision");
+  const s = d.store!;
+  const p = (state: string, reason: string | null = null) => ({ answer: "a", state, by: "person", choice: null, mine: true, reason }) as never;
+  assert.equal(progressLine(p("sent"), s), "Sent");
+  assert.equal(progressLine(p("queued"), { ...s, holderOnline: true }), "Queued for studio");
+  assert.equal(progressLine(p("accepted"), s), "Accepted by studio");
+  assert.equal(progressLine(p("refused", "the decision was already applied"), s), "Refused by studio: the decision was already applied");
+  assert.deepEqual(storeLines({ ...d, store: { ...s, holderOnline: true, answers: [], effective: { ...p("accepted"), by: "agent", mine: false } } }), ["Answered by an agent"]);
+  assert.equal(itemOf(`?item=${"c".repeat(64)}`), "c".repeat(64));
+  assert.equal(itemOf(`?item=${"C".repeat(64)}`), null);
+  assert.equal(itemOf("?item=../x"), null);
 });
