@@ -128,7 +128,7 @@ impl World {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: Some(presence::Form::Laptop),
+            form: Some(presence::Form::Laptop), capabilities: Vec::new(),
         }
     }
 

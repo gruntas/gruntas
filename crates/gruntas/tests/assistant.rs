@@ -61,7 +61,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer), form: None };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer), form: None, capabilities: Vec::new() };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();

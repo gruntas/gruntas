@@ -31,6 +31,8 @@ pub const MAX_DIRECTORIES: usize = 64;
 pub const MAX_SESSIONS: usize = 256;
 /// The most repositories one record lists.
 pub const MAX_REPOSITORIES: usize = 64;
+/// The most capabilities one record names.
+pub const MAX_CAPABILITIES: usize = 16;
 /// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
@@ -92,7 +94,17 @@ pub struct Announcement {
     /// older than it, and for a value this device does not know.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub form: Option<Form>,
+    /// What it serves beyond the first release's paths (central state
+    /// D22): `STATE` once it publishes its sessions' status to the store,
+    /// so a reader reads it there rather than through its board. Empty from
+    /// a host older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
+
+/// The capability of a host that publishes its sessions' status to the
+/// central store, with a head on each presence refresh (central state D22).
+pub const STATE: &str = "state";
 
 /// The shape of a machine as it announces it (`Announcement::form`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +144,11 @@ impl Announcement {
     /// no reason (from a host older than R-SRV-8) reads as `AcceptOff`.
     pub fn not_accepting(&self) -> Option<NotAccepting> {
         (!self.accepting).then(|| self.not_accepting_reason.unwrap_or(NotAccepting::AcceptOff))
+    }
+
+    /// Whether it names the capability `c` (`STATE`).
+    pub fn can(&self, c: &str) -> bool {
+        self.capabilities.iter().any(|x| x == c)
     }
 }
 
@@ -287,6 +304,9 @@ impl Announcement {
         if self.sessions.len() > MAX_SESSIONS {
             return Err(format!("the announcement lists more than {MAX_SESSIONS} sessions"));
         }
+        if self.capabilities.len() > MAX_CAPABILITIES {
+            return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
+        }
         if self.repositories.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
@@ -313,7 +333,7 @@ impl Announcement {
             own.map(String::as_str)
         });
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
-        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories)
+        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str))
     }
 }
 

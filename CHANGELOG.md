@@ -44,6 +44,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **`gruntas status` and `gruntas_status` read your sessions from one sealed
+  store.** Each machine now publishes every session's status as its own
+  signed, end-to-end sealed record, with a signed summary of what it holds
+  on each refresh; `gruntas status` and the `gruntas_status` tool read them
+  all at once and keep a sealed copy on this machine, instead of fetching
+  each machine's board in turn. A machine that stopped shows its sessions
+  as `Last known <age> ago`, health unknown and never working. If the
+  registry leaves out or rolls back a session record, status says so. A
+  machine on an older gruntas still shows, through its board, with
+  `<machine> needs updating to show here live`. Machines keep publishing
+  their boards for one more release.
+
 - **`gruntas server` says whether this machine serves your other machines.**
   `gruntas server` (or `gruntas server status`) prints one line on whether this
   machine is on, reachable and taking work, and lists each thing in the way

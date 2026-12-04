@@ -574,7 +574,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id) };
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: super::status_store::Publisher::new(c.gruntas_home.clone()) };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -588,6 +588,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
+                board.store.refreshed();
                 if let Some(a) = &last {
                     records.refresh(c, a);
                 }
@@ -663,7 +664,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer_of(&c.sessions)), form: form() };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer_of(&c.sessions)), form: form(), capabilities: vec![presence::STATE.into()] };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
@@ -745,13 +746,16 @@ struct Boards {
     /// The error codes said since the last publish.
     said: HashSet<String>,
     statistics_id: String,
+    /// The sessions' records and the head in the central store (central
+    /// state D3, D8), published beside the board for one release (D22).
+    store: super::status_store::Publisher,
 }
 
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
@@ -895,7 +899,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new() }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

@@ -9,36 +9,310 @@
 //! the store's records and fold from `gruntas_client::store` (CS01), whose
 //! shared vectors are `crates/gruntas-core/tests/fixtures/store_vectors.json`.
 
-/// CS03 — Read session status from the store.
+/// CS03 — Read session status from the store. Two daemons' publishers
+/// (`status_store::Publisher`, as `boards::tick` runs it) against one
+/// stand-in, read as `gruntas status` and `gruntas_status` read
+/// (`status_store::read`, which both call).
 mod cs03 {
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::presence::{self, Announcement};
+    use gruntas_client::status::{Board, Field, Health, Message, Task, TaskMetadata, TaskState, TaskStatus};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::announce::Announcer;
+    use gruntas_harness::sync::status_store::{self, Publisher, Read, Reading, Source};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const T0: u64 = 1_790_000_000;
+
+    struct Machine {
+        device: DeviceKey,
+        signing: SigningKey,
+        key: String,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            Machine { device: DeviceKey::generate(), signing: SigningKey::generate(), key: format!("krowk_sk_cs03#{name}") }
+        }
+
+        fn subject(&self, name: &str) -> Subject {
+            Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing.public() }
+        }
+
+        fn client(&self, url: &str) -> Client {
+            let signing = SigningKey::from_secret(&self.signing.secret_bytes()[..]).unwrap();
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), signing).shared())
+        }
+    }
+
+    /// One daemon: its announcer, its publisher and its sessions.
+    struct Daemon {
+        a: Announcer,
+        publisher: Publisher,
+        signing: SigningKey,
+        name: &'static str,
+    }
+
+    /// The stand-in, and alpha and bravo on the person's list.
+    struct Person {
+        _registry: gruntas_devregistry::Running,
+        alpha: Daemon,
+        bravo: Daemon,
+        cache: PathBuf,
+    }
+
+    fn person(test: &str) -> Person {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (alpha, bravo) = (Machine::new("alpha"), Machine::new("bravo"));
+        let (chain, start) = Chain::start(alpha.subject("alpha"), &alpha.signing, None, T0).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(alpha.device.id().to_string(), hex(&start.newest.wrap_to(&alpha.device.public()).unwrap()))], start_over: false };
+        alpha.client(&url).init_device_list(&init).unwrap();
+        let (chain, added) = chain.batch(&start.newest, vec![Change::Add(bravo.subject("bravo"))], alpha.device.id(), &alpha.signing, T0 + 1).unwrap();
+        let append = ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(bravo.device.id().to_string(), hex(&added.newest.wrap_to(&bravo.device.public()).unwrap()))], start_over: false };
+        alpha.client(&url).append_device_list(&append).unwrap();
+        bravo.client(&url).claim_key_device().unwrap();
+        let daemon = |m: &Machine, name: &'static str| Daemon {
+            a: Announcer { api: Arc::new(m.client(&url)), keys: UserKeys::new(added.newest.clone(), []).unwrap(), chain: chain.clone(), device: m.device.id() },
+            publisher: Publisher::signed_by(&m.signing),
+            signing: SigningKey::from_secret(&m.signing.secret_bytes()[..]).unwrap(),
+            name,
+        };
+        let cache = std::env::temp_dir().join(format!("gruntas-cs03-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        Person { alpha: daemon(&alpha, "alpha"), bravo: daemon(&bravo, "bravo"), _registry: registry, cache }
+    }
+
+    impl Drop for Person {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.cache);
+        }
+    }
+
+    fn task(id: &str, state: TaskState) -> Task {
+        let now = jiff::Timestamp::now().to_string();
+        let mut t = Task { id: id.into(), status: TaskStatus { state, message: Some(Message::text(format!("{id}-m"), format!("{id} at work"))), timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
+        let g = &mut t.metadata.gruntas;
+        g.health = Some(Field::harness(Health::Serving));
+        g.project = Some(Field::harness("github.com/acme/app".into()));
+        g.last_activity = Some(Field::harness(now));
+        t
+    }
+
+    impl Daemon {
+        fn board(&self, tasks: Vec<Task>) -> Board {
+            Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
+        }
+
+        /// Its presence, naming the `state` capability or not.
+        fn announce(&self, capable: bool) {
+            let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() } };
+            let sealed = presence::seal(&a, &self.a.keys, self.a.chain.generation(), &self.a.device).unwrap();
+            self.a.api.put_presence(&sealed, 30).unwrap();
+        }
+
+        /// One tick of its publisher with `tasks` on its board, a presence
+        /// refresh with it.
+        fn publish(&mut self, tasks: Vec<Task>) {
+            self.announce(true);
+            self.publisher.refreshed();
+            let b = self.board(tasks);
+            self.publisher.publish(&b, &self.a, Instant::now()).unwrap();
+        }
+
+        /// Every machine as this one reads them, from the feed `source`
+        /// gives (the registry, unless a test's).
+        fn read_from(&self, cache: &std::path::Path, source: Option<&dyn Source>) -> Reading {
+            let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(format!("{}-{}", self.name, status_store::CACHE_FILE))) };
+            match source {
+                Some(s) => status_store::read_from(&r, s).unwrap(),
+                None => status_store::read(&r).unwrap(),
+            }
+        }
+    }
+
+    fn machine<'a>(reading: &'a Reading, d: &Daemon) -> &'a Read {
+        reading.machines.iter().find(|m| m.device == d.a.device.to_string()).unwrap_or_else(|| panic!("{} is not read: {reading:?}", d.name))
+    }
+
+    fn states(r: &Read) -> Vec<(String, TaskState)> {
+        r.board.as_ref().unwrap().tasks.iter().map(|t| (t.id.clone(), t.status.state)).collect()
+    }
+
     #[test]
-    #[ignore = "pending CS03: read session status from the store"]
     fn cs03_gruntas_status_on_either_of_two_daemons_shows_both_machines_sessions_without_a_host_command_or_board_fetch() {
-        unimplemented!("CS03");
+        let mut p = person("both");
+        p.alpha.publish(vec![task("a-1", TaskState::Working), task("a-2", TaskState::InputRequired)]);
+        p.bravo.publish(vec![task("b-1", TaskState::Working)]);
+        // Neither machine published a board, and nothing was asked of
+        // either: what shows came from the store.
+        for reader in [&p.alpha, &p.bravo] {
+            let reading = reader.read_from(&p.cache, None);
+            assert!(reading.notes.is_empty(), "{reading:?}");
+            let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
+            assert_eq!(states(a), [("a-1".to_string(), TaskState::Working), ("a-2".to_string(), TaskState::InputRequired)]);
+            assert_eq!(states(b), [("b-1".to_string(), TaskState::Working)]);
+            for m in [a, b] {
+                assert!(m.live.as_ref().is_some_and(|l| l.fresh) && !m.needs_update && m.reports.is_empty(), "{m:?}");
+            }
+        }
+        // Read again from the cache's cursor: the same, and nothing new.
+        let again = p.bravo.read_from(&p.cache, None);
+        assert_eq!(states(machine(&again, &p.alpha)).len(), 2);
+        assert!(p.alpha.a.api.status_board(&p.alpha.a.device.to_string()).unwrap().is_none(), "no board was published or fetched");
     }
 
     #[test]
-    #[ignore = "pending CS03: read session status from the store"]
     fn cs03_a_status_change_reaches_the_other_machines_reader_within_5_s_plus_one_feed_round() {
-        unimplemented!("CS03");
+        let mut p = person("change");
+        p.alpha.publish(vec![task("a-1", TaskState::Working)]);
+        assert_eq!(states(machine(&p.bravo.read_from(&p.cache, None), &p.alpha)), [("a-1".to_string(), TaskState::Working)]);
+        // The session asks for input just after its last publish: within
+        // the session's 5 s coalescing, so it goes once that passes.
+        let changed = Instant::now();
+        let board = p.alpha.board(vec![task("a-1", TaskState::InputRequired)]);
+        let (mut publisher, a) = (std::mem::replace(&mut p.alpha.publisher, Publisher::new(None)), Announcer { api: p.alpha.a.api.clone(), keys: UserKeys::new(p.alpha.a.keys.newest().clone(), []).unwrap(), chain: p.alpha.a.chain.clone(), device: p.alpha.a.device });
+        let ticking = std::thread::spawn(move || {
+            // The daemon's tick, every `boards::POLL`.
+            while changed.elapsed() < Duration::from_secs(9) {
+                publisher.tick(&board, &a, Instant::now());
+                std::thread::sleep(gruntas_harness::sync::boards::POLL);
+            }
+        });
+        let seen = loop {
+            let reading = p.bravo.read_from(&p.cache, None);
+            if states(machine(&reading, &p.alpha)) == [("a-1".to_string(), TaskState::InputRequired)] {
+                break changed.elapsed();
+            }
+            assert!(changed.elapsed() < Duration::from_secs(9), "the change never reached bravo: {reading:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        // 5 s of coalescing, one poll of the daemon, one feed round.
+        assert!(seen <= Duration::from_secs(5) + gruntas_harness::sync::boards::POLL + Duration::from_secs(1), "seen after {seen:?}");
+        ticking.join().unwrap();
     }
 
     #[test]
-    #[ignore = "pending CS03: read session status from the store"]
     fn cs03_a_stopped_daemons_sessions_show_last_known_age_health_unknown_never_working() {
-        unimplemented!("CS03");
+        let mut p = person("stopped");
+        p.alpha.publish(vec![task("a-1", TaskState::Working), task("a-2", TaskState::InputRequired)]);
+        assert!(machine(&p.bravo.read_from(&p.cache, None), &p.alpha).live.as_ref().is_some_and(|l| l.fresh));
+        // Stopped: its presence withdrawn (`host stop`), its records left.
+        p.alpha.a.api.delete_presence().unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        let a = machine(&reading, &p.alpha);
+        let live = a.live.as_ref().unwrap();
+        assert!(!live.fresh && live.head_received_at.is_some(), "last known, from its head: {a:?}");
+        let tasks = &a.board.as_ref().unwrap().tasks;
+        assert_eq!(tasks.len(), 2);
+        for t in tasks {
+            assert_ne!(t.status.state, TaskState::Working, "never working: {t:?}");
+            assert_eq!(t.metadata.gruntas.health.as_ref().map(|h| h.value), Some(Health::Unknown));
+        }
+        assert_eq!(tasks[1].status.state, TaskState::InputRequired, "a state other than working is its last known");
+    }
+
+    /// The stand-in, misbehaving: every feed it answers leaves out one of
+    /// alpha's session records.
+    struct Withholding<'a> {
+        api: &'a Client,
+        device: String,
+    }
+
+    impl Source for Withholding<'_> {
+        fn feed(&self, since: u64) -> Result<gruntas_api::state::Feed, gruntas_api::Error> {
+            let mut feed = self.api.state_feed(since, Duration::ZERO)?;
+            if let Some(i) = feed.records.iter().position(|r| r.kind == gruntas_api::state::Kind::Session && r.device.eq_ignore_ascii_case(&self.device)) {
+                feed.records.remove(i);
+            }
+            Ok(feed)
+        }
     }
 
     #[test]
-    #[ignore = "pending CS03: read session status from the store"]
     fn cs03_a_record_a_misbehaving_stand_in_withholds_is_caught_by_the_head_and_reported() {
-        unimplemented!("CS03");
+        let mut p = person("withheld");
+        p.alpha.publish(vec![task("a-1", TaskState::Working), task("a-2", TaskState::Working)]);
+        p.bravo.announce(true);
+        let hostile = Withholding { api: &p.bravo.a.api, device: p.alpha.a.device.to_string() };
+        let reading = p.bravo.read_from(&p.cache, Some(&hostile));
+        let a = machine(&reading, &p.alpha);
+        assert_eq!(states(a).len(), 1, "one served, one withheld: {a:?}");
+        assert!(a.reports.iter().any(|r| r.contains("withheld 1 of its records that its head names")), "{:?}", a.reports);
+        // An honest read, from the same cache, has both and nothing to say.
+        let honest = p.bravo.read_from(&p.cache, None);
+        let a = machine(&honest, &p.alpha);
+        assert!(a.reports.is_empty() && states(a).len() == 2, "{a:?}");
     }
 
     #[test]
-    #[ignore = "pending CS03: read session status from the store"]
     fn cs03_an_older_daemon_still_shows_through_its_board_marked_as_needing_an_update() {
-        unimplemented!("CS03");
+        let mut p = person("older");
+        p.alpha.publish(vec![task("a-1", TaskState::Working)]);
+        // bravo is older: a presence with no capability, and a board.
+        p.bravo.announce(false);
+        let board = p.bravo.board(vec![task("b-1", TaskState::Working)]);
+        gruntas_harness::sync::boards::publish(&board, &p.bravo.a, &gruntas_client::status::statistics_id()).unwrap();
+        let reading = p.alpha.read_from(&p.cache, None);
+        let b = machine(&reading, &p.bravo);
+        assert!(b.live.is_none() && b.needs_update && b.online, "{b:?}");
+        assert_eq!(states(b), [("b-1".to_string(), TaskState::Working)]);
+        let a = machine(&reading, &p.alpha);
+        assert!(a.live.is_some() && !a.needs_update, "{a:?}");
+    }
+
+    /// Review round 1 (D3): a session taken to another machine keeps its
+    /// record, now written by its new host only; the old host, still
+    /// listing it, stops writing it, and its head naming the session is
+    /// not read as the registry withholding it.
+    #[test]
+    fn cs03_a_session_taken_to_another_machine_is_written_by_its_new_host_only() {
+        let mut p = person("taken");
+        p.alpha.publish(vec![task("moving", TaskState::Working)]);
+        // The take ends it on alpha (its Task over as of the take), before
+        // bravo writes.
+        let mut stale = task("moving", TaskState::Completed);
+        stale.metadata.gruntas.health = Some(Field::harness(Health::NotServing));
+        std::thread::sleep(Duration::from_millis(5));
+        p.bravo.publish(vec![task("moving", TaskState::InputRequired)]);
+        let reading = p.bravo.read_from(&p.cache, None);
+        let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
+        assert_eq!(states(b), [("moving".to_string(), TaskState::InputRequired)]);
+        assert!(states(a).is_empty() && a.reports.is_empty(), "moved, not withheld: {a:?}");
+        // alpha's board still lists it, changed, past its coalescing: its
+        // write conflicts, and from then on it leaves the session alone.
+        let later = Instant::now() + Duration::from_secs(6);
+        let board = p.alpha.board(vec![stale]);
+        let first = p.alpha.publisher.publish(&board, &p.alpha.a, later);
+        assert_eq!(first.as_ref().map_err(|(code, _)| code.as_str()), Err(gruntas_api::state::CONFLICT), "{first:?}");
+        p.alpha.publisher.publish(&board, &p.alpha.a, later + Duration::from_secs(6)).unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
+        assert_eq!(states(b), [("moving".to_string(), TaskState::InputRequired)], "bravo's word stands");
+        assert!(states(a).is_empty() && a.reports.is_empty() && b.reports.is_empty(), "{a:?} {b:?}");
+        // alpha restarts, its board unchanged: it reads who wrote the
+        // record from its signature, and leaves it to bravo.
+        p.alpha.publisher = Publisher::signed_by(&p.alpha.signing);
+        p.alpha.publisher.publish(&board, &p.alpha.a, Instant::now()).unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        assert_eq!(states(machine(&reading, &p.bravo)), [("moving".to_string(), TaskState::InputRequired)], "after a restart too");
+        assert!(machine(&reading, &p.alpha).reports.is_empty(), "{reading:?}");
+        // bravo restarts after the session finished there, before any of
+        // its writes landed again: its Task changed after alpha's record,
+        // so it writes the final state.
+        let done = p.bravo.board(vec![task("moving", TaskState::Completed)]);
+        p.bravo.publisher = Publisher::signed_by(&p.bravo.signing);
+        p.bravo.publisher.publish(&done, &p.bravo.a, Instant::now()).unwrap();
+        let reading = p.alpha.read_from(&p.cache, None);
+        assert_eq!(states(machine(&reading, &p.bravo)), [("moving".to_string(), TaskState::Completed)]);
     }
 }
 

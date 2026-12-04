@@ -776,13 +776,17 @@ github.com/acme/app
 github.com/acme/site
   laptop  SERVING
     o1  completed  SERVING  quiet 1h  shipped
+laptop needs updating to show here live
+server needs updating to show here live
 ";
     assert_eq!(out, want, "{err}");
     let (code, alias, _) = run(&p, desk, &["agents", "--format", "human"]);
     assert_eq!((code, alias.as_str()), (0, want), "`agents`, the tree's name for a release, still answers");
 
     let (code, out, _) = run(&p, desk, &["status", "github.com/acme/site", "--format", "human"]);
-    assert_eq!((code, out.as_str()), (0, "github.com/acme/site\n  laptop  SERVING\n    o1  completed  SERVING  quiet 1h  shipped\n"));
+    // Machines with only a board (no `state` capability) are said to need
+    // updating (central state D22).
+    assert_eq!((code, out.as_str()), (0, "github.com/acme/site\n  laptop  SERVING\n    o1  completed  SERVING  quiet 1h  shipped\nlaptop needs updating to show here live\nserver needs updating to show here live\n"));
     let (_, out, _) = run(&p, desk, &["status", "https://github.com/acme/site.git", "--format", "human"]);
     assert!(out.starts_with("github.com/acme/site\n"), "a project named as a remote is normalised: {out}");
 
@@ -806,6 +810,52 @@ github.com/acme/site
     assert_eq!((on_server["name"].as_str(), s1["id"].as_str(), s1["state"].as_str(), s1["health"].as_str()), (Some("server"), Some("s1"), Some("TASK_STATE_CANCELED"), Some("NOT_SERVING")));
     assert_eq!(projects[1]["machines"][0]["sessions"][0]["id"], "o1");
     assert_eq!(v["data"]["unopened"], serde_json::json!([]));
+    assert_eq!((on_laptop["live"].as_bool(), on_laptop["needsUpdate"].as_bool()), (Some(false), Some(true)), "read through its board");
+}
+
+/// CS03 (central state D3, D8, D22): two `host serve` daemons on one
+/// stand-in each publish their sessions as store records with a head, and
+/// `gruntas status` on either shows both machines' sessions read from the
+/// store, live, with nothing said to need updating; once one stops, the
+/// other shows its session as last known, never working.
+#[test]
+fn cs03_two_daemons_show_each_others_sessions_from_the_store() {
+    let mut p = Person::new("store");
+    let (a, b) = (p.machine("a"), p.machine("b"));
+    p.homes[a].serve();
+    p.homes[b].serve();
+    p.board_of(b, a, |_| true);
+    p.board_of(a, b, |_| true);
+    p.homes[a].register("a-store-0");
+    p.homes[b].register("b-store-0");
+    let live = |v: &serde_json::Value, device: &str, session: &str| {
+        v["data"]["projects"].as_array().into_iter().flatten().flat_map(|p| p["machines"].as_array().into_iter().flatten()).any(|m| m["device"] == device && m["live"] == true && m["needsUpdate"] == false && m["sessions"].as_array().into_iter().flatten().any(|s| s["id"] == session))
+    };
+    for (reader, other, session) in [(a, b, "b-store-0"), (b, a, "a-store-0")] {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let (code, out, err) = run(&p, reader, &["status", "--json"]);
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+            if code == 0 && live(&v, &p.device(other), session) {
+                assert_eq!(v["data"]["said"], serde_json::json!([]), "{v}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "machine {reader} never read {session} from the store: {out}{err}\n{}", p.homes[other].logs());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+    // a stops: its presence withdrawn, its records left.
+    let _ = p.homes[a].command(&["host", "stop", "--force"]).output();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (_, out, err) = run(&p, b, &["status", "--format", "human"]);
+        if out.contains("Last known") {
+            assert!(out.lines().any(|l| l.trim_start().starts_with("a-store-0") && !l.contains(" working ") && l.contains("UNKNOWN")), "{out}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a's session never showed as last known: {out}{err}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 }
 
 /// SL06: `gruntas ping <machine>` answers "answered in N s"; `gruntas ping

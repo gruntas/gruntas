@@ -31,7 +31,7 @@
 //! least 1 KiB; nothing over 256 KiB sealed (`MAX_SEALED`).
 //!
 //! The answer intent and its retraction are `intent`'s, the head
-//! `head`'s, and what a decision's effective answer is, given its list
+//! `head`'s, a session's status `session`'s, and what a decision's effective answer is, given its list
 //! record and the intents for it, `fold`'s.
 //!
 //! **After a rotation** every writer reseals what it writes under the new
@@ -43,6 +43,7 @@ pub mod fold;
 pub mod head;
 pub mod id_key;
 pub mod intent;
+pub mod session;
 
 use crate::device_chain::{Chain, Kind as DeviceKind};
 use crate::e2e::{self, DeviceId, Label, SigningKey, StoreSignature};

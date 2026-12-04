@@ -162,7 +162,7 @@ pub use delegate::{machines, placer};
 pub use agents::ask_holder;
 /// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{ask_every, ask_some, boards, ping_data, span, state_word, tree, Asked, Machine};
+pub(crate) use agents::{ask_every, ask_some, boards, last_known_words, ping_data, said, span, state_word, tree, Asked, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};

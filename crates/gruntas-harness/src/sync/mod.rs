@@ -27,6 +27,7 @@ pub mod placement;
 pub mod plans;
 pub mod records;
 pub mod rules;
+pub mod status_store;
 pub mod store;
 pub mod tailscale;
 pub mod triggers;

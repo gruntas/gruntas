@@ -29,11 +29,16 @@ struct StatusArgs {
 pub(super) fn status(args: &Value) -> Outcome {
     let a: StatusArgs = arguments(args, "gruntas_status takes optionally a project and a page")?;
     let only = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
-    let (machines, unopened) = crate::cli::boards()?;
+    let (machines, unopened, notes) = crate::cli::boards()?;
     let mut out = told_status(&machines, only.as_deref(), a.page.unwrap_or(1), jiff::Timestamp::now());
     for (_, name, e) in &unopened {
         out.0.push_str(&format!("\n{}'s status board does not open here: {}", one_line(name), one_line(e)));
     }
+    let said = crate::cli::said(&machines, &notes);
+    for line in &said {
+        out.0.push_str(&format!("\n{}", one_line(line)));
+    }
+    out.1["said"] = json!(said);
     out.1["unopened"] = json!(unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect::<Vec<Value>>());
     Ok(out)
 }
@@ -49,7 +54,7 @@ fn told_status(machines: &[Machine], only: Option<&str>, page: usize, now: jiff:
     for p in &tree {
         let project = one_line(p["project"].as_str().unwrap_or_default());
         for m in p["machines"].as_array().into_iter().flatten() {
-            let machine = format!("  {}  {}", one_line(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default());
+            let machine = format!("  {}  {}{}", one_line(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), crate::cli::last_known_words(m));
             for s in m["sessions"].as_array().into_iter().flatten() {
                 session_rows(s, 2, &mut |line| rows.push((project.clone(), machine.clone(), line)));
             }
@@ -242,7 +247,7 @@ mod tests {
 
     fn machine(name: &str, tasks: Vec<Task>) -> Machine {
         let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap() }
+        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new() }
     }
 
     /// R-GOD-2: one line per session under its project and machine, one
