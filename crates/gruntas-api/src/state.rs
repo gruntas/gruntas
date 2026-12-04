@@ -24,9 +24,15 @@
 //!   above it, which the feed carries; `409 record_conflict` as a write,
 //!   `404 no_record` for none or one already removed.
 //! - **Feed**: `GET /v1/users/{user_id}/state/feed?since=N&wait=S`, signed:
-//!   `{"records": [Envelope + sealed], "removed": [Envelope], "next", "more"}`.
-//!   `since=0` is every live record; a cursor is what changed (`records`)
-//!   and was removed (`removed`) after it, in sequence order. With nothing
+//!   `{"records": [Envelope + sealed], "removed": [Envelope], "commands":
+//!   [DeliveredCommand], "next", "more"}`. `since=0` is every live record; a
+//!   cursor is what changed (`records`) and was removed (`removed`) after
+//!   it, in sequence order. `commands` are the host commands sent the
+//!   signing device after the cursor (from 0, every one waiting),
+//!   unanswered and live, in the same sequence, as a presence refresh
+//!   delivers them: a send wakes a held poll, so a daemon holding the feed
+//!   is delivered one at once (D20, R-CST-18). A registry without them
+//!   sends none, and the presence refresh still delivers them. With nothing
 //!   after the cursor the registry may hold the call up to `wait` seconds
 //!   (at most `LONGEST_WAIT`, the default) and answers at once on a write;
 //!   one that only short-polls answers empty at once. `more` says a page
@@ -147,14 +153,16 @@ pub struct Stored {
 }
 
 /// One answer of the feed: the live records changed after the cursor, the
-/// tombstones, the cursor to ask with next, and whether more is there at
-/// once.
+/// tombstones, the host commands sent this device, the cursor to ask with
+/// next, and whether more is there at once.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Feed {
     #[serde(default, deserialize_with = "nullable")]
     pub records: Vec<Stored>,
     #[serde(default, deserialize_with = "nullable")]
     pub removed: Vec<Stored>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub commands: Vec<crate::sync::DeliveredCommand>,
     #[serde(default, deserialize_with = "nullable")]
     pub next: u64,
     #[serde(default, deserialize_with = "nullable")]
