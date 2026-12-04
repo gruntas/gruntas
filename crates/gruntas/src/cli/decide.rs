@@ -56,6 +56,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
     let request = DecideRequest { decision: decision.trim().to_string(), choice, origin, approval: None };
+    super::synced::install_store_lists(ctx);
     let decided = gruntas_harness::sync::lists::answer(&dir, &sessions, &user, &k.device.to_string(), &request, jiff::Timestamp::now())
         .map_err(|e| fail("lists_unreadable", format!("this machine's lists could not be read or written: {e}")))?;
     let d = match decided {
@@ -125,6 +126,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
     let env = ctx.io.env;
     let dir = gruntas_harness::daemon::dir(env).map_err(|e| fail("no_daemon_dir", e))?;
     let sessions = gruntas_harness::log::sessions_dir(env)?;
+    super::synced::install_store_lists(ctx);
     let mut outcomes = Vec::new();
     for (i, item) in b.decisions.iter().enumerate() {
         let mut o = Outcome { number: item.number, decision: clean(&item.decision), answered: None, skipped: None };

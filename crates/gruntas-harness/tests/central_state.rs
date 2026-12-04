@@ -317,41 +317,381 @@ mod cs03 {
 }
 
 /// CS04 — Keep one list across machines.
+///
+/// Three machines of one person against one stand-in, each with its own
+/// daemon directory (`lists.json`) and its own handle on the store
+/// (`sync::shared_lists::Shared`), making changes as their daemons do
+/// (`daemon::lists::take`). A machine's head (D8) is written as its daemon
+/// publishes it, naming the session records it writes.
 mod cs04 {
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::host_command::ListsQuery;
+    use gruntas_client::lists::{ListState, ListTaskState, NewTask, Refusal};
+    use gruntas_client::protocol::{Activity, Registration};
+    use gruntas_client::store::head::{seal_head, Head, HeadEntry};
+    use gruntas_client::store::{Kind, Writer};
+    use gruntas_client::user_key::{UserKey, UserKeys};
+    use gruntas_harness::daemon::lists::{asker, take, Asker, Caller, Store};
+    use gruntas_harness::daemon::registry::Registry;
+    use gruntas_harness::daemon::tasks::Tasks;
+    use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+    use std::collections::HashSet;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    const TOKEN: &str = "krowk_sk_cs04";
+    const T0: u64 = 1_790_000_000;
+    const PROJECT: &str = "github.com/Acme/App";
+    const KEY: &str = "integration/central-state";
+
+    struct Machine {
+        device: DeviceKey,
+        signing: [u8; 32],
+        key: String,
+        dir: PathBuf,
+        /// Its head's version, as its daemon keeps it.
+        head: AtomicU64,
+        head_bytes: std::sync::Mutex<Option<Vec<u8>>>,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            let dir = std::env::temp_dir().join(format!("gruntas-cs04-{name}-{}-{}", std::process::id(), gruntas_store::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}"), dir, head: AtomicU64::new(0), head_bytes: std::sync::Mutex::new(None) }
+        }
+
+        fn signing(&self) -> SigningKey {
+            SigningKey::from_secret(&self.signing).unwrap()
+        }
+
+        fn subject(&self, name: &str) -> Subject {
+            Subject { kind: DeviceKind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing().public() }
+        }
+
+        fn client(&self, url: &str) -> Client {
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        }
+    }
+
+    /// The stand-in, and the person's three machines: the desk that started
+    /// the device list, the laptop and a third it added.
+    struct Person {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        desk: Machine,
+        laptop: Machine,
+        third: Machine,
+        chain: Chain,
+        user: UserKey,
+    }
+
+    fn person() -> Person {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (desk, laptop, third) = (Machine::new("desk"), Machine::new("laptop"), Machine::new("third"));
+        let (chain, start) = Chain::start(desk.subject("desk"), &desk.signing(), None, T0).unwrap();
+        let user = start.newest;
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.device.id().to_string(), hex(&user.wrap_to(&desk.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).init_device_list(&init).unwrap();
+        let (chain, added) = chain.batch(&user, vec![Change::Add(laptop.subject("laptop")), Change::Add(third.subject("third"))], desk.device.id(), &desk.signing(), T0 + 1).unwrap();
+        let wraps = [&laptop, &third].iter().map(|m| (m.device.id().to_string(), hex(&user.wrap_to(&m.device.public()).unwrap()))).collect();
+        desk.client(&url).append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps, start_over: false }).unwrap();
+        laptop.client(&url).claim_key_device().unwrap();
+        third.client(&url).claim_key_device().unwrap();
+        Person { _registry: registry, url, desk, laptop, third, chain, user: added.newest }
+    }
+
+    impl Person {
+        /// `m`'s handle on the store, as its daemon connects it.
+        fn shared(&self, m: &Machine) -> Shared {
+            Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
+        }
+
+        /// `m`'s daemon publishes its head at `at`, naming the session
+        /// records of `sessions` (D8).
+        fn head(&self, m: &Machine, shared: &Shared, sessions: &[&str], at: jiff::Timestamp) {
+            let keys = UserKeys::new(self.user.clone(), []).unwrap();
+            let signing = m.signing();
+            let writer = Writer { device: m.device.id(), signing: &signing, keys: &keys, current_generation: self.chain.generation() };
+            let records = sessions.iter().map(|s| HeadEntry { id: shared.ids().session(s).to_string(), kind: Kind::Session, version: 1 }).collect();
+            let head = Head { device: m.device.id().to_string(), published_at: at.to_string(), records };
+            let replaces = m.head.load(Ordering::SeqCst);
+            let mut bytes = m.head_bytes.lock().unwrap();
+            let (id, sealed) = seal_head(&head, replaces + 1, bytes.as_deref(), shared.ids(), &writer).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Head, version: replaces + 1, replaces, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+            m.head.store(replaces + 1, Ordering::SeqCst);
+            *bytes = Some(sealed.bytes);
+        }
+
+        /// The list `key`'s record as the third machine reads it: its
+        /// version and holder, and its tasks' ids.
+        fn read(&self, key: &str) -> Option<(u64, String, Vec<String>)> {
+            self.shared(&self.third).list(PROJECT, key).unwrap().map(|h| (h.version, h.record.list.holder.session, h.record.list.tasks.iter().map(|t| t.id.clone()).collect()))
+        }
+    }
+
+    fn session(n: u8) -> String {
+        format!("0190f3c2-0000-7000-8000-0000000000{n:02x}")
+    }
+
+    fn task(id: &str) -> NewTask {
+        NewTask { id: id.into(), title: format!("task {id}"), ..NewTask::default() }
+    }
+
+    fn list(session: &str, key: &str, tasks: Vec<NewTask>) -> Activity {
+        Activity::List { session_id: session.into(), key: key.into(), title: format!("{key}, by {session}"), reference: None, tasks, state: None, pr: None }
+    }
+
+    /// A session of `project` on a machine whose daemon has `here`.
+    fn who(session: &str, here: &[&str]) -> Asker {
+        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), here: here.iter().map(|s| s.to_string()).collect::<HashSet<_>>(), hosted: here.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+
+    /// Longer ago than the presence lapse and a clock's allowed skew.
+    fn stale() -> jiff::Timestamp {
+        now() - jiff::SignedDuration::from_secs(shared_lists::LAPSE.as_secs() as i64 + gruntas_client::store::fold::CLOCK_SKEW_SECONDS + 1)
+    }
+
+    /// R-CST-8, D5: a repository checked out over ssh on one machine and
+    /// https on another is one project, so its key names one list record.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
     fn cs04_one_repository_over_ssh_on_one_machine_and_https_on_another_names_one_list() {
-        unimplemented!("CS04");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let registered = |m: &Machine, s: &str, remote: &str| {
+            let r: Registration = serde_json::from_value(serde_json::json!({ "sessionId": s, "harness": "claude", "repository": remote })).unwrap();
+            let mut registry = Registry::load(&m.dir);
+            registry.apply(&Activity::Register(r));
+            registry
+        };
+        let (a, b) = (session(1), session(2));
+        let ssh = registered(&p.desk, &a, "git@github.com:Acme/App.git");
+        let https = registered(&p.laptop, &b, "https://someone:secret@GitHub.com:443/Acme/App");
+        let (ld, ll) = (list(&a, KEY, vec![task("a")]), list(&b, KEY, vec![task("b")]));
+        take(&p.desk.dir, &ld, &asker(&ld, &ssh, &Tasks::default(), None).unwrap(), Some(&desk), now()).unwrap();
+        // The desk's head no longer names its session: the laptop's session
+        // takes the list up, never makes a second one.
+        p.head(&p.desk, &desk, &[], now());
+        let (l, _) = take(&p.laptop.dir, &ll, &asker(&ll, &https, &Tasks::default(), None).unwrap(), Some(&laptop), now()).unwrap();
+        assert_eq!(l.project, PROJECT);
+        let all = p.shared(&p.third).lists(None).unwrap();
+        assert_eq!(all.len(), 1, "one list record: {all:?}");
+        assert_eq!(p.read(KEY), Some((2, b.clone(), vec!["a".into(), "b".into()])));
+        assert_eq!(all[0].id, desk.ids().list(&desk.ids().project("git@github.com:Acme/App.git").unwrap(), KEY));
+        assert_eq!(desk.ids().project("git@github.com:Acme/App.git"), laptop.ids().project("https://GitHub.com/Acme/App"));
     }
 
+    /// R-CST-9, D4: two machines creating one key at once race on version
+    /// 0; the loser reads the winner's list and joins it, so one list holds
+    /// both creates' tasks, merged by id, the winner holding it.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
     fn cs04_two_machines_creating_one_key_at_once_leave_one_list_with_both_sets_of_tasks_merged_by_id() {
-        unimplemented!("CS04");
+        let p = person();
+        let (a, b) = (session(1), session(2));
+        let barrier = Arc::new(Barrier::new(2));
+        let racing = |m: &Machine| {
+            let mut s = p.shared(m);
+            let (barrier, first) = (barrier.clone(), Arc::new(AtomicBool::new(true)));
+            // Both read the store empty before either writes.
+            s.pause = Some(Arc::new(move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    barrier.wait();
+                }
+            }));
+            s
+        };
+        let (desk, laptop) = (racing(&p.desk), racing(&p.laptop));
+        // Each holder is live where it runs: a fresh head names it.
+        p.head(&p.desk, &desk, &[&a], now());
+        p.head(&p.laptop, &laptop, &[&b], now());
+        let (done_a, done_b) = std::thread::scope(|s| {
+            let ta = s.spawn(|| take(&p.desk.dir, &list(&a, KEY, vec![task("a"), task("shared")]), &who(&a, &[&a]), Some(&desk), now()));
+            let tb = s.spawn(|| take(&p.laptop.dir, &list(&b, KEY, vec![task("b"), task("shared")]), &who(&b, &[&b]), Some(&laptop), now()));
+            (ta.join().unwrap(), tb.join().unwrap())
+        });
+        let (la, lb) = (done_a.unwrap().0, done_b.unwrap().0);
+        assert_eq!(la.holder.session, lb.holder.session, "both answer the one list");
+        let winner = la.holder.session.clone();
+        let (version, holder, mut tasks) = p.read(KEY).unwrap();
+        tasks.sort();
+        assert_eq!((version, holder, tasks), (2, winner.clone(), vec!["a".to_string(), "b".into(), "shared".into()]));
+        assert_eq!(p.shared(&p.third).lists(None).unwrap().len(), 1);
+        // The winner's title stays.
+        assert_eq!(la.title, format!("{KEY}, by {winner}"));
     }
 
+    /// R-CST-10, D16: a handoff keeps the session id, so the take writes
+    /// nothing; the daemon now hosting the holder writes the list as the
+    /// holder's, and a stranger can't claim it while its head is fresh.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
     fn cs04_a_session_taken_to_another_machine_keeps_its_list_and_the_take_writes_no_list_version() {
-        unimplemented!("CS04");
+        let p = person();
+        let (desk, laptop, third) = (p.shared(&p.desk), p.shared(&p.laptop), p.shared(&p.third));
+        let s = session(1);
+        p.head(&p.desk, &desk, &[&s], now());
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a"), task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1));
+
+        // The session moves: the desk lets it go, the laptop hosts it.
+        p.head(&p.desk, &desk, &[], now());
+        p.head(&p.laptop, &laptop, &[&s], now());
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "the take wrote no list version");
+
+        let task_update = Activity::ListTask { session_id: s.clone(), key: KEY.into(), task: "a".into(), state: Some(ListTaskState::Done), pr: None, note: None, evidence: None };
+        let (l, _) = take(&p.laptop.dir, &task_update, &who(&s, &[&s]), Some(&laptop), now()).unwrap();
+        assert_eq!(l.holder.session, s, "it still holds its list");
+        assert_eq!(p.read(KEY).map(|r| (r.0, r.1)), Some((2, s.clone())));
+        // Live on the laptop, wherever the reader is.
+        let stranger = session(9);
+        let e = take(&p.third.dir, &list(&stranger, KEY, vec![]), &who(&stranger, &[&stranger]), Some(&third), now()).unwrap_err();
+        assert_eq!(e, Refusal::LiveHolder { holder: s.clone() });
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(2));
     }
 
+    /// D16: a new session after a rollover, continuing the holder, calls
+    /// gruntas_list with the key and takes the list over with one write,
+    /// even while the old one is still live.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
     fn cs04_a_new_session_after_a_rollover_takes_the_list_over_in_one_write() {
-        unimplemented!("CS04");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (old, new) = (session(1), session(2));
+        p.head(&p.desk, &desk, &[&old], now());
+        take(&p.desk.dir, &list(&old, KEY, vec![task("a")]), &who(&old, &[&old]), Some(&desk), now()).unwrap();
+        take(&p.desk.dir, &list(&old, KEY, vec![task("b")]), &who(&old, &[&old]), Some(&desk), now()).unwrap();
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(2));
+
+        let rolled = Asker { caller: Caller { session: new.clone(), started_by: None, continues: Some(old.clone()) }, project: PROJECT.into(), here: HashSet::from([new.clone()]), hosted: HashSet::from([new.clone()]) };
+        let (l, _) = take(&p.laptop.dir, &list(&new, KEY, vec![task("c")]), &rolled, Some(&laptop), now()).unwrap();
+        assert_eq!(l.holder.session, new);
+        assert_eq!(p.read(KEY), Some((3, new.clone(), vec!["a".into(), "b".into(), "c".into()])), "one write took it over");
     }
 
+    /// D8, D16: a holder whose machine's head went stale (published longer
+    /// ago than the presence lapse) may be claimed; one a fresh head names
+    /// may not.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
     fn cs04_a_holder_whose_heads_went_stale_can_be_claimed_and_one_with_a_fresh_head_cannot() {
-        unimplemented!("CS04");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (holder, stranger) = (session(1), session(2));
+        p.head(&p.desk, &desk, &[&holder], now());
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+
+        let claim = || take(&p.laptop.dir, &list(&stranger, KEY, vec![task("b")]), &who(&stranger, &[&stranger]), Some(&laptop), now());
+        assert_eq!(claim().unwrap_err(), Refusal::LiveHolder { holder: holder.clone() });
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "a refused claim writes nothing");
+
+        // The desk's last head is older than the lapse: its holder is gone.
+        // (Signed long ago: the stand-in stored it just now.)
+        p.head(&p.desk, &desk, &[&holder], stale());
+        let (l, _) = claim().unwrap();
+        assert_eq!(l.holder.session, stranger);
+        assert_eq!(p.read(KEY), Some((2, stranger.clone(), vec!["a".into(), "b".into()])));
     }
 
+    /// D16, until heads are published: with no head in the store, a holder
+    /// of a list another machine wrote last is live there, so a stranger
+    /// here can't claim it.
     #[test]
-    #[ignore = "pending CS04: keep one list across machines"]
+    fn cs04_without_any_head_a_list_another_machine_wrote_is_not_claimed() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (holder, stranger) = (session(1), session(2));
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+        let e = take(&p.laptop.dir, &list(&stranger, KEY, vec![task("b")]), &who(&stranger, &[&stranger]), Some(&laptop), now()).unwrap_err();
+        assert_eq!(e, Refusal::LiveHolder { holder: holder.clone() });
+        assert!(Store::read(&p.laptop.dir, now()).unwrap().list(PROJECT, KEY).is_none_or(|l| l.tasks.len() == 1), "the refused claim kept nothing");
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1));
+    }
+
+    /// R-CST-17: gruntas_lists on a third machine reads the list from the
+    /// store alone — no machine is asked anything — with its tasks, its
+    /// open decision and its holder live.
+    #[test]
     fn cs04_gruntas_lists_from_a_third_machine_shows_the_list_with_no_lists_command_sent() {
-        unimplemented!("CS04");
+        let p = person();
+        let (desk, third) = (p.shared(&p.desk), p.shared(&p.third));
+        let s = session(1);
+        p.head(&p.desk, &desk, &[&s], now());
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a"), task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        let ask = gruntas_client::lists::LocalCall::Ask { session: s.clone(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "order", "question": "Which first?", "options": ["a", "b"] })).unwrap()) };
+        let caller = Caller { session: s.clone(), ..Caller::default() };
+        shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap();
+
+        // Nothing of the desk's daemon or its files is reachable from here:
+        // only the store.
+        let page = shared_lists::page(&third, &ListsQuery { project: None, key: Some(KEY.into()), page: None }, now(), None).unwrap().unwrap();
+        assert_eq!(page.lists.len(), 1);
+        assert_eq!((page.lists[0].key.as_str(), page.lists[0].holder.session.as_str()), (KEY, s.as_str()));
+        assert_eq!(page.lists[0].holder.health, Some(gruntas_client::status::Health::Serving));
+        assert_eq!(page.tasks.as_ref().map(|t| t.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>()), Some(vec!["a".to_string(), "b".into()]));
+        assert_eq!(page.decisions.iter().map(|d| d.question.as_str()).collect::<Vec<_>>(), ["Which first?"]);
+        assert!(!p.third.dir.join("lists.json").exists(), "the third machine read no lists.json of its own");
+    }
+
+    /// R-CST-4: a write that would seal a list over 256 KiB is refused
+    /// naming the cap, and keeps nothing.
+    #[test]
+    fn cs04_a_list_that_would_seal_over_the_cap_is_refused_naming_it() {
+        let p = person();
+        let desk = p.shared(&p.desk);
+        let s = session(1);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        let mut huge = desk.list(PROJECT, KEY).unwrap().unwrap().record;
+        huge.list.reference = Some("x".repeat(300 * 1024));
+        let e = shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(PROJECT), |st, _| {
+            st.adopt([&huge], now());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(e.code(), "over_cap");
+        assert!(e.to_string().contains("over its cap of 262144"), "{e}");
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1));
+        let kept = Store::read(&p.desk.dir, now()).unwrap();
+        assert_eq!(kept.list(PROJECT, KEY).unwrap().reference, None, "lists.json kept nothing");
+    }
+
+    /// R-CST-4: at most 32 unfinished lists a project, counted over the
+    /// store's lists, whichever machine made them; a list finished 7 days
+    /// ago is removed from the store by the next daemon writing in its
+    /// project.
+    #[test]
+    fn cs04_a_projects_unfinished_lists_are_capped_and_a_list_finished_7_days_ago_is_removed() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let s = session(1);
+        let t0 = now();
+        let done = Activity::List { session_id: s.clone(), key: "done".into(), title: "Done".into(), reference: None, tasks: vec![], state: Some(ListState::Completed), pr: None };
+        take(&p.desk.dir, &done, &who(&s, &[&s]), Some(&desk), t0).unwrap();
+        for i in 0..gruntas_client::lists::MAX_UNFINISHED_LISTS {
+            take(&p.desk.dir, &list(&s, &format!("k{i}"), vec![]), &who(&s, &[&s]), Some(&desk), t0).unwrap();
+        }
+        let other = session(2);
+        let e = take(&p.laptop.dir, &list(&other, "one-more", vec![]), &who(&other, &[&other]), Some(&laptop), t0).unwrap_err();
+        assert_eq!(e.code(), "over_cap", "{e}");
+        assert!(p.read("done").is_some());
+
+        // Eight days on, the desk's holder gone, the laptop's next write in
+        // the project removes it.
+        p.head(&p.desk, &desk, &[], t0);
+        let later = t0 + jiff::SignedDuration::from_hours(8 * 24);
+        take(&p.laptop.dir, &list(&other, "k0", vec![task("x")]), &who(&other, &[&other]), Some(&laptop), later).unwrap();
+        assert_eq!(p.read("done"), None);
+        assert_eq!(p.shared(&p.third).lists(Some(PROJECT)).unwrap().len(), gruntas_client::lists::MAX_UNFINISHED_LISTS);
     }
 }
 

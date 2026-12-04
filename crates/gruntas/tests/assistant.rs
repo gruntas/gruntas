@@ -715,7 +715,18 @@ fn as11_decide_brief_answers_in_order_skips_dashes_and_names_changed_decisions()
     assert!(out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("is answered: option b (Wait), replacing Gruntas's answer under a rule (option a): the agent is handed yours to apply instead"), "{}", said(&out));
     // Applied, the same answer again says no more that it will be handed.
-    Store::update(&dir, jiff::Timestamp::now(), |s| s.resolve(&ids[5], gruntas_client::lists::Resolution::Applied, None, jiff::Timestamp::now()).map(drop)).unwrap().unwrap();
+    // Through the store, which now holds the list (central state D4):
+    // `lists.json` is its cache.
+    let shared = gruntas_harness::sync::shared_lists::Shared::connect(gruntas_harness::sync::shared_lists::Keys {
+        api: std::sync::Arc::new(people.client(&api_url, TOKEN, 0)),
+        device: me,
+        signing: laptop.signing_key().unwrap(),
+        keys: laptop.user_keys().unwrap().unwrap().verified_by(&chain).unwrap(),
+        chain: chain.clone(),
+    })
+    .unwrap();
+    let project = held().decision(&ids[5]).unwrap().project.clone();
+    gruntas_harness::sync::shared_lists::update(&dir, jiff::Timestamp::now(), Some(&shared), Some(&project), |s, _| s.resolve(&ids[5], gruntas_client::lists::Resolution::Applied, None, jiff::Timestamp::now()).map(drop)).unwrap().unwrap();
     let out = run(&["decide", &ids[5], "b", "--format", "human"]);
     assert!(out.status.success() && !said(&out).contains("replacing"), "{}", said(&out));
 

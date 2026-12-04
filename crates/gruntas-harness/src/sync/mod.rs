@@ -30,6 +30,7 @@ pub mod records;
 pub mod remote;
 pub mod rings;
 pub mod rules;
+pub mod shared_lists;
 pub mod status_store;
 pub mod store;
 pub mod tailscale;

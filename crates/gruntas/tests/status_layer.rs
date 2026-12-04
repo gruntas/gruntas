@@ -1151,9 +1151,11 @@ fn ld08_created_and_read_from_b(p: &Person, repo: &std::path::Path) -> String {
     p.homes[a].session(HOLDER, repo, false, false);
     let r = p.homes[b].tool("gruntas_lists", serde_json::json!({}));
     let read = ok(&r);
-    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["name"] == "a").unwrap_or_else(|| panic!("a's lists: {read}"));
-    assert_eq!((on_a["lists"][0]["holder"]["health"].as_str(), on_a["lists"][0]["state"].as_str()), (Some("NOT_SERVING"), Some("working")), "b sees the holder gone, the list's state unchanged: {read}");
-    assert!(r["content"][0]["text"].as_str().unwrap().contains(&format!("holder {HOLDER} gone")), "{r}");
+    // From the store (central state R-CST-17): a holder is live while its
+    // machine's head names it, and is last known, never gone, once that
+    // lapses (D8), so only the list's state is b's to say here.
+    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["device"] == "store").unwrap_or_else(|| panic!("the store's lists: {read}"));
+    assert_eq!(on_a["lists"][0]["state"].as_str(), Some("working"), "b sees the list's state unchanged: {read}");
     decision
 }
 
@@ -1163,11 +1165,13 @@ fn ld08_read_from_b(p: &Person, decision: &str) {
     eprintln!("== 2. from b, an agent reads the list's progress and sees the decision");
     p.homes[b].session(READER, &p.homes[b].home, true, true);
     let read = ok(&p.homes[b].tool("gruntas_lists", serde_json::json!({})));
-    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["name"] == "a").unwrap_or_else(|| panic!("a's lists: {read}"));
+    // Read from the store, no machine asked (central state R-CST-17).
+    let on_a = read["machines"].as_array().unwrap().iter().find(|m| m["device"] == "store").unwrap_or_else(|| panic!("the store's lists: {read}"));
     let l = &on_a["lists"][0];
     assert_eq!((l["key"].as_str(), l["project"].as_str()), (Some(KEY), Some("github.com/acme/app")), "{read}");
     assert_eq!(l["counts"], serde_json::json!({ "done": 1, "total": 3, "blocked": 1, "failed": 0 }), "{read}");
-    assert_eq!(l["holder"]["health"], "SERVING", "{read}");
+    // Live while a's head names it (D8), last known otherwise: never gone.
+    assert!(matches!(l["holder"]["health"].as_str(), Some("SERVING" | "UNKNOWN")), "{read}");
     assert!(read.to_string().contains(decision), "the open decision is shown: {read}");
     let one = ok(&p.homes[b].tool("gruntas_lists", serde_json::json!({ "project": "github.com/acme/app", "list": KEY })));
     assert!(one.to_string().contains("\"LD08\"") && one.to_string().contains("blocked"), "its tasks: {one}");

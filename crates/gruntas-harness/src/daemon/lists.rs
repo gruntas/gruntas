@@ -26,10 +26,14 @@
 //! until one lands).
 
 use gruntas_client::host_command::ListsQuery;
-use gruntas_client::lists::{self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary, ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage};
+use gruntas_client::lists::{
+    self, Answer, Answerer, Choice, Decision, DecisionState, Holder, List, ListState, ListSummary,
+    ListTaskState, ListsPage, NewDecision, NewTask, Refusal, TaskPage,
+};
 use gruntas_client::permission;
 use gruntas_client::protocol::{OriginKind, OriginRole};
 use gruntas_client::status::Health;
+use gruntas_client::store::fold::ListRecord;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -88,9 +92,24 @@ impl Store {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(store) => store,
                 Err(e) => {
-                    let aside = format!("{FILE}.{}.{}.unreadable", now.as_second(), std::process::id());
-                    std::fs::rename(&path, dir.join(&aside)).map_err(|r| std::io::Error::new(r.kind(), format!("{} does not read ({e}) and can't be set aside as {aside}: {r}", path.display())))?;
-                    eprintln!("gruntas: {} does not read ({e}); it is kept as {aside} and the lists start over", path.display());
+                    let aside = format!(
+                        "{FILE}.{}.{}.unreadable",
+                        now.as_second(),
+                        std::process::id()
+                    );
+                    std::fs::rename(&path, dir.join(&aside)).map_err(|r| {
+                        std::io::Error::new(
+                            r.kind(),
+                            format!(
+                                "{} does not read ({e}) and can't be set aside as {aside}: {r}",
+                                path.display()
+                            ),
+                        )
+                    })?;
+                    eprintln!(
+                        "gruntas: {} does not read ({e}); it is kept as {aside} and the lists start over",
+                        path.display()
+                    );
                     Store::default()
                 }
             },
@@ -105,7 +124,12 @@ impl Store {
     /// process's: nothing set aside, a file that does not parse an error.
     pub fn read(dir: &Path, now: jiff::Timestamp) -> std::io::Result<Store> {
         let mut store: Store = match std::fs::read(dir.join(FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{FILE} does not read: {e}")))?,
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{FILE} does not read: {e}"),
+                )
+            })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
             Err(e) => return Err(e),
         };
@@ -123,9 +147,18 @@ impl Store {
     /// whichever thread or process on this machine makes it: `LOCK` held
     /// from the load to the save, and the store saved only when `change`
     /// is not refused.
-    pub fn update<T>(dir: &Path, now: jiff::Timestamp, change: impl FnOnce(&mut Store) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+    pub fn update<T>(
+        dir: &Path,
+        now: jiff::Timestamp,
+        change: impl FnOnce(&mut Store) -> Result<T, Refusal>,
+    ) -> std::io::Result<Result<T, Refusal>> {
         use std::os::unix::fs::OpenOptionsExt;
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(dir.join(LOCK))?;
         lock.lock()?;
         let mut store = Store::load(dir, now)?;
         let changed = change(&mut store);
@@ -150,9 +183,19 @@ impl Store {
     /// answer never replaces one, nor does a person's replace a person's.
     /// The person giving the rule's own answer changes nothing: it stays
     /// the rule's, still the person's to replace until applied.
-    pub fn answer(&mut self, id: &str, choice: &Choice, by: Answerer, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
+    pub fn answer(
+        &mut self,
+        id: &str,
+        choice: &Choice,
+        by: Answerer,
+        now: jiff::Timestamp,
+    ) -> Result<&Decision, Refusal> {
         self.prune(now);
-        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let d = self
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
         let person = by.kind == OriginKind::Person && by.role.is_none();
         // A permission prompt (the Telegram spec, D12): a person's, and one
@@ -162,7 +205,9 @@ impl Store {
                 return Err(Refusal::PersonOnly);
             }
             if matches!(choice, Choice::Text(_)) {
-                return Err(Refusal::Invalid("a permission prompt is answered Allow once or Deny, never in words".into()));
+                return Err(Refusal::Invalid(
+                    "a permission prompt is answered Allow once or Deny, never in words".into(),
+                ));
             }
         }
         let mut replaced = None;
@@ -170,14 +215,40 @@ impl Store {
             Some(won) if won.choice == choice => return Ok(d),
             Some(won) if person && won.by.role == Some(OriginRole::Assistant) => match d.state {
                 DecisionState::Answered => replaced = Some(won.choice.clone()),
-                DecisionState::Applied => return Err(Refusal::AlreadyApplied { answer: won.choice.clone() }),
-                _ => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+                DecisionState::Applied => {
+                    return Err(Refusal::AlreadyApplied {
+                        answer: won.choice.clone(),
+                    });
+                }
+                _ => {
+                    return Err(Refusal::Closed {
+                        state: d.state,
+                        asked_again: d.asked_again.clone(),
+                    });
+                }
             },
-            Some(won) => return Err(Refusal::AlreadyAnswered { answer: won.choice.clone() }),
-            None if d.state != DecisionState::Open => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            Some(won) => {
+                return Err(Refusal::AlreadyAnswered {
+                    answer: won.choice.clone(),
+                });
+            }
+            None if d.state != DecisionState::Open => {
+                return Err(Refusal::Closed {
+                    state: d.state,
+                    asked_again: d.asked_again.clone(),
+                });
+            }
             None => {}
         }
-        (d.answer, d.state) = (Some(Answer { choice, by, at: now.to_string(), replaced }), DecisionState::Answered);
+        (d.answer, d.state) = (
+            Some(Answer {
+                choice,
+                by,
+                at: now.to_string(),
+                replaced,
+            }),
+            DecisionState::Answered,
+        );
         Ok(d)
     }
 
@@ -190,30 +261,93 @@ impl Store {
     }
 
     pub fn list(&self, project: &str, key: &str) -> Option<&List> {
-        self.lists.iter().find(|l| l.project == project && l.key == key)
+        self.lists
+            .iter()
+            .find(|l| l.project == project && l.key == key)
     }
 
     fn list_mut(&mut self, project: &str, key: &str) -> Result<&mut List, Refusal> {
-        self.lists.iter_mut().find(|l| l.project == project && l.key == key).ok_or_else(|| Refusal::UnknownList(key.to_string()))
+        self.lists
+            .iter_mut()
+            .find(|l| l.project == project && l.key == key)
+            .ok_or_else(|| Refusal::UnknownList(key.to_string()))
     }
 
     pub fn decision(&self, id: &str) -> Option<&Decision> {
         self.decisions.iter().find(|d| d.id == id)
     }
 
-    /// The unfinished lists the cap counts: not the per-session
-    /// permissions lists (the Telegram spec, D12).
-    fn unfinished(&self) -> usize {
-        self.lists.iter().filter(|l| !l.state.is_finished() && !l.key.starts_with(permission::LIST_PREFIX)).count()
+    /// The unfinished lists of `project` the cap counts: not the
+    /// per-session permissions lists (the Telegram spec, D12).
+    fn unfinished(&self, project: &str) -> usize {
+        self.lists
+            .iter()
+            .filter(|l| {
+                l.project == project
+                    && !l.state.is_finished()
+                    && !l.key.starts_with(permission::LIST_PREFIX)
+            })
+            .count()
     }
 
-    /// A refusal when one more unfinished list would be over the cap.
-    fn room(&self) -> Result<(), Refusal> {
-        let n = self.unfinished();
+    /// A refusal when one more unfinished list in `project` would be over
+    /// the cap (R-CST-4: a project's, counted over the store's lists the
+    /// change put here).
+    fn room(&self, project: &str) -> Result<(), Refusal> {
+        let n = self.unfinished(project);
         if n >= lists::MAX_UNFINISHED_LISTS {
-            return Err(Refusal::Cap { what: format!("this machine's unfinished lists ({})", n + 1), most: lists::MAX_UNFINISHED_LISTS });
+            return Err(Refusal::Cap {
+                what: format!("this project's unfinished lists ({})", n + 1),
+                most: lists::MAX_UNFINISHED_LISTS,
+            });
         }
         Ok(())
+    }
+
+    /// The store's lists `records` put here over what this machine held of
+    /// them, each with its decisions (central state D17: `lists.json` is
+    /// the store's cache); those finished past their days dropped.
+    pub fn adopt<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a ListRecord>,
+        now: jiff::Timestamp,
+    ) {
+        for r in records {
+            let (project, key) = (&r.list.project, &r.list.key);
+            self.lists
+                .retain(|l| !(l.project == *project && l.key == *key));
+            self.decisions
+                .retain(|d| !(d.project == *project && d.list == *key));
+            self.lists.push(r.list.clone());
+            self.decisions.extend(r.decisions.iter().cloned());
+        }
+        self.prune(now);
+    }
+
+    /// Each list of `project` as the store keeps it, by key: the list and
+    /// its decisions, no rulings (those are the store's own). A session's
+    /// permissions list stays this machine's (the Telegram spec, D12;
+    /// central state D2: approvals stay live, off the store).
+    pub fn records(&self, project: &str) -> std::collections::BTreeMap<String, ListRecord> {
+        self.lists
+            .iter()
+            .filter(|l| l.project == project && !l.key.starts_with(permission::LIST_PREFIX))
+            .map(|l| {
+                (
+                    l.key.clone(),
+                    ListRecord {
+                        list: l.clone(),
+                        decisions: self
+                            .decisions
+                            .iter()
+                            .filter(|d| d.project == project && d.list == l.key)
+                            .cloned()
+                            .collect(),
+                        rulings: Vec::new(),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Finished lists older than `FINISHED_KEPT_SECONDS` dropped, with
@@ -221,24 +355,56 @@ impl Store {
     pub fn prune(&mut self, now: jiff::Timestamp) {
         let expired = |l: &List| {
             l.state.is_finished()
-                && l.finished_at.as_deref().and_then(|f| f.parse::<jiff::Timestamp>().ok()).is_some_and(|f| now.duration_since(f).as_secs() >= lists::FINISHED_KEPT_SECONDS)
+                && l.finished_at
+                    .as_deref()
+                    .and_then(|f| f.parse::<jiff::Timestamp>().ok())
+                    .is_some_and(|f| {
+                        now.duration_since(f).as_secs() >= lists::FINISHED_KEPT_SECONDS
+                    })
         };
-        let gone: Vec<(String, String)> = self.lists.iter().filter(|l| expired(l)).map(|l| (l.project.clone(), l.key.clone())).collect();
+        let gone: Vec<(String, String)> = self
+            .lists
+            .iter()
+            .filter(|l| expired(l))
+            .map(|l| (l.project.clone(), l.key.clone()))
+            .collect();
         self.lists.retain(|l| !expired(l));
-        self.decisions.retain(|d| !gone.iter().any(|(p, k)| d.project == *p && d.list == *k));
+        self.decisions
+            .retain(|d| !gone.iter().any(|(p, k)| d.project == *p && d.list == *k));
         // A held prompt whose hook is gone (killed, or given up on before
         // it held): withdrawn once Claude Code's own timeout for the hook
         // has passed, and its per-session list finished.
-        let stale = |d: &Decision| d.permission.is_some() && matches!(d.state, DecisionState::Open | DecisionState::Answered) && d.opened_at.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t).as_secs() >= permission::HOOK_TIMEOUT_SECONDS);
+        let stale = |d: &Decision| {
+            d.permission.is_some()
+                && matches!(d.state, DecisionState::Open | DecisionState::Answered)
+                && d.opened_at.parse::<jiff::Timestamp>().is_ok_and(|t| {
+                    now.duration_since(t).as_secs() >= permission::HOOK_TIMEOUT_SECONDS
+                })
+        };
         let mut emptied = Vec::new();
         for d in self.decisions.iter_mut().filter(|d| stale(d)) {
             (d.state, d.resolved_at) = (DecisionState::Withdrawn, Some(now.to_string()));
             emptied.push((d.project.clone(), d.list.clone()));
         }
         for (project, key) in emptied {
-            let open = self.decisions.iter().any(|o| o.project == project && o.list == key && matches!(o.state, DecisionState::Open | DecisionState::Answered));
-            if let Some(l) = self.lists.iter_mut().find(|l| l.project == project && l.key == key && key.starts_with(permission::LIST_PREFIX) && !l.state.is_finished()).filter(|_| !open) {
-                (l.state, l.finished_at, l.updated_at) = (ListState::Completed, Some(now.to_string()), now.to_string());
+            let open = self.decisions.iter().any(|o| {
+                o.project == project
+                    && o.list == key
+                    && matches!(o.state, DecisionState::Open | DecisionState::Answered)
+            });
+            if let Some(l) = self
+                .lists
+                .iter_mut()
+                .find(|l| {
+                    l.project == project
+                        && l.key == key
+                        && key.starts_with(permission::LIST_PREFIX)
+                        && !l.state.is_finished()
+                })
+                .filter(|_| !open)
+            {
+                (l.state, l.finished_at, l.updated_at) =
+                    (ListState::Completed, Some(now.to_string()), now.to_string());
             }
         }
     }
@@ -248,17 +414,40 @@ impl Store {
     /// given, the claim's tasks merged in by id. A finished list claimed
     /// again is working again. A list past `MAX_UNFINISHED_LISTS`
     /// unfinished ones, or past `MAX_TASKS`, is refused naming the cap.
-    pub fn put(&mut self, project: &str, key: &str, claim: Claim, now: jiff::Timestamp) -> Result<&List, Refusal> {
+    pub fn put(
+        &mut self,
+        project: &str,
+        key: &str,
+        claim: Claim,
+        now: jiff::Timestamp,
+    ) -> Result<&List, Refusal> {
         self.prune(now);
-        let (project, key) = (name("the project", project, lists::MAX_NOTE)?, name("the list's key", key, lists::MAX_NAME)?);
+        let (project, key) = (
+            name("the project", project, lists::MAX_NOTE)?,
+            name("the list's key", key, lists::MAX_NAME)?,
+        );
         let title = lists::required("the list's title", &claim.title, lists::MAX_TITLE)?;
-        let reference = claim.reference.as_deref().map(|r| lists::capped("the list's reference", r, lists::MAX_NOTE)).transpose()?;
+        let reference = claim
+            .reference
+            .as_deref()
+            .map(|r| lists::capped("the list's reference", r, lists::MAX_NOTE))
+            .transpose()?;
         let at = now.to_string();
-        let holder = Holder { session: claim.holder, started_by: claim.started_by, since: at.clone(), health: None, last_activity: None };
-        let i = match self.lists.iter().position(|l| l.project == project && l.key == key) {
+        let holder = Holder {
+            session: claim.holder,
+            started_by: claim.started_by,
+            since: at.clone(),
+            health: None,
+            last_activity: None,
+        };
+        let i = match self
+            .lists
+            .iter()
+            .position(|l| l.project == project && l.key == key)
+        {
             Some(i) => {
                 if self.lists[i].state.is_finished() && !key.starts_with(permission::LIST_PREFIX) {
-                    self.room()?;
+                    self.room(&project)?;
                 }
                 let l = &mut self.lists[i];
                 lists::merge_tasks(&mut l.tasks, claim.tasks)?;
@@ -268,16 +457,32 @@ impl Store {
                 if l.state.is_finished() {
                     (l.state, l.finished_at) = (ListState::Working, None);
                 }
-                let since = if l.holder.session == holder.session { l.holder.since.clone() } else { holder.since };
+                let since = if l.holder.session == holder.session {
+                    l.holder.since.clone()
+                } else {
+                    holder.since
+                };
                 (l.title, l.holder, l.updated_at) = (title, Holder { since, ..holder }, at);
                 i
             }
             None => {
                 if !key.starts_with(permission::LIST_PREFIX) {
-                    self.room()?;
+                    self.room(&project)?;
                 }
                 let reference = reference.filter(|r| !r.is_empty());
-                let mut l = List { project, key, title, reference, state: ListState::Working, holder, pr: None, tasks: Vec::new(), created_at: at.clone(), updated_at: at, finished_at: None };
+                let mut l = List {
+                    project,
+                    key,
+                    title,
+                    reference,
+                    state: ListState::Working,
+                    holder,
+                    pr: None,
+                    tasks: Vec::new(),
+                    created_at: at.clone(),
+                    updated_at: at,
+                    finished_at: None,
+                };
                 lists::merge_tasks(&mut l.tasks, claim.tasks)?;
                 self.lists.push(l);
                 self.lists.len() - 1
@@ -290,14 +495,25 @@ impl Store {
     /// show, never set. Finishing it withdraws its open and answered
     /// decisions (D5) and starts its 7 days; an unfinished one again counts
     /// toward the cap.
-    pub fn set_state(&mut self, project: &str, key: &str, state: ListState, now: jiff::Timestamp) -> Result<&List, Refusal> {
+    pub fn set_state(
+        &mut self,
+        project: &str,
+        key: &str,
+        state: ListState,
+        now: jiff::Timestamp,
+    ) -> Result<&List, Refusal> {
         self.prune(now);
         if state == ListState::Waiting {
             return Err(Refusal::Invalid("waiting is what gruntas shows while a decision is open and no task is working; set working, completed, failed or canceled".into()));
         }
-        let reopening = self.list(project, key).ok_or_else(|| Refusal::UnknownList(key.to_string()))?.state.is_finished() && !state.is_finished();
+        let reopening = self
+            .list(project, key)
+            .ok_or_else(|| Refusal::UnknownList(key.to_string()))?
+            .state
+            .is_finished()
+            && !state.is_finished();
         if reopening {
-            self.room()?;
+            self.room(project)?;
         }
         let at = now.to_string();
         let l = self.list_mut(project, key)?;
@@ -308,15 +524,26 @@ impl Store {
         };
         (l.state, l.updated_at) = (state, at.clone());
         if state.is_finished() {
-            for d in self.decisions.iter_mut().filter(|d| d.project == project && d.list == key && matches!(d.state, DecisionState::Open | DecisionState::Answered)) {
+            for d in self.decisions.iter_mut().filter(|d| {
+                d.project == project
+                    && d.list == key
+                    && matches!(d.state, DecisionState::Open | DecisionState::Answered)
+            }) {
                 (d.state, d.resolved_at) = (DecisionState::Withdrawn, Some(at.clone()));
             }
         }
-        self.list(project, key).ok_or_else(|| Refusal::UnknownList(key.to_string()))
+        self.list(project, key)
+            .ok_or_else(|| Refusal::UnknownList(key.to_string()))
     }
 
     /// The list's pull request set by its agent; given empty, cleared.
-    pub fn set_pr(&mut self, project: &str, key: &str, pr: &str, now: jiff::Timestamp) -> Result<&List, Refusal> {
+    pub fn set_pr(
+        &mut self,
+        project: &str,
+        key: &str,
+        pr: &str,
+        now: jiff::Timestamp,
+    ) -> Result<&List, Refusal> {
         let pr = link("the list's pull request", pr)?;
         let l = self.list_mut(project, key)?;
         (l.pr, l.updated_at) = (pr, now.to_string());
@@ -327,20 +554,48 @@ impl Store {
     /// is refused naming it. Its first move to `working` starts it; a move
     /// to `done`, `failed` or `dropped` finishes it, and a move back from
     /// those clears the finish.
-    pub fn set_task(&mut self, project: &str, key: &str, id: &str, u: TaskUpdate, now: jiff::Timestamp) -> Result<&List, Refusal> {
+    pub fn set_task(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        u: TaskUpdate,
+        now: jiff::Timestamp,
+    ) -> Result<&List, Refusal> {
         self.prune(now);
-        let pr = u.pr.as_deref().map(|p| link("a task's pull request", p)).transpose()?;
-        let note = u.note.as_deref().map(|n| lists::capped("a task's note", n, lists::MAX_NOTE)).transpose()?;
+        let pr =
+            u.pr.as_deref()
+                .map(|p| link("a task's pull request", p))
+                .transpose()?;
+        let note = u
+            .note
+            .as_deref()
+            .map(|n| lists::capped("a task's note", n, lists::MAX_NOTE))
+            .transpose()?;
         let evidence = u.evidence.as_deref().map(lists::evidence).transpose()?;
         let at = now.to_string();
         let l = self.list_mut(project, key)?;
-        let t = l.tasks.iter_mut().find(|t| t.id == id).ok_or_else(|| Refusal::UnknownTask(lists::clean(id)))?;
+        let t = l
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(|| Refusal::UnknownTask(lists::clean(id)))?;
         if let Some(state) = u.state {
-            let ends = matches!(state, ListTaskState::Done | ListTaskState::Failed | ListTaskState::Dropped);
+            let ends = matches!(
+                state,
+                ListTaskState::Done | ListTaskState::Failed | ListTaskState::Dropped
+            );
             if state == ListTaskState::Working && t.started_at.is_none() {
                 t.started_at = Some(at.clone());
             }
-            t.finished_at = if ends { t.finished_at.take().filter(|_| t.state == state).or_else(|| Some(at.clone())) } else { None };
+            t.finished_at = if ends {
+                t.finished_at
+                    .take()
+                    .filter(|_| t.state == state)
+                    .or_else(|| Some(at.clone()))
+            } else {
+                None
+            };
             if state != ListTaskState::Blocked {
                 t.decision = None;
             }
@@ -364,15 +619,32 @@ impl Store {
     /// tasks it blocks set `blocked`. Asked again with a key already on
     /// the list, the decision that has it, unchanged. A finished list takes
     /// none.
-    pub fn ask(&mut self, project: &str, key: &str, new: NewDecision, opened_by: &str, now: jiff::Timestamp, mint: impl FnOnce() -> String) -> Result<&Decision, Refusal> {
+    pub fn ask(
+        &mut self,
+        project: &str,
+        key: &str,
+        new: NewDecision,
+        opened_by: &str,
+        now: jiff::Timestamp,
+        mint: impl FnOnce() -> String,
+    ) -> Result<&Decision, Refusal> {
         self.prune(now);
-        let list = self.list(project, key).ok_or_else(|| Refusal::UnknownList(key.to_string()))?;
+        let list = self
+            .list(project, key)
+            .ok_or_else(|| Refusal::UnknownList(key.to_string()))?;
         let decision_key = lists::clean(&new.key);
-        if let Some(i) = self.decisions.iter().position(|d| d.project == project && d.list == key && d.key == decision_key) {
+        if let Some(i) = self
+            .decisions
+            .iter()
+            .position(|d| d.project == project && d.list == key && d.key == decision_key)
+        {
             return Ok(&self.decisions[i]);
         }
         if list.state.is_finished() {
-            return Err(Refusal::Invalid(format!("the list {:?} is finished: it takes no new decisions", list.key)));
+            return Err(Refusal::Invalid(format!(
+                "the list {:?} is finished: it takes no new decisions",
+                list.key
+            )));
         }
         let d = new.into_decision(mint(), list, opened_by, &now.to_string())?;
         let l = self.list_mut(project, key)?;
@@ -388,32 +660,71 @@ impl Store {
     /// spec, D12): a decision of kind `permission` opened by `session` on a
     /// list it holds, else on its own `permissions/<session>` list in
     /// `project`, which the cap doesn't count. Its id from `mint`.
-    pub fn hold(&mut self, session: &str, project: &str, prompt: permission::Prompt, now: jiff::Timestamp, mint: impl FnOnce() -> String) -> Result<&Decision, Refusal> {
+    pub fn hold(
+        &mut self,
+        session: &str,
+        project: &str,
+        prompt: permission::Prompt,
+        now: jiff::Timestamp,
+        mint: impl FnOnce() -> String,
+    ) -> Result<&Decision, Refusal> {
         self.prune(now);
-        let own = self.held_by(session).map(|l| (l.project.clone(), l.key.clone())).next();
+        let own = self
+            .held_by(session)
+            .map(|l| (l.project.clone(), l.key.clone()))
+            .next();
         let (project, key) = match own {
             Some(at) => at,
             None => {
                 let key = format!("{}{session}", permission::LIST_PREFIX);
-                let claim = Claim { title: "Permission prompts".into(), reference: None, tasks: Vec::new(), holder: session.into(), started_by: None };
+                let claim = Claim {
+                    title: "Permission prompts".into(),
+                    reference: None,
+                    tasks: Vec::new(),
+                    holder: session.into(),
+                    started_by: None,
+                };
                 let l = self.put(project, &key, claim, now)?;
                 (l.project.clone(), l.key.clone())
             }
         };
         let id = mint();
-        let new = NewDecision { key: format!("permission:{id}"), question: prompt.question(), options: permission::OPTIONS.map(String::from).to_vec(), ..NewDecision::default() };
+        let new = NewDecision {
+            key: format!("permission:{id}"),
+            question: prompt.question(),
+            options: permission::OPTIONS.map(String::from).to_vec(),
+            ..NewDecision::default()
+        };
         self.ask(&project, &key, new, session, now, || id.clone())?;
-        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(id.clone()))?;
+        let d = self
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| Refusal::UnknownDecision(id.clone()))?;
         (d.kind, d.permission) = (Some(permission::KIND.into()), Some(Box::new(prompt)));
         Ok(d)
     }
 
     /// A held prompt's decision closed (`outcome`), and its per-session
     /// list finished once nothing on it is open or answered.
-    pub fn release(&mut self, id: &str, outcome: lists::Resolution, now: jiff::Timestamp) -> Result<(), Refusal> {
+    pub fn release(
+        &mut self,
+        id: &str,
+        outcome: lists::Resolution,
+        now: jiff::Timestamp,
+    ) -> Result<(), Refusal> {
         let d = self.resolve(id, outcome, None, now)?.clone();
-        let rest = self.decisions.iter().any(|o| o.project == d.project && o.list == d.list && matches!(o.state, DecisionState::Open | DecisionState::Answered));
-        if d.list.starts_with(permission::LIST_PREFIX) && !rest && self.list(&d.project, &d.list).is_some_and(|l| !l.state.is_finished()) {
+        let rest = self.decisions.iter().any(|o| {
+            o.project == d.project
+                && o.list == d.list
+                && matches!(o.state, DecisionState::Open | DecisionState::Answered)
+        });
+        if d.list.starts_with(permission::LIST_PREFIX)
+            && !rest
+            && self
+                .list(&d.project, &d.list)
+                .is_some_and(|l| !l.state.is_finished())
+        {
             self.set_state(&d.project, &d.list, ListState::Completed, now)?;
         }
         Ok(())
@@ -422,10 +733,26 @@ impl Store {
     /// The open permission decisions `session` opened, those for the call
     /// `call` names (`permission::call_key`) or all, withdrawn: the
     /// session's own dialog answered them. Their ids.
-    pub fn withdraw_held(&mut self, session: &str, call: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
-        let matches = |d: &Decision| d.permission.as_deref().is_some_and(|p| call.is_none_or(|c| p.call == c));
-        let ids: Vec<String> = self.decisions.iter().filter(|d| matches(d) && d.opened_by == session && d.state == DecisionState::Open).map(|d| d.id.clone()).collect();
-        ids.into_iter().filter(|id| self.release(id, lists::Resolution::Withdrawn, now).is_ok()).collect()
+    pub fn withdraw_held(
+        &mut self,
+        session: &str,
+        call: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Vec<String> {
+        let matches = |d: &Decision| {
+            d.permission
+                .as_deref()
+                .is_some_and(|p| call.is_none_or(|c| p.call == c))
+        };
+        let ids: Vec<String> = self
+            .decisions
+            .iter()
+            .filter(|d| matches(d) && d.opened_by == session && d.state == DecisionState::Open)
+            .map(|d| d.id.clone())
+            .collect();
+        ids.into_iter()
+            .filter(|id| self.release(id, lists::Resolution::Withdrawn, now).is_ok())
+            .collect()
     }
 
     /// `signature`, an approval for a permission prompt's Allow, taken: a
@@ -434,7 +761,9 @@ impl Store {
         // One signature, however its hex is cased.
         let signature = signature.to_ascii_lowercase();
         if self.spent.contains(&signature) {
-            return Err(Refusal::NotPermitted { why: "this approval was used already: each Allow is approved once".into() });
+            return Err(Refusal::NotPermitted {
+                why: "this approval was used already: each Allow is approved once".into(),
+            });
         }
         self.spent.push(signature);
         let over = self.spent.len().saturating_sub(SPENT_KEPT);
@@ -444,18 +773,30 @@ impl Store {
 
     /// The unfinished lists `session` holds.
     pub fn held_by<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a List> + 'a {
-        self.lists.iter().filter(move |l| l.holder.session == session && !l.state.is_finished())
+        self.lists
+            .iter()
+            .filter(move |l| l.holder.session == session && !l.state.is_finished())
     }
 
     /// The decisions on `list` in `states`.
-    fn on<'a>(&'a self, list: &'a List, states: &'a [DecisionState]) -> impl Iterator<Item = &'a Decision> + 'a {
-        self.decisions.iter().filter(move |d| d.project == list.project && d.list == list.key && states.contains(&d.state))
+    fn on<'a>(
+        &'a self,
+        list: &'a List,
+        states: &'a [DecisionState],
+    ) -> impl Iterator<Item = &'a Decision> + 'a {
+        self.decisions.iter().filter(move |d| {
+            d.project == list.project && d.list == list.key && states.contains(&d.state)
+        })
     }
 
     /// The answered decisions not yet applied on the lists `session` holds
     /// (D7): what its claim, its wait and its turn's end hand it.
     pub fn answered_for(&self, session: &str) -> Vec<Decision> {
-        self.held_by(session).flat_map(|l| self.on(l, &[DecisionState::Answered])).filter(|d| d.permission.is_none()).cloned().collect()
+        self.held_by(session)
+            .flat_map(|l| self.on(l, &[DecisionState::Answered]))
+            .filter(|d| d.permission.is_none())
+            .cloned()
+            .collect()
     }
 
     /// Whether `answered` (what a turn's end hands its session) holds a
@@ -464,8 +805,19 @@ impl Store {
     /// (the assistant's D10): a Stop-hook block for it counts as new even
     /// right after another. Each is handed once: `handed` becomes the
     /// replacements still waiting, so one applied is forgotten.
-    pub fn renewed(handed: &mut std::collections::HashSet<(String, String)>, answered: &[Decision]) -> bool {
-        let waiting: std::collections::HashSet<(String, String)> = answered.iter().filter_map(|d| d.answer.as_ref().filter(|a| a.replaced.is_some()).map(|a| (d.id.clone(), a.at.clone()))).collect();
+    pub fn renewed(
+        handed: &mut std::collections::HashSet<(String, String)>,
+        answered: &[Decision],
+    ) -> bool {
+        let waiting: std::collections::HashSet<(String, String)> = answered
+            .iter()
+            .filter_map(|d| {
+                d.answer
+                    .as_ref()
+                    .filter(|a| a.replaced.is_some())
+                    .map(|a| (d.id.clone(), a.at.clone()))
+            })
+            .collect();
         let new = !waiting.is_subset(handed);
         *handed = waiting;
         new
@@ -473,19 +825,33 @@ impl Store {
 
     /// Whether `session` has a decision open on a list it holds (R-DEC-7).
     pub fn asking(&self, session: &str) -> bool {
-        self.held_by(session).any(|l| self.on(l, &[DecisionState::Open]).next().is_some())
+        self.held_by(session)
+            .any(|l| self.on(l, &[DecisionState::Open]).next().is_some())
     }
 
     /// The list by `key` that `caller` may write to (D3): its holder, or a
     /// session the holder started. It is the one in `project`, the
     /// caller's, as a list's change looks it up (`take`); a caller in no
     /// project finds the key's one list, if there is one.
-    pub fn writable(&self, key: &str, caller: &Caller, project: Option<&str>) -> Result<&List, Refusal> {
-        let named: Vec<&List> = self.lists.iter().filter(|l| l.key == key && project.is_none_or(|p| l.project == p)).collect();
+    pub fn writable(
+        &self,
+        key: &str,
+        caller: &Caller,
+        project: Option<&str>,
+    ) -> Result<&List, Refusal> {
+        let named: Vec<&List> = self
+            .lists
+            .iter()
+            .filter(|l| l.key == key && project.is_none_or(|p| l.project == p))
+            .collect();
         let l = match named[..] {
             [] => return Err(Refusal::UnknownList(key.to_string())),
             [one] => one,
-            _ => return Err(Refusal::Invalid(format!("the key {key:?} names lists in more than one project, and this session is in none"))),
+            _ => {
+                return Err(Refusal::Invalid(format!(
+                    "the key {key:?} names lists in more than one project, and this session is in none"
+                )));
+            }
         };
         caller.may_write(&l.holder)?;
         Ok(l)
@@ -494,25 +860,52 @@ impl Store {
     /// The decision `id` closed by the holder (D5): applied once answered,
     /// withdrawn while open or answered, naming the decision that asks
     /// again when one does. Closing it again the same way changes nothing.
-    pub fn resolve(&mut self, id: &str, outcome: lists::Resolution, asked_again: Option<&str>, now: jiff::Timestamp) -> Result<&Decision, Refusal> {
+    pub fn resolve(
+        &mut self,
+        id: &str,
+        outcome: lists::Resolution,
+        asked_again: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Result<&Decision, Refusal> {
         self.prune(now);
         let again = asked_again.map(lists::clean).filter(|a| !a.is_empty());
-        let d = self.decision(id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
-        let takes_it = outcome == lists::Resolution::Withdrawn && matches!(d.state, DecisionState::Open | DecisionState::Answered);
+        let d = self
+            .decision(id)
+            .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let takes_it = outcome == lists::Resolution::Withdrawn
+            && matches!(d.state, DecisionState::Open | DecisionState::Answered);
         if let Some(a) = again.as_ref().filter(|_| takes_it)
-            && (a == id || self.decision(a).is_none_or(|o| (&o.project, &o.list) != (&d.project, &d.list)))
+            && (a == id
+                || self
+                    .decision(a)
+                    .is_none_or(|o| (&o.project, &o.list) != (&d.project, &d.list)))
         {
-            return Err(Refusal::Invalid(format!("asked_again ({a:?}) must name another decision on the same list")));
+            return Err(Refusal::Invalid(format!(
+                "asked_again ({a:?}) must name another decision on the same list"
+            )));
         }
-        let d = self.decisions.iter_mut().find(|d| d.id == id).ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
+        let d = self
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let want = match outcome {
             lists::Resolution::Applied => DecisionState::Applied,
             lists::Resolution::Withdrawn => DecisionState::Withdrawn,
         };
         match (d.state, outcome) {
             (s, _) if s == want => {}
-            (DecisionState::Open, lists::Resolution::Applied) => return Err(Refusal::Invalid("the decision is not answered yet: wait for its answer, or withdraw it".into())),
-            (DecisionState::Applied | DecisionState::Withdrawn, _) => return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() }),
+            (DecisionState::Open, lists::Resolution::Applied) => {
+                return Err(Refusal::Invalid(
+                    "the decision is not answered yet: wait for its answer, or withdraw it".into(),
+                ));
+            }
+            (DecisionState::Applied | DecisionState::Withdrawn, _) => {
+                return Err(Refusal::Closed {
+                    state: d.state,
+                    asked_again: d.asked_again.clone(),
+                });
+            }
             _ => {
                 (d.state, d.resolved_at) = (want, Some(now.to_string()));
                 if want == DecisionState::Withdrawn {
@@ -529,30 +922,79 @@ impl Store {
 /// (`Store::update`).
 /// `caller` is the calling session as the daemon knows it, `project` its
 /// project (its repository's normalised origin), when it has one.
-pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, project: Option<&str>, now: jiff::Timestamp, mint: impl FnOnce() -> String) -> Result<lists::LocalReply, Refusal> {
+pub fn local(
+    store: &mut Store,
+    call: &lists::LocalCall,
+    caller: &Caller,
+    project: Option<&str>,
+    now: jiff::Timestamp,
+    mint: impl FnOnce() -> String,
+) -> Result<lists::LocalReply, Refusal> {
     use lists::LocalCall;
-    let one = |d: &Decision| lists::LocalReply { decision: Some(d.clone()), decisions: Vec::new() };
+    let one = |d: &Decision| lists::LocalReply {
+        decision: Some(d.clone()),
+        decisions: Vec::new(),
+    };
     match call {
         LocalCall::Ask { list, decision, .. } => {
             let l = store.writable(list, caller, project)?;
             let (project, key) = (l.project.clone(), l.key.clone());
             if key.starts_with(permission::LIST_PREFIX) {
-                return Err(Refusal::Invalid(format!("list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another", permission::LIST_PREFIX)));
+                return Err(Refusal::Invalid(format!(
+                    "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
+                    permission::LIST_PREFIX
+                )));
             }
-            Ok(one(store.ask(&project, &key, (**decision).clone(), &caller.session, now, mint)?))
+            Ok(one(store.ask(
+                &project,
+                &key,
+                (**decision).clone(),
+                &caller.session,
+                now,
+                mint,
+            )?))
         }
         LocalCall::Decisions { list, .. } => {
-            let decisions = store.decisions.iter().filter(|d| d.permission.is_none() && matches!(d.state, DecisionState::Open | DecisionState::Answered) && list.as_ref().is_none_or(|k| d.list == *k)).cloned().collect();
-            Ok(lists::LocalReply { decision: None, decisions })
+            let decisions = store
+                .decisions
+                .iter()
+                .filter(|d| {
+                    d.permission.is_none()
+                        && matches!(d.state, DecisionState::Open | DecisionState::Answered)
+                        && list.as_ref().is_none_or(|k| d.list == *k)
+                })
+                .cloned()
+                .collect();
+            Ok(lists::LocalReply {
+                decision: None,
+                decisions,
+            })
         }
-        LocalCall::Resolve { decision, outcome, asked_again, .. } => {
-            let d = store.decision(decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(decision)))?;
+        LocalCall::Resolve {
+            decision,
+            outcome,
+            asked_again,
+            ..
+        } => {
+            let d = store
+                .decision(decision)
+                .ok_or_else(|| Refusal::UnknownDecision(lists::clean(decision)))?;
             if d.permission.is_some() {
-                return Err(Refusal::Invalid("a permission prompt is gruntas's to close: its hook does, as the prompt ends".into()));
+                return Err(Refusal::Invalid(
+                    "a permission prompt is gruntas's to close: its hook does, as the prompt ends"
+                        .into(),
+                ));
             }
-            let l = store.list(&d.project, &d.list).ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
+            let l = store
+                .list(&d.project, &d.list)
+                .ok_or_else(|| Refusal::UnknownList(d.list.clone()))?;
             caller.may_write(&l.holder)?;
-            Ok(one(store.resolve(decision, *outcome, asked_again.as_deref(), now)?))
+            Ok(one(store.resolve(
+                decision,
+                *outcome,
+                asked_again.as_deref(),
+                now,
+            )?))
         }
     }
 }
@@ -561,11 +1003,22 @@ pub fn local(store: &mut Store, call: &lists::LocalCall, caller: &Caller, projec
 /// it may write to (of key `list`, when given); none when there is no such
 /// list, so nothing to wait for.
 pub fn answered(store: &Store, caller: &Caller, list: Option<&str>) -> Option<bool> {
-    let held: Vec<&List> = store.lists.iter().filter(|l| !l.state.is_finished() && list.is_none_or(|k| l.key == k) && caller.may_write(&l.holder).is_ok()).collect();
+    let held: Vec<&List> = store
+        .lists
+        .iter()
+        .filter(|l| {
+            !l.state.is_finished()
+                && list.is_none_or(|k| l.key == k)
+                && caller.may_write(&l.holder).is_ok()
+        })
+        .collect();
     if held.is_empty() {
         return None;
     }
-    Some(held.iter().any(|l| store.on(l, &[DecisionState::Answered]).next().is_some()))
+    Some(
+        held.iter()
+            .any(|l| store.on(l, &[DecisionState::Answered]).next().is_some()),
+    )
 }
 
 /// A pull request's link as a list or task keeps it: an http or https URL
@@ -576,7 +1029,9 @@ fn link(what: &str, s: &str) -> Result<Option<String>, Refusal> {
         return Ok(None);
     }
     if !super::registry::is_web_link(&s) {
-        return Err(Refusal::Invalid(format!("{what} is its http or https URL, not {s:?}")));
+        return Err(Refusal::Invalid(format!(
+            "{what} is its http or https URL, not {s:?}"
+        )));
     }
     Ok(Some(s))
 }
@@ -599,28 +1054,51 @@ impl Caller {
         if self.session == holder.session || self.started_by.as_deref() == Some(&holder.session) {
             return Ok(());
         }
-        Err(Refusal::NotHolder { holder: holder.session.clone() })
+        Err(Refusal::NotHolder {
+            holder: holder.session.clone(),
+        })
     }
 
     /// Whether it may claim a list `holder` holds, `live` saying whether
     /// the daemon still has the holder's session: a holder gone, or one
     /// it continues, or `may_write` (D2).
     pub fn may_claim(&self, holder: &Holder, live: bool) -> Result<(), Refusal> {
-        if !live || self.continues.as_deref() == Some(&holder.session) || self.may_write(holder).is_ok() {
+        if !live
+            || self.continues.as_deref() == Some(&holder.session)
+            || self.may_write(holder).is_ok()
+        {
             return Ok(());
         }
-        Err(Refusal::LiveHolder { holder: holder.session.clone() })
+        Err(Refusal::LiveHolder {
+            holder: holder.session.clone(),
+        })
     }
 }
 
-/// A list's change the session's agent asked of the daemon (`Activity::List`
-/// or `ListTask`, R-LIST-1, R-LIST-2), made on `dir`'s store: the caller
+/// A session asking a list's change, as the daemon knows it (`asker`):
+/// read on the daemon's thread, so the change itself (`take`) can be made
+/// off it.
+#[derive(Debug, Clone, Default)]
+pub struct Asker {
+    pub caller: Caller,
+    /// Its project: its registration's repository's origin, normalised.
+    pub project: String,
+    /// The sessions this daemon has registered now: each a live holder.
+    pub here: std::collections::HashSet<String>,
+    /// The sessions this daemon has hosted, its tasks keeping them.
+    pub hosted: std::collections::HashSet<String>,
+}
+
+/// The session of `a`, a list's change (`Activity::List` or `ListTask`),
 /// told apart by what the daemon has of it (`registry`, `tasks`, and the
 /// start records under `sessions`), its project its registration's
-/// repository. A `List` answers the list and its answered decisions not yet
-/// applied; a `ListTask` the list alone.
-pub fn take(dir: &Path, a: &gruntas_client::protocol::Activity, registry: &super::registry::Registry, tasks: &super::tasks::Tasks, sessions: Option<&Path>, now: jiff::Timestamp) -> Result<(List, Vec<Decision>), Refusal> {
-    use gruntas_client::protocol::Activity;
+/// repository.
+pub fn asker(
+    a: &gruntas_client::protocol::Activity,
+    registry: &super::registry::Registry,
+    tasks: &super::tasks::Tasks,
+    sessions: Option<&Path>,
+) -> Result<Asker, Refusal> {
     let session = super::tasks::activity_session(a).unwrap_or_default();
     let r = registry.get(session).ok_or_else(|| Refusal::Invalid("this session is not registered with the gruntas daemon, so it holds no list: its SessionStart hook registers it".into()))?;
     let project = r
@@ -630,49 +1108,157 @@ pub fn take(dir: &Path, a: &gruntas_client::protocol::Activity, registry: &super
         .ok_or_else(|| Refusal::Invalid("this session's working directory is in no repository with an origin remote: a list belongs to a project".into()))?;
     let caller = Caller {
         session: session.to_string(),
-        started_by: sessions.and_then(|d| crate::steer::start_of(d, session)).and_then(|s| s.parent),
-        continues: tasks.get(session).and_then(|t| t.metadata.gruntas.continued_from.as_ref()).map(|c| c.value.clone()),
+        started_by: sessions
+            .and_then(|d| crate::steer::start_of(d, session))
+            .and_then(|s| s.parent),
+        continues: tasks
+            .get(session)
+            .and_then(|t| t.metadata.gruntas.continued_from.as_ref())
+            .map(|c| c.value.clone()),
     };
-    let changed = Store::update(dir, now, |store| match a {
-        Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => Err(Refusal::Invalid(format!("list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another", permission::LIST_PREFIX))),
-        Activity::List { key, title, reference, tasks: given, state, pr, .. } => {
-            let mut holder = (caller.session.clone(), caller.started_by.clone());
-            let mut reopens = true;
-            if let Some(l) = store.list(&project, key) {
-                let live = registry.get(&l.holder.session).is_some();
-                caller.may_claim(&l.holder, live)?;
-                // One the live holder started writes as the holder's own:
-                // it joins the list, the holder stays (D3).
-                if live && caller.session != l.holder.session && caller.may_write(&l.holder).is_ok() {
-                    holder = (l.holder.session.clone(), l.holder.started_by.clone());
+    Ok(Asker {
+        caller,
+        project,
+        here: registry.sessions().map(|r| r.session_id.clone()).collect(),
+        hosted: tasks.tasks().map(|t| t.id.clone()).collect(),
+    })
+}
+
+/// A list's change the session's agent asked of the daemon (`Activity::List`
+/// or `ListTask`, R-LIST-1, R-LIST-2), by `who`, made on `dir`'s store and,
+/// given `shared`, the central store's (`sync::shared_lists::update`). A
+/// holder is live while this daemon has it, or it is live elsewhere
+/// (`Round::holds`: a fresh head of any device names it, D16). A `List` answers the list and its
+/// answered decisions not yet applied; a `ListTask` the list alone.
+/// Blocking, with `shared`: it reads and writes the registry.
+pub fn take(
+    dir: &Path,
+    a: &gruntas_client::protocol::Activity,
+    who: &Asker,
+    shared: Option<&crate::sync::shared_lists::Shared>,
+    now: jiff::Timestamp,
+) -> Result<(List, Vec<Decision>), Refusal> {
+    use gruntas_client::protocol::Activity;
+    let (caller, project) = (&who.caller, &who.project);
+    let changed = crate::sync::shared_lists::update(
+        dir,
+        now,
+        shared,
+        Some(project),
+        |store, round| match a {
+            Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => {
+                Err(Refusal::Invalid(format!(
+                    "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
+                    permission::LIST_PREFIX
+                )))
+            }
+            Activity::List {
+                key,
+                title,
+                reference,
+                tasks: given,
+                state,
+                pr,
+                ..
+            } => {
+                let mut holder = (caller.session.clone(), caller.started_by.clone());
+                let (mut reopens, mut joined, mut title) = (true, false, title.clone());
+                if let Some(l) = store.list(project, key) {
+                    let live = who.here.contains(&l.holder.session)
+                        || round.holds(&l.holder.session, who.hosted.contains(&l.holder.session));
+                    match caller.may_claim(&l.holder, live) {
+                        Ok(()) => {}
+                        // Two creates of the key raced and this one lost: it
+                        // joins the winner's list, the holder and its title
+                        // staying (central state D4).
+                        Err(Refusal::LiveHolder { .. }) if round.raced(key) => {
+                            (holder, title, joined) = (
+                                (l.holder.session.clone(), l.holder.started_by.clone()),
+                                l.title.clone(),
+                                true,
+                            );
+                        }
+                        Err(r) => return Err(r),
+                    }
+                    // One the live holder started writes as the holder's own:
+                    // it joins the list, the holder stays (D3).
+                    if live
+                        && caller.session != l.holder.session
+                        && caller.may_write(&l.holder).is_ok()
+                    {
+                        holder = (l.holder.session.clone(), l.holder.started_by.clone());
+                    }
+                    // Finishing it again keeps it finished, and its days.
+                    reopens = !(l.state.is_finished() && state.is_some_and(ListState::is_finished));
                 }
-                // Finishing it again keeps it finished, and its days.
-                reopens = !(l.state.is_finished() && state.is_some_and(ListState::is_finished));
+                if reopens {
+                    let claim = Claim {
+                        title,
+                        reference: reference.clone(),
+                        tasks: given.clone(),
+                        holder: holder.0,
+                        started_by: holder.1,
+                    };
+                    store.put(project, key, claim, now)?;
+                }
+                if let Some(pr) = pr.as_ref().filter(|_| !joined) {
+                    store.set_pr(project, key, pr, now)?;
+                }
+                if let Some(state) = state.filter(|_| !joined) {
+                    store.set_state(project, key, state, now)?;
+                }
+                let l = store
+                    .list(project, key)
+                    .cloned()
+                    .ok_or_else(|| Refusal::UnknownList(key.clone()))?;
+                // Answers are the holder's to apply, never a joining session's.
+                let mine = l.holder.session == caller.session;
+                let answered = store
+                    .decisions
+                    .iter()
+                    .filter(|d| {
+                        mine && d.project == *project
+                            && d.list == *key
+                            && d.state == DecisionState::Answered
+                    })
+                    .cloned()
+                    .collect();
+                Ok((l, answered))
             }
-            if reopens {
-                let claim = Claim { title: title.clone(), reference: reference.clone(), tasks: given.clone(), holder: holder.0, started_by: holder.1 };
-                store.put(&project, key, claim, now)?;
+            Activity::ListTask {
+                key,
+                task,
+                state,
+                pr,
+                note,
+                evidence,
+                ..
+            } => {
+                caller.may_write(
+                    &store
+                        .list(project, key)
+                        .ok_or_else(|| Refusal::UnknownList(key.clone()))?
+                        .holder,
+                )?;
+                let u = TaskUpdate {
+                    state: *state,
+                    pr: pr.clone(),
+                    note: note.clone(),
+                    evidence: evidence.clone(),
+                };
+                Ok((
+                    store.set_task(project, key, task, u, now)?.clone(),
+                    Vec::new(),
+                ))
             }
-            if let Some(pr) = pr {
-                store.set_pr(&project, key, pr, now)?;
-            }
-            if let Some(state) = state {
-                store.set_state(&project, key, *state, now)?;
-            }
-            let l = store.list(&project, key).cloned().ok_or_else(|| Refusal::UnknownList(key.clone()))?;
-            // Answers are the holder's to apply, never a joining session's.
-            let mine = l.holder.session == caller.session;
-            let answered = store.decisions.iter().filter(|d| mine && d.project == project && d.list == *key && d.state == DecisionState::Answered).cloned().collect();
-            Ok((l, answered))
-        }
-        Activity::ListTask { key, task, state, pr, note, evidence, .. } => {
-            caller.may_write(&store.list(&project, key).ok_or_else(|| Refusal::UnknownList(key.clone()))?.holder)?;
-            let u = TaskUpdate { state: *state, pr: pr.clone(), note: note.clone(), evidence: evidence.clone() };
-            Ok((store.set_task(&project, key, task, u, now)?.clone(), Vec::new()))
-        }
-        _ => Err(Refusal::Invalid("not a list's change".into())),
-    });
-    changed.map_err(|e| Refusal::Invalid(format!("this machine's lists can't be read or written: {e}")))?
+            _ => Err(Refusal::Invalid("not a list's change".into())),
+        },
+    );
+    changed.map_err(|e| {
+        Refusal::Invalid(format!(
+            "this machine's lists can't be read or written: {e}"
+        ))
+    })?
 }
 
 /// Of a session: its health and last activity while the daemon has it,
@@ -692,25 +1278,60 @@ pub fn observed(mut l: List, health: Observe) -> List {
 /// for one list, its tasks; the open and answered decisions on what it
 /// names. Filled in that order up to `PAGE_BUDGET` and `TASKS_PAGE` tasks,
 /// `next` (`l<i>`, `t<i>` or `d<i>`) saying where the rest starts.
-pub fn page(store: &Store, q: &ListsQuery, now: jiff::Timestamp, health: Observe) -> Result<ListsPage, Refusal> {
-    let named = |l: &List| q.project.as_deref().is_none_or(|p| l.project == p) && q.key.as_deref().is_none_or(|k| l.key == k);
-    let lists: Vec<ListSummary> = store.lists.iter().filter(|l| named(l)).map(|l| ListSummary::of(&observed(l.clone(), health), &store.decisions)).collect();
+pub fn page(
+    store: &Store,
+    q: &ListsQuery,
+    now: jiff::Timestamp,
+    health: Observe,
+) -> Result<ListsPage, Refusal> {
+    let named = |l: &List| {
+        q.project.as_deref().is_none_or(|p| l.project == p)
+            && q.key.as_deref().is_none_or(|k| l.key == k)
+    };
+    let lists: Vec<ListSummary> = store
+        .lists
+        .iter()
+        .filter(|l| named(l))
+        .map(|l| ListSummary::of(&observed(l.clone(), health), &store.decisions))
+        .collect();
     let one = match (&q.key, lists.as_slice()) {
         (None, _) => None,
         (Some(k), []) => return Err(Refusal::UnknownList(k.clone())),
         (Some(_), [l]) => store.list(&l.project, &l.key),
-        (Some(k), _) => return Err(Refusal::Invalid(format!("the list {k:?} is in more than one project here: name its project"))),
+        (Some(k), _) => {
+            return Err(Refusal::Invalid(format!(
+                "the list {k:?} is in more than one project here: name its project"
+            )));
+        }
     };
-    let decisions: Vec<&Decision> = store.decisions.iter().filter(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered) && lists.iter().any(|l| l.project == d.project && l.key == d.list)).collect();
+    let decisions: Vec<&Decision> = store
+        .decisions
+        .iter()
+        .filter(|d| {
+            matches!(d.state, DecisionState::Open | DecisionState::Answered)
+                && lists
+                    .iter()
+                    .any(|l| l.project == d.project && l.key == d.list)
+        })
+        .collect();
     let (part, from) = match q.page.as_deref() {
         None => ('l', 0),
         Some(c) => {
             let bad = || Refusal::Invalid(format!("{c:?} is not a page this machine gave"));
             let (p, i) = c.split_at_checked(1).ok_or_else(bad)?;
-            (p.chars().next().filter(|p| matches!(p, 'l' | 't' | 'd')).ok_or_else(bad)?, i.parse::<usize>().map_err(|_| bad())?)
+            (
+                p.chars()
+                    .next()
+                    .filter(|p| matches!(p, 'l' | 't' | 'd'))
+                    .ok_or_else(bad)?,
+                i.parse::<usize>().map_err(|_| bad())?,
+            )
         }
     };
-    let mut out = ListsPage { at: now.to_string(), ..ListsPage::default() };
+    let mut out = ListsPage {
+        at: now.to_string(),
+        ..ListsPage::default()
+    };
     let mut used = serde_json::to_vec(&out).map_or(0, |b| b.len()) + 64;
     let mut fits = |n: usize| {
         let fit = used + n < lists::PAGE_BUDGET;
@@ -735,7 +1356,13 @@ pub fn page(store: &Store, q: &ListsQuery, now: jiff::Timestamp, health: Observe
         && rank(part) <= 1
     {
         let start = if part == 't' { from } else { 0 };
-        let mut page = TaskPage { project: l.project.clone(), key: l.key.clone(), from: start as u32, total: l.tasks.len() as u32, tasks: Vec::new() };
+        let mut page = TaskPage {
+            project: l.project.clone(),
+            key: l.key.clone(),
+            from: start as u32,
+            total: l.tasks.len() as u32,
+            tasks: Vec::new(),
+        };
         for (i, t) in l.tasks.iter().enumerate().skip(start) {
             if page.tasks.len() >= lists::TASKS_PAGE || !fits(size(t)) {
                 out.tasks = Some(page);
@@ -760,13 +1387,22 @@ pub fn page(store: &Store, q: &ListsQuery, now: jiff::Timestamp, health: Observe
 /// `page` of `dir`'s store as its files stand, read by any process: the
 /// holders' health from the daemon's registrations and status there.
 pub fn read_page(dir: &Path, q: &ListsQuery, now: jiff::Timestamp) -> Result<ListsPage, Refusal> {
-    let store = Store::read(dir, now).map_err(|e| Refusal::Invalid(format!("this machine's lists can't be read: {e}")))?;
-    let (registry, tasks) = (super::registry::Registry::read(dir), super::tasks::Tasks::read(dir));
+    let store = Store::read(dir, now)
+        .map_err(|e| Refusal::Invalid(format!("this machine's lists can't be read: {e}")))?;
+    let (registry, tasks) = (
+        super::registry::Registry::read(dir),
+        super::tasks::Tasks::read(dir),
+    );
     let health = |session: &str| {
         registry.get(session)?;
         let t = tasks.get(session).or_else(|| registry.task(session));
         let g = t.map(|t| &t.metadata.gruntas);
-        Some((g.and_then(|g| g.health.as_ref()).map_or(Health::Serving, |h| h.value), g.and_then(|g| g.last_activity.as_ref()).map(|a| a.value.clone())))
+        Some((
+            g.and_then(|g| g.health.as_ref())
+                .map_or(Health::Serving, |h| h.value),
+            g.and_then(|g| g.last_activity.as_ref())
+                .map(|a| a.value.clone()),
+        ))
     };
     page(&store, q, now, &health)
 }
@@ -782,7 +1418,10 @@ fn size<T: Serialize>(v: &T) -> usize {
 fn name(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
     let kept = lists::required(what, s, most)?;
     if kept != s {
-        return Err(Refusal::Invalid(format!("{what} {:?} has spaces at its ends or characters gruntas doesn't keep", s)));
+        return Err(Refusal::Invalid(format!(
+            "{what} {:?} has spaces at its ends or characters gruntas doesn't keep",
+            s
+        )));
     }
     Ok(kept)
 }
@@ -800,15 +1439,31 @@ mod tests {
     }
 
     fn task(id: &str, deps: &[&str]) -> NewTask {
-        NewTask { id: id.into(), title: format!("build {id}"), depends_on: Some(deps.iter().map(|d| d.to_string()).collect()), estimate_minutes: Some(30), ..NewTask::default() }
+        NewTask {
+            id: id.into(),
+            title: format!("build {id}"),
+            depends_on: Some(deps.iter().map(|d| d.to_string()).collect()),
+            estimate_minutes: Some(30),
+            ..NewTask::default()
+        }
     }
 
     fn claim(tasks: Vec<NewTask>) -> Claim {
-        Claim { title: "t".into(), tasks, holder: HOLDER.into(), ..Claim::default() }
+        Claim {
+            title: "t".into(),
+            tasks,
+            holder: HOLDER.into(),
+            ..Claim::default()
+        }
     }
 
     fn ask(key: &str, options: &[&str]) -> NewDecision {
-        NewDecision { key: key.into(), question: "Which store?".into(), options: options.iter().map(|o| o.to_string()).collect(), ..NewDecision::default() }
+        NewDecision {
+            key: key.into(),
+            question: "Which store?".into(),
+            options: options.iter().map(|o| o.to_string()).collect(),
+            ..NewDecision::default()
+        }
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -828,19 +1483,51 @@ mod tests {
     fn ld01_the_store_survives_a_daemon_restart() {
         let dir = scratch("restart");
         let mut s = Store::load(&dir, t0()).unwrap();
-        s.put(PROJECT, "integration/lists", Claim { title: "Lists and decisions".into(), reference: Some("https://example.com/t/1".into()), ..claim(vec![task("LD01", &[]), task("LD02", &["LD01"])]) }, t0()).unwrap();
-        s.ask(PROJECT, "integration/lists", NewDecision { blocks: vec!["LD02".into()], ..ask("store", &["json", "sqlite"]) }, HOLDER, t0(), mint).unwrap();
+        s.put(
+            PROJECT,
+            "integration/lists",
+            Claim {
+                title: "Lists and decisions".into(),
+                reference: Some("https://example.com/t/1".into()),
+                ..claim(vec![task("LD01", &[]), task("LD02", &["LD01"])])
+            },
+            t0(),
+        )
+        .unwrap();
+        s.ask(
+            PROJECT,
+            "integration/lists",
+            NewDecision {
+                blocks: vec!["LD02".into()],
+                ..ask("store", &["json", "sqlite"])
+            },
+            HOLDER,
+            t0(),
+            mint,
+        )
+        .unwrap();
         s.save(&dir).unwrap();
         let again = Store::load(&dir, t0()).unwrap();
         assert_eq!(again, s);
         let l = again.list(PROJECT, "integration/lists").unwrap();
         assert_eq!(l.task("LD02").unwrap().state, ListTaskState::Blocked);
-        assert_eq!(l.task("LD02").unwrap().decision.as_deref(), Some(mint().as_str()));
+        assert_eq!(
+            l.task("LD02").unwrap().decision.as_deref(),
+            Some(mint().as_str())
+        );
         assert_eq!(l.shown_state(again.decisions()), ListState::Waiting);
         // A file that does not read is set aside, never overwritten.
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert_eq!(Store::load(&dir, t0()).unwrap(), Store::default());
-        assert_eq!(std::fs::read(dir.join(format!("{FILE}.{}.{}.unreadable", t0().as_second(), std::process::id()))).unwrap(), b"{not json");
+        assert_eq!(
+            std::fs::read(dir.join(format!(
+                "{FILE}.{}.{}.unreadable",
+                t0().as_second(),
+                std::process::id()
+            )))
+            .unwrap(),
+            b"{not json"
+        );
     }
 
     /// D2: a key is taken as given, so one that cleaning would change never
@@ -850,7 +1537,21 @@ mod tests {
         let mut s = Store::default();
         s.put(PROJECT, "ab", claim(vec![]), t0()).unwrap();
         for key in ["ab ", "a\u{200b}b", "a\u{e0041}b"] {
-            assert_eq!(s.put(PROJECT, key, Claim { holder: "0190f3c2-0000-7000-8000-0000000000ff".into(), ..claim(vec![]) }, t0()).unwrap_err().code(), "bad_arguments", "{key:?}");
+            assert_eq!(
+                s.put(
+                    PROJECT,
+                    key,
+                    Claim {
+                        holder: "0190f3c2-0000-7000-8000-0000000000ff".into(),
+                        ..claim(vec![])
+                    },
+                    t0()
+                )
+                .unwrap_err()
+                .code(),
+                "bad_arguments",
+                "{key:?}"
+            );
         }
         assert_eq!(s.list(PROJECT, "ab").unwrap().holder.session, HOLDER);
         assert_eq!(s.lists().len(), 1);
@@ -862,29 +1563,83 @@ mod tests {
     fn ld01_the_store_holds_lists_and_tasks_to_their_caps() {
         let mut s = Store::default();
         for i in 0..MAX_UNFINISHED_LISTS {
-            s.put(PROJECT, &format!("k{i}"), claim(vec![]), t0()).unwrap();
+            s.put(PROJECT, &format!("k{i}"), claim(vec![]), t0())
+                .unwrap();
         }
         let over = s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap_err();
         assert_eq!(over.code(), "over_cap");
-        assert_eq!(over.to_string(), "this machine's unfinished lists (33) is over its cap of 32");
-        s.set_state(PROJECT, "k0", ListState::Completed, t0()).unwrap();
+        assert_eq!(
+            over.to_string(),
+            "this project's unfinished lists (33) is over its cap of 32"
+        );
+        // The cap is a project's (R-CST-4): another project has room.
+        s.put("github.com/acme/other", "k0", claim(vec![]), t0())
+            .unwrap();
+        s.set_state(PROJECT, "k0", ListState::Completed, t0())
+            .unwrap();
         s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap();
         // Reopening a finished list counts it again.
-        assert_eq!(s.set_state(PROJECT, "k0", ListState::Working, t0()).unwrap_err().code(), "over_cap");
+        assert_eq!(
+            s.set_state(PROJECT, "k0", ListState::Working, t0())
+                .unwrap_err()
+                .code(),
+            "over_cap"
+        );
 
-        let many: Vec<NewTask> = (0..=MAX_TASKS).map(|i| task(&format!("t{i}"), &[])).collect();
+        let many: Vec<NewTask> = (0..=MAX_TASKS)
+            .map(|i| task(&format!("t{i}"), &[]))
+            .collect();
         let over = s.put(PROJECT, "k1", claim(many.clone()), t0()).unwrap_err();
-        assert_eq!(over.to_string(), "the list's tasks (201) is over its cap of 200");
-        s.put(PROJECT, "k1", claim(many[..MAX_TASKS].to_vec()), t0()).unwrap();
+        assert_eq!(
+            over.to_string(),
+            "the list's tasks (201) is over its cap of 200"
+        );
+        s.put(PROJECT, "k1", claim(many[..MAX_TASKS].to_vec()), t0())
+            .unwrap();
         // Merged by id: a given one updates, a new one past the cap is refused.
-        s.put(PROJECT, "k1", claim(vec![NewTask { title: "renamed".into(), ..task("t0", &[]) }]), t0()).unwrap();
+        s.put(
+            PROJECT,
+            "k1",
+            claim(vec![NewTask {
+                title: "renamed".into(),
+                ..task("t0", &[])
+            }]),
+            t0(),
+        )
+        .unwrap();
         assert_eq!(s.list(PROJECT, "k1").unwrap().tasks.len(), MAX_TASKS);
-        assert_eq!(s.list(PROJECT, "k1").unwrap().task("t0").unwrap().title, "renamed");
-        assert_eq!(s.put(PROJECT, "k1", claim(vec![task("t-new", &[])]), t0()).unwrap_err().code(), "over_cap");
+        assert_eq!(
+            s.list(PROJECT, "k1").unwrap().task("t0").unwrap().title,
+            "renamed"
+        );
+        assert_eq!(
+            s.put(PROJECT, "k1", claim(vec![task("t-new", &[])]), t0())
+                .unwrap_err()
+                .code(),
+            "over_cap"
+        );
         // An unknown dependency and a cycle are refused naming which.
-        assert_eq!(s.put(PROJECT, "k2", claim(vec![task("a", &["zz"])]), t0()).unwrap_err(), Refusal::UnknownTask("zz".into()));
-        let cycle = s.put(PROJECT, "k2", claim(vec![task("a", &["b"]), task("b", &["c"]), task("c", &["a"])]), t0()).unwrap_err();
-        assert_eq!(cycle, Refusal::Cycle(vec!["a".into(), "b".into(), "c".into(), "a".into()]));
+        assert_eq!(
+            s.put(PROJECT, "k2", claim(vec![task("a", &["zz"])]), t0())
+                .unwrap_err(),
+            Refusal::UnknownTask("zz".into())
+        );
+        let cycle = s
+            .put(
+                PROJECT,
+                "k2",
+                claim(vec![
+                    task("a", &["b"]),
+                    task("b", &["c"]),
+                    task("c", &["a"]),
+                ]),
+                t0(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            cycle,
+            Refusal::Cycle(vec!["a".into(), "b".into(), "c".into(), "a".into()])
+        );
         assert_eq!(cycle.code(), "dependency_cycle");
     }
 
@@ -894,21 +1649,49 @@ mod tests {
     fn ld01_finished_lists_are_dropped_after_seven_days() {
         let dir = scratch("retention");
         let mut s = Store::default();
-        s.put(PROJECT, "done", claim(vec![task("a", &[])]), t0()).unwrap();
+        s.put(PROJECT, "done", claim(vec![task("a", &[])]), t0())
+            .unwrap();
         s.put(PROJECT, "open", claim(vec![]), t0()).unwrap();
-        s.ask(PROJECT, "done", ask("q", &["yes", "no"]), HOLDER, t0(), mint).unwrap();
-        s.set_state(PROJECT, "done", ListState::Completed, t0()).unwrap();
+        s.ask(
+            PROJECT,
+            "done",
+            ask("q", &["yes", "no"]),
+            HOLDER,
+            t0(),
+            mint,
+        )
+        .unwrap();
+        s.set_state(PROJECT, "done", ListState::Completed, t0())
+            .unwrap();
         assert_eq!(s.decision(&mint()).unwrap().state, DecisionState::Withdrawn);
         s.save(&dir).unwrap();
-        let day = |d: i64| t0().checked_add(jiff::SignedDuration::from_hours(24 * d)).unwrap();
-        assert!(Store::load(&dir, day(7) - jiff::SignedDuration::from_secs(1)).unwrap().list(PROJECT, "done").is_some());
+        let day = |d: i64| {
+            t0().checked_add(jiff::SignedDuration::from_hours(24 * d))
+                .unwrap()
+        };
+        assert!(
+            Store::load(&dir, day(7) - jiff::SignedDuration::from_secs(1))
+                .unwrap()
+                .list(PROJECT, "done")
+                .is_some()
+        );
         let later = Store::load(&dir, day(7)).unwrap();
         assert!(later.list(PROJECT, "done").is_none());
         assert!(later.decision(&mint()).is_none());
         // An unfinished list stays, however old.
-        assert!(Store::load(&dir, day(70)).unwrap().list(PROJECT, "open").is_some());
+        assert!(
+            Store::load(&dir, day(70))
+                .unwrap()
+                .list(PROJECT, "open")
+                .is_some()
+        );
         // Waiting is gruntas's to show, never the agent's to set.
-        assert_eq!(s.set_state(PROJECT, "open", ListState::Waiting, t0()).unwrap_err().code(), "bad_arguments");
+        assert_eq!(
+            s.set_state(PROJECT, "open", ListState::Waiting, t0())
+                .unwrap_err()
+                .code(),
+            "bad_arguments"
+        );
     }
 
     /// R-DEC-1, D11: a decision's text over its cap is refused naming the
@@ -917,31 +1700,117 @@ mod tests {
     #[test]
     fn ld01_a_decision_is_held_to_its_caps_and_gets_its_option_ids() {
         let mut s = Store::default();
-        s.put(PROJECT, "k", claim(vec![task("a", &[])]), t0()).unwrap();
-        let refused = |n: NewDecision| s.clone().ask(PROJECT, "k", n, HOLDER, t0(), mint).unwrap_err();
+        s.put(PROJECT, "k", claim(vec![task("a", &[])]), t0())
+            .unwrap();
+        let refused = |n: NewDecision| {
+            s.clone()
+                .ask(PROJECT, "k", n, HOLDER, t0(), mint)
+                .unwrap_err()
+        };
         let q = |n: usize| "q".repeat(n);
-        assert_eq!(refused(NewDecision { question: q(301), ..ask("k1", &["x", "y"]) }).to_string(), "the question (301 characters) is over its cap of 300");
-        assert_eq!(refused(NewDecision { context: Some(q(1001)), ..ask("k1", &["x", "y"]) }).to_string(), "the context (1001 characters) is over its cap of 1000");
-        assert_eq!(refused(ask("k1", &[&q(81), "y"])).to_string(), "option a (81 characters) is over its cap of 80");
-        assert_eq!(refused(ask("k1", &["1", "2", "3", "4", "5", "6", "7"])).to_string(), "the options (7) is over its cap of 6");
+        assert_eq!(
+            refused(NewDecision {
+                question: q(301),
+                ..ask("k1", &["x", "y"])
+            })
+            .to_string(),
+            "the question (301 characters) is over its cap of 300"
+        );
+        assert_eq!(
+            refused(NewDecision {
+                context: Some(q(1001)),
+                ..ask("k1", &["x", "y"])
+            })
+            .to_string(),
+            "the context (1001 characters) is over its cap of 1000"
+        );
+        assert_eq!(
+            refused(ask("k1", &[&q(81), "y"])).to_string(),
+            "option a (81 characters) is over its cap of 80"
+        );
+        assert_eq!(
+            refused(ask("k1", &["1", "2", "3", "4", "5", "6", "7"])).to_string(),
+            "the options (7) is over its cap of 6"
+        );
         assert_eq!(refused(ask("k1", &["only"])).code(), "bad_arguments");
-        assert_eq!(refused(NewDecision { evidence: (0..9).map(|i| format!("art_{i}")).collect(), ..ask("k1", &["x", "y"]) }).code(), "over_cap");
-        assert_eq!(refused(NewDecision { evidence: vec!["https://gruntas.com/a/art_1?k=secret".into()], ..ask("k1", &["x", "y"]) }).code(), "bad_arguments");
-        assert_eq!(refused(NewDecision { blocks: vec!["nope".into()], ..ask("k1", &["x", "y"]) }), Refusal::UnknownTask("nope".into()));
-        assert_eq!(refused(NewDecision { recommendation: Some(lists::Recommendation { option: "c".into(), why: "w".into() }), ..ask("k1", &["x", "y"]) }).code(), "bad_arguments");
+        assert_eq!(
+            refused(NewDecision {
+                evidence: (0..9).map(|i| format!("art_{i}")).collect(),
+                ..ask("k1", &["x", "y"])
+            })
+            .code(),
+            "over_cap"
+        );
+        assert_eq!(
+            refused(NewDecision {
+                evidence: vec!["https://gruntas.com/a/art_1?k=secret".into()],
+                ..ask("k1", &["x", "y"])
+            })
+            .code(),
+            "bad_arguments"
+        );
+        assert_eq!(
+            refused(NewDecision {
+                blocks: vec!["nope".into()],
+                ..ask("k1", &["x", "y"])
+            }),
+            Refusal::UnknownTask("nope".into())
+        );
+        assert_eq!(
+            refused(NewDecision {
+                recommendation: Some(lists::Recommendation {
+                    option: "c".into(),
+                    why: "w".into()
+                }),
+                ..ask("k1", &["x", "y"])
+            })
+            .code(),
+            "bad_arguments"
+        );
 
         let d = s
-            .ask(PROJECT, "k", NewDecision { question: "Ship\u{1b}[31m it?\nNow".into(), context: Some("\u{7}ctx\u{0}".into()), ..ask("k1", &["json", "sqlite", "both"]) }, HOLDER, t0(), mint)
+            .ask(
+                PROJECT,
+                "k",
+                NewDecision {
+                    question: "Ship\u{1b}[31m it?\nNow".into(),
+                    context: Some("\u{7}ctx\u{0}".into()),
+                    ..ask("k1", &["json", "sqlite", "both"])
+                },
+                HOLDER,
+                t0(),
+                mint,
+            )
             .unwrap()
             .clone();
         assert_eq!(d.question, "Ship[31m it? Now");
         assert_eq!(d.context.as_deref(), Some("ctx"));
-        assert_eq!(d.options.iter().map(|o| (o.id.as_str(), o.label.as_str())).collect::<Vec<_>>(), [("a", "json"), ("b", "sqlite"), ("c", "both")]);
+        assert_eq!(
+            d.options
+                .iter()
+                .map(|o| (o.id.as_str(), o.label.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "json"), ("b", "sqlite"), ("c", "both")]
+        );
         assert_eq!(d.state, DecisionState::Open);
-        let again = s.ask(PROJECT, "k", ask("k1", &["other", "labels"]), HOLDER, t0(), || unreachable!("no new id")).unwrap();
+        let again = s
+            .ask(
+                PROJECT,
+                "k",
+                ask("k1", &["other", "labels"]),
+                HOLDER,
+                t0(),
+                || unreachable!("no new id"),
+            )
+            .unwrap();
         assert_eq!(*again, d);
         assert_eq!(s.decisions().len(), 1);
-        assert_eq!(s.ask(PROJECT, "nope", ask("k2", &["x", "y"]), HOLDER, t0(), mint).unwrap_err().code(), "unknown_list");
+        assert_eq!(
+            s.ask(PROJECT, "nope", ask("k2", &["x", "y"]), HOLDER, t0(), mint)
+                .unwrap_err()
+                .code(),
+            "unknown_list"
+        );
     }
 
     /// D2: claiming a key takes the list over, merging tasks by id and
@@ -950,26 +1819,102 @@ mod tests {
     #[test]
     fn ld01_a_claim_merges_by_id_and_keeps_what_it_leaves_out() {
         let mut s = Store::default();
-        let first = vec![NewTask { reference: Some("https://example.com/a".into()), ..task("a", &[]) }, task("b", &["a"])];
-        s.put(PROJECT, "k", Claim { reference: Some("https://example.com/list".into()), ..claim(first) }, t0()).unwrap();
-        let later = t0().checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
-        let next = Claim { holder: "next".into(), started_by: Some(HOLDER.into()), ..claim(vec![NewTask { id: "b".into(), title: "b again".into(), ..NewTask::default() }, task("c", &[])]) };
+        let first = vec![
+            NewTask {
+                reference: Some("https://example.com/a".into()),
+                ..task("a", &[])
+            },
+            task("b", &["a"]),
+        ];
+        s.put(
+            PROJECT,
+            "k",
+            Claim {
+                reference: Some("https://example.com/list".into()),
+                ..claim(first)
+            },
+            t0(),
+        )
+        .unwrap();
+        let later = t0()
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap();
+        let next = Claim {
+            holder: "next".into(),
+            started_by: Some(HOLDER.into()),
+            ..claim(vec![
+                NewTask {
+                    id: "b".into(),
+                    title: "b again".into(),
+                    ..NewTask::default()
+                },
+                task("c", &[]),
+            ])
+        };
         let l = s.put(PROJECT, "k", next, later).unwrap();
         assert_eq!(l.reference.as_deref(), Some("https://example.com/list"));
-        assert_eq!(l.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(
+            l.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
         let b = l.task("b").unwrap();
-        assert_eq!((b.title.as_str(), b.depends_on.as_slice(), b.estimate_minutes), ("b again", &["a".to_string()][..], Some(30)));
-        assert_eq!(l.task("a").unwrap().reference.as_deref(), Some("https://example.com/a"));
-        assert_eq!((l.holder.session.as_str(), l.holder.started_by.as_deref(), l.holder.since.as_str()), ("next", Some(HOLDER), later.to_string().as_str()));
+        assert_eq!(
+            (
+                b.title.as_str(),
+                b.depends_on.as_slice(),
+                b.estimate_minutes
+            ),
+            ("b again", &["a".to_string()][..], Some(30))
+        );
+        assert_eq!(
+            l.task("a").unwrap().reference.as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            (
+                l.holder.session.as_str(),
+                l.holder.started_by.as_deref(),
+                l.holder.since.as_str()
+            ),
+            ("next", Some(HOLDER), later.to_string().as_str())
+        );
         // A reference given empty clears it.
-        assert_eq!(s.put(PROJECT, "k", Claim { reference: Some(" ".into()), ..claim(vec![]) }, later).unwrap().reference, None);
+        assert_eq!(
+            s.put(
+                PROJECT,
+                "k",
+                Claim {
+                    reference: Some(" ".into()),
+                    ..claim(vec![])
+                },
+                later
+            )
+            .unwrap()
+            .reference,
+            None
+        );
 
-        s.ask(PROJECT, "k", ask("q", &["x", "y"]), HOLDER, t0(), mint).unwrap();
-        s.set_state(PROJECT, "k", ListState::Completed, later).unwrap();
-        assert_eq!(s.ask(PROJECT, "k", ask("q2", &["x", "y"]), HOLDER, later, mint).unwrap_err().code(), "bad_arguments");
-        assert_eq!(s.ask(PROJECT, "k", ask("q", &["x", "y"]), HOLDER, later, mint).unwrap().state, DecisionState::Withdrawn);
+        s.ask(PROJECT, "k", ask("q", &["x", "y"]), HOLDER, t0(), mint)
+            .unwrap();
+        s.set_state(PROJECT, "k", ListState::Completed, later)
+            .unwrap();
+        assert_eq!(
+            s.ask(PROJECT, "k", ask("q2", &["x", "y"]), HOLDER, later, mint)
+                .unwrap_err()
+                .code(),
+            "bad_arguments"
+        );
+        assert_eq!(
+            s.ask(PROJECT, "k", ask("q", &["x", "y"]), HOLDER, later, mint)
+                .unwrap()
+                .state,
+            DecisionState::Withdrawn
+        );
         let l = s.put(PROJECT, "k", claim(vec![]), later).unwrap();
-        assert_eq!((l.state, l.finished_at.as_deref()), (ListState::Working, None));
+        assert_eq!(
+            (l.state, l.finished_at.as_deref()),
+            (ListState::Working, None)
+        );
     }
 
     /// D2, D3, R-LIST-1, R-LIST-2: the holder and the sessions it started
@@ -977,17 +1922,54 @@ mod tests {
     /// the caller continues the holder or the holder started it.
     #[test]
     fn ld02_only_the_holder_writes_and_a_live_holder_is_claimed_only_by_its_own() {
-        let holder = Holder { session: HOLDER.into(), started_by: None, since: t0().to_string(), health: None, last_activity: None };
-        let who = |s: &str, started_by: Option<&str>, continues: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: continues.map(String::from) };
+        let holder = Holder {
+            session: HOLDER.into(),
+            started_by: None,
+            since: t0().to_string(),
+            health: None,
+            last_activity: None,
+        };
+        let who = |s: &str, started_by: Option<&str>, continues: Option<&str>| Caller {
+            session: s.into(),
+            started_by: started_by.map(String::from),
+            continues: continues.map(String::from),
+        };
         let stranger = who("stranger", None, None);
         assert_eq!(who(HOLDER, None, None).may_write(&holder), Ok(()));
         assert_eq!(who("child", Some(HOLDER), None).may_write(&holder), Ok(()));
-        assert_eq!(stranger.may_write(&holder), Err(Refusal::NotHolder { holder: HOLDER.into() }));
-        assert_eq!(who("next", None, Some(HOLDER)).may_write(&holder).unwrap_err().code(), "not_holder", "continuing claims, it doesn't write");
-        assert_eq!(stranger.may_claim(&holder, true), Err(Refusal::LiveHolder { holder: HOLDER.into() }));
-        assert_eq!(stranger.may_claim(&holder, false), Ok(()), "a holder gone is taken over");
-        assert_eq!(who("next", None, Some(HOLDER)).may_claim(&holder, true), Ok(()));
-        assert_eq!(who("child", Some(HOLDER), None).may_claim(&holder, true), Ok(()));
+        assert_eq!(
+            stranger.may_write(&holder),
+            Err(Refusal::NotHolder {
+                holder: HOLDER.into()
+            })
+        );
+        assert_eq!(
+            who("next", None, Some(HOLDER))
+                .may_write(&holder)
+                .unwrap_err()
+                .code(),
+            "not_holder",
+            "continuing claims, it doesn't write"
+        );
+        assert_eq!(
+            stranger.may_claim(&holder, true),
+            Err(Refusal::LiveHolder {
+                holder: HOLDER.into()
+            })
+        );
+        assert_eq!(
+            stranger.may_claim(&holder, false),
+            Ok(()),
+            "a holder gone is taken over"
+        );
+        assert_eq!(
+            who("next", None, Some(HOLDER)).may_claim(&holder, true),
+            Ok(())
+        );
+        assert_eq!(
+            who("child", Some(HOLDER), None).may_claim(&holder, true),
+            Ok(())
+        );
     }
 
     /// R-LIST-2: a task's progress, held to D11; an unknown task is refused
@@ -995,20 +1977,107 @@ mod tests {
     #[test]
     fn ld02_a_task_update_is_stamped_and_held_to_its_caps() {
         let mut s = Store::default();
-        s.put(PROJECT, "k", claim(vec![task("a", &[]), task("b", &["a"])]), t0()).unwrap();
-        let later = t0().checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
-        let up = |state| TaskUpdate { state: Some(state), ..TaskUpdate::default() };
-        s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), t0()).unwrap();
-        let l = s.set_task(PROJECT, "k", "a", TaskUpdate { pr: Some("https://github.com/acme/app/pull/1".into()), note: Some("halfway\nthere".into()), evidence: Some(vec!["art_x1".into()]), ..up(ListTaskState::Done) }, later).unwrap();
+        s.put(
+            PROJECT,
+            "k",
+            claim(vec![task("a", &[]), task("b", &["a"])]),
+            t0(),
+        )
+        .unwrap();
+        let later = t0()
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap();
+        let up = |state| TaskUpdate {
+            state: Some(state),
+            ..TaskUpdate::default()
+        };
+        s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), t0())
+            .unwrap();
+        let l = s
+            .set_task(
+                PROJECT,
+                "k",
+                "a",
+                TaskUpdate {
+                    pr: Some("https://github.com/acme/app/pull/1".into()),
+                    note: Some("halfway\nthere".into()),
+                    evidence: Some(vec!["art_x1".into()]),
+                    ..up(ListTaskState::Done)
+                },
+                later,
+            )
+            .unwrap();
         let a = l.task("a").unwrap();
-        assert_eq!((a.started_at.clone(), a.finished_at.clone()), (Some(t0().to_string()), Some(later.to_string())));
-        assert_eq!((a.pr.as_deref(), a.note.as_deref(), a.evidence.as_slice()), (Some("https://github.com/acme/app/pull/1"), Some("halfway there"), &["art_x1".to_string()][..]));
-        assert_eq!(l.counts(), lists::ListCounts { done: 1, total: 2, blocked: 0, failed: 0 });
-        assert_eq!(s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), later).unwrap().task("a").unwrap().finished_at, None);
-        assert_eq!(s.set_task(PROJECT, "k", "zz", up(ListTaskState::Done), later).unwrap_err(), Refusal::UnknownTask("zz".into()));
-        assert_eq!(s.set_task(PROJECT, "k", "a", TaskUpdate { pr: Some("javascript:x".into()), ..TaskUpdate::default() }, later).unwrap_err().code(), "bad_arguments");
-        assert_eq!(s.set_task(PROJECT, "k", "a", TaskUpdate { note: Some("n".repeat(301)), ..TaskUpdate::default() }, later).unwrap_err().code(), "over_cap");
-        assert_eq!(s.set_task(PROJECT, "nope", "a", TaskUpdate::default(), later).unwrap_err().code(), "unknown_list");
+        assert_eq!(
+            (a.started_at.clone(), a.finished_at.clone()),
+            (Some(t0().to_string()), Some(later.to_string()))
+        );
+        assert_eq!(
+            (a.pr.as_deref(), a.note.as_deref(), a.evidence.as_slice()),
+            (
+                Some("https://github.com/acme/app/pull/1"),
+                Some("halfway there"),
+                &["art_x1".to_string()][..]
+            )
+        );
+        assert_eq!(
+            l.counts(),
+            lists::ListCounts {
+                done: 1,
+                total: 2,
+                blocked: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(
+            s.set_task(PROJECT, "k", "a", up(ListTaskState::Working), later)
+                .unwrap()
+                .task("a")
+                .unwrap()
+                .finished_at,
+            None
+        );
+        assert_eq!(
+            s.set_task(PROJECT, "k", "zz", up(ListTaskState::Done), later)
+                .unwrap_err(),
+            Refusal::UnknownTask("zz".into())
+        );
+        assert_eq!(
+            s.set_task(
+                PROJECT,
+                "k",
+                "a",
+                TaskUpdate {
+                    pr: Some("javascript:x".into()),
+                    ..TaskUpdate::default()
+                },
+                later
+            )
+            .unwrap_err()
+            .code(),
+            "bad_arguments"
+        );
+        assert_eq!(
+            s.set_task(
+                PROJECT,
+                "k",
+                "a",
+                TaskUpdate {
+                    note: Some("n".repeat(301)),
+                    ..TaskUpdate::default()
+                },
+                later
+            )
+            .unwrap_err()
+            .code(),
+            "over_cap"
+        );
+        assert_eq!(
+            s.set_task(PROJECT, "nope", "a", TaskUpdate::default(), later)
+                .unwrap_err()
+                .code(),
+            "unknown_list"
+        );
     }
 
     /// A store that does not read and can't be set aside is an error, and
@@ -1019,13 +2088,20 @@ mod tests {
         let dir = scratch("aside");
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let (held, changed, read) = (Store::load(&dir, t0()), Store::update(&dir, t0(), |_| Ok(())), Store::read(&dir, t0()));
+        let (held, changed, read) = (
+            Store::load(&dir, t0()),
+            Store::update(&dir, t0(), |_| Ok(())),
+            Store::read(&dir, t0()),
+        );
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         if nix_root() {
             return; // root renames in a read-only directory
         }
         let e = held.unwrap_err().to_string();
-        assert!(e.contains("lists.json does not read") && e.contains("can't be set aside"), "{e}");
+        assert!(
+            e.contains("lists.json does not read") && e.contains("can't be set aside"),
+            "{e}"
+        );
         assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"{not json");
         assert!(changed.is_err(), "nothing written over it");
         assert!(read.is_err(), "a reader sets nothing aside");
@@ -1038,30 +2114,108 @@ mod tests {
     fn ld02_one_the_holder_started_joins_and_finishing_again_keeps_it_finished() {
         use crate::protocol::{Activity, LogBody, LogEvent, PluginHarness, Registration};
         let dir = scratch("take");
-        let (child, stranger) = ("01a0ec7b-0000-7000-8000-0000000000c1", "01a0ec7b-0000-7000-8000-0000000000e1");
+        let (child, stranger) = (
+            "01a0ec7b-0000-7000-8000-0000000000c1",
+            "01a0ec7b-0000-7000-8000-0000000000e1",
+        );
         let sessions = dir.join("sessions");
         std::fs::create_dir_all(sessions.join(child)).unwrap();
-        let body = LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: None, started_by_session_id: Some(HOLDER.into()), fenced: false };
-        let e = LogEvent { id: child.into(), parent_id: None, session_id: child.into(), time_ms: 1, body };
-        std::fs::write(sessions.join(child).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        let body = LogBody::SessionStarted {
+            cwd: "/r".into(),
+            gruntas_version: "t".into(),
+            protocol_version: 1,
+            parent_session_id: None,
+            agent: None,
+            attendance: None,
+            started_by_session_id: Some(HOLDER.into()),
+            fenced: false,
+        };
+        let e = LogEvent {
+            id: child.into(),
+            parent_id: None,
+            session_id: child.into(),
+            time_ms: 1,
+            body,
+        };
+        std::fs::write(
+            sessions.join(child).join(crate::log::EVENTS_FILE),
+            format!("{}\n", serde_json::to_string(&e).unwrap()),
+        )
+        .unwrap();
         let mut registry = super::super::registry::Registry::default();
         for s in [HOLDER, child, stranger] {
-            registry.apply(&Activity::Register(Registration { session_id: s.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: Some("https://github.com/acme/app".into()), transcript_path: None, attendance: None }));
+            registry.apply(&Activity::Register(Registration {
+                session_id: s.into(),
+                harness: PluginHarness::Claude,
+                harness_pid: None,
+                config_home: None,
+                cwd: None,
+                repository: Some("https://github.com/acme/app".into()),
+                transcript_path: None,
+                attendance: None,
+            }));
         }
         let tasks = super::super::tasks::Tasks::default();
-        let list = |by: &str, tasks: Vec<NewTask>, state: Option<ListState>| Activity::List { session_id: by.into(), key: "k".into(), title: "K".into(), reference: None, tasks, state, pr: None };
-        let take = |a: &Activity, now| take(&dir, a, &registry, &tasks, Some(&sessions), now);
+        let list = |by: &str, tasks: Vec<NewTask>, state: Option<ListState>| Activity::List {
+            session_id: by.into(),
+            key: "k".into(),
+            title: "K".into(),
+            reference: None,
+            tasks,
+            state,
+            pr: None,
+        };
+        let take = |a: &Activity, now| {
+            take(
+                &dir,
+                a,
+                &asker(a, &registry, &tasks, Some(&sessions))?,
+                None,
+                now,
+            )
+        };
         take(&list(HOLDER, vec![task("a", &[])], None), t0()).unwrap();
-        let later = t0().checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
+        let later = t0()
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap();
         let (l, _) = take(&list(child, vec![task("b", &["a"])], None), later).unwrap();
-        assert_eq!((l.holder.session.as_str(), l.holder.since.clone(), l.tasks.len()), (HOLDER, t0().to_string(), 2), "joined, the holder staying");
-        assert_eq!(take(&list(stranger, vec![], None), later).unwrap_err(), Refusal::LiveHolder { holder: HOLDER.into() });
-        let reported = take(&Activity::ListTask { session_id: child.into(), key: "k".into(), task: "b".into(), state: Some(ListTaskState::Done), pr: None, note: None, evidence: None }, later);
+        assert_eq!(
+            (
+                l.holder.session.as_str(),
+                l.holder.since.clone(),
+                l.tasks.len()
+            ),
+            (HOLDER, t0().to_string(), 2),
+            "joined, the holder staying"
+        );
+        assert_eq!(
+            take(&list(stranger, vec![], None), later).unwrap_err(),
+            Refusal::LiveHolder {
+                holder: HOLDER.into()
+            }
+        );
+        let reported = take(
+            &Activity::ListTask {
+                session_id: child.into(),
+                key: "k".into(),
+                task: "b".into(),
+                state: Some(ListTaskState::Done),
+                pr: None,
+                note: None,
+                evidence: None,
+            },
+            later,
+        );
         assert!(reported.is_ok(), "{reported:?}");
         let (done, _) = take(&list(HOLDER, vec![], Some(ListState::Completed)), later).unwrap();
-        let again = later.checked_add(jiff::SignedDuration::from_hours(1)).unwrap();
+        let again = later
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap();
         let (still, _) = take(&list(HOLDER, vec![], Some(ListState::Completed)), again).unwrap();
-        assert_eq!((still.state, still.finished_at.clone()), (ListState::Completed, done.finished_at.clone()));
+        assert_eq!(
+            (still.state, still.finished_at.clone()),
+            (ListState::Completed, done.finished_at.clone())
+        );
     }
 
     fn nix_root() -> bool {
@@ -1070,7 +2224,14 @@ mod tests {
     }
 
     fn person() -> lists::Answerer {
-        lists::Answerer { role: None, user: "usr_1".into(), device: "0a0b".into(), kind: gruntas_client::protocol::OriginKind::Person, session: None, via: None }
+        lists::Answerer {
+            role: None,
+            user: "usr_1".into(),
+            device: "0a0b".into(),
+            kind: gruntas_client::protocol::OriginKind::Person,
+            session: None,
+            via: None,
+        }
     }
 
     /// D2, D7, R-DEC-3: an answer to a decision the asking session left
@@ -1078,23 +2239,67 @@ mod tests {
     #[test]
     fn ld03_an_answer_waits_for_the_lists_next_holder() {
         let mut s = Store::default();
-        s.put(PROJECT, "k", claim(vec![task("a", &[])]), t0()).unwrap();
-        let id = s.ask(PROJECT, "k", NewDecision { blocks: vec!["a".into()], ..ask("q", &["x", "y"]) }, HOLDER, t0(), mint).unwrap().id.clone();
-        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
+        s.put(PROJECT, "k", claim(vec![task("a", &[])]), t0())
+            .unwrap();
+        let id = s
+            .ask(
+                PROJECT,
+                "k",
+                NewDecision {
+                    blocks: vec!["a".into()],
+                    ..ask("q", &["x", "y"])
+                },
+                HOLDER,
+                t0(),
+                mint,
+            )
+            .unwrap()
+            .id
+            .clone();
+        let who = |s: &str, started_by: Option<&str>| Caller {
+            session: s.into(),
+            started_by: started_by.map(String::from),
+            continues: None,
+        };
         assert_eq!(answered(&s, &who(HOLDER, None), None), Some(false));
         assert!(s.asking(HOLDER));
-        s.answer(&id, &lists::Choice::Option("b".into()), person(), t0()).unwrap();
+        s.answer(&id, &lists::Choice::Option("b".into()), person(), t0())
+            .unwrap();
         assert_eq!(s.answered_for(HOLDER).len(), 1);
         // The asker is gone; the next session claims the list.
-        s.put(PROJECT, "k", Claim { holder: "next".into(), ..claim(vec![]) }, t0()).unwrap();
+        s.put(
+            PROJECT,
+            "k",
+            Claim {
+                holder: "next".into(),
+                ..claim(vec![])
+            },
+            t0(),
+        )
+        .unwrap();
         assert!(s.answered_for(HOLDER).is_empty());
-        assert_eq!(s.answered_for("next").iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+        assert_eq!(
+            s.answered_for("next")
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            [id.as_str()]
+        );
         assert_eq!(answered(&s, &who("next", None), Some("k")), Some(true));
-        assert_eq!(answered(&s, &who("next", None), Some("other")), None, "nothing to wait for");
-        assert_eq!(answered(&s, &who("child", Some("next")), None), Some(true), "a session the holder started waits too");
+        assert_eq!(
+            answered(&s, &who("next", None), Some("other")),
+            None,
+            "nothing to wait for"
+        );
+        assert_eq!(
+            answered(&s, &who("child", Some("next")), None),
+            Some(true),
+            "a session the holder started waits too"
+        );
         assert!(!s.asking("next"), "answered, not open");
         // Applied, it is handed over no more.
-        s.resolve(&id, lists::Resolution::Applied, None, t0()).unwrap();
+        s.resolve(&id, lists::Resolution::Applied, None, t0())
+            .unwrap();
         assert!(s.answered_for("next").is_empty());
     }
 
@@ -1106,33 +2311,135 @@ mod tests {
     fn ld03_a_decision_moves_through_its_states() {
         let mut s = Store::default();
         s.put(PROJECT, "k", claim(vec![]), t0()).unwrap();
-        let ids = ["0190f3c2-0000-4000-8000-0000000000d1", "0190f3c2-0000-4000-8000-0000000000d2", "0190f3c2-0000-4000-8000-0000000000d3"];
+        let ids = [
+            "0190f3c2-0000-4000-8000-0000000000d1",
+            "0190f3c2-0000-4000-8000-0000000000d2",
+            "0190f3c2-0000-4000-8000-0000000000d3",
+        ];
         for (n, id) in ids.iter().enumerate() {
-            s.ask(PROJECT, "k", ask(&format!("q{n}"), &["x", "y"]), HOLDER, t0(), || id.to_string()).unwrap();
+            s.ask(
+                PROJECT,
+                "k",
+                ask(&format!("q{n}"), &["x", "y"]),
+                HOLDER,
+                t0(),
+                || id.to_string(),
+            )
+            .unwrap();
         }
         let [one, two, three] = ids;
-        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap_err().code(), "bad_arguments");
-        s.answer(one, &lists::Choice::Option("a".into()), person(), t0()).unwrap();
-        assert_eq!(s.answer(one, &lists::Choice::Option("a".into()), person(), t0()).unwrap().state, DecisionState::Answered, "the same answer again");
-        assert_eq!(s.answer(one, &lists::Choice::Option("b".into()), person(), t0()).unwrap_err(), Refusal::AlreadyAnswered { answer: lists::Choice::Option("a".into()) });
-        assert_eq!(s.answer(one, &lists::Choice::Option("z".into()), person(), t0()).unwrap_err().code(), "bad_arguments");
-        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap().state, DecisionState::Applied);
-        assert_eq!(s.resolve(one, lists::Resolution::Applied, None, t0()).unwrap().state, DecisionState::Applied, "again, the same");
-        assert_eq!(s.resolve(one, lists::Resolution::Withdrawn, None, t0()).unwrap_err().code(), "decision_closed");
+        assert_eq!(
+            s.resolve(one, lists::Resolution::Applied, None, t0())
+                .unwrap_err()
+                .code(),
+            "bad_arguments"
+        );
+        s.answer(one, &lists::Choice::Option("a".into()), person(), t0())
+            .unwrap();
+        assert_eq!(
+            s.answer(one, &lists::Choice::Option("a".into()), person(), t0())
+                .unwrap()
+                .state,
+            DecisionState::Answered,
+            "the same answer again"
+        );
+        assert_eq!(
+            s.answer(one, &lists::Choice::Option("b".into()), person(), t0())
+                .unwrap_err(),
+            Refusal::AlreadyAnswered {
+                answer: lists::Choice::Option("a".into())
+            }
+        );
+        assert_eq!(
+            s.answer(one, &lists::Choice::Option("z".into()), person(), t0())
+                .unwrap_err()
+                .code(),
+            "bad_arguments"
+        );
+        assert_eq!(
+            s.resolve(one, lists::Resolution::Applied, None, t0())
+                .unwrap()
+                .state,
+            DecisionState::Applied
+        );
+        assert_eq!(
+            s.resolve(one, lists::Resolution::Applied, None, t0())
+                .unwrap()
+                .state,
+            DecisionState::Applied,
+            "again, the same"
+        );
+        assert_eq!(
+            s.resolve(one, lists::Resolution::Withdrawn, None, t0())
+                .unwrap_err()
+                .code(),
+            "decision_closed"
+        );
         s.put(PROJECT, "elsewhere", claim(vec![]), t0()).unwrap();
-        let far = s.ask(PROJECT, "elsewhere", ask("q", &["x", "y"]), HOLDER, t0(), || "0190f3c2-0000-4000-8000-0000000000e1".into()).unwrap().id.clone();
+        let far = s
+            .ask(
+                PROJECT,
+                "elsewhere",
+                ask("q", &["x", "y"]),
+                HOLDER,
+                t0(),
+                || "0190f3c2-0000-4000-8000-0000000000e1".into(),
+            )
+            .unwrap()
+            .id
+            .clone();
         for again in ["nope", two, far.as_str()] {
-            assert_eq!(s.resolve(two, lists::Resolution::Withdrawn, Some(again), t0()).unwrap_err().code(), "bad_arguments", "{again}");
+            assert_eq!(
+                s.resolve(two, lists::Resolution::Withdrawn, Some(again), t0())
+                    .unwrap_err()
+                    .code(),
+                "bad_arguments",
+                "{again}"
+            );
         }
-        let w = s.resolve(two, lists::Resolution::Withdrawn, Some(three), t0()).unwrap();
-        assert_eq!((w.state, w.asked_again.as_deref()), (DecisionState::Withdrawn, Some(three)));
+        let w = s
+            .resolve(two, lists::Resolution::Withdrawn, Some(three), t0())
+            .unwrap();
+        assert_eq!(
+            (w.state, w.asked_again.as_deref()),
+            (DecisionState::Withdrawn, Some(three))
+        );
         // An asked_again it doesn't keep is not looked at.
-        assert_eq!(s.resolve(two, lists::Resolution::Withdrawn, Some("nope"), t0()).unwrap().asked_again.as_deref(), Some(three));
-        assert_eq!(s.resolve(one, lists::Resolution::Applied, Some("nope"), t0()).unwrap().asked_again, None);
-        assert_eq!(s.answer(two, &lists::Choice::Option("a".into()), person(), t0()).unwrap_err(), Refusal::Closed { state: DecisionState::Withdrawn, asked_again: Some(three.into()) });
-        s.answer(three, &lists::Choice::Text("both, json first".into()), person(), t0()).unwrap();
-        s.set_state(PROJECT, "k", ListState::Canceled, t0()).unwrap();
-        assert_eq!(s.decision(three).unwrap().state, DecisionState::Withdrawn, "an answered one too");
+        assert_eq!(
+            s.resolve(two, lists::Resolution::Withdrawn, Some("nope"), t0())
+                .unwrap()
+                .asked_again
+                .as_deref(),
+            Some(three)
+        );
+        assert_eq!(
+            s.resolve(one, lists::Resolution::Applied, Some("nope"), t0())
+                .unwrap()
+                .asked_again,
+            None
+        );
+        assert_eq!(
+            s.answer(two, &lists::Choice::Option("a".into()), person(), t0())
+                .unwrap_err(),
+            Refusal::Closed {
+                state: DecisionState::Withdrawn,
+                asked_again: Some(three.into())
+            }
+        );
+        s.answer(
+            three,
+            &lists::Choice::Text("both, json first".into()),
+            person(),
+            t0(),
+        )
+        .unwrap();
+        s.set_state(PROJECT, "k", ListState::Canceled, t0())
+            .unwrap();
+        assert_eq!(
+            s.decision(three).unwrap().state,
+            DecisionState::Withdrawn,
+            "an answered one too"
+        );
         assert_eq!(s.decision(one).unwrap().state, DecisionState::Applied);
     }
 
@@ -1143,17 +2450,81 @@ mod tests {
     fn ld03_a_decision_is_asked_on_a_list_the_caller_may_write() {
         let mut s = Store::default();
         s.put(PROJECT, "k", claim(vec![]), t0()).unwrap();
-        s.put("github.com/acme/other", "k", Claim { holder: "other".into(), ..claim(vec![]) }, t0()).unwrap();
-        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
-        assert_eq!(s.writable("k", &who("child", Some(HOLDER)), Some(PROJECT)).unwrap().project, PROJECT);
-        assert_eq!(s.writable("k", &who("stranger", None), Some(PROJECT)).unwrap_err(), Refusal::NotHolder { holder: HOLDER.into() });
-        assert_eq!(s.writable("k", &who("other", None), Some("github.com/acme/other")).unwrap().holder.session, "other");
-        assert_eq!(s.writable("k", &who(HOLDER, None), None).unwrap_err().code(), "bad_arguments", "which project's cannot be told");
-        assert_eq!(s.writable("k", &who(HOLDER, None), Some("github.com/acme/third")).unwrap_err().code(), "unknown_list", "another project's key is not this one's");
-        assert_eq!(s.writable("nope", &who(HOLDER, None), Some(PROJECT)).unwrap_err().code(), "unknown_list");
-        let call = lists::LocalCall::Ask { session: "child".into(), list: "k".into(), decision: Box::new(ask("q", &["x", "y"])) };
-        let d = local(&mut s, &call, &who("child", Some(HOLDER)), Some(PROJECT), t0(), mint).unwrap().decision.unwrap();
-        assert_eq!((d.project.as_str(), d.opened_by.as_str()), (PROJECT, "child"));
+        s.put(
+            "github.com/acme/other",
+            "k",
+            Claim {
+                holder: "other".into(),
+                ..claim(vec![])
+            },
+            t0(),
+        )
+        .unwrap();
+        let who = |s: &str, started_by: Option<&str>| Caller {
+            session: s.into(),
+            started_by: started_by.map(String::from),
+            continues: None,
+        };
+        assert_eq!(
+            s.writable("k", &who("child", Some(HOLDER)), Some(PROJECT))
+                .unwrap()
+                .project,
+            PROJECT
+        );
+        assert_eq!(
+            s.writable("k", &who("stranger", None), Some(PROJECT))
+                .unwrap_err(),
+            Refusal::NotHolder {
+                holder: HOLDER.into()
+            }
+        );
+        assert_eq!(
+            s.writable("k", &who("other", None), Some("github.com/acme/other"))
+                .unwrap()
+                .holder
+                .session,
+            "other"
+        );
+        assert_eq!(
+            s.writable("k", &who(HOLDER, None), None)
+                .unwrap_err()
+                .code(),
+            "bad_arguments",
+            "which project's cannot be told"
+        );
+        assert_eq!(
+            s.writable("k", &who(HOLDER, None), Some("github.com/acme/third"))
+                .unwrap_err()
+                .code(),
+            "unknown_list",
+            "another project's key is not this one's"
+        );
+        assert_eq!(
+            s.writable("nope", &who(HOLDER, None), Some(PROJECT))
+                .unwrap_err()
+                .code(),
+            "unknown_list"
+        );
+        let call = lists::LocalCall::Ask {
+            session: "child".into(),
+            list: "k".into(),
+            decision: Box::new(ask("q", &["x", "y"])),
+        };
+        let d = local(
+            &mut s,
+            &call,
+            &who("child", Some(HOLDER)),
+            Some(PROJECT),
+            t0(),
+            mint,
+        )
+        .unwrap()
+        .decision
+        .unwrap();
+        assert_eq!(
+            (d.project.as_str(), d.opened_by.as_str()),
+            (PROJECT, "child")
+        );
     }
 
     /// TG05 (the Telegram spec, D12, R-TG-11): a held permission prompt is
@@ -1163,29 +2534,117 @@ mod tests {
     /// its prefix or closes one.
     #[test]
     fn tg05_a_permission_decision_is_a_persons_alone() {
-        use gruntas_client::permission::{Prompt, ALLOW, DENY, KIND, LIST_PREFIX};
+        use gruntas_client::permission::{ALLOW, DENY, KIND, LIST_PREFIX, Prompt};
         use gruntas_client::protocol::{OriginKind, OriginRole};
         let mut s = Store::default();
-        let prompt = Prompt::new(HOLDER, "Bash", &serde_json::json!({ "command": "ls" }), false).unwrap();
-        let id = s.hold(HOLDER, PROJECT, prompt, t0(), mint).unwrap().id.clone();
-        let agent = lists::Answerer { kind: OriginKind::Agent, session: Some(HOLDER.into()), ..person() };
-        let rule = lists::Answerer { kind: OriginKind::Agent, role: Some(OriginRole::Assistant), ..person() };
-        let assistant_as_person = lists::Answerer { role: Some(OriginRole::Assistant), ..person() };
+        let prompt = Prompt::new(
+            HOLDER,
+            "Bash",
+            &serde_json::json!({ "command": "ls" }),
+            false,
+        )
+        .unwrap();
+        let id = s
+            .hold(HOLDER, PROJECT, prompt, t0(), mint)
+            .unwrap()
+            .id
+            .clone();
+        let agent = lists::Answerer {
+            kind: OriginKind::Agent,
+            session: Some(HOLDER.into()),
+            ..person()
+        };
+        let rule = lists::Answerer {
+            kind: OriginKind::Agent,
+            role: Some(OriginRole::Assistant),
+            ..person()
+        };
+        let assistant_as_person = lists::Answerer {
+            role: Some(OriginRole::Assistant),
+            ..person()
+        };
         for by in [agent, rule, assistant_as_person] {
             for choice in [ALLOW, DENY] {
-                assert_eq!(s.answer(&id, &Choice::Option(choice.into()), by.clone(), t0()).unwrap_err(), Refusal::PersonOnly, "{by:?}");
+                assert_eq!(
+                    s.answer(&id, &Choice::Option(choice.into()), by.clone(), t0())
+                        .unwrap_err(),
+                    Refusal::PersonOnly,
+                    "{by:?}"
+                );
             }
         }
-        assert_eq!(s.answer(&id, &Choice::Text("yes, go".into()), person(), t0()).unwrap_err().code(), "bad_arguments");
+        assert_eq!(
+            s.answer(&id, &Choice::Text("yes, go".into()), person(), t0())
+                .unwrap_err()
+                .code(),
+            "bad_arguments"
+        );
         assert_eq!(s.decision(&id).unwrap().state, DecisionState::Open);
-        assert_eq!(s.answer(&id, &Choice::Option(DENY.into()), person(), t0()).unwrap().state, DecisionState::Answered);
+        assert_eq!(
+            s.answer(&id, &Choice::Option(DENY.into()), person(), t0())
+                .unwrap()
+                .state,
+            DecisionState::Answered
+        );
         // Gruntas's own: the kind, the lists' prefix, and the closing.
-        assert_eq!(s.ask(PROJECT, &format!("{LIST_PREFIX}{HOLDER}"), NewDecision { kind: Some(KIND.into()), ..ask("q", &["x", "y"]) }, HOLDER, t0(), mint).unwrap_err().code(), "bad_arguments");
-        let who = |s: &str, started_by: Option<&str>| Caller { session: s.into(), started_by: started_by.map(String::from), continues: None };
-        let resolve = lists::LocalCall::Resolve { session: HOLDER.into(), decision: id.clone(), outcome: lists::Resolution::Applied, asked_again: None };
-        assert_eq!(local(&mut s, &resolve, &who(HOLDER, None), Some(PROJECT), t0(), mint).unwrap_err().code(), "bad_arguments");
-        let ask_there = lists::LocalCall::Ask { session: HOLDER.into(), list: format!("{LIST_PREFIX}{HOLDER}"), decision: Box::new(ask("q", &["x", "y"])) };
-        assert_eq!(local(&mut s, &ask_there, &who(HOLDER, None), Some(PROJECT), t0(), mint).unwrap_err().code(), "bad_arguments");
+        assert_eq!(
+            s.ask(
+                PROJECT,
+                &format!("{LIST_PREFIX}{HOLDER}"),
+                NewDecision {
+                    kind: Some(KIND.into()),
+                    ..ask("q", &["x", "y"])
+                },
+                HOLDER,
+                t0(),
+                mint
+            )
+            .unwrap_err()
+            .code(),
+            "bad_arguments"
+        );
+        let who = |s: &str, started_by: Option<&str>| Caller {
+            session: s.into(),
+            started_by: started_by.map(String::from),
+            continues: None,
+        };
+        let resolve = lists::LocalCall::Resolve {
+            session: HOLDER.into(),
+            decision: id.clone(),
+            outcome: lists::Resolution::Applied,
+            asked_again: None,
+        };
+        assert_eq!(
+            local(
+                &mut s,
+                &resolve,
+                &who(HOLDER, None),
+                Some(PROJECT),
+                t0(),
+                mint
+            )
+            .unwrap_err()
+            .code(),
+            "bad_arguments"
+        );
+        let ask_there = lists::LocalCall::Ask {
+            session: HOLDER.into(),
+            list: format!("{LIST_PREFIX}{HOLDER}"),
+            decision: Box::new(ask("q", &["x", "y"])),
+        };
+        assert_eq!(
+            local(
+                &mut s,
+                &ask_there,
+                &who(HOLDER, None),
+                Some(PROJECT),
+                t0(),
+                mint
+            )
+            .unwrap_err()
+            .code(),
+            "bad_arguments"
+        );
         // Not handed to the session as a decision of its own.
         assert!(s.answered_for(HOLDER).is_empty());
     }
@@ -1195,30 +2654,69 @@ mod tests {
     /// held at the cap, and the cap still refuses the 33rd list.
     #[test]
     fn tg05_the_per_session_permissions_list_is_outside_the_cap() {
-        use gruntas_client::permission::{Prompt, LIST_PREFIX};
+        use gruntas_client::permission::{LIST_PREFIX, Prompt};
         let mut s = Store::default();
         for n in 0..MAX_UNFINISHED_LISTS {
-            s.put(PROJECT, &format!("l{n}"), Claim { holder: format!("h{n}"), ..claim(vec![]) }, t0()).unwrap();
+            s.put(
+                PROJECT,
+                &format!("l{n}"),
+                Claim {
+                    holder: format!("h{n}"),
+                    ..claim(vec![])
+                },
+                t0(),
+            )
+            .unwrap();
         }
-        let prompt = || Prompt::new("lone", "Bash", &serde_json::json!({ "command": "ls" }), true).unwrap();
-        let d = s.hold("lone", PROJECT, prompt(), t0(), || "p1".into()).unwrap().clone();
+        let prompt = || {
+            Prompt::new(
+                "lone",
+                "Bash",
+                &serde_json::json!({ "command": "ls" }),
+                true,
+            )
+            .unwrap()
+        };
+        let d = s
+            .hold("lone", PROJECT, prompt(), t0(), || "p1".into())
+            .unwrap()
+            .clone();
         assert_eq!(d.list, format!("{LIST_PREFIX}lone"));
-        assert_eq!(s.unfinished(), MAX_UNFINISHED_LISTS);
-        assert_eq!(s.put(PROJECT, "one-more", claim(vec![]), t0()).unwrap_err().code(), "over_cap");
+        assert_eq!(s.unfinished(PROJECT), MAX_UNFINISHED_LISTS);
+        assert_eq!(
+            s.put(PROJECT, "one-more", claim(vec![]), t0())
+                .unwrap_err()
+                .code(),
+            "over_cap"
+        );
         // Released, the list finishes; held again, it reopens past the cap.
         s.release("p1", lists::Resolution::Withdrawn, t0()).unwrap();
         assert!(s.list(PROJECT, &d.list).unwrap().state.is_finished());
-        assert!(s.hold("lone", PROJECT, prompt(), t0(), || "p2".into()).is_ok());
+        assert!(
+            s.hold("lone", PROJECT, prompt(), t0(), || "p2".into())
+                .is_ok()
+        );
         // A held prompt whose hook is gone is withdrawn once the hook's
         // timeout has passed, answered or not, and its list finished.
         let p2 = s.decision("p2").unwrap().list.clone();
-        s.answer("p2", &Choice::Option(gruntas_client::permission::ALLOW.into()), person(), t0()).unwrap();
+        s.answer(
+            "p2",
+            &Choice::Option(gruntas_client::permission::ALLOW.into()),
+            person(),
+            t0(),
+        )
+        .unwrap();
         s.prune(t0() + jiff::SignedDuration::from_secs(599));
         assert_eq!(s.decision("p2").unwrap().state, DecisionState::Answered);
         s.prune(t0() + jiff::SignedDuration::from_secs(600));
         assert_eq!(s.decision("p2").unwrap().state, DecisionState::Withdrawn);
         assert!(s.list(PROJECT, &p2).unwrap().state.is_finished());
         // A session holding a list gets its prompt there.
-        assert_eq!(s.hold("h3", PROJECT, prompt(), t0(), || "p3".into()).unwrap().list, "l3");
+        assert_eq!(
+            s.hold("h3", PROJECT, prompt(), t0(), || "p3".into())
+                .unwrap()
+                .list,
+            "l3"
+        );
     }
 }

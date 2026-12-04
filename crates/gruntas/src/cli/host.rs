@@ -118,6 +118,9 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), announced.clone()), turns_rx);
+    // The store's lists (central state D4): this daemon's handle on them,
+    // connected at the first list change that needs it, off its thread.
+    super::synced::install_store_lists(ctx);
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
     let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
     // The accounts and ladder an attended launched session moves on by (D5),

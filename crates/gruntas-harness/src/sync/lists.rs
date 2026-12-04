@@ -95,7 +95,7 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
 /// the same change (`gruntas decide --brief`: still open, and unchanged
 /// since the brief showed it), so nothing lands on a decision that moved on
 /// after it was judged.
-pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
+pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl Fn(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     answer_with(dir, sessions, user, device, request, now, None, fits)
 }
 
@@ -112,12 +112,22 @@ pub struct StepUp {
 /// `answer_if`, a permission prompt's Allow judged under `step_up`: none,
 /// as on a terminal, refuses it.
 #[allow(clippy::too_many_arguments)]
-pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, step_up: Option<&StepUp>, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
+pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, step_up: Option<&StepUp>, fits: impl Fn(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     let o = &request.origin;
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
     let by = Answerer { role: None, user: user.to_string(), device: device.to_string(), kind: o.kind, session, via };
-    let done = Store::update(dir, now, |s| {
+    // A copy of the list from the store, its holder's machine another, is
+    // not this machine's to answer (central state D12, D13).
+    if !super::shared_lists::judges(dir, &request.decision, |s| here(dir, s), |s| hosted(dir, s), now) {
+        return Ok(Err(Refusal::UnknownDecision(lists::clean(&request.decision))));
+    }
+    // Through the store when this process has it, so the answer is in
+    // the list record the next write reads (central state D4).
+    // A permission prompt's list is the session's own, never the store's.
+    let project = Store::read(dir, now).ok().and_then(|s| s.decision(&request.decision).filter(|d| !d.list.starts_with(permission::LIST_PREFIX)).map(|d| d.project.clone()));
+    let shared = project.as_ref().and_then(|_| super::shared_lists::installed());
+    let done = super::shared_lists::update(dir, now, shared.as_deref(), project.as_deref(), |s, _| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         fits(d)?;
         // A permission prompt is a person's alone (D12), whatever else
@@ -135,7 +145,7 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
             let signature = allow(d, request, sessions, step_up)?;
             s.spend(&signature)?;
         }
-        let d = s.answer(&request.decision, &request.choice, by, now)?.clone();
+        let d = s.answer(&request.decision, &request.choice, by.clone(), now)?.clone();
         // The first answer, or a person's replacing a rule answer (the
         // assistant's D10): either is news to the holder.
         let holder = s.list(&d.project, &d.list).map(|l| l.holder.session.clone()).filter(|_| d.answer != before);
@@ -168,6 +178,16 @@ fn allow(d: &Decision, request: &DecideRequest, sessions: &Path, step_up: Option
     let input_hash = permission::input_hash(&d.opened_by, &p.tool, input).map_err(Refusal::Invalid)?;
     super::remote::accept_step_up(sessions, &up.machine, up.epoch, &up.chain, &up.from, &Act::Permission { input_hash }, approval).map_err(Refusal::StepUp)?;
     Ok(approval.signature.clone())
+}
+
+/// Whether this daemon has `session` registered now.
+pub(crate) fn here(dir: &Path, session: &str) -> bool {
+    crate::daemon::registry::Registry::read(dir).get(session).is_some()
+}
+
+/// Whether this daemon hosted `session`: its tasks keep it.
+pub(crate) fn hosted(dir: &Path, session: &str) -> bool {
+    crate::daemon::tasks::Tasks::read(dir).get(session).is_some()
 }
 
 /// The first answer to `d`, or one replacing a rule answer, told to its
