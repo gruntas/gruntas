@@ -16,10 +16,14 @@
 //! gruntas_decisions, gruntas_resolve) are a session's calls on its own
 //! machine's daemon, as `lists` frames on its unix socket (`LocalCall`).
 //!
-//! gruntas_decide (D8–D10) sends a `decide`, this session's origin on it,
-//! to every machine at once: the one that owns the decision answers it, and
-//! is the only place it is authorised; the others don't hold it. The first
-//! answer wins there, so the tool says the answer that won, or the refusal.
+//! gruntas_decide (D8–D10) writes the answer as a signed intent to the
+//! central store when the store holds the decision (central state D11,
+//! D13; `sync::answers`), asking no machine anything: the daemon hosting
+//! the list's holder rules on it, so the tool says where it stands (Queued
+//! for <machine>, Accepted or Refused by it). A decision the store does
+//! not hold (a machine too old to keep lists there) is answered as before:
+//! a `decide`, this session's origin on it, sent to every machine at once;
+//! the one that owns the decision answers it, the first answer winning.
 
 use super::{arguments, Outcome};
 use crate::cli::Asked;
@@ -166,10 +170,55 @@ fn decide(args: &Value) -> Outcome {
     let Some(here) = super::this_session(&|k| std::env::var(k).unwrap_or_default()) else {
         return Err(fail("no_session", "gruntas_decide answers as this session, and gruntas has no session registered here to answer as"));
     };
+    // Through the store when it holds the decision: no machine is asked.
+    // A store reached but not read sends no command either: a capable
+    // machine takes none (central state R-CST-17).
+    let shared = crate::cli::store_lists();
+    let found = shared.as_ref().map(|sh| gruntas_harness::sync::answers::find(sh, &decision));
+    if let Some(Err(why)) = &found {
+        return Err(fail("store_unreachable", format!("the store's decisions could not be read: {why}")));
+    }
+    if let (Some(shared), Some(Ok(Some(_)))) = (shared, found) {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let sessions = gruntas_harness::log::sessions_dir(&env)?;
+        let attended = here.attendance != Some(gruntas_client::protocol::Attendance::Unattended);
+        let origin = gruntas_harness::sync::answers::origin_of(OriginKind::Agent, Some(&here.session_id), attended, None, &sessions);
+        let a = gruntas_harness::sync::answers::Answering { decision: decision.clone(), choice, origin, verified: false };
+        return match gruntas_harness::sync::answers::send(&shared, &a, None, jiff::Timestamp::now()) {
+            Ok(Ok(st)) => {
+                // A machine online rules within a few seconds: its word.
+                let st = gruntas_harness::sync::answers::settle(&shared, st, SETTLE);
+                match gruntas_harness::sync::answers::refusal_code(&st.progress) {
+                    Some(code) => Err(fail(code, clean(&st.line()))),
+                    None => Ok(sent(&st)),
+                }
+            }
+            Ok(Err(r)) => Err(fail(r.code(), r.to_string())),
+            Err(why) => Err(fail("store_unreachable", format!("the answer could not be written to the store: {why}"))),
+        };
+    }
     let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
     let request = DecideRequest { decision: decision.clone(), choice, origin, approval: None };
     let asked = crate::cli::ask_every(|_| HostCommand::Decide(request.clone()))?;
     decided(&decision, asked)
+}
+
+/// How long gruntas_decide waits for the holder's machine to rule on an
+/// answer, when it is not known to be offline.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// An answer written to the store as the tool says it (central state D19):
+/// where it stands, and who gave the answer applied, an agent's marked so.
+pub(crate) fn sent(st: &gruntas_harness::sync::answers::Status) -> (String, Value) {
+    let id = clean(&st.decision.id);
+    let line = st.line();
+    let mut text = format!("Your answer to decision {id} is in: {line}. The machine holding its list rules on it and applies it; gruntas_decide answers again only while it is open.");
+    let by = gruntas_harness::sync::answers::answered_by(&st.decision);
+    if let Some(by) = &by {
+        text.push_str(&format!(" {by}."));
+    }
+    let answer = st.decision.answer.as_ref().map(|a| json!({ "choice": a.choice, "at": a.at, "by": { "user": a.by.user, "device": a.by.device, "kind": a.by.kind, "session": a.by.session, "via": a.by.via } }));
+    (text, cleaned(json!({ "decision": id, "intent": clean(&st.answer), "progress": st.progress, "line": line, "machine": st.machine, "online": st.online, "state": st.decision.state, "answer": answer, "answeredBy": by })))
 }
 
 /// Every machine's answer to a `decide` as the tool says it: the owning

@@ -73,8 +73,11 @@ pub enum Kind {
     /// One list per (project, key), with its tasks, decisions and rulings
     /// (D4, `fold::ListRecord`).
     List,
-    /// An answer intent or its retraction (D11, `intent`): write-once.
+    /// An answer intent (D11, `intent`): write-once.
     Answer,
+    /// The retraction of an answer intent (D11, R-CST-15): write-once, a
+    /// kind of its own as the registry's wire has it.
+    Retraction,
     /// A daemon's head (D8, `head::Head`).
     Head,
     /// A segment of a daemon's session change log (D21).
@@ -82,7 +85,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Session, Kind::List, Kind::Answer, Kind::Head, Kind::Changes];
+    pub const ALL: [Kind; 6] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes];
 
     /// The byte the signature and the seal's binding carry.
     pub fn byte(self) -> u8 {
@@ -92,6 +95,7 @@ impl Kind {
             Kind::Answer => 3,
             Kind::Head => 4,
             Kind::Changes => 5,
+            Kind::Retraction => 6,
         }
     }
 
@@ -103,7 +107,14 @@ impl Kind {
             Kind::Answer => "answer",
             Kind::Head => "head",
             Kind::Changes => "changes",
+            Kind::Retraction => "retraction",
         }
+    }
+
+    /// An answer intent and its retraction are written once (D11): at the
+    /// first version only, and readable under an older generation.
+    pub fn write_once(self) -> bool {
+        matches!(self, Kind::Answer | Kind::Retraction)
     }
 
     /// The size the record of `sealed` bytes is padded to (R-CST-4): a
@@ -111,7 +122,7 @@ impl Kind {
     /// of two from `PAD_UNIT` up for a list or a change-log segment.
     pub fn padded(self, sealed: usize) -> usize {
         match self {
-            Kind::Session | Kind::Answer | Kind::Head => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
+            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
             Kind::List | Kind::Changes => sealed.max(PAD_UNIT).next_power_of_two(),
         }
     }
@@ -347,7 +358,7 @@ pub fn seal(w: &Write<'_>, by: &Writer<'_>) -> Result<Sealed, Refusal> {
     if (w.version == FIRST_VERSION) != w.previous.is_none() || w.version < FIRST_VERSION {
         return Err(Refusal::BrokenChain { version: w.version });
     }
-    if w.kind == Kind::Answer && w.version != FIRST_VERSION {
+    if w.kind.write_once() && w.version != FIRST_VERSION {
         return Err(Refusal::BrokenChain { version: w.version });
     }
     let previous = w.previous.map_or([0u8; 32], sealed_hash);
@@ -416,7 +427,7 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
         return Err(Refusal::Unpadded { kind, size });
     }
     let generation = e2e::person_generation(&stored.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
-    if generation < r.chain.generation() && kind != Kind::Answer {
+    if generation < r.chain.generation() && !kind.write_once() {
         return Err(Refusal::OlderGeneration { got: generation, current: r.chain.generation() });
     }
     let plain = e2e::open_from_person(&stored.sealed, Label::StoreRecord, &binding(kind, &stored.id), r.keys).map_err(|e| Refusal::Unreadable(e.0))?;
@@ -431,7 +442,7 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
     let message = signed_message(kind, &stored.id, signed.version, &previous, &signer, signed.body.as_bytes());
     listed.signing.verify_labelled(StoreSignature::Record, &signature, &message).map_err(|_| Refusal::BadSignature { signer: signer.to_string() })?;
     let version = signed.version;
-    if version < FIRST_VERSION || (version == FIRST_VERSION) != (previous == [0u8; 32]) || (kind == Kind::Answer && version != FIRST_VERSION) {
+    if version < FIRST_VERSION || (version == FIRST_VERSION) != (previous == [0u8; 32]) || (kind.write_once() && version != FIRST_VERSION) {
         return Err(Refusal::BrokenChain { version });
     }
     let mine = Pin::of(version, &stored.sealed);

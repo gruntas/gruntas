@@ -35,6 +35,20 @@ breaking changes may affect it without notice.
   session up from its synced log (`gruntas sync take <id> --from-log`) on
   the project's default branch. Uncommitted work on the sleeping machine
   stays there.
+- **Answer a decision while its machine sleeps.** `gruntas decide` and the
+  `gruntas_decide` tool now write your answer as a signed, end-to-end
+  sealed intent to the store instead of asking the machine that holds the
+  list, and say where it stands: `Sent`, `Queued for <machine>`, then
+  `Accepted by <machine>` or `Refused by <machine>: <reason>`. The machine
+  hosting the list's holder judges an agent's answer exactly as before
+  (its `decide` and `steer` settings; never the asker or a session it
+  started, now also on another machine) and applies the answer that
+  stands the moment it is back. A person's answer replaces an agent's
+  until it is applied, and of two, the later wins; a person answers from
+  a terminal on the holder's own machine, or from the phone. Answers
+  expire after 7 days. Machines on an older gruntas are answered as
+  before.
+
 - **`gruntas status` and `gruntas_status` read your sessions from one sealed
   store.** Each machine now publishes every session's status as its own
   signed, end-to-end sealed record, with a signed summary of what it holds

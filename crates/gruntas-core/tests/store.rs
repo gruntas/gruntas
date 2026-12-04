@@ -107,7 +107,7 @@ fn cs01_ids_messages_hashes_and_padding_are_the_vectors_byte_for_byte() {
     assert_eq!(w.ids.head(&device), id(&ids["headId"]));
     assert_eq!(w.ids.changes(&device, 7), id(&ids["changes7Id"]));
     assert_eq!(w.ids.answer(&answer), id(&ids["answerId"]));
-    assert_eq!(w.ids.retraction(&answer), id(&ids["retractionId"]));
+    assert_eq!(w.ids.retraction(&answer, &DeviceId([7; 16])), id(&ids["retractionId"]));
     for p in ids["projects"].as_array().unwrap() {
         let project = w.ids.project(p["remote"].as_str().unwrap());
         match &p["project"] {
@@ -461,7 +461,7 @@ mod native {
             json!({
                 "ids": {"device": device.to_string(), "answer": e2e::hex(&answer), "session": "0190f3c2-0000-7000-8000-000000000001",
                     "sessionId": ids.session("0190f3c2-0000-7000-8000-000000000001").to_string(), "headId": ids.head(&device).to_string(),
-                    "changes7Id": ids.changes(&device, 7).to_string(), "answerId": ids.answer(&answer).to_string(), "retractionId": ids.retraction(&answer).to_string(), "projects": projects},
+                    "changes7Id": ids.changes(&device, 7).to_string(), "answerId": ids.answer(&answer).to_string(), "retractionId": ids.retraction(&answer, &DeviceId([7; 16])).to_string(), "projects": projects},
                 "signedMessage": {"kind": Kind::List, "id": RecordId([0x33; 32]).to_string(), "version": 2, "previous": e2e::hex(&[0x44; 32]), "signer": device.to_string(), "body": body, "bytes": e2e::hex(&message)},
                 "questionHash": {"decision": decision, "hash": e2e::hex(&intent::question_hash(&decision))},
                 "padding": [[Kind::Session, 1, 1024], [Kind::Session, 1024, 1024], [Kind::Session, 1025, 2048], [Kind::Answer, 3000, 3072], [Kind::Head, 0, 1024], [Kind::List, 1, 1024], [Kind::List, 1025, 2048], [Kind::List, 3000, 4096], [Kind::Changes, 40000, 65536], [Kind::List, 262144, 262144]],
@@ -564,7 +564,7 @@ mod native {
 
         fn seal_retraction(g: &Gen, by: &Dev, of: &A<'_>) -> Value {
             let (id, s) = intent::seal_retraction(&of.id(), &of.decision.id, "2026-12-04T09:30:00Z", &g.ids, &g.writer(by)).unwrap();
-            json!({"kind": Kind::Answer, "id": id.to_string(), "version": 1, "sealed": e2e::hex(&s.bytes)})
+            json!({"kind": Kind::Retraction, "id": id.to_string(), "version": 1, "sealed": e2e::hex(&s.bytes)})
         }
 
         fn ruling(a: &A<'_>, verdict: Verdict, by: &Dev) -> Ruling {
@@ -658,6 +658,8 @@ mod native {
                 },
                 fold_case(&g, "a retraction by its sender before a ruling removes the intent", vec![d.clone()], vec![], vec![seal_answer(&g, &list_id, &agent), seal_retraction(&g, &g.alpha, &agent)], "2026-12-04T10:00:00Z", json!([folded("d-1", Value::Null, vec![], vec![], vec![(agent.id(), "retracted")])])),
                 fold_case(&g, "a retraction by another device is not its", vec![d.clone()], vec![], vec![seal_answer(&g, &list_id, &agent), seal_retraction(&g, &g.bravo, &agent)], "2026-12-04T10:00:00Z", json!([folded("d-1", Value::Null, vec![agent.id()], vec![], vec![])])),
+                fold_case(&g, "a person's answer the holder's machine refused reads its refusal (CS06)", vec![d.clone()], vec![ruling(&phone, Verdict::Refused { reason: "approval not pinned".into() }, &g.bravo)], vec![seal_answer(&g, &list_id, &phone)], "2026-12-04T10:00:00Z", json!([folded("d-1", Value::Null, vec![], vec![], vec![(phone.id(), "refused")])])),
+                fold_case(&g, "another machine's refusal of a person's answer does not count (CS06)", vec![d.clone()], vec![ruling(&phone, Verdict::Refused { reason: "approval not pinned".into() }, &g.alpha)], vec![seal_answer(&g, &list_id, &phone)], "2026-12-04T10:00:00Z", json!([folded("d-1", eff(&phone, "person", false), vec![], vec![], vec![])])),
                 fold_case(&g, "a retraction after the ruling comes too late", vec![d.clone()], vec![ruling(&agent, Verdict::Accepted, &g.bravo)], vec![seal_answer(&g, &list_id, &agent), seal_retraction(&g, &g.alpha, &agent)], "2026-12-04T10:00:00Z", json!([folded("d-1", eff(&agent, "agent", false), vec![], vec![], vec![])])),
             ];
             {

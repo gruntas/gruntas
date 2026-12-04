@@ -989,59 +989,459 @@ mod cs05 {
 }
 
 /// CS06 — Answer decisions with signed intents and holder rulings.
+///
+/// The person's desk hosts the holder session, which asked a decision on
+/// its list; the laptop is another machine of theirs, the phone a browser
+/// with an approval key the desk pinned. Answers are intents in the store
+/// (`sync::answers::send`); the desk's daemon rules on and applies them
+/// (`sync::answers::rule`, as its feed wakes it), or does not while it is
+/// down.
 mod cs06 {
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::lists::{Choice, Decision, DecisionState, LocalCall, NewTask};
+    use gruntas_client::protocol::{Activity, OriginKind};
+    use gruntas_client::store::fold::Progress;
+    use gruntas_client::store::head::{seal_head, Head, HeadEntry};
+    use gruntas_client::store::intent::IntentOrigin;
+    use gruntas_client::store::{Kind, Writer};
+    use gruntas_client::user_key::{UserKey, UserKeys};
+    use gruntas_harness::daemon::lists::{take, Asker, Caller};
+    use gruntas_harness::sync::answers::{self, Answering, Holder, Status};
+    use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+    use std::collections::HashSet;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const TOKEN: &str = "krowk_sk_cs06";
+    const T0: u64 = 1_790_000_000;
+    const PROJECT: &str = "github.com/Acme/App";
+    const KEY: &str = "integration/central-state";
+    /// The holder session on the desk, which asked the decision.
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000a1";
+    /// An agent on the laptop, started by no one here.
+    const AGENT: &str = "0190f3c2-0000-7000-8000-0000000000b1";
+
+    struct Machine {
+        device: DeviceKey,
+        signing: [u8; 32],
+        key: String,
+        dir: PathBuf,
+        /// Its head's version and bytes, as its daemon keeps them.
+        head: std::sync::Mutex<(u64, Option<Vec<u8>>)>,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            let dir = std::env::temp_dir().join(format!("gruntas-cs06-{name}-{}-{}", std::process::id(), gruntas_store::new_id()));
+            std::fs::create_dir_all(dir.join("home/sessions")).unwrap();
+            Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}"), dir, head: Default::default() }
+        }
+
+        fn signing(&self) -> SigningKey {
+            SigningKey::from_secret(&self.signing).unwrap()
+        }
+
+        fn subject(&self, name: &str, kind: DeviceKind) -> Subject {
+            Subject { kind, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing().public() }
+        }
+
+        fn client(&self, url: &str) -> Client {
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        }
+
+        fn sessions(&self) -> PathBuf {
+            self.dir.join("home/sessions")
+        }
+    }
+
+    impl Drop for Machine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    struct Person {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        desk: Machine,
+        laptop: Machine,
+        phone: Machine,
+        chain: Chain,
+        user: UserKey,
+        /// The phone's approval key, which the desk pinned.
+        approval: SigningKey,
+        /// The decision the holder asked: options a and b, reversible.
+        decision: String,
+    }
+
+    /// The person, their three devices, and the holder's list on the desk
+    /// with one open decision, the desk's head naming the holder.
+    fn person() -> Person {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (desk, laptop, phone) = (Machine::new("desk"), Machine::new("laptop"), Machine::new("phone"));
+        let (chain, start) = Chain::start(desk.subject("desk", DeviceKind::Device), &desk.signing(), None, T0).unwrap();
+        let user = start.newest;
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.device.id().to_string(), hex(&user.wrap_to(&desk.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).init_device_list(&init).unwrap();
+        let added = vec![Change::Add(laptop.subject("laptop", DeviceKind::Device)), Change::Add(phone.subject("phone", DeviceKind::Browser))];
+        let (chain, added) = chain.batch(&user, added, desk.device.id(), &desk.signing(), T0 + 1).unwrap();
+        let wraps = [&laptop, &phone].iter().map(|m| (m.device.id().to_string(), hex(&user.wrap_to(&m.device.public()).unwrap()))).collect();
+        desk.client(&url).append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps, start_over: false }).unwrap();
+        laptop.client(&url).claim_key_device().unwrap();
+        phone.client(&url).claim_key_device().unwrap();
+        let approval = SigningKey::generate();
+        let mut p = Person { _registry: registry, url, desk, laptop, phone, chain, user: added.newest, approval, decision: String::new() };
+        p.config(&p.desk, "attended");
+        let desk = p.shared(&p.desk);
+        p.head(&p.desk, &desk, &[HOLDER], jiff::Timestamp::now());
+        let me = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), here: HashSet::from([HOLDER.to_string()]), hosted: HashSet::from([HOLDER.to_string()]) };
+        let list = Activity::List { session_id: HOLDER.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![NewTask { id: "a".into(), title: "a".into(), ..NewTask::default() }], state: None, pr: None };
+        take(&p.desk.dir, &list, &me, Some(&desk), now()).unwrap();
+        let ask = LocalCall::Ask { session: HOLDER.into(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "store", "question": "Which store?", "options": ["json", "sqlite"], "reversible": true })).unwrap()) };
+        let caller = Caller { session: HOLDER.into(), ..Caller::default() };
+        let reply = shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap();
+        p.decision = reply.decision.unwrap().id;
+        p
+    }
+
+    fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+
+    impl Person {
+        fn shared(&self, m: &Machine) -> Shared {
+            Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
+        }
+
+        /// `m`'s config: its `decide` setting, and the phone's approval
+        /// key pinned.
+        fn config(&self, m: &Machine, decide: &str) {
+            let pin = serde_json::json!({ "device": self.phone.device.id().to_string(), "fingerprint": gruntas_client::approval::fingerprint(&self.approval.public().0) });
+            let config = serde_json::json!({ "decide": decide, "steer": "attended", gruntas_client::approval::PINS_KEY: [pin] });
+            std::fs::write(m.dir.join("home").join(gruntas_api::home::CONFIG), config.to_string()).unwrap();
+        }
+
+        /// `m`'s daemon publishes its head at `at`, naming `sessions` (D8).
+        fn head(&self, m: &Machine, shared: &Shared, sessions: &[&str], at: jiff::Timestamp) {
+            let keys = UserKeys::new(self.user.clone(), []).unwrap();
+            let signing = m.signing();
+            let writer = Writer { device: m.device.id(), signing: &signing, keys: &keys, current_generation: self.chain.generation() };
+            let records = sessions.iter().map(|s| HeadEntry { id: shared.ids().session(s).to_string(), kind: Kind::Session, version: 1 }).collect();
+            let head = Head { device: m.device.id().to_string(), published_at: at.to_string(), records };
+            let mut held = m.head.lock().unwrap();
+            let replaces = held.0;
+            let (id, sealed) = seal_head(&head, replaces + 1, held.1.as_deref(), shared.ids(), &writer).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Head, version: replaces + 1, replaces, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+            *held = (replaces + 1, Some(sealed.bytes));
+        }
+
+        /// The desk's daemon, back or up: one pass of its ruler.
+        fn rule(&self) -> Vec<String> {
+            self.rule_on(&self.desk, &|s| s == HOLDER, &|s| s == HOLDER)
+        }
+
+        /// One pass of `m`'s ruler, its daemon having the sessions `here`
+        /// says and having hosted those `hosted` says.
+        fn rule_on(&self, m: &Machine, here: &dyn Fn(&str) -> bool, hosted: &dyn Fn(&str) -> bool) -> Vec<String> {
+            let shared = self.shared(m);
+            let sessions = m.sessions();
+            answers::rule(&Holder { dir: &m.dir, sessions: &sessions, here, hosted }, &shared, now()).unwrap()
+        }
+
+        /// The decision as the store holds it, read from the laptop.
+        fn read(&self) -> Decision {
+            answers::find(&self.shared(&self.laptop), &self.decision).unwrap().unwrap().1
+        }
+
+        /// Where `answer` stands, read from the laptop.
+        fn status(&self, answer: &str) -> Status {
+            answers::status(&self.shared(&self.laptop), answer, now()).unwrap().unwrap()
+        }
+
+        /// An agent's answer from `session` on the laptop, its ancestry
+        /// `ancestry`.
+        fn agent(&self, session: &str, ancestry: &[&str], choice: Choice) -> Result<Status, gruntas_client::lists::Refusal> {
+            let origin = IntentOrigin { kind: OriginKind::Agent, session: Some(session.into()), attended: true, via: None, role: None, ancestry: ancestry.iter().map(|s| s.to_string()).collect() };
+            answers::send(&self.shared(&self.laptop), &Answering { decision: self.decision.clone(), choice, origin, verified: false }, None, now()).unwrap()
+        }
+
+        /// The person's answer from the phone, signed by its approval key,
+        /// `verified` with the passkey or not, made at `at`.
+        fn phone(&self, choice: Choice, verified: bool, at: jiff::Timestamp) -> Result<Status, gruntas_client::lists::Refusal> {
+            let origin = IntentOrigin { kind: OriginKind::Person, session: None, attended: true, via: Some("inbox".into()), role: None, ancestry: Vec::new() };
+            answers::send(&self.shared(&self.phone), &Answering { decision: self.decision.clone(), choice, origin, verified }, Some(&self.approval), at).unwrap()
+        }
+    }
+
+    fn a() -> Choice {
+        Choice::Option("a".into())
+    }
+
+    fn b() -> Choice {
+        Choice::Option("b".into())
+    }
+
+    fn applied(s: &Status) -> bool {
+        matches!(s.progress, Progress::Accepted { applied: true, .. })
+    }
+
+    /// D12, R-CST-12: an agent's answer, then a person's before the holder
+    /// applies: the person's is applied, the agent's shown as replaced.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_an_agents_answer_then_a_persons_before_apply_applies_the_persons_and_shows_the_agents_replaced() {
-        unimplemented!("CS06");
+        let p = person();
+        let agents = p.agent(AGENT, &[], a()).unwrap();
+        let persons = p.phone(b(), false, now()).unwrap();
+        assert_eq!(p.status(&persons.answer).progress, Progress::Queued, "the person's stands, waiting for the desk");
+        assert_eq!(p.rule(), vec![p.decision.clone()]);
+        let d = p.read();
+        assert_eq!((d.state, d.answer.as_ref().map(|a| (a.choice.clone(), a.by.kind))), (DecisionState::Answered, Some((b(), OriginKind::Person))));
+        assert!(applied(&p.status(&persons.answer)), "{:?}", p.status(&persons.answer));
+        assert_eq!(p.status(&persons.answer).line(), "Accepted by desk");
+        assert_eq!(p.status(&agents.answer).progress, Progress::Replaced);
     }
 
+    /// D12: after the holder applied an answer, a person's is refused
+    /// already_applied.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_a_persons_answer_after_apply_reads_already_applied() {
-        unimplemented!("CS06");
+        let p = person();
+        p.phone(a(), false, now()).unwrap();
+        p.rule();
+        let e = p.phone(b(), false, now()).unwrap_err();
+        assert_eq!(e.code(), "already_applied", "{e}");
+        assert_eq!(p.read().answer.unwrap().choice, a());
     }
 
+    /// D13, R-CST-13: the asker, or a session it started on another
+    /// machine (named so only by the intent's ancestry), is refused by the
+    /// holder, the reason written into the list record.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_the_asker_or_a_session_it_started_on_another_machine_is_refused() {
-        unimplemented!("CS06");
+        let p = person();
+        let child = "0190f3c2-0000-7000-8000-0000000000b2";
+        let asker = p.agent(HOLDER, &[], a()).unwrap();
+        let started = p.agent(child, &[HOLDER], a()).unwrap();
+        assert!(p.rule().is_empty());
+        for s in [&asker, &started] {
+            let st = p.status(&s.answer);
+            assert!(matches!(&st.progress, Progress::Refused { reason, .. } if reason.contains("asked decision")), "{st:?}");
+            assert!(st.line().starts_with("Refused by desk: "), "{}", st.line());
+        }
+        assert_eq!(p.read().state, DecisionState::Open);
+        // Anyone else's agent answer is accepted, and applied.
+        let other = p.agent(AGENT, &[], b()).unwrap();
+        p.rule();
+        assert!(applied(&p.status(&other.answer)));
     }
 
+    /// D18, D19: with the holder's machine down, an answer reads Queued
+    /// for it, and is applied once it is back.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_an_answer_while_the_holders_machine_is_down_shows_queued_and_is_applied_when_it_returns() {
-        unimplemented!("CS06");
+        let p = person();
+        // The desk's last head is old: it is asleep.
+        let desk = p.shared(&p.desk);
+        p.head(&p.desk, &desk, &[HOLDER], now() - jiff::SignedDuration::from_hours(1));
+        let sent = p.agent(AGENT, &[], a()).unwrap();
+        assert_eq!(sent.progress, Progress::Queued);
+        assert_eq!(sent.online, Some(false));
+        assert!(sent.line().starts_with("Queued for desk"), "{}", sent.line());
+        assert_eq!(p.read().state, DecisionState::Open, "nothing reads as answered before the holder");
+        // It wakes: its feed carries the intent, its ruler takes it.
+        p.head(&p.desk, &desk, &[HOLDER], now());
+        assert_eq!(p.rule(), vec![p.decision.clone()]);
+        assert_eq!(p.read().answer.map(|a| (a.choice, a.by.kind, a.by.session)), Some((a(), OriginKind::Agent, Some(AGENT.into()))));
+        assert_eq!(answers::answered_by(&p.read()).as_deref(), Some(format!("Answered by an agent ({AGENT})").as_str()));
+        let st = p.status(&sent.answer);
+        assert!(applied(&st) && st.online == Some(true), "{st:?}");
     }
 
+    /// D15, R-CST-14: free text from a remote surface without the passkey
+    /// or Face ID at that moment is refused; with it, applied.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_free_text_from_a_remote_surface_without_the_fresh_verification_is_refused() {
-        unimplemented!("CS06");
+        let p = person();
+        let unverified = p.phone(Choice::Text("use sqlite".into()), false, now()).unwrap();
+        assert!(p.rule().is_empty());
+        let st = p.status(&unverified.answer);
+        assert!(matches!(&st.progress, Progress::Refused { by: Some(_), code, .. } if code == "step_up_required"), "{st:?}");
+        assert_eq!(p.read().state, DecisionState::Open);
+        let verified = p.phone(Choice::Text("use sqlite".into()), true, now()).unwrap();
+        p.rule();
+        assert!(applied(&p.status(&verified.answer)));
+        assert_eq!(p.read().answer.unwrap().choice, Choice::Text("use sqlite".into()));
     }
 
+    /// D12: a "person's" answer signed by another machine's daemon (no
+    /// approval key, not the holder's machine) is judged as an agent's.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_a_person_answer_signed_by_another_machines_daemon_is_judged_as_an_agents() {
-        unimplemented!("CS06");
+        let p = person();
+        let origin = IntentOrigin { kind: OriginKind::Person, session: None, attended: true, via: None, role: None, ancestry: Vec::new() };
+        let claim = |choice| answers::send(&p.shared(&p.laptop), &Answering { decision: p.decision.clone(), choice, origin: origin.clone(), verified: true }, None, now()).unwrap().unwrap();
+        let first = claim(a());
+        assert_eq!(first.progress, Progress::Queued, "an agent's, waiting for a ruling");
+        // As an agent with no session: today's judgement refuses it.
+        assert!(p.rule().is_empty());
+        assert!(matches!(&p.status(&first.answer).progress, Progress::Refused { reason, .. } if reason.contains("names its session")), "{:?}", p.status(&first.answer));
+        // One naming a session is judged as that agent's: accepted, and
+        // applied as an agent's answer, never a person's.
+        let second = answers::send(&p.shared(&p.laptop), &Answering { decision: p.decision.clone(), choice: b(), origin: IntentOrigin { session: Some(AGENT.into()), ..origin.clone() }, verified: true }, None, now()).unwrap().unwrap();
+        p.rule();
+        assert!(applied(&p.status(&second.answer)));
+        assert_eq!(p.read().answer.unwrap().by.kind, OriginKind::Agent);
     }
 
+    /// D12: of two persons' answers before the holder applies, the later by
+    /// its signed time is applied.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_of_two_person_answers_before_apply_the_later_is_applied() {
-        unimplemented!("CS06");
+        let p = person();
+        let later = p.phone(b(), false, now()).unwrap();
+        let earlier = p.phone(a(), false, now() - jiff::SignedDuration::from_secs(60)).unwrap();
+        p.rule();
+        assert_eq!(p.read().answer.unwrap().choice, b());
+        assert!(applied(&p.status(&later.answer)));
+        assert_eq!(p.status(&earlier.answer).progress, Progress::Replaced);
     }
 
+    /// D11, R-CST-15: a retracted intent is never applied; an expired one
+    /// is refused, its reason said.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
     fn cs06_a_retracted_intent_is_never_applied_and_an_expired_one_is_refused_with_its_reason() {
-        unimplemented!("CS06");
+        let p = person();
+        let phone = p.shared(&p.phone);
+        let sent = p.phone(a(), false, now()).unwrap();
+        let retracted = answers::retract(&phone, &sent.answer, now()).unwrap().unwrap();
+        assert_eq!(retracted.progress, Progress::Retracted);
+        // Only its sender retracts it.
+        let other = p.agent(AGENT, &[], b()).unwrap();
+        assert_eq!(answers::retract(&phone, &other.answer, now()).unwrap().unwrap_err().code(), "not_permitted");
+        let eight_days_ago = now() - jiff::SignedDuration::from_hours(8 * 24);
+        let expired = p.phone(b(), false, eight_days_ago).unwrap();
+        // The agent's is the one applied.
+        assert_eq!(p.rule(), vec![p.decision.clone()]);
+        assert_eq!(p.read().answer.unwrap().choice, b());
+        assert!(applied(&p.status(&other.answer)));
+        assert_eq!(p.status(&sent.answer).progress, Progress::Retracted);
+        let st = p.status(&expired.answer);
+        assert!(matches!(&st.progress, Progress::Refused { by: Some(_), reason, .. } if reason.contains("expired")), "{st:?}");
+        assert_eq!(st.line(), "Refused by desk: refused by the holder's machine: the answer expired before the holder's machine took it");
+        // A retraction after the ruling comes too late.
+        let late = answers::retract(&p.shared(&p.laptop), &other.answer, now()).unwrap().unwrap_err();
+        assert!(late.to_string().contains("can no longer be retracted"), "{late}");
     }
 
+    /// D13, D16: after a handoff, the old host does not rule while the new
+    /// one sleeps; the new one rules once it is back.
     #[test]
-    #[ignore = "pending CS06: answer decisions with signed intents and holder rulings"]
+    fn cs06_an_old_host_does_not_rule_after_a_handoff_while_the_new_one_sleeps() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        p.head(&p.desk, &desk, &[], now());
+        p.head(&p.laptop, &laptop, &[HOLDER], now() - jiff::SignedDuration::from_hours(1));
+        let sent = p.agent(AGENT, &[], a()).unwrap();
+        assert!(p.rule_on(&p.desk, &|_| false, &|s| s == HOLDER).is_empty(), "the desk hosted it, and no longer does");
+        let st = p.status(&sent.answer);
+        assert_eq!((st.progress.clone(), st.line()), (Progress::Queued, "Queued for laptop (offline: applied when it is back)".to_string()));
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        assert_eq!(p.rule_on(&p.laptop, &|s| s == HOLDER, &|s| s == HOLDER), vec![p.decision.clone()]);
+        assert_eq!(p.status(&sent.answer).line(), "Accepted by laptop");
+    }
+
+    /// D13, D16: a refusal by an old host is not the new host's word: the
+    /// laptop, now hosting the holder and pinning the phone's key, applies
+    /// the phone's answer the desk refused as unproved.
+    #[test]
+    fn cs06_the_new_host_rules_again_on_a_persons_answer_the_old_host_refused() {
+        let p = person();
+        std::fs::write(p.desk.dir.join("home").join(gruntas_api::home::CONFIG), r#"{"decide":"attended"}"#).unwrap();
+        let sent = p.phone(a(), true, now()).unwrap();
+        p.rule();
+        assert!(matches!(p.status(&sent.answer).progress, Progress::Refused { .. }), "{:?}", p.status(&sent.answer));
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        p.head(&p.desk, &desk, &[], now());
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        p.config(&p.laptop, "attended");
+        assert_eq!(p.rule_on(&p.laptop, &|s| s == HOLDER, &|s| s == HOLDER), vec![p.decision.clone()]);
+        assert_eq!(p.status(&sent.answer).line(), "Accepted by laptop");
+    }
+
+    /// D12, D19: the new host's own refusal of a person's answer is what
+    /// every reader shows, not the old host's nor "queued".
+    #[test]
+    fn cs06_the_new_hosts_refusal_of_a_persons_answer_stands_on_readers() {
+        let p = person();
+        for m in [&p.desk, &p.laptop] {
+            std::fs::write(m.dir.join("home").join(gruntas_api::home::CONFIG), r#"{"decide":"attended"}"#).unwrap();
+        }
+        let sent = p.phone(a(), true, now()).unwrap();
+        p.rule();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        p.head(&p.desk, &desk, &[], now());
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        p.rule_on(&p.laptop, &|s| s == HOLDER, &|s| s == HOLDER);
+        let st = p.status(&sent.answer);
+        assert!(matches!(&st.progress, Progress::Refused { .. }), "{st:?}");
+        assert!(st.line().starts_with("Refused by laptop"), "{}", st.line());
+    }
+
+    /// D12: an intent's role is its sender's word: an agent's answer
+    /// claiming to be the assistant's under a rule is applied as a plain
+    /// agent's.
+    #[test]
+    fn cs06_an_agents_answer_claiming_the_assistants_role_is_applied_without_it() {
+        let p = person();
+        let origin = IntentOrigin { kind: OriginKind::Agent, session: Some(AGENT.into()), attended: true, via: None, role: Some(gruntas_client::protocol::OriginRole::Assistant), ancestry: Vec::new() };
+        answers::send(&p.shared(&p.laptop), &Answering { decision: p.decision.clone(), choice: a(), origin, verified: false }, None, now()).unwrap().unwrap();
+        p.rule();
+        let by = p.read().answer.unwrap().by;
+        assert_eq!((by.kind, by.role), (OriginKind::Agent, None));
+    }
+
+    /// D12: an approval key the holder's machine never pinned proves no
+    /// person; a retraction another device wrote first under the answer
+    /// does not keep its sender from retracting it.
+    #[test]
+    fn cs06_an_unpinned_approval_key_is_refused_and_a_squatted_retraction_does_not_block_the_sender() {
+        let mut p = person();
+        p.approval = SigningKey::generate();
+        let sent = p.phone(a(), true, now()).unwrap();
+        p.rule();
+        assert!(matches!(&p.status(&sent.answer).progress, Progress::Refused { by: Some(_), reason, .. } if reason.contains("approval")), "{:?}", p.status(&sent.answer));
+        assert_eq!(p.read().state, DecisionState::Open);
+        // The phone writes a retraction of the laptop's answer before the
+        // laptop does: it is not the sender's, and takes no id of the
+        // sender's, whose own still lands and counts.
+        let next = p.agent(AGENT, &[], b()).unwrap();
+        let (laptop, phone) = (p.shared(&p.laptop), p.shared(&p.phone));
+        let (squat, squatted) = gruntas_client::store::intent::seal_retraction(&next.answer, &p.decision, &now().to_string(), phone.ids(), &phone.writer()).unwrap();
+        phone.put_once(Kind::Retraction, &squat, &squatted.bytes).unwrap();
+        assert_eq!(p.status(&next.answer).progress, Progress::Queued);
+        assert_eq!(answers::retract(&laptop, &next.answer, now()).unwrap().unwrap().progress, Progress::Retracted);
+    }
+
+    /// R-CST-17, D22: answering a capable machine's decision writes an
+    /// intent and sends it no `decide` host command: the desk's feed
+    /// carries none.
+    #[test]
     fn cs06_no_decide_host_command_is_sent_to_a_capable_machine() {
-        unimplemented!("CS06");
+        let p = person();
+        let sent = p.agent(AGENT, &[], a()).unwrap();
+        assert_eq!(sent.progress, Progress::Queued);
+        let feed = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
+        assert!(feed.commands.is_empty(), "{:?}", feed.commands);
+        assert_eq!(feed.records.iter().filter(|r| r.kind == WireKind::Answer).count(), 1);
+        p.rule();
+        assert!(applied(&p.status(&sent.answer)));
     }
 }
 

@@ -59,6 +59,18 @@ pub fn pins(sessions: &Path) -> Vec<Pin> {
     sessions.parent().map_or_else(Vec::new, pins_in)
 }
 
+/// The approval keys this machine pinned, as `pins`; none when there is
+/// a config that does not read (nothing can be said of a key then), an
+/// empty list when there is no config.
+pub fn pins_read(sessions: &Path) -> Option<Vec<Pin>> {
+    let file = sessions.parent()?.join(gruntas_api::home::CONFIG);
+    match crate::connect::read_config(&file) {
+        Ok(raw) => Some(Pin::read(raw.get(approval::PINS_KEY))),
+        Err(_) if !file.exists() => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
 /// The approval keys pinned in the global config in gruntas's `home`, as
 /// `pins` reads them.
 pub fn pins_in(home: &Path) -> Vec<Pin> {
