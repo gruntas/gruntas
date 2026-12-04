@@ -1431,6 +1431,7 @@ mod cs09 {
 
         /// `m` publishes `session`'s record (at `version`, replacing
         /// `previous`) and its head naming it.
+        #[allow(clippy::too_many_arguments)]
         fn host(&self, m: &Machine, version: u64, previous: Option<&[u8]>, head_version: u64, head_previous: Option<&[u8]>, state: TaskState, hint: Hint) -> (Vec<u8>, Vec<u8>) {
             let now = jiff::Timestamp::now().to_string();
             let task = Task { id: SESSION.into(), status: TaskStatus { state, message: None, timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
@@ -1722,7 +1723,7 @@ mod cs09 {
         let post = ask(&mut b).unwrap();
         let body: Value = serde_json::from_str(post.request.body.as_deref().unwrap()).unwrap();
         let sealed = unhex(body["command"]["sealed"].as_str().unwrap()).unwrap();
-        let browser = gruntas_client::e2e::DeviceId::parse(&serde_json::to_value(b.state().unwrap()).unwrap()["device"]["id"].as_str().unwrap().to_string()).unwrap();
+        let browser = gruntas_client::e2e::DeviceId::parse(serde_json::to_value(b.state().unwrap()).unwrap()["device"]["id"].as_str().unwrap()).unwrap();
         let opened = host_command::open_command(&sealed, &post.command_id, &browser, &p.laptop.device.id(), &p.keys, &p.chain, gruntas_client::remote::Remote::Full).unwrap().unwrap();
         match opened {
             HostCommand::Take { session_id, cwd, origin, from_log } => {

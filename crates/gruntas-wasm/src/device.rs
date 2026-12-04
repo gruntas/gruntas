@@ -842,8 +842,6 @@ impl Browser {
         Ok(view)
     }
 
-    /// The person's ring preferences (D8) checked, signed as the PUT that
-    /// writes them to the registry, which keeps and applies them.
     // ------------------------------------------------------- the store
 
     /// The central store for `user_id` as the cache `cache` keeps it (none:
@@ -921,6 +919,8 @@ impl Browser {
         out
     }
 
+    /// The person's ring preferences (D8) checked, signed as the PUT that
+    /// writes them to the registry, which keeps and applies them.
     pub fn sign_preferences(&mut self, user_id: &str, preferences: &gruntas_core::ring::Preferences, now_ms: i64) -> Result<SignedRequest, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());

@@ -307,6 +307,7 @@ impl BrowserDevice {
     /// ID ceremony's, wiped by the call; empty: refused, central state
     /// D12, D15), signed as the PUT that writes it.
     #[wasm_bindgen(js_name = storeAnswer, unchecked_return_type = "AnswerPut")]
+    #[allow(clippy::too_many_arguments)]
     pub fn store_answer(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, list: &str, decision: &str, #[wasm_bindgen(unchecked_param_type = "{ option: string } | { text: string }")] choice: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], via: Option<String>, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let put = (|| {
             let choice: gruntas_core::lists::Choice = from(choice)?;
