@@ -69,7 +69,8 @@ impl Store {
 }
 
 /// A record as the registry keeps it: D9's envelope and the bytes, opaque.
-/// A tombstone keeps its envelope, the version it removed, and no bytes.
+/// A tombstone keeps its envelope, the version after the one it removed,
+/// and no bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub kind: String,
@@ -197,8 +198,10 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
 
 /// DELETE /v1/users/:user_id/state/records/:id, signed by `device`:
 /// `record: {version}`, the live version it removes, else `409
-/// record_conflict`. Leaves a tombstone at that version, which the feed
-/// carries; `404 no_record` for none, or one already removed.
+/// record_conflict`. Leaves a tombstone one version above it, which the
+/// feed carries, so a write still naming the removed version conflicts
+/// rather than undoing the removal; `404 no_record` for none, or one
+/// already removed.
 pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let id = id_of(id)?;
@@ -212,7 +215,10 @@ pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         if r.version != version {
             return Err(conflict(r.version));
         }
-        let tombstone = Record { device: device.to_owned(), seq: store.advance(), updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r };
+        if version == MOST_VERSION {
+            return Err(invalid("version", "is the highest there is; the record cannot be removed"));
+        }
+        let tombstone = Record { version: version + 1, device: device.to_owned(), seq: store.advance(), updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r };
         let answer = envelope(&id, &tombstone, false);
         store.records.insert(id, tombstone);
         drop(s);
@@ -241,7 +247,9 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
 /// (25 at most, and by default), then answers empty with the same cursor.
 /// An empty store's snapshot gives cursor 1, so its next poll is held too.
 /// A cursor past the feed's last sequence is `422`: start again from 0.
-pub fn feed(app: &App, req: &Req) -> Resp {
+/// A held poll whose device is revoked or removed meanwhile is refused
+/// when it wakes (revocation and removal wake it).
+pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let since = match req.query_get("since") {
             s if s.is_empty() => 0,
@@ -251,6 +259,10 @@ pub fn feed(app: &App, req: &Req) -> Resp {
         let who = person(req);
         let mut s = app.lock();
         loop {
+            match s.sync.people.get(&who).and_then(|p| p.device(device)) {
+                Some(d) => crate::devices::refuse_if_revoked(d)?,
+                None => return Err(error(403, "device_revoked", "the device this call is signed by is not on your device list", None)),
+            }
             let empty = Store::default();
             let store = s.sync.state.get(&who).unwrap_or(&empty);
             if since > store.head() {

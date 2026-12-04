@@ -485,6 +485,9 @@ fn append_entries(app: &App, req: &mut Req) -> Resp {
         let signer = signed_device(&mut s.sync, req, &who, &body)?;
         let p = post(&body)?;
         let written = append(&mut s.sync, &who, p, Some(signer), false, now)?;
+        drop(s);
+        // A device removed here may hold a state feed poll: wake it to be refused.
+        app.woken.notify_all();
         let seqs = written.into_iter().map(|q| Json::map([("seq", Json::Int(q as i64))])).collect();
         Ok(Resp::json(201, &Json::map([("entries", Json::Arr(seqs))])))
     };

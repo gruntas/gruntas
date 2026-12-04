@@ -344,7 +344,7 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         // R-CST-5), signed by one of the person's devices.
         ("PUT", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::put(a, req, id, by)),
         ("DELETE", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::remove(a, req, id, by)),
-        (_, ["state", "feed"]) if get => sync::signed(a, req, |a, req, _| state::feed(a, req)),
+        (_, ["state", "feed"]) if get => sync::signed(a, req, |a, req, by| state::feed(a, req, by)),
         // A new machine's ask of the person's hosts to open a pairing, and its poll.
         ("POST", ["pairing_request"]) => pairing_requests::create(a, req),
         (_, ["pairing_request"]) if get => pairing_requests::show(a, req),

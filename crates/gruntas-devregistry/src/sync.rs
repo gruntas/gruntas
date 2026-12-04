@@ -992,6 +992,9 @@ pub fn revoke(app: &App, req: &Req, id: &str) -> Resp {
     s.sync.presences.remove(&device);
     s.sync.status_boards.remove(&device);
     crate::commands::drop_device(&mut s.sync, |d| d == device);
+    drop(s);
+    // A state feed poll it holds is woken, to be refused (`state::feed`).
+    app.woken.notify_all();
     Resp::json(200, &Json::map([("device", Json::str(device))]))
 }
 

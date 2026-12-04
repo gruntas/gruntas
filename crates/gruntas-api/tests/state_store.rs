@@ -148,8 +148,10 @@ fn r_cst_1_an_answer_id_is_written_once() {
     assert_eq!(e.code(), state::WRITTEN);
 }
 
-/// Tombstones: a removal names the live version, else 409; a tombstoned
-/// list's id can be written again over the version it removed.
+/// Tombstones: a removal names the live version, else 409, and leaves a
+/// tombstone one version above it, so a writer still naming the removed
+/// version conflicts instead of undoing the removal; a tombstoned list's
+/// id is written again over the tombstone's version.
 #[test]
 fn r_cst_1_a_removal_names_the_live_version_and_leaves_a_tombstone() {
     let p = person();
@@ -159,10 +161,12 @@ fn r_cst_1_a_removal_names_the_live_version_and_leaves_a_tombstone() {
     host.put_state_record(&put(&list, Kind::List, 2, 1, b"v2")).unwrap();
     assert_eq!(state::conflict_version(&host.remove_state_record(&list, 1).unwrap_err()), Some(2));
     let gone = host.remove_state_record(&list, 2).unwrap();
-    assert_eq!((gone.kind, gone.version), (Kind::List, 2));
+    assert_eq!((gone.kind, gone.version), (Kind::List, 3));
     assert_eq!(host.remove_state_record(&list, 2).unwrap_err().code(), "no_record");
     assert_eq!(host.remove_state_record(&id(9), 1).unwrap_err().code(), "no_record");
-    host.put_state_record(&put(&list, Kind::List, 3, 2, b"anew")).unwrap();
+    let stale = p.phone.client(&p.url).put_state_record(&put(&list, Kind::List, 3, 2, b"stale")).unwrap_err();
+    assert_eq!(state::conflict_version(&stale), Some(3), "a write that has not seen the removal: {stale:?}");
+    host.put_state_record(&put(&list, Kind::List, 4, 3, b"anew")).unwrap();
 }
 
 /// R-CST-5: since=0 is the snapshot of live records with their bytes;
@@ -343,6 +347,21 @@ fn r_cst_1_a_revoked_device_is_refused() {
     }
     let held = stored(p.addr);
     assert_eq!((held["records"].as_array().unwrap().len(), held["records"][0]["removed"].as_bool()), (1, Some(false)), "nothing written or removed");
+}
+
+/// A poll held when its device is revoked is woken and refused, so the
+/// device sees nothing written after.
+#[test]
+fn r_cst_1_a_held_poll_of_a_revoked_device_is_refused() {
+    let p = person();
+    let phone = p.phone.client(&p.url);
+    let since = phone.state_feed(0, Duration::ZERO).unwrap().next;
+    let waiting = std::thread::spawn(move || phone.state_feed(since, state::LONGEST_WAIT));
+    std::thread::sleep(Duration::from_millis(300));
+    revoke(&p, &p.phone.id());
+    p.host.client(&p.url).put_state_record(&put(&id(53), Kind::List, 1, 0, b"after")).unwrap();
+    let e = waiting.join().unwrap().unwrap_err();
+    assert_eq!((e.status, e.code().as_str()), (403, "device_revoked"), "{e:?}");
 }
 
 /// A device the chain removed is refused every call, as for person records.

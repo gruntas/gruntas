@@ -13,14 +13,15 @@
 //! - **Write**: `PUT /v1/users/{user_id}/state/records/{id}`, signed,
 //!   `{"record": {"kind", "version", "replaces", "hint", "sealed"}}`:
 //!   `200 {"record": Envelope}` when the stored version is `replaces` (0:
-//!   none; a tombstone's is the version it removed, so an id is written
-//!   again over that), `409 record_conflict` with the stored one in `details.version`
-//!   when it is not. An id keeps its kind (`409 kind_mismatch`); an answer
+//!   none; a tombstone's is one above the version it removed, so a write
+//!   that has not seen the removal conflicts, and one that has is written
+//!   over it), `409 record_conflict` with the stored one in
+//!   `details.version` when it is not. An id keeps its kind (`409 kind_mismatch`); an answer
 //!   or retraction is written once, even after its tombstone (`409
 //!   record_written`). Over `MAX_SEALED` is `413 record_too_large`.
 //! - **Remove**: `DELETE /v1/users/{user_id}/state/records/{id}`, signed,
-//!   `{"record": {"version"}}`, the live version: a tombstone at that
-//!   version, which the feed carries; `409 record_conflict` as a write,
+//!   `{"record": {"version"}}`, the live version: a tombstone one version
+//!   above it, which the feed carries; `409 record_conflict` as a write,
 //!   `404 no_record` for none or one already removed.
 //! - **Feed**: `GET /v1/users/{user_id}/state/feed?since=N&wait=S`, signed:
 //!   `{"records": [Envelope + sealed], "removed": [Envelope], "next", "more"}`.
@@ -33,7 +34,9 @@
 //!   least one record and stops before `PAGE_BYTES` of hex and envelopes,
 //!   so it is read whole under the client's 1 MiB answer. A cursor past the
 //!   feed's end is `422`: start again from 0. A snapshot's `next` is never
-//!   0, an empty store's included, so the poll after it is held.
+//!   0, an empty store's included, so the poll after it is held. A held
+//!   poll whose device is revoked or removed meanwhile is refused `403
+//!   device_revoked`.
 //!
 //! The id key itself (D6) is a person record (`sync::Client::
 //! put_person_record`) of kind `ID_KEY`, minted with a write that replaces
@@ -184,7 +187,7 @@ impl Client {
     }
 
     /// Removes the record `id` at its live `version`, leaving a tombstone
-    /// the feed carries. Signed by this device; sent once.
+    /// one version above it, which the feed carries. Signed by this device; sent once.
     pub fn remove_state_record(&self, id: &str, version: u64) -> Result<Stored, Error> {
         let body = json!({ "record": { "version": version } });
         let path = format!("{}/state/records/{}", self.user_path()?, slug_path(id));
