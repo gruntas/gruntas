@@ -840,8 +840,8 @@ mod cs05 {
         Store::update(&p.laptop.dir, t2, |s| s.put(PROJECT, KEY, claim(&b, "the laptop's", vec![task("b"), task("shared")]), t2).map(|_| ())).unwrap().unwrap();
 
         assert!(list_outbox::pending(&p.desk.dir));
-        assert!(list_outbox::upload(&p.desk.dir, now(), &desk));
-        assert!(list_outbox::upload(&p.laptop.dir, now(), &laptop));
+        assert!(list_outbox::flush(&p.desk.dir, now(), &desk));
+        assert!(list_outbox::flush(&p.laptop.dir, now(), &laptop));
 
         let all = p.shared(&p.third).lists(None).unwrap();
         assert_eq!(all.len(), 1, "one list: {all:?}");
@@ -850,7 +850,7 @@ mod cs05 {
         assert_eq!(all[0].record.decisions.iter().map(|d| (d.question.as_str(), d.state)).collect::<Vec<_>>(), [("Which first?", DecisionState::Open)], "the desk's open decision kept");
         // Once: a second start uploads nothing.
         assert!(!list_outbox::pending(&p.desk.dir));
-        assert!(list_outbox::upload(&p.desk.dir, now(), &desk));
+        assert!(list_outbox::flush(&p.desk.dir, now(), &desk));
         assert_eq!(p.read(KEY).map(|r| r.0), Some(2));
     }
 
@@ -903,22 +903,22 @@ mod cs05 {
         assert_eq!(p.read(KEY).map(sorted), Some((2, stranger.clone(), ids(&["a", "c"]))));
 
         px.set_down(false);
-        list_outbox::flush(&p.desk.dir, now(), &desk);
+        // The session's next list call replays the outbox first: the
+        // claimer's list, live on the laptop, stays as it is.
+        p.head(&p.laptop, &laptop, &[&stranger], now());
+        let e = take(&p.desk.dir, &list(&s, KEY, vec![task("d")]), &who(&s, &[&s]), Some(&desk), now()).unwrap_err();
+        assert_eq!(e, Refusal::LiveHolder { holder: stranger.clone() });
         assert_eq!(p.read(KEY).map(sorted), Some((2, stranger.clone(), ids(&["a", "c"]))), "the replay is dropped");
         assert!(!list_outbox::pending(&p.desk.dir));
         let cached = Store::read(&p.desk.dir, now()).unwrap();
         assert_eq!(cached.list(PROJECT, KEY).map(|l| l.holder.session.clone()), Some(stranger.clone()), "the desk's cache is the store's");
 
+        // gruntas_list reads what it is to be told after the call too.
         let told = list_outbox::told(&p.desk.dir, &s);
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains(KEY) && told[0].contains("dropped") && told[0].contains(&stranger), "{}", told[0]);
         assert!(list_outbox::told(&p.desk.dir, &s).is_empty(), "said once");
         assert!(list_outbox::told(&p.desk.dir, &stranger).is_empty(), "to that session only");
-        // Its next call is judged against the claimer's list, live on the
-        // laptop.
-        p.head(&p.laptop, &laptop, &[&stranger], now());
-        let e = take(&p.desk.dir, &list(&s, KEY, vec![task("d")]), &who(&s, &[&s]), Some(&desk), now()).unwrap_err();
-        assert_eq!(e, Refusal::LiveHolder { holder: stranger.clone() });
     }
 
     /// D22: an older device's decide, delivered to a new daemon as a host

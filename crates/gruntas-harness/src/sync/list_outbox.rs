@@ -18,14 +18,15 @@
 //! the session told at its next list call (`told`).
 //!
 //! **Upload** (D22): on the first start with the store, every list in
-//! `lists.json` goes to the store once (`upload`): one (project, key) on
+//! `lists.json` is queued here once (`upload`) and sent as the rest of the
+//! outbox is, never dropped for its holder: one (project, key) on
 //! several machines becomes one list, tasks merged by id, every decision
 //! kept, the most recently updated copy's holder and title winning.
 //! `UPLOADED` marks it done.
 
 use super::shared_lists::{self, Round, Shared};
 use crate::daemon::lists::Store;
-use gruntas_client::lists::{Decision, DecisionState, ListTask};
+use gruntas_client::lists::{Decision, DecisionState, ListTask, Refusal};
 use gruntas_client::permission;
 use gruntas_client::store::fold::ListRecord;
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,10 @@ struct Queued {
     before: Option<ListRecord>,
     /// The list as this machine last changed it.
     record: ListRecord,
+    /// Queued by the one-time upload (D22): merged as a copy of its own,
+    /// never dropped for its holder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    upload: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,7 +103,7 @@ pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRe
     with(dir, |o| {
         match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
             Some(q) => q.record = record.clone(),
-            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone() }),
+            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false }),
         }
         ((), true)
     })
@@ -191,6 +196,10 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
         round.send(&q.key);
         return Replay::Sent;
     };
+    if q.upload {
+        s.adopt([&merged(theirs, ours, None, false)], now);
+        return Replay::Sent;
+    }
     let base = q.before.as_ref();
     let (holder, was) = (&theirs.list.holder.session, base.map(|b| &b.list.holder.session));
     let merged = if *holder == ours.list.holder.session || was == Some(holder) {
@@ -205,21 +214,28 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
 }
 
 /// Every change this machine kept while the store was not reached, sent
-/// (after the one-time `upload`), each through the store's rounds. Stops
-/// at the first the store is not read for, leaving it and the rest for
-/// later. Blocking.
-pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) {
-    if !upload(dir, now, sh) {
-        return;
+/// (after the one-time `upload` queued its lists), each through the
+/// store's rounds. Only a refusal that will stand — a list over the
+/// store's cap — or a list claimed elsewhere drops one, the session told;
+/// one that lost every race stays for the next time. Whether the store
+/// was reached for all of them: false at the first it was not read for,
+/// the rest left for later. Blocking.
+pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
+    if upload(dir, now).is_err() {
+        return false;
     }
-    let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else { return };
+    let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else { return false };
     for q in queued {
         let done = shared_lists::rounds(dir, now, sh, &q.project, &mut |s, round| Ok(replay(s, round, &q, now)));
         let why = match done {
-            Ok(None) | Err(_) => return,
+            Ok(None) | Err(_) => return false,
             Ok(Some(Ok(Replay::Sent))) => None,
             Ok(Some(Ok(Replay::Dropped { holder }))) => Some(format!("the list is now held by session {holder}")),
-            Ok(Some(Err(r))) => Some(format!("the store refused them ({r})")),
+            Ok(Some(Err(r @ Refusal::Cap { .. }))) => Some(format!("the store refused them ({r})")),
+            Ok(Some(Err(r))) => {
+                eprintln!("gruntas: the changes to list {:?} made while the registry was not reached are kept to send again: {r}", q.key);
+                continue;
+            }
         };
         let _ = with(dir, |o| {
             // Only the entry as it was sent: a change kept since stays.
@@ -234,59 +250,67 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) {
             ((), true)
         });
     }
+    true
 }
 
-/// This machine's `lists.json` sent to the store once (D22), every
-/// project's lists merged into the store's copies (`merged`: the later
-/// copy's holder and title). Whether it is done: false while the store is
-/// not read. Blocking.
-pub fn upload(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
+/// This machine's `lists.json` queued for the store once (D22), each list
+/// to merge into the store's copy as `merged` does with no base (the later
+/// copy's holder and title) when `flush` sends it: in the outbox, so a
+/// list the store's copy is put over here before it is sent is not lost.
+pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
     let marker = dir.join(UPLOADED);
     if marker.exists() {
-        return true;
+        return Ok(());
     }
-    let Ok(local) = Store::read(dir, now) else { return false };
-    let mut projects: Vec<&str> = local.lists().iter().filter(|l| !l.key.starts_with(permission::LIST_PREFIX)).map(|l| l.project.as_str()).collect();
-    projects.sort_unstable();
-    projects.dedup();
-    for project in projects {
-        let ours = local.records(project);
-        let done = shared_lists::rounds(dir, now, sh, project, &mut |s, round| {
-            for o in ours.values() {
-                match round.stored(&o.list.key) {
-                    Some(t) => s.adopt([&merged(t, o, None, false)], now),
-                    None => {
-                        s.adopt([o], now);
-                        round.send(&o.list.key);
-                    }
+    // Read and queued under the lists' lock, so no round puts the store's
+    // copies over them in between.
+    Store::update(dir, now, |s| {
+        let mut projects: Vec<String> = s.lists().iter().map(|l| l.project.clone()).collect();
+        projects.sort_unstable();
+        projects.dedup();
+        let mut queued = Vec::new();
+        for project in projects {
+            queued.extend(s.records(&project).into_values().map(|r| (project.clone(), r)));
+        }
+        with(dir, |o| {
+            for (project, record) in queued {
+                let key = &record.list.key;
+                match o.queued.iter_mut().find(|q| q.project == project && q.key == *key) {
+                    Some(q) => q.upload = true,
+                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true }),
                 }
             }
-            Ok(())
-        });
-        match done {
-            Ok(None) | Err(_) => return false,
-            Ok(Some(Err(r))) => eprintln!("gruntas: this machine's lists of a project could not go to the store: {r}"),
-            Ok(Some(Ok(()))) => {}
-        }
-    }
-    let _ = crate::daemon::registry::write_private_synced(dir, UPLOADED, b"");
-    true
+            ((), true)
+        })
+        .map_err(|e| Refusal::Invalid(e.to_string()))
+    })?
+    .map_err(|r| std::io::Error::other(r.to_string()))?;
+    crate::daemon::registry::write_private_synced(dir, UPLOADED, b"")
 }
 
 /// The daemon's thread: every `EVERY`, while the store wants something of
 /// this machine (`pending`), connects and sends it (`flush`), so a change
 /// kept while the registry was down goes when it is back, with no other
-/// change to carry it.
+/// change to carry it. While the store does not connect, it waits longer
+/// each time, up to `LONGEST`.
 pub fn keep_flushing(dir: std::path::PathBuf) {
+    const LONGEST: Duration = Duration::from_secs(30 * 60);
     std::thread::Builder::new()
         .name("gruntas-list-outbox".into())
-        .spawn(move || loop {
-            if pending(&dir)
-                && let Some(sh) = shared_lists::installed()
-            {
-                flush(&dir, jiff::Timestamp::now(), &sh);
+        .spawn(move || {
+            let mut wait = EVERY;
+            loop {
+                if pending(&dir) {
+                    match shared_lists::installed() {
+                        Some(sh) => {
+                            flush(&dir, jiff::Timestamp::now(), &sh);
+                            wait = EVERY;
+                        }
+                        None => wait = (wait * 2).min(LONGEST),
+                    }
+                }
+                std::thread::sleep(wait);
             }
-            std::thread::sleep(EVERY);
         })
         .map(|_| ())
         .unwrap_or_else(|e| eprintln!("gruntas: the list outbox's thread did not start: {e}"));

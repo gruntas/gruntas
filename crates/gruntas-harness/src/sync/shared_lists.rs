@@ -441,8 +441,11 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         return offline(dir, now, project, change);
     };
     // What waits in the outbox goes first, so the store's copies this
-    // change reads over this machine's hold it (D17).
-    super::list_outbox::flush(dir, now, sh);
+    // change reads over this machine's hold it (D17); while it can't, the
+    // change is kept here with it.
+    if !super::list_outbox::flush(dir, now, sh) {
+        return offline(dir, now, Some(project), change);
+    }
     match rounds(dir, now, sh, project, &mut change)? {
         Some(done) => Ok(done),
         None => offline(dir, now, Some(project), change),
@@ -495,6 +498,8 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
             s.adopt(read.held.iter().map(|h| &h.record), now);
             let before = s.records(project);
             let t = change(s, &round)?;
+            // Kept to send later only once the whole change stands.
+            let mut unsent = Vec::new();
             for (key, record) in s.records(project) {
                 if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) {
                     continue;
@@ -519,9 +524,12 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
                     }
                     Err(Fault::Failed(why)) => {
                         eprintln!("gruntas: list {key:?} could not be written to the store ({why}); the change is kept on this machine, to send when the registry is reached");
-                        super::list_outbox::queue(dir, project, &key, before.get(&key), &kept).map_err(|e| Refusal::Invalid(format!("the change could not be kept to send to the store later: {e}")))?;
+                        unsent.push((key, kept));
                     }
                 }
+            }
+            for (key, kept) in unsent {
+                super::list_outbox::queue(dir, project, &key, before.get(&key), &kept).map_err(|e| Refusal::Invalid(format!("the change could not be kept to send to the store later: {e}")))?;
             }
             Ok(t)
         })?;
