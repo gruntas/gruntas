@@ -610,7 +610,9 @@ impl Reach<'_> {
             let mut page = None;
             for _ in 0..LIST_PAGES {
                 let Ok(HostAnswer::Lists(p)) = self.ask(m, &HostCommand::Lists(ListsQuery { page: page.take(), ..ListsQuery::default() })) else { break };
-                all.extend(p.decisions.into_iter().map(|decision| OpenDecision { machine: m.to_ascii_lowercase(), decision }));
+                // One the store holds is the store's, not a copy's.
+                let fresh: Vec<_> = p.decisions.into_iter().filter(|d| !all.iter().any(|o: &OpenDecision| o.decision.id == d.id)).collect();
+                all.extend(fresh.into_iter().map(|decision| OpenDecision { machine: m.to_ascii_lowercase(), decision }));
                 match p.next {
                     Some(n) => page = Some(n),
                     None => break,
@@ -798,16 +800,21 @@ impl Reads<'_> {
                 let named = self.reach.named(s("machine").as_deref())?;
                 let fleet = self.reach.fleet;
                 let mut out = Vec::new();
+                // A store that does not read: every machine asked.
+                let mut stored = false;
                 if named.iter().any(|m| fleet.in_store(m))
                     && let Some(page) = fleet.stored_lists(&q)
                 {
                     out.push(match page.and_then(|p| answered(Ok(HostAnswer::Lists(Box::new(p))))) {
-                        Ok(v) => json!({ "machine": "store", "answer": v }),
+                        Ok(v) => {
+                            stored = true;
+                            json!({ "machine": "store", "answer": v })
+                        }
                         Err(e) => json!({ "machine": "store", "error": e }),
                     });
                 }
                 let command = HostCommand::Lists(q);
-                for m in named.iter().filter(|m| !fleet.in_store(m)) {
+                for m in named.iter().filter(|m| !(stored && fleet.in_store(m))) {
                     out.extend(self.each(Some(m), &command)?);
                 }
                 Ok(Value::Array(out))

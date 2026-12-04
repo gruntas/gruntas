@@ -895,10 +895,13 @@ mod cs07 {
         }
     }
 
+    /// Each tool called, and what it answered.
+    type Results = std::sync::Arc<std::sync::Mutex<Vec<(String, Result<serde_json::Value, String>)>>>;
+
     /// A run fed a script, its calls' results kept.
     struct Scripted {
         script: gruntas_client::assistant::fake::ScriptedRun,
-        results: std::sync::Arc<std::sync::Mutex<Vec<(String, Result<serde_json::Value, String>)>>>,
+        results: Results,
     }
 
     impl gruntas_harness::assistant::Adapter for Scripted {
@@ -1000,7 +1003,9 @@ mod cs07 {
         let changes = result(tool::CHANGES).to_string();
         assert!(changes.contains("decisionOpened"), "bravo's changes, from the store: {changes}");
         assert!(result(tool::LISTS).to_string().contains("Billing"), "{results:?}");
-        assert!(result(tool::DECISIONS).to_string().contains("Which database?"), "{results:?}");
+        let decisions = result(tool::DECISIONS);
+        let d = decisions["decisions"].as_array().unwrap().iter().find(|d| d["decision"]["question"] == "Which database?").unwrap_or_else(|| panic!("{decisions}"));
+        assert_eq!(d["machine"], bravo_id.to_string(), "the machine hosting its holder, which judges it: {d}");
     }
 
     #[test]
