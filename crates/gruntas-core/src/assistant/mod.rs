@@ -84,6 +84,11 @@ pub const DEFAULT_BRIEF: &str = "08:30";
 pub enum RecordKind {
     Assistant,
     Notebook,
+    /// The central store's id key (`store::id_key`, central state D6). Not
+    /// one of the assistant's: it rides the same person records. Its wire
+    /// name is the stand-in registry's (`id_key`).
+    #[serde(rename = "id_key")]
+    StoreIdKey,
 }
 
 impl RecordKind {
@@ -92,6 +97,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => "assistant",
             RecordKind::Notebook => "notebook",
+            RecordKind::StoreIdKey => "id_key",
         }
     }
 
@@ -99,6 +105,7 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => Label::AssistantRecord,
             RecordKind::Notebook => Label::Notebook,
+            RecordKind::StoreIdKey => Label::StoreIdKey,
         }
     }
 
@@ -106,6 +113,8 @@ impl RecordKind {
         match self {
             RecordKind::Assistant => 1,
             RecordKind::Notebook => 2,
+            // 3 and 4 are the Telegram train's (approvalKeys, assistantV2).
+            RecordKind::StoreIdKey => 5,
         }
     }
 }
