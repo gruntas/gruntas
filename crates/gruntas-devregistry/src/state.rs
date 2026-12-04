@@ -39,8 +39,11 @@ const ID_BYTES: usize = 32;
 const MOST_VERSION: u64 = (1 << 53) - 1;
 /// The longest an empty poll is held (R-CST-5).
 pub const LONGEST_WAIT: Duration = Duration::from_secs(25);
-/// The sealed bytes one page of the feed carries, past its first record.
-const PAGE_BYTES: usize = 1 << 20;
+/// What one page of the feed takes, past its first record, counted as it
+/// is sent: hex and room for an envelope a record (`PAGE_COST`). Under the
+/// client's 1 MiB answer (`gruntas_api::state::PAGE_BYTES`).
+const PAGE_BYTES: usize = 768 * 1024;
+const PAGE_COST: usize = 512;
 
 /// A person's store: their records by id, and the feed's sequence, the
 /// last one given.
@@ -249,11 +252,12 @@ pub fn feed(app: &App, req: &Req) -> Resp {
             // snapshot leaves out. Cut: the last one given.
             let (mut records, mut removed, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), 0, store.seq, false);
             for (i, (id, r)) in after.iter().enumerate() {
-                if i > 0 && bytes + r.sealed.len() > PAGE_BYTES {
+                let cost = 2 * r.sealed.len() + PAGE_COST;
+                if i > 0 && bytes + cost > PAGE_BYTES {
                     (next, more) = (after[i - 1].1.seq, true);
                     break;
                 }
-                bytes += r.sealed.len();
+                bytes += cost;
                 if r.removed { removed.push(envelope(id, r, false)) } else { records.push(envelope(id, r, true)) }
             }
             let page = [("records", Json::Arr(records)), ("removed", Json::Arr(removed)), ("next", Json::Int(next as i64)), ("more", Json::Raw(more.to_string()))];
@@ -289,4 +293,26 @@ pub fn seen(app: &App) -> Resp {
         })
         .collect();
     Resp::json(200, &Json::map([("records", Json::Arr(rows))]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait(query: &str) -> Result<Duration, u16> {
+        let mut body = std::io::empty();
+        let req = Req { method: "GET".into(), path: "/".into(), query: query.into(), headers: Vec::new(), host: String::new(), remote: String::new(), body: &mut body };
+        wait_of(&req).map_err(|r| r.status)
+    }
+
+    /// R-CST-5: an empty poll is held 25 seconds at most, and that when no
+    /// wait is named.
+    #[test]
+    fn r_cst_5_a_poll_is_held_25_seconds_at_most() {
+        assert_eq!(wait("since=3"), Ok(Duration::from_secs(25)));
+        assert_eq!(wait("since=3&wait=99"), Ok(Duration::from_secs(25)));
+        assert_eq!(wait("since=3&wait=2"), Ok(Duration::from_secs(2)));
+        assert_eq!(wait("since=3&wait=0"), Ok(Duration::ZERO));
+        assert_eq!(wait("wait=soon"), Err(422));
+    }
 }

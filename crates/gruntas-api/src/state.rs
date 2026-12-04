@@ -28,7 +28,9 @@
 //!   after the cursor the registry may hold the call up to `wait` seconds
 //!   (at most `LONGEST_WAIT`, the default) and answers at once on a write;
 //!   one that only short-polls answers empty at once. `more` says a page
-//!   was cut at its size: ask again with `next` at once. A cursor past the
+//!   was cut at its size: ask again with `next` at once. A page holds at
+//!   least one record and stops before `PAGE_BYTES` of hex and envelopes,
+//!   so it is read whole under the client's 1 MiB answer. A cursor past the
 //!   feed's end is `422`: start again from 0.
 //!
 //! The id key itself (D6) is a person record (`sync::Client::
@@ -48,6 +50,9 @@ use std::time::Duration;
 
 /// The most sealed bytes a record takes (R-CST-4).
 pub const MAX_SEALED: usize = 256 * 1024;
+/// What a feed page's records take as sent, past its first: hex, and 512
+/// bytes an envelope.
+pub const PAGE_BYTES: usize = 768 * 1024;
 /// A record id is an HMAC-SHA256: 32 bytes, 64 hex characters.
 pub const ID_BYTES: usize = 32;
 /// The longest a registry holds an empty poll (R-CST-5). The client's
