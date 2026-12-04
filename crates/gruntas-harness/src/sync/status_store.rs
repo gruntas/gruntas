@@ -94,11 +94,13 @@ struct Mine {
     /// when (none: not since the publisher started).
     written: BTreeMap<RecordId, (Option<Task>, Option<Instant>)>,
     /// Session records another of the person's machines wrote last, by a
-    /// signature this daemon verified. While its Task here is over (a
-    /// terminal state, or its harness not serving) the session was taken
-    /// there, and this daemon leaves it to that machine (D3: written only
-    /// by its host); a live Task here is this machine's to write.
-    taken: BTreeSet<RecordId>,
+    /// signature this daemon verified, with that record's publish time.
+    /// While its Task here is over (a terminal state, or its harness not
+    /// serving) and changed no later than that record, the session was
+    /// taken there, and this daemon leaves it to that machine (D3: written
+    /// only by its host); a live Task here, or one that changed since, is
+    /// this machine's to write.
+    taken: BTreeMap<RecordId, String>,
     /// A write this tick conflicted: the store is read again next tick.
     conflicted: bool,
     /// The ids and versions the last head named.
@@ -197,7 +199,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), taken: BTreeSet::new(), conflicted: false, named: None })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None })
     }
 }
 
@@ -205,8 +207,7 @@ impl Mine {
     /// The store's session and head records read whole: their versions
     /// and bytes, and which session records this device wrote last.
     fn sync(&mut self, a: &Announcer) -> Result<(), Failed> {
-        let feed = snapshot(&a.api).map_err(|e| api_failed(&e))?;
-        let me = self.device.to_string();
+        let (feed, whole) = snapshot(&a.api).map_err(|e| api_failed(&e))?;
         // A tombstone learnt from a conflict stays: the snapshot does not
         // carry it.
         self.stored.retain(|_, (_, bytes)| bytes.is_empty());
@@ -218,23 +219,28 @@ impl Mine {
                 continue;
             }
             if r.kind == wire::Kind::Session {
-                if r.device.eq_ignore_ascii_case(&me) {
-                    self.written.entry(id).or_insert((None, None));
-                } else {
-                    // Who wrote it is the record's verified signature, not
-                    // what the registry says beside it.
-                    let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
-                    if let Ok((_, o)) = open_session(&stored, None, &self.ids, &reader)
-                        && o.signer != self.device
-                    {
+                // Who wrote it is the record's verified signature, never
+                // what the registry says beside it: this daemon writes (and
+                // removes) only a record it verifiably wrote last, or one it
+                // takes over with a live Task.
+                let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
+                match open_session(&stored, None, &self.ids, &reader) {
+                    Ok((_, o)) if o.signer == self.device => {
+                        self.written.entry(id).or_insert((None, None));
+                    }
+                    Ok((record, _)) => {
                         self.written.remove(&id);
-                        self.taken.insert(id);
+                        self.taken.insert(id, record.published_at);
+                    }
+                    Err(_) => {
+                        self.written.remove(&id);
                     }
                 }
             }
             self.stored.insert(id, (r.version, r.sealed));
         }
-        self.synced = true;
+        // Cut short: what lies past the cut is learnt by a conflict.
+        self.synced = whole;
         Ok(())
     }
 
@@ -262,7 +268,11 @@ impl Mine {
             let id = self.ids.session(&t.id);
             wanted.insert(id);
             let live = !t.status.state.is_terminal() && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value == Health::Serving);
-            if self.taken.contains(&id) && !live {
+            // Compares this machine's clock with the other's, by necessity:
+            // only which of the two changed the session last tells a stale
+            // Task here from one that finished here.
+            let since = |other: &String| t.status.timestamp.parse::<jiff::Timestamp>().ok().zip(other.parse::<jiff::Timestamp>().ok()).is_some_and(|(here, there)| here > there);
+            if self.taken.get(&id).is_some_and(|other| !live && !since(other)) {
                 continue;
             }
             let (last, at) = self.written.get(&id).cloned().unwrap_or((None, None));
@@ -272,7 +282,7 @@ impl Mine {
             let record = SessionRecord { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), task: t.clone() };
             // Finished once, as this daemon sees it finish: a rewrite of a
             // finished session (a reseal, a restart) pushes nothing (D10).
-            let finished = t.status.state == TaskState::Completed && last.as_ref().is_some_and(|l| l.status.state != TaskState::Completed);
+            let finished = t.status.state == TaskState::Completed && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing) && last.as_ref().is_some_and(|l| l.status.state != TaskState::Completed);
             let hint = if finished { wire::Hint::Finished } else { wire::Hint::None };
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
@@ -352,8 +362,9 @@ fn put(stored: &mut BTreeMap<RecordId, (u64, Vec<u8>)>, a: &Announcer, kind: wir
     }
 }
 
-/// The store's snapshot (`since=0`), every page.
-fn snapshot(api: &gruntas_api::Client) -> Result<wire::Feed, gruntas_api::Error> {
+/// The store's snapshot (`since=0`), every page up to `PAGES`, and whether
+/// that was all of it.
+fn snapshot(api: &gruntas_api::Client) -> Result<(wire::Feed, bool), gruntas_api::Error> {
     let mut all = api.state_feed(0, Duration::ZERO)?;
     let mut pages = 1;
     while all.more && pages < PAGES {
@@ -363,7 +374,8 @@ fn snapshot(api: &gruntas_api::Client) -> Result<wire::Feed, gruntas_api::Error>
         (all.next, all.more) = (page.next, page.more);
         pages += 1;
     }
-    Ok(all)
+    let whole = !all.more;
+    Ok((all, whole))
 }
 
 // ---- Reading ----
@@ -814,7 +826,7 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
             for e in &named.records {
                 if let Some(id) = RecordId::parse(&e.id)
                     && !served.iter().any(|(s, _)| *s == id)
-                    && everywhere.get(&id).is_some_and(|(v, signer)| *v >= e.version && !signer.eq_ignore_ascii_case(&device))
+                    && everywhere.get(&id).is_some_and(|(v, signer)| *v >= e.version && !signer.is_empty() && !signer.eq_ignore_ascii_case(&device))
                 {
                     served.push((id, e.version));
                 }

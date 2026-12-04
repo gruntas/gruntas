@@ -277,6 +277,11 @@ mod cs03 {
     fn cs03_a_session_taken_to_another_machine_is_written_by_its_new_host_only() {
         let mut p = person("taken");
         p.alpha.publish(vec![task("moving", TaskState::Working)]);
+        // The take ends it on alpha (its Task over as of the take), before
+        // bravo writes.
+        let mut stale = task("moving", TaskState::Completed);
+        stale.metadata.gruntas.health = Some(Field::harness(Health::NotServing));
+        std::thread::sleep(Duration::from_millis(5));
         p.bravo.publish(vec![task("moving", TaskState::InputRequired)]);
         let reading = p.bravo.read_from(&p.cache, None);
         let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
@@ -285,7 +290,7 @@ mod cs03 {
         // alpha's board still lists it, changed, past its coalescing: its
         // write conflicts, and from then on it leaves the session alone.
         let later = Instant::now() + Duration::from_secs(6);
-        let board = p.alpha.board(vec![task("moving", TaskState::Completed)]);
+        let board = p.alpha.board(vec![stale]);
         let first = p.alpha.publisher.publish(&board, &p.alpha.a, later);
         assert_eq!(first.as_ref().map_err(|(code, _)| code.as_str()), Err(gruntas_api::state::CONFLICT), "{first:?}");
         p.alpha.publisher.publish(&board, &p.alpha.a, later + Duration::from_secs(6)).unwrap();
@@ -300,6 +305,14 @@ mod cs03 {
         let reading = p.bravo.read_from(&p.cache, None);
         assert_eq!(states(machine(&reading, &p.bravo)), [("moving".to_string(), TaskState::InputRequired)], "after a restart too");
         assert!(machine(&reading, &p.alpha).reports.is_empty(), "{reading:?}");
+        // bravo restarts after the session finished there, before any of
+        // its writes landed again: its Task changed after alpha's record,
+        // so it writes the final state.
+        let done = p.bravo.board(vec![task("moving", TaskState::Completed)]);
+        p.bravo.publisher = Publisher::signed_by(&p.bravo.signing);
+        p.bravo.publisher.publish(&done, &p.bravo.a, Instant::now()).unwrap();
+        let reading = p.alpha.read_from(&p.cache, None);
+        assert_eq!(states(machine(&reading, &p.bravo)), [("moving".to_string(), TaskState::Completed)]);
     }
 }
 
