@@ -203,7 +203,7 @@ pub fn fold(record: &ListRecord, answers: &[Answered], cx: &Context<'_>) -> Vec<
         .iter()
         .map(|d| {
             let intents = answers.iter().filter_map(|a| match &a.what {
-                Answer::Intent { intent, json, approval } if intent.list == list && intent.decision == d.id => Some((a.signer, intent, json, approval)),
+                Answer::Intent { intent, json, approval } if intent.list == list && intent.decision == d.id => Some((a.signer, &**intent, json, approval)),
                 _ => None,
             });
             fold_decision(record, d, intents, &retracted, cx)

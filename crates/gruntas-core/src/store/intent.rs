@@ -185,7 +185,7 @@ pub struct Answered {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Intent {
-        intent: AnswerIntent,
+        intent: Box<AnswerIntent>,
         /// The intent's JSON as signed, which an approval signs.
         json: String,
         approval: Option<Approval>,
@@ -225,7 +225,7 @@ pub fn open_answer(stored: &Stored, user: &str, ids: &IdKey, r: &Reader<'_>) -> 
             if intent.origin.ancestry.len() > MAX_ANCESTRY {
                 return Err(Refusal::Unreadable(format!("the intent names {} ancestors, more than {MAX_ANCESTRY}", intent.origin.ancestry.len())));
             }
-            Answer::Intent { intent, json, approval }
+            Answer::Intent { intent: Box::new(intent), json, approval }
         }
         AnswerBody::Retraction { answer, decision, at } => {
             let bytes = answer_bytes(&answer).ok_or_else(|| bad("the retracted answer id is not 16 bytes of hex"))?;
