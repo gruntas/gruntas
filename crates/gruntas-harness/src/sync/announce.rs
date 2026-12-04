@@ -578,6 +578,10 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
+    // Rings (the Telegram spec, D7) are looked for and sent every
+    // `Rings::EVERY`, whether this refresh was published or not: a registry
+    // that is down delays them, and loses none.
+    let mut rings = Rings::default();
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -597,6 +601,11 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             && let Some(a) = &last
         {
             board.tick(&c.socket, a, t.load.samples());
+        }
+        if !t.stopping()
+            && let Some(a) = &last
+        {
+            rings.tick(&c.socket, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -663,7 +672,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer_of(&c.sessions)), form: form() };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
@@ -761,6 +770,49 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// This machine's rings (`rings`): looked for and sent on this thread.
+#[derive(Default)]
+struct Rings {
+    at: Option<Instant>,
+    /// The failure said since the last send that went.
+    said: Option<String>,
+    /// The failure to keep rings said since the last look that kept them.
+    unkept: Option<String>,
+}
+
+impl Rings {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    /// This machine's events looked at and its waiting rings sent, at most
+    /// once every `EVERY`; a failure said once in host.log.
+    fn tick(&mut self, socket: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+        if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        let dir = socket.parent().unwrap_or(Path::new("/"));
+        let now = jiff::Timestamp::now();
+        let tasks = boards::board(dir, &a.device).tasks;
+        match super::rings::observe(dir, &tasks, record, &a.device, now) {
+            Ok(()) => self.unkept = None,
+            Err(e) => {
+                if self.unkept.replace(e.to_string()).is_none() {
+                    eprintln!("gruntas: this machine's rings could not be kept: {e}");
+                }
+            }
+        }
+        let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        match super::rings::flush(dir, a.api.as_ref(), &name, &a.device, now) {
+            Ok(()) => self.said = None,
+            Err(e) => {
+                if self.said.replace(e.clone()).is_none() {
+                    eprintln!("gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day");
+                }
+            }
+        }
     }
 }
 
@@ -895,7 +947,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0 }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

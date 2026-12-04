@@ -31,6 +31,9 @@ serde_json = "1"
 # The body's digest in the registry's signing input. A hash, not end-to-end
 # encryption: not on the crypto-boundary list, and linked already by the core.
 sha2 = "0.11"
+# The lease and a plan's lapse, read as the core reads them (the Gruntas
+# tab, Telegram spec D9): linked already by the core.
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"

@@ -102,6 +102,12 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "assistant" {
         return config_set_assistant(ctx, value);
     }
+    if key == gruntas_client::remote::KEY {
+        return config_set_remote(ctx, value);
+    }
+    if key == "permissions" {
+        return config_set_permissions(ctx, value);
+    }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
         return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
@@ -226,6 +232,205 @@ fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error>
     ctx.emit(&rendered)
 }
 
+/// `config set permissions off|deny|allow` (Telegram spec, D12): whether
+/// the gruntas plugin holds a Claude Code permission prompt for your phone,
+/// and whether the phone may then allow it, or only deny it. Kept under
+/// `permissionPrompts`, never Claude Code's own `permissions` rules. Only a
+/// person raises it, a yes typed at a terminal, as `remote`; a phone lowers
+/// it with the `lower` host command.
+#[cfg(feature = "harness")]
+fn config_set_permissions(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
+    let values = Lowered::Permissions.values();
+    let Some(value) = value.map(str::trim) else {
+        return Err(fail("missing_argument", format!("pass the value: `gruntas config set permissions <{}>`", values.join("|"))));
+    };
+    let Some(value) = values.iter().copied().find(|v| *v == value) else {
+        return Err(fail("bad_config_value", format!("{:?} is not a permissions setting — use {}", value.escape_debug().to_string(), values.join(", "))));
+    };
+    super::chain::need_person(ctx, "`gruntas config set permissions` sets whether your phone answers Claude Code's permission prompts here", false)?;
+    let lets = match value {
+        "off" => "Claude Code's permission prompts wait on this machine alone, as before",
+        "deny" => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it in one tap",
+        _ => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it, or allow it once with a second Face ID (at remote full, under an approval key pinned here)",
+    };
+    let _ = writeln!(ctx.io.stderr, "permissions {value} lets {lets}.");
+    if !matches!(super::chain::ask_key(ctx, &format!("Set permissions to {value}? [y/N]"), &[]).as_str(), "y" | "yes") {
+        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    }
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(PERMISSION_PROMPTS_KEY.into(), serde_json::Value::String(value.into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote("permissions", value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set remote` and `gruntas remote` (Telegram spec, D10, D11,
+/// R-TG-8): how much a browser device may do on this machine. Only a
+/// person raises it, a yes typed at a terminal, as `steer`; a phone lowers
+/// it with the `lower` host command.
+#[cfg(feature = "harness")]
+pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_client::remote::{Remote, KEY};
+    let Some(value) = value else {
+        return Err(fail("missing_argument", format!("pass the value: `gruntas remote <{}>`", Remote::NAMES.join("|"))));
+    };
+    let level = Remote::parse(value).map_err(|e| fail("bad_config_value", e))?;
+    super::chain::need_person(ctx, "`gruntas remote` sets how much your phone and other browser devices may do on this machine", false)?;
+    // At full, the approval keys to pin (D10): listed, and chosen, before
+    // the yes that sets it.
+    let pins = if level == Remote::Full { choose_pins(ctx)? } else { Vec::new() };
+    let _ = writeln!(ctx.io.stderr, "remote {} lets a browser device send {} here.", level.name(), level.commands().join(", "));
+    if level == Remote::Full {
+        let _ = writeln!(ctx.io.stderr, "It also takes step-up acts (plan approvals, rules, the lease, resume, permission prompts) signed by an approval key pinned here: {} newly pinned.", pins.len());
+    }
+    if !matches!(super::chain::ask_key(ctx, &format!("Set remote to {}? [y/N]", level.name()), &[]).as_str(), "y" | "yes") {
+        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    }
+    let path = set_remote(level, &pins)?;
+    let rendered = render::config_wrote(KEY, level.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `remote` set to `level` in the global config and `pins` pinned there
+/// beside the ones kept (D10), each replacing an earlier pin of its device:
+/// after a person's yes at a terminal only. `gruntas telegram`'s second yes
+/// (D6) calls it with the new phone's pin and `Remote::Full`.
+#[cfg(feature = "harness")]
+pub(crate) fn set_remote(level: gruntas_client::remote::Remote, pins: &[gruntas_client::approval::Pin]) -> Result<std::path::PathBuf, Error> {
+    use gruntas_client::approval::{Pin, PINS_KEY};
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(gruntas_client::remote::KEY.into(), serde_json::Value::String(level.name().into()));
+        if !pins.is_empty() {
+            let mut kept: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|k| !pins.iter().any(|p| p.device == k.device)).collect();
+            kept.extend(pins.iter().cloned());
+            raw.insert(PINS_KEY.into(), serde_json::to_value(kept).unwrap_or_default());
+        }
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    Ok(path)
+}
+
+/// The person's browser devices with the approval keys they published
+/// (D10), shown numbered, and the ones the person picks to pin. None
+/// listed on a machine without sync keys, or when no browser published one.
+#[cfg(feature = "harness")]
+fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Error> {
+    use gruntas_client::approval::{grouped, Pin};
+    if let Ok(path) = config::global_path() {
+        let raw: Option<serde_json::Map<String, serde_json::Value>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let kept = raw.map(|raw| Pin::read(raw.get(gruntas_client::approval::PINS_KEY))).unwrap_or_default();
+        if !kept.is_empty() {
+            let _ = writeln!(ctx.io.stderr, "Pinned here already: {}.", kept.iter().map(|p| grouped(&p.fingerprint)).collect::<Vec<_>>().join(", "));
+        }
+    }
+    // Pins are optional at full: a list that cannot be read is said, and
+    // the yes is still asked, with nothing new to pin.
+    let listed = match approval_keys(ctx) {
+        Ok(Some(l)) => l,
+        Ok(None) => {
+            let _ = writeln!(ctx.io.stderr, "This machine has no sync keys, so no approval key can be pinned here yet: step-up acts from a phone stay refused.");
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            let _ = writeln!(ctx.io.stderr, "Your browser devices' approval keys could not be read ({}), so none is pinned now.", e.code());
+            return Ok(Vec::new());
+        }
+    };
+    let keyed: Vec<&BrowserKey> = listed.iter().filter(|b| b.fingerprint.is_some()).collect();
+    let _ = writeln!(ctx.io.stderr, "Your browser devices and their approval keys:");
+    if listed.is_empty() {
+        let _ = writeln!(ctx.io.stderr, "  none: pair one with `gruntas telegram` or `gruntas devices add`.");
+    }
+    let mut n = 0;
+    for BrowserKey { name, fingerprint, .. } in &listed {
+        match fingerprint {
+            Some(fp) => {
+                n += 1;
+                let _ = writeln!(ctx.io.stderr, "  {n}. {} — approval key {}", super::sync::printable(name), grouped(fp));
+            }
+            None => {
+                let _ = writeln!(ctx.io.stderr, "  -  {} — no approval key published yet", super::sync::printable(name));
+            }
+        }
+    }
+    if keyed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _ = writeln!(ctx.io.stderr, "Compare each key with the one under Settings on that device before you pin it.");
+    let typed = super::chain::ask_key(ctx, "Pin which approval keys? Type their numbers (1,2), or press Enter for none:", &[]);
+    let picked = picked(&typed, keyed.len()).ok_or_else(|| fail("selection_cancelled", format!("{:?} is not a list of numbers from 1 to {}, so nothing was changed", typed.escape_debug().to_string(), keyed.len())))?;
+    Ok(picked.into_iter().map(|i| Pin { device: keyed[i].device.clone(), fingerprint: keyed[i].fingerprint.clone().unwrap_or_default() }).collect())
+}
+
+/// The 0-based picks in `typed`, numbers from 1 to `most` split by commas
+/// or spaces, each once; none for an empty line, `None` for anything else.
+#[cfg(feature = "harness")]
+fn picked(typed: &str, most: usize) -> Option<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in typed.split([',', ' ']).filter(|p| !p.is_empty()) {
+        let n: usize = part.parse().ok().filter(|n| (1..=most).contains(n))?;
+        if !out.contains(&(n - 1)) {
+            out.push(n - 1);
+        }
+    }
+    Some(out)
+}
+
+/// A browser device on the verified list, in hex, with the fingerprint of
+/// the approval key it published, if any.
+#[cfg(feature = "harness")]
+struct BrowserKey {
+    device: String,
+    name: String,
+    fingerprint: Option<String>,
+}
+
+/// Every browser device on the verified list, with its approval key.
+/// `None` when this machine has no sync keys.
+#[cfg(all(feature = "harness", not(unix)))]
+fn approval_keys(_ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
+    // Sync runs on unix only (cli::synced), so there are no sync keys here.
+    Ok(None)
+}
+
+/// Every browser device on the verified list, with its approval key.
+/// `None` when this machine has no sync keys.
+#[cfg(all(feature = "harness", unix))]
+fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
+    use gruntas_client::approval::ApprovalKeys;
+    use gruntas_client::assistant::{open_record, Fetched, OpenRecord, RecordKind, RecordStore};
+    use gruntas_client::device_chain::Kind;
+    match super::synced::keys(ctx) {
+        Err(e) if e.code() == "not_set_up" => return Ok(None),
+        r => r.map(|_| ())?,
+    }
+    // The newest list, so a phone paired a moment ago is on it.
+    super::synced::current(ctx)?;
+    let k = super::synced::keys(ctx)?;
+    let api = super::synced::signed(ctx, &k, "remote")?;
+    let person = api.user_id()?;
+    let published = match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
+        Ok(Fetched::Record(row)) => {
+            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
+            open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| fail(e.code(), format!("your published approval keys are refused: {e}")))?.record.listed(&person, &k.chain)
+        }
+        Ok(_) => Vec::new(),
+        Err(e) => return Err(fail(&e.code, format!("could not read your published approval keys: {}", e.message))),
+    };
+    Ok(Some(
+        k.chain
+            .devices()
+            .iter()
+            .filter(|d| d.kind == Kind::Browser)
+            .map(|d| BrowserKey { device: d.id().to_string(), name: d.name.clone(), fingerprint: published.iter().find(|p| p.device == d.id()).map(|p| p.fingerprint.clone()) })
+            .collect(),
+    ))
+}
+
 /// `config get <key>`: the effective value and the layer it came from.
 pub(crate) fn config_get(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(key) = args.first() else {
@@ -263,6 +468,30 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             Some(v) if v.as_str() == Some("on") => ("on".into(), "global".into()),
             Some(v) if v.as_str() == Some("off") => ("off".into(), "global".into()),
             Some(_) => return Err(fail("bad_config", format!("{}: assistant is neither on nor off, so this machine refuses the assistant's actions", config::global_text()))),
+        });
+    }
+    if key == "permissions" {
+        use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
+        // As the daemon reads it (`sync::remote::permission_prompts`): off
+        // unless a value it knows is named.
+        return Ok(match raw.get(PERMISSION_PROMPTS_KEY).filter(|v| !v.is_null()) {
+            None => ("off".into(), "default".into()),
+            Some(v) => match v.as_str().filter(|s| Lowered::Permissions.rank(s).is_some()) {
+                Some(s) => (s.into(), "global".into()),
+                None => return Err(fail("bad_config", format!("{}: permissionPrompts is not off, deny or allow, so this machine holds no permission prompt", config::global_text()))),
+            },
+        });
+    }
+    if key == gruntas_client::remote::KEY {
+        use gruntas_client::remote::Remote;
+        // As the host reads it (`sync::remote::level`), but a value that
+        // does not read is said, never shown as off.
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
+            None => (Remote::default().name().into(), "default".into()),
+            Some(v) => {
+                let r = v.as_str().map(Remote::parse).transpose().map_err(|e| fail("bad_config", format!("{}: remote: {e}, so this machine takes only ping and lower from a browser", config::global_text())))?;
+                (r.ok_or_else(|| fail("bad_config", format!("{}: remote is not a string, so this machine takes only ping and lower from a browser", config::global_text())))?.name().into(), "global".into())
+            }
         });
     }
     if key == "steer" || key == "decide" {

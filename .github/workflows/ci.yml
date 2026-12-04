@@ -141,6 +141,24 @@ jobs:
       - name: The key frame's, the popup's and the headers' tests
         run: make keys-unit
 
+  # D3, R-TG-1: the ring relay (web/ring), type-checked and tested against a
+  # fake Bot API, and its release bundle held to its SHA-256.
+  ring-relay:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: The ring relay's types, tests and bundle
+        run: make ring-typecheck ring-test
+
   # BRD-5, BRD-7, BRD-10: a browser pairs against the real `gruntas devices
   # add` end to end (`make keys-e2e`): Chrome with a virtual authenticator,
   # the stand-in registry, a machine on the person's list answering a ping.

@@ -18,6 +18,11 @@
 //
 // Everything runs one at a time (`serial`), so two tabs never interleave an
 // operation with the writes another one is keeping.
+//
+// The Telegram Mini App's keys (`remember: false`, the Telegram spec, D4)
+// skip the 24-hour copy: no unlock record and no unlocked copies are ever
+// written, so the keys live in memory only while the Mini App is open, and
+// every opening unwraps the sealed blob again.
 
 import type { BrowserDevice, SlotName, State } from "gruntas-wasm";
 import type { ErrorCode, Status } from "gruntas-protocol";
@@ -71,14 +76,16 @@ export class Keys {
    * @param makeDevice a fresh module, holding nothing.
    * @param now the clock the expiry is held to.
    * @param onLock told when the keys leave memory without being asked (the expiry, a storage failure).
+   * @param remember whether an unlock is kept for 24 hours (the browser device), or only in memory (the Mini App).
    */
   constructor(
     private readonly store: Store,
     private readonly makeDevice: () => BrowserDevice,
     private readonly now: () => number = Date.now,
     private readonly onLock: () => void = () => {},
+    private readonly remember: boolean = true,
   ) {
-    this.queue = this.resume().catch(() => {});
+    this.queue = (remember ? this.resume() : this.wipe()).catch(() => {});
   }
 
   /** Runs `f` after everything asked before it has finished. */
@@ -122,11 +129,27 @@ export class Keys {
         { store: STORES.sealed, clear: true },
         { store: STORES.unlocked, clear: true },
         { store: STORES.passkey, key: keyOf.enrollment, value: enrollment },
-        { store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord },
+        ...(this.remember ? [{ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord }] : []),
       ]);
       this.forget();
       this.hold(this.makeDevice(), wrap, until, enrollment.restPublic);
       return this.describe();
+    });
+  }
+
+  /**
+   * Everything this browser holds, gone: memory and storage. The Mini App's
+   * pairing again, which the person started with `gruntas telegram`.
+   */
+  forgetAll(): Promise<void> {
+    return this.serial(async () => {
+      this.forget();
+      await this.store.commit([
+        { store: STORES.sealed, clear: true },
+        { store: STORES.unlocked, clear: true },
+        { store: STORES.passkey, clear: true },
+        { store: STORES.unlock, clear: true },
+      ]);
     });
   }
 
@@ -153,8 +176,10 @@ export class Keys {
         const wrap = await newWrapKey();
         const until = this.now() + UNLOCK_MS;
         const changes: Change[] = [{ store: STORES.unlocked, clear: true }];
-        for (const [slot, bytes] of slots) changes.push({ store: STORES.unlocked, key: slot, value: await sealUnder(wrap, slot, bytes) });
-        changes.push({ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord });
+        if (this.remember) {
+          for (const [slot, bytes] of slots) changes.push({ store: STORES.unlocked, key: slot, value: await sealUnder(wrap, slot, bytes) });
+          changes.push({ store: STORES.unlock, key: keyOf.unlock, value: { key: wrap, expiresAt: until } satisfies UnlockRecord });
+        }
         // One transaction replaces the unlock and its copies: until it lands,
         // an earlier unlock stays whole, in memory and on disk.
         await this.store.commit(changes);
@@ -310,7 +335,7 @@ export class Keys {
           changes.push({ store: STORES.sealed, key: w.slot, value: undefined }, { store: STORES.unlocked, key: w.slot, value: undefined });
         } else {
           changes.push({ store: STORES.sealed, key: w.slot, value: await sealToRest(held.restPublic, w.slot, w.bytes) });
-          changes.push({ store: STORES.unlocked, key: w.slot, value: await sealUnder(held.wrap, w.slot, w.bytes) });
+          if (this.remember) changes.push({ store: STORES.unlocked, key: w.slot, value: await sealUnder(held.wrap, w.slot, w.bytes) });
         }
       }
       await this.store.commit(changes);

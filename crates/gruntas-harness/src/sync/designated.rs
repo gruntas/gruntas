@@ -13,7 +13,8 @@
 //!   notebook (`caps::resume`, once `designation::pause_lifted` says so);
 //! - the schedule (`triggers::Triggers`): changes collected from the machines
 //!   in the designation's reach every 2 minutes and after a presence change,
-//!   batched, the brief at its time, the person's asked brief, follow-ups;
+//!   batched, the brief at its time, the person's asked brief, the evening
+//!   wrap at its time, follow-ups;
 //! - every list change collected counted for the status line
 //!   (`status::changed`), and the decisions seen taken into shadow mode
 //!   (`shadow::Writer::observe`) whenever one opened, closed or changed;
@@ -21,7 +22,8 @@
 //!   (`caps::start_run`, refused while paused), then run through AS04's
 //!   `Runner` with the designation's account's adapter (`adapter`), its
 //!   tools exactly the assistant's (`RunTools`), every call written to the
-//!   ledger (`Ledgered`); after it, the brief kept (`keep`), the follow-up
+//!   ledger (`Ledgered`); after it, the brief or wrap kept (`keep`) and,
+//!   when the schedule started it, rung (`sync::rings`), the follow-up
 //!   that started it dropped, and the ledger's head written into the
 //!   notebook;
 //! - each plan the person approved with `gruntas ok`, in force, carried out
@@ -52,6 +54,7 @@ use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
 use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, MAX_NAME, MAX_NOTE};
+use gruntas_client::ring::Class;
 use gruntas_client::user_key::UserKeys;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -229,8 +232,9 @@ impl Designated {
         self.online = Some(online);
         let mut queue = Queue::default();
         let follow_ups = self.keeper.notebook().map(|o| o.record.follow_ups.clone()).unwrap_or_default();
-        triggers.tick(now, &d.brief, &follow_ups, &reach, &mut queue);
+        triggers.tick(now, record.brief_time().unwrap_or(&d.brief), &follow_ups, &reach, &mut queue);
         triggers.asked(now, record.brief_asked.as_deref(), &mut queue);
+        triggers.wrap(now, record.wrap_at.as_deref(), &mut queue);
         let seen = triggers.take_seen();
         if !seen.is_empty() {
             let changes: Vec<_> = seen.iter().map(|c| c.change.clone()).collect();
@@ -339,6 +343,15 @@ impl Designated {
                 if !outcome.starts_with("not answered") {
                     self.answered.insert((plan.id.clone(), s.index));
                 }
+                // A step refused has failed: rung (the Telegram spec, D7).
+                // Not one refused as used: a step done before this daemon
+                // restarted, sent again since `answered` is not kept.
+                if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
+                    let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
+                    if let Err(e) = crate::sync::rings::ring(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now) {
+                        self.say(format!("a failed plan step was not rung: {e}"));
+                    }
+                }
                 if let Err(e) = ledger.record(&plan.id, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
                     self.say(format!("a plan step's entry could not be written to the ledger: {e}"));
                 }
@@ -381,6 +394,7 @@ impl Designated {
             Trigger::Changes(_) => (RunKind::Triage, caps::Started::Changes),
             Trigger::Brief { .. } => (RunKind::Brief, caps::Started::Schedule),
             Trigger::Asked { .. } => (RunKind::Brief, caps::Started::Request),
+            Trigger::Wrap => (RunKind::Wrap, caps::Started::Schedule),
             Trigger::FollowUp(_) => (RunKind::Triage, caps::Started::FollowUp),
         };
         let follow_up = match &trigger {
@@ -421,6 +435,7 @@ impl Designated {
         let (changes, gaps) = match &trigger {
             Trigger::Changes(batch) => (batch.iter().filter_map(|c| serde_json::to_value(c).ok()).collect(), Vec::new()),
             Trigger::Brief { gaps } | Trigger::Asked { gaps } => (Vec::new(), gaps.clone()),
+            Trigger::Wrap => (Vec::new(), Vec::new()),
             Trigger::FollowUp(f) => (vec![json!({ "followUp": f })], Vec::new()),
         };
         let inputs = Inputs { decisions: open, changes, record: Some(record.clone()), notebook: Some(notebook.clone()), gaps, ..Inputs::default() };
@@ -441,13 +456,26 @@ impl Designated {
         let head = ledger.head();
         let id = format!("b{}{nth}", now.as_millisecond());
         let at = now.to_string();
-        self.write(w, now, |n| {
+        let kept = self.write(w, now, |n| {
             if let Ok(end) = &ended {
                 keep(kind, &inputs, &end.output, &id, &at, n);
             }
             drop_follow_up(n);
             n.ledger_head = head.clone();
         });
+        // The scheduled brief and the wrap, kept, ring (the Telegram spec,
+        // D7, D13); a brief the person asked for is answered where they
+        // asked.
+        let rung = match kind {
+            RunKind::Brief => Some((Class::Brief, crate::sync::rings::Item::Brief { brief: id.clone() })),
+            RunKind::Wrap => Some((Class::Wrap, crate::sync::rings::Item::Wrap { wrap: id.clone() })),
+            _ => None,
+        };
+        if let Some((class, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
+            && let Err(e) = crate::sync::rings::ring(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now)
+        {
+            self.say(format!("the {} was not rung: {e}", word(kind)));
+        }
         Ran { trigger, kind, run, ended: ended.map(|e| e.output).map_err(|e| e.to_string()) }
     }
 
@@ -497,6 +525,7 @@ fn word(kind: RunKind) -> &'static str {
     match kind {
         RunKind::Triage => "triage",
         RunKind::Brief => "brief",
+        RunKind::Wrap => "wrap",
         RunKind::Request => "request",
         RunKind::Plan => "plan",
     }

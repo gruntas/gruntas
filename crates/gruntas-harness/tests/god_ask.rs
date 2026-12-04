@@ -71,7 +71,7 @@ fn serve(host: Announcer, reply: fn(HostCommand) -> HostAnswer) -> std::thread::
         for _ in 0..200 {
             if let Some(c) = host.api.put_presence(b"announcement", 30).unwrap().commands.into_iter().next() {
                 let from = DeviceId::parse(&c.from).unwrap();
-                let command = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap();
+                let command = host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain, gruntas_client::remote::Remote::Steer).unwrap();
                 let answer = command.map_or_else(|refused| refused, reply);
                 let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host.device, &from, &host.keys, host.chain.generation()).unwrap();
                 if let Some(record) = record {
@@ -159,7 +159,7 @@ fn ld04_an_answer_from_another_machine_lands_once_within_the_decide_setting() {
             for _ in 0..400 {
                 for c in host.api.put_presence(b"announcement", 30).unwrap().commands {
                     let from = DeviceId::parse(&c.from).unwrap();
-                    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap() {
+                    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain, gruntas_client::remote::Remote::Steer).unwrap() {
                         Ok(HostCommand::Decide(r)) => match gruntas_harness::sync::lists::answer(&dir, &sessions, &host.api.user_id().unwrap(), &from.to_string(), &r, jiff::Timestamp::now()).unwrap() {
                             Ok(d) => HostAnswer::Decided(Box::new(d)),
                             Err(r) => HostAnswer::refused(r.code(), r.to_string()),
@@ -181,7 +181,7 @@ fn ld04_an_answer_from_another_machine_lands_once_within_the_decide_setting() {
     };
     let decide = |decision: &str, option: &str| {
         let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(ANSWERER.into()), device: Some("the host itself".into()), attendance: None, via: Some("chat".into()) };
-        let c = HostCommand::Decide(DecideRequest { decision: decision.into(), choice: Choice::Option(option.into()), origin });
+        let c = HostCommand::Decide(DecideRequest { decision: decision.into(), choice: Choice::Option(option.into()), origin, approval: None });
         god::ask(&phone, &to, "host", &c, Duration::from_secs(20)).unwrap()
     };
 
@@ -236,7 +236,7 @@ fn ld05_list_events_reach_another_machine_once() {
             for _ in 0..400 {
                 for c in host.api.put_presence(b"announcement", 30).unwrap().commands {
                     let from = DeviceId::parse(&c.from).unwrap();
-                    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain).unwrap() {
+                    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host.device, &host.keys, &host.chain, gruntas_client::remote::Remote::Steer).unwrap() {
                         Ok(HostCommand::Changes { since }) => HostAnswer::Changes(since_in(&dir, &since)),
                         Ok(other) => panic!("not a changes: {other:?}"),
                         Err(refused) => refused,

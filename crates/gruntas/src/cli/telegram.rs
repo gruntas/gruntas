@@ -1,0 +1,184 @@
+//! `gruntas telegram` (the Telegram spec, D6, R-TG-4): `gruntas devices
+//! add` for a phone's Telegram, with a QR.
+//!
+//! The QR is `https://t.me/GruntasBot?startapp=<session>`: the pairing
+//! session's id, 128 random bits, which opens the Gruntas Mini App and routes
+//! its pairing messages to the registry under that id (no session cookie
+//! exists inside Telegram). It routes; it is not the secret. Telegram and
+//! the bot's server see it, so the 8-character code is only ever shown here
+//! and typed on the phone, never put in a link.
+//!
+//! Around `devices add`'s steps:
+//!
+//! - Before the code, a Telegram device already on the list is named, with
+//!   when it was paired: a page that asks to pair again without the person
+//!   doing anything may be fake. Its name goes into the pairing, for the
+//!   Mini App to take another ("Telegram on iPhone 2"): two devices on a
+//!   list never read alike.
+//! - The browser is added after D6's `[Y/n]`; then "Let this phone do
+//!   everything on this machine, approvals included? [y/N]" — a yes sets
+//!   `remote` full and pins the approval key the phone published into the
+//!   pairing, checked against the phone's new signing key (TG03).
+//! - Then each older Telegram device is offered for removal, which rotates
+//!   the user key away from it.
+
+use super::chain::{self, entry_time, Me};
+use super::pairing::{self, Added, Telegram};
+use super::sync::{keyed_client, printable};
+use super::Ctx;
+use gruntas_api::{fail, Error};
+use gruntas_client::approval::{ApprovalKeys, Pin, PublishedKey};
+use gruntas_client::device_chain::{Chain, Device, Kind};
+use gruntas_client::e2e;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+/// The shared bot's Mini App link (D2, D3): the release's, never the registry's.
+pub const BOT_LINK: &str = "https://t.me/GruntasBot?startapp=";
+
+/// How long the phone has, after its acknowledgement, to put its approval
+/// key into the pairing: it does so at once.
+const APPROVAL_KEY_WAIT: Duration = Duration::from_secs(30);
+
+/// A Telegram device: a browser the Mini App named (D2).
+fn is_telegram(d: &Device) -> bool {
+    d.kind == Kind::Browser && d.name.starts_with("Telegram on ")
+}
+
+/// A day as the person reads it: `12 Nov 2026`.
+fn day(t: Option<u64>) -> String {
+    t.and_then(|t| jiff::Timestamp::from_second(t as i64).ok()).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_else(|| "an unknown day".into())
+}
+
+pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if !args.is_empty() {
+        return Err(fail("bad_argument", "`gruntas telegram` takes no arguments — it shows a QR and a code for your phone"));
+    }
+    // Refused off a terminal before anything is read or opened.
+    pairing::terminal(ctx, "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one")?;
+    let me = Me::load(ctx)?;
+    let before = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
+    let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
+    for d in before.chain.devices().iter().filter(|d| is_telegram(d)) {
+        let _ = writeln!(ctx.io.stderr, "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.", printable(&d.name), day(entry_time(&before.entries, d.added)));
+    }
+
+    let session = e2e::hex(&e2e::random::<16>());
+    let link = format!("{BOT_LINK}{session}");
+    let taken = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| d.name.clone()).collect();
+    let tg = Telegram { qr: qr(&link), link, session, taken };
+    let added = pairing::add_with(ctx, Some(&tg))?;
+    let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
+
+    // The second yes: everything on this machine, approvals included.
+    let full = matches!(chain::ask_key(ctx, "Let this phone do everything on this machine, approvals included? [y/N]", &[]).as_str(), "y" | "yes");
+    let mut pinned = None;
+    if full {
+        let pin = approval_pin(&added);
+        let pins: Vec<Pin> = pin.iter().cloned().collect();
+        super::workspace::set_remote(gruntas_client::remote::Remote::Full, &pins)?;
+        match &pin {
+            Some(p) => {
+                let _ = writeln!(ctx.io.stderr, "remote is full here, and this phone's approval key {} is pinned.", gruntas_client::approval::grouped(&p.fingerprint));
+            }
+            None => {
+                let _ = writeln!(ctx.io.stderr, "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until `gruntas remote full` pins it.");
+            }
+        }
+        pinned = pin;
+    }
+
+    // Then the older Telegram devices, each offered for removal.
+    let mut removed = Vec::new();
+    for (id, since) in &old {
+        let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
+        let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
+        let q = format!("Remove '{}' (paired {since})? [Y/n]", printable(&d.name));
+        if matches!(chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
+            let name = d.name.clone();
+            super::devices::carry_out(ctx, &me, &v, &[d])?;
+            removed.push(name);
+        }
+    }
+
+    let summary = format!("'{}' is paired.", printable(&added.name));
+    if ctx.format == crate::output::Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    let data = json!({ "name": printable(&added.name), "os": printable(&added.os), "remote_full": full, "approval_key": pinned.map(|p| p.fingerprint), "removed": removed });
+    super::sessions::emit_data(ctx, data, summary)
+}
+
+/// The approval key the phone put into the pairing after its
+/// acknowledgement, pinned only when its new device key signed it for this
+/// person: the registry carries it, and cannot swap it.
+fn approval_pin(added: &Added) -> Option<Pin> {
+    let deadline = Instant::now() + APPROVAL_KEY_WAIT;
+    let raw = loop {
+        match added.client.show_pairing(&added.pairing) {
+            Ok(p) if !p.approval_key.is_empty() => break e2e::unhex(&p.approval_key)?,
+            Ok(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+            Err(e) if e.status == 0 && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+            _ => return None,
+        }
+    };
+    let published: PublishedKey = serde_json::from_slice(&raw).ok()?;
+    pin_of(published, &added.user, &added.next, &added.device.to_string())
+}
+
+/// `published` as a pin, when it is `device`'s and its signature verifies on `chain`.
+fn pin_of(published: PublishedKey, person: &str, chain: &Chain, device: &str) -> Option<Pin> {
+    let listed = ApprovalKeys { keys: vec![published] }.listed(person, chain);
+    listed.into_iter().find(|l| l.device.to_string() == device).map(|l| Pin { device: l.device.to_string(), fingerprint: l.fingerprint })
+}
+
+/// `text` as a QR for a terminal: two modules a character, with half
+/// blocks, dark on light and a quiet zone of four.
+pub(super) fn qr(text: &str) -> String {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else { return String::new() };
+    let (size, quiet) = (code.size(), 4);
+    let dark = |x: i32, y: i32| x >= 0 && y >= 0 && x < size && y < size && code.get_module(x, y);
+    let mut out = String::new();
+    let mut y = -quiet;
+    while y < size + quiet {
+        for x in -quiet..size + quiet {
+            // Light modules are drawn, dark ones left blank: a terminal's
+            // background is usually dark, and a scanner wants dark on light.
+            out.push(match (dark(x, y), dark(x, y + 1)) {
+                (false, false) => '█',
+                (false, true) => '▀',
+                (true, false) => '▄',
+                (true, true) => ' ',
+            });
+        }
+        out.push('\n');
+        y += 2;
+    }
+    out.pop();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D6: the QR carries the session's link and nothing else, and its
+    /// rows are whole.
+    #[test]
+    fn d6_the_qr_is_the_link_alone() {
+        let link = format!("{BOT_LINK}{}", "0f".repeat(16));
+        let q = qr(&link);
+        let rows: Vec<&str> = q.lines().collect();
+        assert!(rows.len() > 10);
+        assert!(rows.iter().all(|r| r.chars().count() == rows[0].chars().count()));
+        assert!(!link.contains("code"));
+    }
+
+    #[test]
+    fn a_day_reads_as_a_person_says_it() {
+        assert_eq!(day(Some(1_763_000_000)), "13 Nov 2025");
+        assert_eq!(day(None), "an unknown day");
+    }
+}

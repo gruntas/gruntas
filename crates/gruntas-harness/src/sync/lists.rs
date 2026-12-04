@@ -24,7 +24,9 @@ use crate::daemon::lists::Store;
 use crate::steer::{self, Setting};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{DecideRequest, HostAnswer, ListsQuery};
+use gruntas_client::approval::Act;
 use gruntas_client::lists::{self, Answerer, Choice, Decision, Refusal};
+use gruntas_client::permission;
 use gruntas_client::protocol::{Origin, OriginKind};
 use std::path::Path;
 
@@ -45,7 +47,7 @@ pub(crate) fn lists(c: &Config, query: &ListsQuery) -> HostAnswer {
 /// The answer to `decide` from the device `from`: `HostAnswer::Decided`,
 /// or refused with a `lists::Refusal`'s code. The person is the one this
 /// machine's registry key speaks for: answering across people is not built.
-pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> HostAnswer {
+pub(crate) fn decide(c: &Config, host: &str, from: &DeviceId, request: DecideRequest) -> HostAnswer {
     let failed = |why: String| HostAnswer::refused("host_failed", why);
     let Some(dir) = c.socket.parent() else { return failed("this machine's daemon has no directory to keep its lists in".into()) };
     let Some(o) = c.announce.as_ref() else { return failed("this host takes no commands".into()) };
@@ -58,7 +60,23 @@ pub(crate) fn decide(c: &Config, from: &DeviceId, request: DecideRequest) -> Hos
         Ok(user) => user,
         Err(why) => return failed(format!("this machine could not say whose answer it is: {why}")),
     };
-    match answer(dir, &c.sessions, &user, &from.to_string(), &request, jiff::Timestamp::now()) {
+    // A permission prompt's Allow (the Telegram spec, D12): judged under
+    // the assistant record's current epoch, read again now, and the
+    // verified device list.
+    let step_up = match &request.approval {
+        None => None,
+        Some(_) => {
+            let (record, _, _) = match super::assistant::followed(c) {
+                Ok(held) => held,
+                Err(refused) => return refused,
+            };
+            match (o.keys)(false) {
+                Ok(a) => Some(StepUp { machine: host.to_string(), epoch: record.epoch, chain: a.chain, from: *from }),
+                Err((_, why)) => return failed(format!("this machine could not read your device list: {why}")),
+            }
+        }
+    };
+    match answer_with(dir, &c.sessions, &user, &from.to_string(), &request, jiff::Timestamp::now(), step_up.as_ref(), |_| Ok(())) {
         Ok(Ok(d)) => HostAnswer::Decided(Box::new(d)),
         Ok(Err(r)) => HostAnswer::refused(r.code(), r.to_string()),
         Err(e) => failed(format!("this machine's lists could not be read or written: {e}")),
@@ -78,6 +96,23 @@ pub fn answer(dir: &Path, sessions: &Path, user: &str, device: &str, request: &D
 /// since the brief showed it), so nothing lands on a decision that moved on
 /// after it was judged.
 pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
+    answer_with(dir, sessions, user, device, request, now, None, fits)
+}
+
+/// What a step-up act from a browser device is judged under (the Telegram
+/// spec, D10): this machine's name, the assistant record's current epoch,
+/// the verified device list, and the sending device.
+pub struct StepUp {
+    pub machine: String,
+    pub epoch: u64,
+    pub chain: gruntas_client::device_chain::Chain,
+    pub from: DeviceId,
+}
+
+/// `answer_if`, a permission prompt's Allow judged under `step_up`: none,
+/// as on a terminal, refuses it.
+#[allow(clippy::too_many_arguments)]
+pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, request: &DecideRequest, now: jiff::Timestamp, step_up: Option<&StepUp>, fits: impl FnOnce(&Decision) -> Result<(), Refusal>) -> std::io::Result<Result<Decision, Refusal>> {
     let o = &request.origin;
     let via = o.via.as_deref().map(lists::clean).filter(|v| !v.is_empty());
     let session = (o.kind == OriginKind::Agent).then(|| o.session_id.clone()).flatten();
@@ -85,8 +120,21 @@ pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request:
     let done = Store::update(dir, now, |s| {
         let d = s.decision(&request.decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(&request.decision)))?;
         fits(d)?;
+        // A permission prompt is a person's alone (D12), whatever else
+        // would let the caller.
+        if d.permission.is_some() && (o.kind != OriginKind::Person || o.role.is_some()) {
+            return Err(Refusal::PersonOnly);
+        }
         permitted(s, d, o, &request.choice, sessions)?;
         let before = d.answer.clone();
+        // A permission prompt's Allow, once (the Telegram spec, D12): its
+        // approval spent in this same change, so an answer refused below
+        // saves nothing and leaves it unspent. The same Allow again is the
+        // decision as it stands.
+        if d.permission.is_some() && request.choice == Choice::Option(permission::ALLOW.into()) && before.as_ref().is_none_or(|a| a.choice != request.choice) {
+            let signature = allow(d, request, sessions, step_up)?;
+            s.spend(&signature)?;
+        }
         let d = s.answer(&request.decision, &request.choice, by, now)?.clone();
         // The first answer, or a person's replacing a rule answer (the
         // assistant's D10): either is news to the holder.
@@ -99,6 +147,27 @@ pub fn answer_if(dir: &Path, sessions: &Path, user: &str, device: &str, request:
         }
         d
     }))
+}
+
+/// Whether a permission prompt's Allow (the Telegram spec, D12) stands:
+/// `permissions` here is `allow`, the prompt is not deny-only, and the
+/// request carries an approval under a key this machine pinned for the
+/// sending browser, at `remote` full, over the prompt's input hash and the
+/// current epoch. The approval's signature, to spend once.
+fn allow(d: &Decision, request: &DecideRequest, sessions: &Path, step_up: Option<&StepUp>) -> Result<String, Refusal> {
+    let refuse = |why: String| Refusal::NotPermitted { why };
+    let p = d.permission.as_deref().ok_or_else(|| refuse("not a permission prompt".into()))?;
+    let setting = super::remote::permission_prompts(sessions);
+    if setting != "allow" {
+        return Err(refuse(format!("permissions on this machine is {setting}, which lets a phone only deny a prompt. On a terminal there, run gruntas config set permissions allow.")));
+    }
+    let input = p.input.as_ref().filter(|_| !p.deny_only).ok_or_else(|| refuse(format!("{}'s prompt can only be denied from a phone: answer it in the session's own dialog", p.tool)))?;
+    let (Some(approval), Some(up)) = (request.approval.as_ref(), step_up) else {
+        return Err(refuse("Allow is a step-up: it needs your approval key's signature, from the phone, or the session's own dialog".into()));
+    };
+    let input_hash = permission::input_hash(&d.opened_by, &p.tool, input).map_err(Refusal::Invalid)?;
+    super::remote::accept_step_up(sessions, &up.machine, up.epoch, &up.chain, &up.from, &Act::Permission { input_hash }, approval).map_err(Refusal::StepUp)?;
+    Ok(approval.signature.clone())
 }
 
 /// The first answer to `d`, or one replacing a rule answer, told to its
@@ -240,7 +309,7 @@ mod tests {
     }
 
     fn give(sessions: &Path, dir: &Path, decision: &str, choice: Choice, origin: Origin) -> Result<Decision, Refusal> {
-        answer(dir, sessions, USER, DESK, &DecideRequest { decision: decision.into(), choice, origin }, jiff::Timestamp::now()).unwrap()
+        answer(dir, sessions, USER, DESK, &DecideRequest { decision: decision.into(), choice, origin, approval: None }, jiff::Timestamp::now()).unwrap()
     }
 
     /// D8, D10: the first answer wins and is kept with who gave it (the

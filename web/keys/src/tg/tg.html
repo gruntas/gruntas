@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gruntas</title>
+<link rel="stylesheet" href="/confirm.css">
+<link rel="stylesheet" href="/inbox.css">
+<link rel="stylesheet" href="/gruntas.css">
+<main>
+  <h1 id="title">Gruntas</h1>
+  <p id="message">Opening…</p>
+  <form id="form" autocomplete="off" hidden>
+    <p>Type the code your terminal shows.</p>
+    <p><label>Code <input id="code" name="code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="16" size="12" required></label></p>
+    <p class="actions">
+      <button id="pair" type="submit">Continue</button>
+    </p>
+    <p class="hint">Gruntas never asks you to pair again unless you ran gruntas telegram yourself.</p>
+  </form>
+  <p class="actions"><button id="unlock" type="button" hidden>Unlock with Face ID</button></p>
+  <div id="inbox" hidden></div>
+  <section id="gruntas" hidden></section>
+</main>
+<script type="module" src="/tg.js"></script>

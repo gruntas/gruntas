@@ -153,6 +153,8 @@ More
   devices list        The devices on your device list, this one marked
   devices add         Show a code that adds a new machine to your devices
   devices remove      Take a device off your list and rotate your key
+  remote              How much a phone or other browser device may do here
+  telegram            Pair your phone from Telegram: a QR, then a code
   host status         The same as gruntas server status
   host attach         Follow a session in the daemon, live, as stream-json
   host stop           The same as gruntas server stop

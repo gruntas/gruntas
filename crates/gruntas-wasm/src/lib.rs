@@ -10,7 +10,14 @@
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
 //! sign a registry request (`signRequest`), seal and sign a host command
-//! (`sealHostCommand`), and `lock`. No call returns a key, and none takes
+//! (`sealHostCommand`), approve a step-up act with the approval key and
+//! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10;
+//! the desktop's into the person's `approvalKeys` record, `approvalKeyPut`),
+//! write the assistant record (`recordWrite`, D14), open it and the
+//! notebook for the Mini App's Gruntas tab (`openAssistant`, D9), sign the
+//! ring preferences (`signPreferences`, D8), hash a permission prompt's
+//! input for an Allow (`permissionInputHash`, D12), and `lock`. No
+//! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
 //!
@@ -162,6 +169,97 @@ impl BrowserDevice {
         out(&self.0.seal_host_command(user_id, to, &command, millis(now_ms)?).map_err(js)?)
     }
 
+    /// A step-up act approved under `epoch` with the approval key its own
+    /// unlock derived (`approvalSeed`, 32 bytes, wiped by the call, in the
+    /// module and in the caller's array alike): the key and its signature,
+    /// over the act's typed fields.
+    #[wasm_bindgen(unchecked_return_type = "Approval")]
+    pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
+        let approved = (|| {
+            let act: gruntas_core::approval::Act = from(act)?;
+            if epoch.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&epoch) {
+                return Err(JsError::new("the epoch is not a whole number"));
+            }
+            self.0.approve(approval_seed, &act, epoch as u64).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&approved?)
+    }
+
+    /// The approval key from `approvalSeed`, published: its public half
+    /// signed by this browser's device key for `userId`, and its fingerprint.
+    /// The seed is wiped by the call, as `approve` wipes it.
+    #[wasm_bindgen(js_name = publishApprovalKey, unchecked_return_type = "ApprovalPublication")]
+    pub fn publish_approval_key(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8]) -> Result<JsValue, JsError> {
+        let published = self.0.publish_approval_key(user_id, approval_seed).map_err(js);
+        approval_seed.fill(0);
+        out(&published?)
+    }
+
+    /// The desktop's approval key from `approvalSeed` (its own passkey
+    /// ceremony under the approval salt, Telegram spec D10) put into the
+    /// person's `approvalKeys` record: `record` as the registry holds it at
+    /// `recordRevision` (none: it holds none), sealed one revision up and
+    /// signed as the PUT that replaces exactly that one; and the key's
+    /// fingerprint. The seed is wiped by the call.
+    #[wasm_bindgen(js_name = approvalKeyPut, unchecked_return_type = "ApprovalRecordPut")]
+    pub fn approval_key_put(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = whole(record_revision).and_then(|r| millis(now_ms).map(|now| (r, now))).and_then(|(r, now)| self.0.approval_key_put(user_id, approval_seed, record.as_deref().map(|b| (b, r)), now).map_err(js));
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
+    /// The assistant record changed as `write` says (Telegram spec D11,
+    /// D14): `sealed` as the registry holds it at `revision` (none: it holds
+    /// no record in this release's format, which is refused), sealed one
+    /// revision up and signed as the PUT that replaces exactly that one. A
+    /// step-up write (a plan approved, a rule accepted or deleted, the lease
+    /// renewed, resume) takes `approvalSeed`, wiped by the call as `approve`
+    /// wipes it; the rest take an empty one.
+    #[wasm_bindgen(js_name = recordWrite, unchecked_return_type = "RecordPut")]
+    pub fn record_write(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, sealed: Option<Vec<u8>>, revision: f64, #[wasm_bindgen(unchecked_param_type = "RecordWrite")] write: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = (|| {
+            let write: device::BrowserWrite = from(write)?;
+            if revision.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&revision) {
+                return Err(JsError::new("the revision is not a whole number"));
+            }
+            let seed = (!approval_seed.is_empty()).then_some(&approval_seed[..]);
+            self.0.record_write(user_id, sealed.as_deref(), revision as u64, &write, seed, millis(now_ms)?).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
+    /// The assistant as the Mini App's Gruntas tab shows it (Telegram spec
+    /// D9): the attributed record and the notebook as the registry holds
+    /// them, each at its revision (none: it holds none), opened and their
+    /// writers checked; the notebook's plans with their steps' hashes, and
+    /// its recommendations for open decisions (the inbox's Needs you).
+    #[wasm_bindgen(js_name = openAssistant, unchecked_return_type = "AssistantView")]
+    pub fn open_assistant(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, notebook: Option<Vec<u8>>, #[wasm_bindgen(js_name = notebookRevision)] notebook_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let (r, n) = (whole(record_revision)?, whole(notebook_revision)?);
+        out(&self.0.open_assistant(user_id, record.as_deref().map(|b| (b, r)), notebook.as_deref().map(|b| (b, n)), millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The person's ring preferences (Telegram spec D8), checked and signed
+    /// as the PUT that writes them to the registry.
+    #[wasm_bindgen(js_name = signPreferences, unchecked_return_type = "SignedRequest")]
+    pub fn sign_preferences(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(unchecked_param_type = "RingPreferences")] preferences: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let preferences: gruntas_core::ring::Preferences = from(preferences)?;
+        out(&self.0.sign_preferences(user_id, &preferences, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// A permission prompt's input hash (Telegram spec D12): SHA-256 over
+    /// `session`, `tool` and `input`'s RFC 8785 canonical form, lowercase
+    /// hex, as the machine computes it. What an Allow approves (`approve`
+    /// with `{ type: "permission", inputHash }`): computed here from the
+    /// prompt shown, never taken from the machine.
+    #[wasm_bindgen(js_name = permissionInputHash)]
+    pub fn permission_input_hash(&self, session: &str, tool: &str, input: JsValue) -> Result<String, JsError> {
+        let input: serde_json::Value = from(input)?;
+        gruntas_core::permission::input_hash(session, tool, &input).map_err(js)
+    }
+
     /// Wipes every key held. The keys are back only as the caller loads them.
     pub fn lock(&mut self) {
         self.0.lock();
@@ -174,4 +272,12 @@ fn millis(n: f64) -> Result<i64, JsError> {
         return Err(JsError::new("the time is not a Unix time in milliseconds"));
     }
     Ok(n as i64)
+}
+
+/// A revision from a JavaScript number: a whole, safe one.
+fn whole(n: f64) -> Result<u64, JsError> {
+    if n.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&n) {
+        return Err(JsError::new("the revision is not a whole number"));
+    }
+    Ok(n as u64)
 }

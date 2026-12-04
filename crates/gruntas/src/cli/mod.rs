@@ -49,6 +49,8 @@ mod launcher;
 pub mod account;
 #[cfg(feature = "harness")]
 mod pairing;
+#[cfg(feature = "harness")]
+mod telegram;
 #[cfg(all(feature = "harness", unix))]
 mod pi;
 #[cfg(feature = "harness")]
@@ -377,6 +379,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),
         ["config", "unset", ..] => workspace::config_unset(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["remote"] => workspace::config_get(ctx, &["remote".to_string()]),
+        #[cfg(feature = "harness")]
+        ["remote", ..] => workspace::config_set_remote(ctx, rest(1).first().map(String::as_str)),
         ["workspaces"] | ["workspaces", "list", ..] => workspace::workspaces_list(ctx),
         ["workspaces", "use", ..] => workspace::workspaces_use(ctx, rest(2)),
         #[cfg(feature = "sessions")]
@@ -578,6 +584,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["devices", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["devices", "remove", ..] => devices::remove(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["telegram", ..] => telegram::telegram(ctx, rest(1)),
         _ if missing(p) => Err(not_in_build(p)),
         _ => Err(unknown_command(p, typed)),
     }
@@ -818,6 +826,9 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         let assistant_move = words.starts_with(&["assistant", "move"]);
         if f.given.contains("brief") && !assistant_on && words.first() != Some(&"decide") {
             return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on` and `gruntas decide`"));
+        }
+        if f.given.contains("wrap") && !assistant_on {
+            return Err(fail("bad_flag", "`--wrap` is only a flag of `gruntas assistant on`"));
         }
         if f.given.contains("include") && !assistant_on && !assistant_move {
             return Err(fail("bad_flag", "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`"));
