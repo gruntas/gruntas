@@ -57,11 +57,15 @@ pub(crate) struct Machine {
 /// A device whose board did not open: its id, its name and why.
 pub(crate) type Unopened = (String, String, String);
 
+/// What a read saw: the machines, the devices whose board did not open,
+/// and what was said of the read as a whole.
+pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>);
+
 /// Every machine's sessions, read from the central store where it
 /// publishes there and through its board where not (`status_store::read`,
 /// its cache in gruntas's home); the devices whose board did not open; and
 /// what was said of the read as a whole.
-fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Vec<Machine>, Vec<Unopened>, Vec<String>), Error> {
+fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
     let api = signed(ctx, k, what)?;
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
@@ -79,7 +83,7 @@ fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Vec<Machine>, Vec<Un
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    Ok((api, machines, unopened, reading.notes))
+    Ok((api, (machines, unopened, reading.notes)))
 }
 
 /// What a person reads beside the tree: each machine still read through
@@ -150,7 +154,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
     };
     let k = keys(ctx)?;
-    let (_, machines, unopened, notes) = read(ctx, &k, "gruntas status")?;
+    let (_, (machines, unopened, notes)) = read(ctx, &k, "gruntas status")?;
     let (tree, n) = tree(&machines, only.as_deref(), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
     let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
@@ -363,7 +367,7 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, machines, _, _) = read(ctx, &k, "the god agent")?;
+        let (_, (machines, _, _)) = read(ctx, &k, "the god agent")?;
         let (m, s, device) = holder(&machines, session, "no session")?;
         if m.health != Health::Serving {
             return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.name)));
@@ -384,7 +388,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (api, device, session) = match find_device(&k.chain, target) {
         Ok(Some(d)) => (signed(ctx, &k, "gruntas ping")?, d.id(), None),
         Ok(None) => {
-            let (api, machines, _, _) = read(ctx, &k, "gruntas ping")?;
+            let (api, (machines, _, _)) = read(ctx, &k, "gruntas ping")?;
             let (_, s, d) = holder(&machines, target, "no machine or session")?;
             (api, d, Some(s.clone()))
         }
@@ -486,11 +490,10 @@ pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// gruntas-mcp's gruntas_status (GA03): every machine's board, read and
 /// opened as `gruntas status` reads them, and the devices whose board did
 /// not open.
-pub(crate) fn boards() -> Result<(Vec<Machine>, Vec<Unopened>, Vec<String>), Error> {
+pub(crate) fn boards() -> Result<Seen, Error> {
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, machines, unopened, notes) = read(ctx, &k, "the god agent")?;
-        Ok((machines, unopened, notes))
+        read(ctx, &k, "the god agent").map(|(_, seen)| seen)
     })
 }
 
@@ -512,7 +515,7 @@ pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str)
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, mut machines, mut unopened, _) = read(ctx, &k, "the god agent")?;
+        let (_, (mut machines, mut unopened, _)) = read(ctx, &k, "the god agent")?;
         let me = k.device.to_string();
         machines.retain(|m| want(&m.device, m.device.eq_ignore_ascii_case(&me)));
         unopened.retain(|(d, _, _)| want(d, d.eq_ignore_ascii_case(&me)));
