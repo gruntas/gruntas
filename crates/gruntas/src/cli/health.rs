@@ -142,8 +142,9 @@ pub(super) enum Served {
     /// one, and its blockers' codes, messages and fixes, most fundamental
     /// first.
     Record { state: &'static str, reachable: bool, blockers: Vec<(&'static str, String, Option<String>)> },
-    /// The record could not be read: why.
-    Unreadable(String),
+    /// The record could not be read: why, and whether the service file is
+    /// installed.
+    Unreadable(String, bool),
 }
 
 /// `server` (R-SRV-12): passes when this machine serves, or is held back
@@ -152,7 +153,10 @@ pub(super) enum Served {
 /// for sync (it serves the person's other machines, so it needs to be one
 /// of them), and where there is no service.
 pub(super) fn server(machine: &Machine, served: &Served) -> Check {
-    const NAME: &str = "server";
+    // Named `always_on` in `doctor --json` until 2026-12-11, as it was
+    // before the server, so a script that reads it keeps working; then
+    // `server` (announced in CHANGELOG.md under 2026.12.2, Deprecated).
+    const NAME: &str = "always_on";
     match served {
         Served::NoService => return Check::new(NAME, Status::Skip, "There is no service to run the server on this platform", None),
         Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: `gruntas server install` sets it up", None),
@@ -168,12 +172,23 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
         Served::Record { state: "limited", reachable: true, blockers } if !blockers.is_empty() && blockers.iter().all(|(code, ..)| *code == "on_battery") => {
             Check::new(NAME, Status::Pass, "The server is on; on battery, it takes work again on mains power", None)
         }
+        Served::Record { blockers, .. } if blockers.iter().any(|(code, ..)| *code == "not_installed") => {
+            let fix = blockers.iter().find(|(code, ..)| *code == "not_installed").and_then(|(_, _, f)| f.clone());
+            Check::new(NAME, Status::Fail, "The server is not installed", fix.as_deref())
+        }
+        // Installed: a pass, as `always_on` was for an installed service,
+        // until 2026-12-11 (CHANGELOG.md, 2026.12.2, Deprecated); what
+        // stands in the way is said, and from then on it fails.
         Served::Record { blockers, .. } => match blockers.first() {
-            Some((_, message, fix)) => Check::new(NAME, Status::Fail, format!("Server: {message}"), fix.as_deref()),
-            // Running, but not announced yet: the record says why.
-            None => Check::new(NAME, Status::Fail, "The server is on, but your other machines do not see it yet", Some("gruntas server status")),
+            Some((_, message, fix)) => {
+                let then = fix.as_deref().map(|f| format!(" — {f}")).unwrap_or_default();
+                Check::new(NAME, Status::Pass, format!("The server is installed, but: {message}{then}"), None)
+            }
+            None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet — gruntas server status", None),
         },
-        Served::Unreadable(why) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
+        // Installed, a pass until 2026-12-11, as above.
+        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why} — gruntas server status"), None),
+        Served::Unreadable(why, false) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
         Served::NoService | Served::Declined => unreachable!("answered above"),
     }
 }
@@ -302,7 +317,7 @@ fn served(ctx: &Ctx, machine: &Machine, accounts_ready: Option<bool>) -> Served 
             let blockers = inputs.blockers();
             Served::Record { state: inputs.state(&blockers), reachable: inputs.reachable(), blockers: blockers.into_iter().map(|b| (b.code, b.message, b.fix)).collect() }
         }
-        Err(e) => Served::Unreadable(e.fix()),
+        Err(e) => Served::Unreadable(e.fix(), installed),
     }
 }
 
@@ -436,7 +451,7 @@ mod tests {
     fn r_srv_12_the_server_line_passes_serving_and_on_battery() {
         let here = registered_machine("desk", 2, true);
         let serving = server(&here, &record("serving", &[]));
-        assert_eq!((serving.name, serving.status, serving.fix), ("server", Status::Pass, None));
+        assert_eq!((serving.name, serving.status, serving.fix), ("always_on", Status::Pass, None));
         let battery = server(&here, &record("limited", &[("on_battery", None)]));
         assert_eq!((battery.status, battery.fix), (Status::Pass, None));
         assert!(battery.message.contains("mains power"), "{}", battery.message);
@@ -447,21 +462,26 @@ mod tests {
     fn r_srv_12_the_server_line_fails_with_the_first_blockers_fix() {
         let here = registered_machine("desk", 2, true);
         let off = server(&here, &record("off", &[("not_installed", Some("gruntas server install"))]));
-        assert_eq!((off.status, off.fix.as_deref(), off.message.as_str()), (Status::Fail, Some("gruntas server install"), "Server: not_installed says"));
+        assert_eq!((off.status, off.fix.as_deref(), off.message.as_str()), (Status::Fail, Some("gruntas server install"), "The server is not installed"));
         assert_fixed_by_a_visible_command(&off);
+        // Installed, it passes as `always_on` did until 2026-12-11, and
+        // says what stands in the way and its fix.
         let linger = server(&here, &record("limited", &[("linger_off", Some("sudo loginctl enable-linger ada")), ("on_battery", None)]));
-        assert_eq!((linger.status, linger.fix.as_deref()), (Status::Fail, Some("sudo loginctl enable-linger ada")));
+        assert_eq!((linger.status, linger.fix.as_deref(), linger.message.as_str()), (Status::Pass, None, "The server is installed, but: linger_off says — sudo loginctl enable-linger ada"));
         let stopped = server(&here, &record("stopped", &[("not_running", Some("gruntas server start")), ("accept_off", Some("gruntas server accept on"))]));
-        assert_eq!((stopped.status, stopped.fix.as_deref()), (Status::Fail, Some("gruntas server start")));
+        assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says — gruntas server start"));
         // Not announced yet has no blocker: the record says why.
         let unseen = server(&here, &record("limited", &[]));
-        assert_eq!((unseen.status, unseen.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
-        // On battery and seen by no other machine (its announcement lapsed,
-        // or was never sent) is not held back by its battery alone.
+        assert_eq!(unseen.status, Status::Pass);
+        assert!(unseen.message.ends_with("gruntas server status"), "{}", unseen.message);
+        // On battery and seen by no other machine is not held back by its
+        // battery alone: it says so, still a pass while installed.
         let unseen_on_battery = server(&here, &Served::Record { state: "limited", reachable: false, blockers: vec![("on_battery", "On battery".into(), None)] });
-        assert_eq!(unseen_on_battery.status, Status::Fail);
-        let unread = server(&here, &Served::Unreadable("the socket is not ours".into()));
+        assert_eq!((unseen_on_battery.status, unseen_on_battery.message.as_str()), (Status::Pass, "The server is installed, but: On battery"));
+        let unread = server(&here, &Served::Unreadable("the socket is not ours".into(), false));
         assert_eq!((unread.status, unread.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
+        let unread_installed = server(&here, &Served::Unreadable("the socket is not ours".into(), true));
+        assert_eq!((unread_installed.status, unread_installed.fix.as_deref()), (Status::Pass, None));
     }
 
     /// R-SRV-12: skipped when declined, when the machine is not registered

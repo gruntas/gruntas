@@ -412,6 +412,12 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         found.held = true;
         plan = service::install(platform, &file, uid, &user, login, &text, &found);
     }
+    // A loaded agent whose file changed only in what it does not reload
+    // for (its PATH): said, since the change waits for its next load.
+    if say && platform == service::Platform::Launchd && active && plan.write && plan.steps.is_empty() {
+        let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
+        let _ = writeln!(out, "the server's PATH is updated: it applies when the agent next loads (`gruntas server uninstall`, then `gruntas server install`, applies it now)");
+    }
     for step in plan.steps {
         let c = &step.argv;
         said(ctx, c);
