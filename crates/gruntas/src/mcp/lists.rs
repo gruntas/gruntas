@@ -272,9 +272,13 @@ struct ReadArgs {
 pub(crate) fn list(env: &dyn Fn(&str) -> String, version: &str, r: &Registration, args: &Value) -> Outcome {
     let a: ListArgs = arguments(args, "gruntas_list takes a key and a title, and optionally a reference, state, pr and tasks (id, title, reference, depends_on, estimate_minutes)")?;
     let activity = Activity::List { session_id: r.session_id.clone(), key: a.key, title: a.title, reference: a.reference, tasks: a.tasks, state: a.state, pr: a.pr };
-    let answer = tell(env, version, r, activity)?;
+    // Before the call, and after it too: its own replay may drop one.
+    let mut dropped = dropped(env, &r.session_id);
+    let answer = tell(env, version, r, activity);
+    dropped.extend(self::dropped(env, &r.session_id));
+    let answer = answer.map_err(|e| telling(e, &dropped))?;
     let l = answer.list.ok_or_else(|| fail("bad_answer", "the gruntas daemon answered no list (a gruntas too old to keep them)"))?;
-    let mut text = written(&l, &r.session_id);
+    let mut text = before(&dropped, written(&l, &r.session_id));
     if !answer.answered.is_empty() {
         text.push_str(&format!("\n\n{} answered decision(s) to apply; mark each applied with gruntas_resolve once you have:\n", answer.answered.len()));
         // Who answered goes with each, as at a turn's end (D14).
@@ -289,9 +293,38 @@ pub(crate) fn list(env: &dyn Fn(&str) -> String, version: &str, r: &Registration
 pub(crate) fn list_task(env: &dyn Fn(&str) -> String, version: &str, r: &Registration, args: &Value) -> Outcome {
     let a: TaskArgs = arguments(args, "gruntas_list_task takes a list and a task, and optionally a state, pr, note and evidence")?;
     let activity = Activity::ListTask { session_id: r.session_id.clone(), key: a.list, task: a.task, state: a.state, pr: a.pr, note: a.note, evidence: a.evidence };
-    let answer = tell(env, version, r, activity)?;
+    // Before the call, and after it too: its own replay may drop one.
+    let mut dropped = dropped(env, &r.session_id);
+    let answer = tell(env, version, r, activity);
+    dropped.extend(self::dropped(env, &r.session_id));
+    let answer = answer.map_err(|e| telling(e, &dropped))?;
     let l = answer.list.ok_or_else(|| fail("bad_answer", "the gruntas daemon answered no list (a gruntas too old to keep them)"))?;
-    Ok((written(&l, &r.session_id), cleaned(json!({ "list": l }))))
+    Ok((before(&dropped, written(&l, &r.session_id)), cleaned(json!({ "list": l }))))
+}
+
+/// The changes `session` made while this machine could not reach the
+/// registry that were dropped since its last list call, the list claimed
+/// elsewhere meanwhile (central state D17): each told once.
+fn dropped(env: &dyn Fn(&str) -> String, session: &str) -> Vec<String> {
+    let Ok(socket) = gruntas_harness::daemon::socket(env) else { return Vec::new() };
+    socket.parent().map(|dir| gruntas_harness::sync::list_outbox::told(dir, session)).unwrap_or_default()
+}
+
+/// `text` after the `dropped` notices.
+fn before(dropped: &[String], text: String) -> String {
+    if dropped.is_empty() {
+        return text;
+    }
+    format!("{}\n\n{text}", dropped.join("\n"))
+}
+
+/// A refused call's `e`, saying the `dropped` notices too.
+fn telling(mut e: gruntas_api::Error, dropped: &[String]) -> gruntas_api::Error {
+    if !dropped.is_empty() {
+        let fix = before(dropped, e.fix());
+        e.body.insert("fix".into(), Value::String(fix));
+    }
+    e
 }
 
 /// `activity` told to this machine's daemon, its refusal under its own

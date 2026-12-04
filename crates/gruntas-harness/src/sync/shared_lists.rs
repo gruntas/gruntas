@@ -31,8 +31,9 @@
 //! the store (a tombstone) by the next daemon that writes in its project.
 //!
 //! **Offline**: with the registry unreachable the change is made in
-//! `lists.json` alone, as before the store; carrying it to the store later
-//! is the outbox's.
+//! `lists.json` alone, as before the store, and kept in the outbox
+//! (`list_outbox`), which carries it to the store later (D17); the outbox
+//! is sent before each change through the store.
 
 use crate::daemon::lists::Store;
 use gruntas_api::state::{self as wire, Hint, Put};
@@ -378,6 +379,11 @@ pub struct Round<'a> {
     /// The keys whose create by this change lost the race in the round
     /// before, to the list it now meets: the winner's, to join (D4).
     raced: HashSet<String>,
+    /// The project's list records the round read, by key.
+    stored: HashMap<String, &'a ListRecord>,
+    /// The keys the change sends whether or not it moved them in
+    /// `lists.json` (`send`).
+    send: std::cell::RefCell<HashSet<String>>,
 }
 
 impl Round<'_> {
@@ -410,6 +416,18 @@ impl Round<'_> {
     pub fn raced(&self, key: &str) -> bool {
         self.raced.contains(key)
     }
+
+    /// The store's copy of the list `key`, as this round read it.
+    pub fn stored(&self, key: &str) -> Option<&ListRecord> {
+        self.stored.get(key).copied()
+    }
+
+    /// The list `key` written to the store by this change even when
+    /// `lists.json` held it so already: one kept here, not in the store
+    /// yet (the outbox's, D17, D22).
+    pub(crate) fn send(&self, key: &str) {
+        self.send.borrow_mut().insert(key.to_string());
+    }
 }
 
 /// `change` made to the lists of `project` (canonical): through the store
@@ -420,8 +438,41 @@ impl Round<'_> {
 /// store's cap, and a round lost to another writer keep nothing.
 pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, project: Option<&str>, mut change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
     let (Some(sh), Some(project)) = (shared, project) else {
-        return Store::update(dir, now, |s| change(s, &Round::offline()));
+        return offline(dir, now, project, change);
     };
+    // What waits in the outbox goes first, so the store's copies this
+    // change reads over this machine's hold it (D17); while it can't, the
+    // change is kept here with it.
+    if !super::list_outbox::flush(dir, now, sh) {
+        return offline(dir, now, Some(project), change);
+    }
+    match rounds(dir, now, sh, project, &mut change)? {
+        Some(done) => Ok(done),
+        None => offline(dir, now, Some(project), change),
+    }
+}
+
+/// `change` made in `lists.json` alone, the lists of `project` it moved
+/// kept in the outbox to send later (D17).
+fn offline<T>(dir: &Path, now: jiff::Timestamp, project: Option<&str>, mut change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+    Store::update(dir, now, |s| {
+        let before = project.map(|p| s.records(p)).unwrap_or_default();
+        let t = change(s, &Round::offline())?;
+        if let Some(project) = project {
+            for (key, record) in s.records(project) {
+                if before.get(&key) != Some(&record) {
+                    super::list_outbox::queue(dir, project, &key, before.get(&key), &record).map_err(|e| Refusal::Invalid(format!("the change could not be kept to send to the store later: {e}")))?;
+                }
+            }
+        }
+        Ok(t)
+    })
+}
+
+/// `change`'s rounds through the store (the module's), a write that fails
+/// to reach the registry kept in the outbox; none when the store is not
+/// read, nothing changed.
+pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: &str, change: &mut impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Option<Result<T, Refusal>>> {
     // The keys whose create lost, with the version it tried.
     let mut lost: HashMap<String, u64> = HashMap::new();
     let mut refused = Vec::new();
@@ -429,8 +480,8 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         let read = match sh.read(project, now) {
             Ok(r) => r,
             Err(why) => {
-                eprintln!("gruntas: the store's lists could not be read ({why}); this change is kept on this machine");
-                return Store::update(dir, now, |s| change(s, &Round::offline()));
+                eprintln!("gruntas: the store's lists could not be read ({why}); this change is kept on this machine, to send when the registry is reached");
+                return Ok(None);
             }
         };
         if let Some(pause) = &sh.pause {
@@ -440,17 +491,21 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         // A lost create joins only a list written at the version it tried
         // or later: the winner's, not one a registry hid and then showed.
         let raced = read.held.iter().filter(|h| lost.get(&h.record.list.key).is_some_and(|v| h.version >= *v)).map(|h| h.record.list.key.clone()).collect();
-        let round = Round { ids: Some(&sh.ids), live: read.live.clone(), heads: read.heads, raced };
+        let stored = read.held.iter().map(|h| (h.record.list.key.clone(), &h.record)).collect();
+        let round = Round { ids: Some(&sh.ids), live: read.live.clone(), heads: read.heads, raced, stored, send: Default::default() };
         let mut conflicted = false;
         let done = Store::update(dir, now, |s| {
             s.adopt(read.held.iter().map(|h| &h.record), now);
             let before = s.records(project);
             let t = change(s, &round)?;
+            // Kept to send later only once the whole change stands.
+            let mut unsent = Vec::new();
             for (key, record) in s.records(project) {
-                if before.get(&key) == Some(&record) {
+                if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) {
                     continue;
                 }
                 let over = read.held.iter().find(|h| h.record.list.key == key);
+                let kept = record.clone();
                 let record = ListRecord { rulings: over.map(|h| h.record.rulings.clone()).unwrap_or_default(), ..record };
                 let id = sh.ids.list(&sh.ids.canonical_project(project), &key).to_string();
                 let sealed = sh.seal(&record, over, read.gone.get(&id).copied()).map_err(|r| match r {
@@ -467,17 +522,23 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
                         conflicted = true;
                         return Err(Refusal::Invalid("lost the race".into()));
                     }
-                    Err(Fault::Failed(why)) => eprintln!("gruntas: list {key:?} could not be written to the store ({why}); the change is kept on this machine"),
+                    Err(Fault::Failed(why)) => {
+                        eprintln!("gruntas: list {key:?} could not be written to the store ({why}); the change is kept on this machine, to send when the registry is reached");
+                        unsent.push((key, kept));
+                    }
                 }
+            }
+            for (key, kept) in unsent {
+                super::list_outbox::queue(dir, project, &key, before.get(&key), &kept).map_err(|e| Refusal::Invalid(format!("the change could not be kept to send to the store later: {e}")))?;
             }
             Ok(t)
         })?;
         match done {
             Err(_) if conflicted => continue,
-            Err(r) => return Ok(Err(r)),
+            Err(r) => return Ok(Some(Err(r))),
             Ok(t) => {
                 sh.prune(&read.held, now);
-                return Ok(Ok(t));
+                return Ok(Some(Ok(t)));
             }
         }
     }
@@ -485,7 +546,7 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         Some(r) => format!("the store's copy of a list in this project is refused ({r}), so the change was not made"),
         None => format!("the list kept changing in the store over {ATTEMPTS} tries; call again"),
     };
-    Ok(Err(Refusal::Invalid(why)))
+    Ok(Some(Err(Refusal::Invalid(why))))
 }
 
 /// Whether this machine is the one to judge an answer to `decision`, a

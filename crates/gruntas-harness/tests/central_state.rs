@@ -347,14 +347,14 @@ mod cs04 {
 
     const TOKEN: &str = "krowk_sk_cs04";
     const T0: u64 = 1_790_000_000;
-    const PROJECT: &str = "github.com/Acme/App";
-    const KEY: &str = "integration/central-state";
+    pub(super) const PROJECT: &str = "github.com/Acme/App";
+    pub(super) const KEY: &str = "integration/central-state";
 
-    struct Machine {
-        device: DeviceKey,
+    pub(super) struct Machine {
+        pub(super) device: DeviceKey,
         signing: [u8; 32],
         key: String,
-        dir: PathBuf,
+        pub(super) dir: PathBuf,
         /// Its head's version, as its daemon keeps it.
         head: AtomicU64,
         head_bytes: std::sync::Mutex<Option<Vec<u8>>>,
@@ -367,7 +367,7 @@ mod cs04 {
             Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}"), dir, head: AtomicU64::new(0), head_bytes: std::sync::Mutex::new(None) }
         }
 
-        fn signing(&self) -> SigningKey {
+        pub(super) fn signing(&self) -> SigningKey {
             SigningKey::from_secret(&self.signing).unwrap()
         }
 
@@ -375,24 +375,24 @@ mod cs04 {
             Subject { kind: DeviceKind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing().public() }
         }
 
-        fn client(&self, url: &str) -> Client {
+        pub(super) fn client(&self, url: &str) -> Client {
             Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
         }
     }
 
     /// The stand-in, and the person's three machines: the desk that started
     /// the device list, the laptop and a third it added.
-    struct Person {
-        _registry: gruntas_devregistry::Running,
-        url: String,
-        desk: Machine,
-        laptop: Machine,
-        third: Machine,
-        chain: Chain,
-        user: UserKey,
+    pub(super) struct Person {
+        pub(super) _registry: gruntas_devregistry::Running,
+        pub(super) url: String,
+        pub(super) desk: Machine,
+        pub(super) laptop: Machine,
+        pub(super) third: Machine,
+        pub(super) chain: Chain,
+        pub(super) user: UserKey,
     }
 
-    fn person() -> Person {
+    pub(super) fn person() -> Person {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let (desk, laptop, third) = (Machine::new("desk"), Machine::new("laptop"), Machine::new("third"));
@@ -411,13 +411,13 @@ mod cs04 {
 
     impl Person {
         /// `m`'s handle on the store, as its daemon connects it.
-        fn shared(&self, m: &Machine) -> Shared {
+        pub(super) fn shared(&self, m: &Machine) -> Shared {
             Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
         }
 
         /// `m`'s daemon publishes its head at `at`, naming the session
         /// records of `sessions` (D8).
-        fn head(&self, m: &Machine, shared: &Shared, sessions: &[&str], at: jiff::Timestamp) {
+        pub(super) fn head(&self, m: &Machine, shared: &Shared, sessions: &[&str], at: jiff::Timestamp) {
             let keys = UserKeys::new(self.user.clone(), []).unwrap();
             let signing = m.signing();
             let writer = Writer { device: m.device.id(), signing: &signing, keys: &keys, current_generation: self.chain.generation() };
@@ -433,29 +433,29 @@ mod cs04 {
 
         /// The list `key`'s record as the third machine reads it: its
         /// version and holder, and its tasks' ids.
-        fn read(&self, key: &str) -> Option<(u64, String, Vec<String>)> {
+        pub(super) fn read(&self, key: &str) -> Option<(u64, String, Vec<String>)> {
             self.shared(&self.third).list(PROJECT, key).unwrap().map(|h| (h.version, h.record.list.holder.session, h.record.list.tasks.iter().map(|t| t.id.clone()).collect()))
         }
     }
 
-    fn session(n: u8) -> String {
+    pub(super) fn session(n: u8) -> String {
         format!("0190f3c2-0000-7000-8000-0000000000{n:02x}")
     }
 
-    fn task(id: &str) -> NewTask {
+    pub(super) fn task(id: &str) -> NewTask {
         NewTask { id: id.into(), title: format!("task {id}"), ..NewTask::default() }
     }
 
-    fn list(session: &str, key: &str, tasks: Vec<NewTask>) -> Activity {
+    pub(super) fn list(session: &str, key: &str, tasks: Vec<NewTask>) -> Activity {
         Activity::List { session_id: session.into(), key: key.into(), title: format!("{key}, by {session}"), reference: None, tasks, state: None, pr: None }
     }
 
     /// A session of `project` on a machine whose daemon has `here`.
-    fn who(session: &str, here: &[&str]) -> Asker {
+    pub(super) fn who(session: &str, here: &[&str]) -> Asker {
         Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), here: here.iter().map(|s| s.to_string()).collect::<HashSet<_>>(), hosted: here.iter().map(|s| s.to_string()).collect() }
     }
 
-    fn now() -> jiff::Timestamp {
+    pub(super) fn now() -> jiff::Timestamp {
         jiff::Timestamp::now()
     }
 
@@ -696,35 +696,295 @@ mod cs04 {
 }
 
 /// CS05 — Queue offline list edits and upload existing lists.
+///
+/// The CS04 machines, the desk reaching the stand-in through a proxy the
+/// test takes down and brings back: "the stand-in down" as the desk sees
+/// it, the other machines still reaching it.
 mod cs05 {
+    use super::cs04::{list, now, person, session, task, who, Machine, Person, KEY, PROJECT};
+    use gruntas_client::host_command::DecideRequest;
+    use gruntas_client::lists::{Choice, DecisionState, Refusal};
+    use gruntas_client::protocol::{Attendance, Origin, OriginKind};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::daemon::lists::{take, Asker, Caller, Claim, Store};
+    use gruntas_harness::sync::list_outbox;
+    use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+    use std::collections::HashSet;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A TCP proxy to the stand-in that refuses and cuts every connection
+    /// while `down`.
+    struct Proxy {
+        url: String,
+        down: Arc<AtomicBool>,
+        /// Cuts a connection that writes a record, reads still answered.
+        writes_down: Arc<AtomicBool>,
+    }
+
+    impl Proxy {
+        fn to(registry: SocketAddr) -> Proxy {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1", l.local_addr().unwrap());
+            let (down, writes_down) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (d, w) = (down.clone(), writes_down.clone());
+            std::thread::spawn(move || {
+                for c in l.incoming() {
+                    let Ok(c) = c else { continue };
+                    if d.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let Ok(up) = TcpStream::connect(registry) else { continue };
+                    for (from, to, writes) in [(c.try_clone().unwrap(), up.try_clone().unwrap(), Some(w.clone())), (up, c, None)] {
+                        let d = d.clone();
+                        std::thread::spawn(move || pipe(from, to, &d, writes.as_deref()));
+                    }
+                }
+            });
+            Proxy { url, down, writes_down }
+        }
+
+        fn set_down(&self, down: bool) {
+            self.down.store(down, Ordering::SeqCst);
+        }
+    }
+
+    fn pipe(mut from: TcpStream, mut to: TcpStream, down: &AtomicBool, writes: Option<&AtomicBool>) {
+        from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            if down.load(Ordering::SeqCst) {
+                let _ = from.shutdown(std::net::Shutdown::Both);
+                let _ = to.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+            match from.read(&mut buf) {
+                Ok(n) if n > 0 && buf.starts_with(b"PUT ") && writes.is_some_and(|w| w.load(Ordering::SeqCst)) => {
+                    let _ = from.shutdown(std::net::Shutdown::Both);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                Ok(0) => {
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                    return;
+                }
+                Ok(n) if to.write_all(&buf[..n]).is_ok() => {}
+                Ok(_) => return,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// `m`'s handle on the store through `url`.
+    fn shared_via(p: &Person, m: &Machine, url: &str) -> Shared {
+        Shared::connect(Keys { api: Arc::new(m.client(url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(p.user.clone(), []).unwrap(), chain: p.chain.clone() }).unwrap()
+    }
+
+    fn sorted((v, h, mut t): (u64, String, Vec<String>)) -> (u64, String, Vec<String>) {
+        t.sort();
+        (v, h, t)
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// R-CST-16, D17: with the stand-in down the desk's agent adds a task;
+    /// it is kept on the desk and in its outbox. Meanwhile a session the
+    /// holder started on the laptop adds another. On reconnect the desk's
+    /// lands in the one list, merged by id with the laptop's.
     #[test]
-    #[ignore = "pending CS05: queue offline list edits and upload existing lists"]
     fn cs05_tasks_added_with_the_stand_in_down_land_on_reconnect_merged_with_another_machines() {
-        unimplemented!("CS05");
+        let p = person();
+        let px = Proxy::to(p._registry.addr());
+        let (desk, laptop) = (shared_via(&p, &p.desk, &px.url), p.shared(&p.laptop));
+        let (s, child) = (session(1), session(2));
+        p.head(&p.desk, &desk, &[&s], now());
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+
+        px.set_down(true);
+        let (l, _) = take(&p.desk.dir, &list(&s, KEY, vec![task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        assert_eq!(l.tasks.len(), 2, "taken on the desk");
+        assert!(list_outbox::pending(&p.desk.dir));
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "nothing reached the store");
+
+        let kid = Asker { caller: Caller { session: child.clone(), started_by: Some(s.clone()), continues: None }, project: PROJECT.into(), here: HashSet::from([child.clone()]), hosted: HashSet::from([child.clone()]) };
+        take(&p.laptop.dir, &list(&child, KEY, vec![task("c")]), &kid, Some(&laptop), now()).unwrap();
+        assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "c"]))));
+
+        px.set_down(false);
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(sorted), Some((3, s.clone(), ids(&["a", "b", "c"]))), "one list, both machines' tasks");
+        assert_eq!(p.shared(&p.third).lists(None).unwrap().len(), 1, "no duplicate");
+        assert!(!list_outbox::pending(&p.desk.dir), "the outbox is empty");
+        // Sent once: another flush writes nothing.
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(3));
     }
 
+    /// D22: two machines whose lists.json each hold the key upload one
+    /// list: tasks merged by id, every open decision kept, the most
+    /// recently updated copy's holder and title winning.
     #[test]
-    #[ignore = "pending CS05: queue offline list edits and upload existing lists"]
     fn cs05_two_machines_with_one_key_in_their_lists_json_upload_one_list_with_both_sets_of_tasks() {
-        unimplemented!("CS05");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (a, b) = (session(1), session(2));
+        let (t1, t2) = (now() - jiff::SignedDuration::from_secs(60), now());
+        // Kept before the store, as an older daemon kept them.
+        let claim = |holder: &str, title: &str, tasks| Claim { title: title.into(), reference: None, tasks, holder: holder.into(), started_by: None };
+        Store::update(&p.desk.dir, t1, |s| {
+            s.put(PROJECT, KEY, claim(&a, "the desk's", vec![task("a"), task("shared")]), t1)?;
+            let ask = serde_json::from_value(serde_json::json!({ "key": "order", "question": "Which first?", "options": ["a", "b"] })).unwrap();
+            s.ask(PROJECT, KEY, ask, &a, t1, gruntas_store::new_id).map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+        Store::update(&p.laptop.dir, t2, |s| s.put(PROJECT, KEY, claim(&b, "the laptop's", vec![task("b"), task("shared")]), t2).map(|_| ())).unwrap().unwrap();
+
+        assert!(list_outbox::pending(&p.desk.dir));
+        assert!(list_outbox::flush(&p.desk.dir, now(), &desk));
+        assert!(list_outbox::flush(&p.laptop.dir, now(), &laptop));
+
+        let all = p.shared(&p.third).lists(None).unwrap();
+        assert_eq!(all.len(), 1, "one list: {all:?}");
+        assert_eq!(p.read(KEY).map(sorted), Some((2, b.clone(), ids(&["a", "b", "shared"]))));
+        assert_eq!(all[0].record.list.title, "the laptop's", "the later copy's title");
+        assert_eq!(all[0].record.decisions.iter().map(|d| (d.question.as_str(), d.state)).collect::<Vec<_>>(), [("Which first?", DecisionState::Open)], "the desk's open decision kept");
+        // Once: a second start uploads nothing.
+        assert!(!list_outbox::pending(&p.desk.dir));
+        assert!(list_outbox::flush(&p.desk.dir, now(), &desk));
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(2));
     }
 
+    /// D17: the outbox is a file beside lists.json: a daemon that stops
+    /// with a change kept sends it after it starts again, from a fresh
+    /// handle on the store.
     #[test]
-    #[ignore = "pending CS05: queue offline list edits and upload existing lists"]
     fn cs05_the_outbox_outlives_a_daemon_restart() {
-        unimplemented!("CS05");
+        let p = person();
+        let px = Proxy::to(p._registry.addr());
+        let s = session(1);
+        {
+            let desk = shared_via(&p, &p.desk, &px.url);
+            take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+            px.set_down(true);
+            take(&p.desk.dir, &list(&s, KEY, vec![task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        }
+        // The daemon is gone; its outbox is on disk, private.
+        let outbox = p.desk.dir.join(list_outbox::OUTBOX);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&outbox).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1));
+
+        px.set_down(false);
+        let desk = p.shared(&p.desk);
+        assert!(list_outbox::pending(&p.desk.dir));
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "b"]))));
+        assert!(!list_outbox::pending(&p.desk.dir));
     }
 
+    /// D17: a replay whose write fails, the registry still answering
+    /// reads, stays in the outbox, and lands once writes go through.
     #[test]
-    #[ignore = "pending CS05: queue offline list edits and upload existing lists"]
+    fn cs05_a_replay_whose_write_fails_stays_queued_until_it_lands() {
+        let p = person();
+        let px = Proxy::to(p._registry.addr());
+        let desk = shared_via(&p, &p.desk, &px.url);
+        let s = session(1);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        px.set_down(true);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        px.set_down(false);
+        px.writes_down.store(true, Ordering::SeqCst);
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "nothing written");
+        assert!(list_outbox::pending(&p.desk.dir), "still queued");
+        px.writes_down.store(false, Ordering::SeqCst);
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "b"]))));
+        assert!(!list_outbox::pending(&p.desk.dir));
+    }
+
+    /// D17: a replay after the list was claimed elsewhere is dropped — the
+    /// claimer's list stays as it is — and the session's next list call
+    /// says so, once.
+    #[test]
     fn cs05_a_replay_after_the_list_was_claimed_elsewhere_is_dropped_and_the_next_gruntas_list_says_so() {
-        unimplemented!("CS05");
+        let p = person();
+        let px = Proxy::to(p._registry.addr());
+        let (desk, laptop) = (shared_via(&p, &p.desk, &px.url), p.shared(&p.laptop));
+        let (s, stranger) = (session(1), session(2));
+        p.head(&p.desk, &desk, &[&s], now());
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+
+        px.set_down(true);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        // The desk's head no longer names its session (it went quiet): the
+        // laptop's session claims the list.
+        p.head(&p.desk, &p.shared(&p.desk), &[], now());
+        take(&p.laptop.dir, &list(&stranger, KEY, vec![task("c")]), &who(&stranger, &[&stranger]), Some(&laptop), now()).unwrap();
+        assert_eq!(p.read(KEY).map(sorted), Some((2, stranger.clone(), ids(&["a", "c"]))));
+
+        px.set_down(false);
+        // The session's next list call replays the outbox first: the
+        // claimer's list, live on the laptop, stays as it is.
+        p.head(&p.laptop, &laptop, &[&stranger], now());
+        let e = take(&p.desk.dir, &list(&s, KEY, vec![task("d")]), &who(&s, &[&s]), Some(&desk), now()).unwrap_err();
+        assert_eq!(e, Refusal::LiveHolder { holder: stranger.clone() });
+        assert_eq!(p.read(KEY).map(sorted), Some((2, stranger.clone(), ids(&["a", "c"]))), "the replay is dropped");
+        assert!(!list_outbox::pending(&p.desk.dir));
+        let cached = Store::read(&p.desk.dir, now()).unwrap();
+        assert_eq!(cached.list(PROJECT, KEY).map(|l| l.holder.session.clone()), Some(stranger.clone()), "the desk's cache is the store's");
+
+        // gruntas_list reads what it is to be told after the call too.
+        let told = list_outbox::told(&p.desk.dir, &s);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(KEY) && told[0].contains("dropped") && told[0].contains(&stranger), "{}", told[0]);
+        assert!(list_outbox::told(&p.desk.dir, &s).is_empty(), "said once");
+        assert!(list_outbox::told(&p.desk.dir, &stranger).is_empty(), "to that session only");
     }
 
+    /// D22: an older device's decide, delivered to a new daemon as a host
+    /// command, is judged as today (the decide setting; never the asking
+    /// session) and the answer lands in the list record.
     #[test]
-    #[ignore = "pending CS05: queue offline list edits and upload existing lists"]
     fn cs05_an_older_devices_decide_to_a_new_daemon_is_judged_as_today_and_lands_in_the_list_record() {
-        unimplemented!("CS05");
+        let p = person();
+        let desk = p.shared(&p.desk);
+        let s = session(1);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        let ask = gruntas_client::lists::LocalCall::Ask { session: s.clone(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "order", "question": "Which first?", "options": ["a", "b"] })).unwrap()) };
+        let caller = Caller { session: s.clone(), ..Caller::default() };
+        let d = shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap().decision.unwrap();
+        // The daemon's handle, as `gruntas host` installs it.
+        let held = std::sync::Mutex::new(Some(desk));
+        shared_lists::install(Box::new(move || held.lock().unwrap().take().ok_or_else(|| "connected once".to_string())));
+
+        let sessions = p.desk.dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let from = p.laptop.device.id().to_string();
+        let request = |origin: Origin, choice: &str| DecideRequest { decision: d.id.clone(), choice: Choice::Option(choice.into()), origin, approval: None };
+        // The asking session's own answer is refused, as today.
+        let own = Origin { kind: OriginKind::Agent, session_id: Some(s.clone()), device: None, attendance: Some(Attendance::Attended), via: None, role: None };
+        let e = gruntas_harness::sync::lists::answer(&p.desk.dir, &sessions, "user", &from, &request(own, "a"), now()).unwrap().unwrap_err();
+        assert_eq!(e.code(), "not_permitted", "{e}");
+        let open = p.shared(&p.third).list(PROJECT, KEY).unwrap().unwrap();
+        assert_eq!(open.record.decisions[0].state, DecisionState::Open);
+
+        // A person's answer passes, and is in the list record.
+        let person_origin = Origin { kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None, via: None, role: None };
+        let answered = gruntas_harness::sync::lists::answer(&p.desk.dir, &sessions, "user", &from, &request(person_origin, "b"), now()).unwrap().unwrap();
+        assert_eq!(answered.state, DecisionState::Answered);
+        let held = p.shared(&p.third).list(PROJECT, KEY).unwrap().unwrap();
+        assert_eq!(held.version, open.version + 1);
+        let in_store = &held.record.decisions[0];
+        assert_eq!((in_store.state, in_store.answer.as_ref().map(|a| (a.choice.clone(), a.by.device.clone()))), (DecisionState::Answered, Some((Choice::Option("b".into()), from))));
     }
 }
 
