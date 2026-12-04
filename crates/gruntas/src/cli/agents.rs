@@ -1,8 +1,12 @@
 //! `gruntas status [project]` (once `gruntas agents`, still routed) and `gruntas ping <machine|session>` (R-STA-7,
 //! D5, D10): the status layer, read from this device.
 //!
-//! - `agents`: every machine's sealed status board (`sync::boards::read`),
-//!   as a tree by project, machine and parent session; each session with
+//! - `agents`: every machine's sessions, from the central store's sealed
+//!   session records where it publishes them and its sealed status board
+//!   where not (`sync::status_store::read`, central state D22: such a
+//!   machine "needs updating to show here live"; one whose head is not
+//!   fresh is "Last known <age> ago"), as a tree by project, machine and
+//!   parent session; each session with
 //!   its A2A state, its health, how long it has been quiet and its summary.
 //!   A machine is `SERVING` while its presence is live and `UNKNOWN` once it
 //!   lapsed (D4). "Quiet for" is the board's publish time less the session's
