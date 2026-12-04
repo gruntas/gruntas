@@ -81,6 +81,9 @@ const ANSWERED: &str = "step_answered";
 const OFFLINE: &str = "host_offline";
 const NOT_IN_REACH: &str = "not_in_reach";
 
+/// What a page of the store's lists starts with, in the lists tool.
+const STORE_PAGE: &str = "store/";
+
 /// The most pages of one machine's lists read for one look.
 const LIST_PAGES: usize = 16;
 
@@ -794,17 +797,24 @@ impl Reads<'_> {
                 answered(self.reach.ask(&machine, &HostCommand::Read { session, page: s("page") }))
             }
             tool::LISTS => {
-                let q = ListsQuery { project: s("project"), key: s("key"), page: s("page") };
                 // The store's lists once, for the machines whose lists are
-                // there; each other machine asked.
+                // there; each other machine asked. A page names where it
+                // came from: the store's start `store/`, and goes only there.
+                let page = s("page");
+                let store_page = page.as_deref().and_then(|p| p.strip_prefix(STORE_PAGE)).map(str::to_string);
                 let named = self.reach.named(s("machine").as_deref())?;
                 let fleet = self.reach.fleet;
                 let mut out = Vec::new();
                 // A store that does not read: every machine asked.
                 let mut stored = false;
-                if named.iter().any(|m| fleet.in_store(m))
-                    && let Some(page) = fleet.stored_lists(&q)
+                if (page.is_none() || store_page.is_some())
+                    && named.iter().any(|m| fleet.in_store(m))
+                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone() })
                 {
+                    let page = page.map(|mut p| {
+                        p.next = p.next.map(|n| format!("{STORE_PAGE}{n}"));
+                        p
+                    });
                     out.push(match page.and_then(|p| answered(Ok(HostAnswer::Lists(Box::new(p))))) {
                         Ok(v) => {
                             stored = true;
@@ -813,9 +823,14 @@ impl Reads<'_> {
                         Err(e) => json!({ "machine": "store", "error": e }),
                     });
                 }
-                let command = HostCommand::Lists(q);
-                for m in named.iter().filter(|m| !(stored && fleet.in_store(m))) {
-                    out.extend(self.each(Some(m), &command)?);
+                if store_page.is_none() {
+                    // Another machine's page is that machine's, never the
+                    // store's machines'.
+                    let skip = stored || page.is_some();
+                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page });
+                    for m in named.iter().filter(|m| !(skip && fleet.in_store(m))) {
+                        out.extend(self.each(Some(m), &command)?);
+                    }
                 }
                 Ok(Value::Array(out))
             }
