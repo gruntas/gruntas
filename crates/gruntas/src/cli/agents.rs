@@ -52,6 +52,10 @@ pub(crate) struct Machine {
     pub(crate) needs_update: bool,
     /// What its head caught, and its records refused.
     pub(crate) reports: Vec<String>,
+    /// Its change log, read from the store (central state D21): the
+    /// segments its head names, or none yet for a machine that announces
+    /// the store. None: it is asked for its changes.
+    pub(crate) changes: Option<Vec<host_command::Change>>,
 }
 
 /// A device whose board did not open: its id, its name and why.
@@ -78,7 +82,10 @@ fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
             None => if r.online { Health::Serving } else { Health::Unknown },
         };
         match r.board {
-            Ok(board) => machines.push(Machine { health, device: r.device, name, board, received_at: r.received_at, live: r.live, needs_update: r.needs_update, reports: r.reports }),
+            Ok(board) => {
+                let changes = r.changes.or_else(|| reading.capable.contains(&r.device.to_ascii_lowercase()).then(Vec::new));
+                machines.push(Machine { health, device: r.device, name, board, received_at: r.received_at, live: r.live, needs_update: r.needs_update, reports: r.reports, changes });
+            }
             Err(e) => unopened.push((r.device, name, e)),
         }
     }
@@ -512,6 +519,36 @@ pub(crate) fn ask_every(command: impl Fn(&str) -> HostCommand + Sync) -> Result<
 /// is this machine (gruntas-mcp's gruntas_lists reads this one itself):
 /// this machine's device id, and the answers.
 pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str) -> HostCommand + Sync) -> Result<(String, Vec<Asked>), Error> {
+    ask_where(want, |_| None, command).map(|(me, asked, _)| (me, asked))
+}
+
+/// gruntas-mcp's gruntas_changes (central state D21, R-CST-17): each
+/// machine whose change log is in the store answered from it after
+/// `since` its device, with nothing sent; every other asked, as
+/// `ask_every`. With the answers, "last known <age> ago" by device for
+/// each machine read from the store whose head is not fresh.
+pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Vec<Asked>, BTreeMap<String, String>), Error> {
+    let now = jiff::Timestamp::now();
+    let mut known = BTreeMap::new();
+    let (_, asked, machines) = ask_where(
+        |_, _| true,
+        |m| {
+            let log = m.changes.clone()?;
+            Some(Ok(HostAnswer::Changes(gruntas_harness::sync::god::changes::after(log, &since(&m.device)))))
+        },
+        |device| HostCommand::Changes { since: since(device) },
+    )?;
+    for m in machines.iter().filter(|m| m.changes.is_some()) {
+        if let Some(age) = last_known(m, now) {
+            known.insert(m.device.clone(), format!("last known {} ago", span(age)));
+        }
+    }
+    Ok((asked, known))
+}
+
+/// `ask_some`, each machine `here` answers for left unasked; with the
+/// machines read.
+fn ask_where(want: impl Fn(&str, bool) -> bool, here: impl Fn(&Machine) -> Option<Result<HostAnswer, (String, String)>> + Sync, command: impl Fn(&str) -> HostCommand + Sync) -> Result<(String, Vec<Asked>, Vec<Machine>), Error> {
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
@@ -525,9 +562,10 @@ pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str)
             let threads: Vec<_> = machines
                 .iter()
                 .map(|m| {
-                    let (a, command) = (&a, &command);
+                    let (a, command, here) = (&a, &command, &here);
                     s.spawn(move || {
                         let answer = match gruntas_client::e2e::DeviceId::parse(&m.device) {
+                            _ if let Some(answer) = here(m) => answer,
                             _ if m.health != Health::Serving => unknown(format!("{} is UNKNOWN: its presence lapsed, so it was not asked", m.name)),
                             None => unknown(format!("{}'s board names no device id", m.name)),
                             Some(d) => god::ask(a, &d, &m.name, &command(&m.device), god::ASK_WAIT),
@@ -539,7 +577,7 @@ pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str)
             threads.into_iter().zip(&machines).map(|(t, m)| t.join().unwrap_or_else(|_| (m.name.clone(), m.device.clone(), Err(("machine_unknown".into(), format!("asking {} failed here", m.name)))))).collect()
         });
         asked.extend(unopened.into_iter().map(|(d, n, e)| (n.clone(), d, unknown(format!("{n}'s status board does not open here: {e}")))));
-        Ok((me, asked))
+        Ok((me, asked, machines))
     })
 }
 
@@ -587,7 +625,7 @@ mod tests {
         ];
         let board = Board { device: "aa".into(), published_at: "2026-11-24T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
         let now: jiff::Timestamp = "2026-11-24T12:00:00Z".parse().unwrap();
-        let machines = [Machine { device: "aa".into(), name: "laptop".into(), health: Health::Serving, board, received_at: now, live: None, needs_update: false, reports: Vec::new() }];
+        let machines = [Machine { device: "aa".into(), name: "laptop".into(), health: Health::Serving, board, received_at: now, live: None, needs_update: false, reports: Vec::new(), changes: None }];
         let (tree, _) = tree(&machines, None, now);
         let sessions = tree[0]["machines"][0]["sessions"].as_array().unwrap();
         let rows: Vec<(&str, &Value)> = sessions.iter().map(|s| (s["id"].as_str().unwrap(), &s["continuedFrom"])).collect();

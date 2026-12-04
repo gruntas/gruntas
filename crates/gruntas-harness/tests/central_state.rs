@@ -13,7 +13,7 @@
 /// (`status_store::Publisher`, as `boards::tick` runs it) against one
 /// stand-in, read as `gruntas status` and `gruntas_status` read
 /// (`status_store::read`, which both call).
-mod cs03 {
+pub(crate) mod cs03 {
     use gruntas_api::sync::ListPost;
     use gruntas_api::Client;
     use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
@@ -52,22 +52,22 @@ mod cs03 {
     }
 
     /// One daemon: its announcer, its publisher and its sessions.
-    struct Daemon {
-        a: Announcer,
-        publisher: Publisher,
-        signing: SigningKey,
+    pub(crate) struct Daemon {
+        pub(crate) a: Announcer,
+        pub(crate) publisher: Publisher,
+        pub(crate) signing: SigningKey,
         name: &'static str,
     }
 
     /// The stand-in, and alpha and bravo on the person's list.
-    struct Person {
+    pub(crate) struct Person {
         _registry: gruntas_devregistry::Running,
-        alpha: Daemon,
-        bravo: Daemon,
-        cache: PathBuf,
+        pub(crate) alpha: Daemon,
+        pub(crate) bravo: Daemon,
+        pub(crate) cache: PathBuf,
     }
 
-    fn person(test: &str) -> Person {
+    pub(crate) fn person(test: &str) -> Person {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let (alpha, bravo) = (Machine::new("alpha"), Machine::new("bravo"));
@@ -97,7 +97,7 @@ mod cs03 {
         }
     }
 
-    fn task(id: &str, state: TaskState) -> Task {
+    pub(crate) fn task(id: &str, state: TaskState) -> Task {
         let now = jiff::Timestamp::now().to_string();
         let mut t = Task { id: id.into(), status: TaskStatus { state, message: Some(Message::text(format!("{id}-m"), format!("{id} at work"))), timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
         let g = &mut t.metadata.gruntas;
@@ -108,12 +108,12 @@ mod cs03 {
     }
 
     impl Daemon {
-        fn board(&self, tasks: Vec<Task>) -> Board {
+        pub(crate) fn board(&self, tasks: Vec<Task>) -> Board {
             Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
         }
 
         /// Its presence, naming the `state` capability or not.
-        fn announce(&self, capable: bool) {
+        pub(crate) fn announce(&self, capable: bool) {
             let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, assistant_record: 0, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() } };
             let sealed = presence::seal(&a, &self.a.keys, self.a.chain.generation(), &self.a.device).unwrap();
             self.a.api.put_presence(&sealed, 30).unwrap();
@@ -130,7 +130,7 @@ mod cs03 {
 
         /// Every machine as this one reads them, from the feed `source`
         /// gives (the registry, unless a test's).
-        fn read_from(&self, cache: &std::path::Path, source: Option<&dyn Source>) -> Reading {
+        pub(crate) fn read_from(&self, cache: &std::path::Path, source: Option<&dyn Source>) -> Reading {
             let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(format!("{}-{}", self.name, status_store::CACHE_FILE))) };
             match source {
                 Some(s) => status_store::read_from(&r, s).unwrap(),
@@ -139,7 +139,7 @@ mod cs03 {
         }
     }
 
-    fn machine<'a>(reading: &'a Reading, d: &Daemon) -> &'a Read {
+    pub(crate) fn machine<'a>(reading: &'a Reading, d: &Daemon) -> &'a Read {
         reading.machines.iter().find(|m| m.device == d.a.device.to_string()).unwrap_or_else(|| panic!("{} is not read: {reading:?}", d.name))
     }
 
@@ -785,24 +785,93 @@ mod cs06 {
     }
 }
 
-/// CS07 — Move the change log into the store.
+/// CS07 — Move the change log into the store. alpha's daemon as
+/// `boards::tick` runs it: its change log kept by `god::changes::Watch`,
+/// handed to its publisher, which writes it as segments its head names;
+/// read on bravo as gruntas_changes and the designated daemon read it
+/// (`status_store::read`, then `god::changes::after`).
 mod cs07 {
-    #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
-    fn cs07_working_input_required_working_between_two_looks_shows_all_three_in_gruntas_changes() {
-        unimplemented!("CS07");
+    use super::cs03::{machine, person, task, Daemon, Person};
+    use gruntas_client::host_command::Change;
+    use gruntas_client::status::{Task, TaskState};
+    use gruntas_harness::sync::god::changes::{after, Watch};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// A daemon's directory, where its change log is kept.
+    fn daemon_dir(p: &Person, name: &str) -> PathBuf {
+        let d = p.cache.join(format!("{name}-daemon"));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// One tick of `d`'s daemon at `at`, `tasks` on its board: a presence
+    /// refresh with it, the board looked at for changes, the log handed
+    /// to the publisher, its records written as due.
+    fn tick(d: &mut Daemon, dir: &std::path::Path, watch: &mut Watch, tasks: Vec<Task>, at: Instant) {
+        d.announce(true);
+        d.publisher.refreshed();
+        watch.observe(dir, &tasks, jiff::Timestamp::now());
+        d.publisher.log(watch.log());
+        let b = d.board(tasks);
+        d.publisher.publish(&b, &d.a, at).unwrap();
+    }
+
+    fn states(changes: &[Change], session: &str) -> Vec<TaskState> {
+        changes.iter().filter(|c| c.session == session).filter_map(|c| c.state).collect()
     }
 
     #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
+    fn cs07_working_input_required_working_between_two_looks_shows_all_three_in_gruntas_changes() {
+        let mut p = person("cs07-three");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        let base = Instant::now();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working)], base);
+        // The first look: what it read to is the next since.
+        let first = p.bravo.read_from(&p.cache, None);
+        let log = machine(&first, &p.alpha).changes.clone().expect("read from the store");
+        let since = after(log, "").at;
+        // Within a few seconds, a session works, asks for input and works
+        // again: each a look of the daemon, a second apart, the last
+        // write past the segment's coalescing.
+        for (i, state) in [TaskState::Working, TaskState::InputRequired, TaskState::Working].into_iter().enumerate() {
+            tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working), task("a-1", state)], base + Duration::from_secs(i as u64 + 1));
+        }
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working), task("a-1", TaskState::Working)], base + Duration::from_secs(9));
+        // The second look: all three, though its session record shows
+        // only the last.
+        let second = p.bravo.read_from(&p.cache, None);
+        let a = machine(&second, &p.alpha);
+        assert!(a.reports.is_empty(), "{:?}", a.reports);
+        let told = after(a.changes.clone().unwrap(), &since);
+        assert_eq!(states(&told.changes, "a-1"), [TaskState::Working, TaskState::InputRequired, TaskState::Working], "{told:?}");
+        assert!(states(&told.changes, "a-0").is_empty(), "nothing before the since: {told:?}");
+    }
+
+    #[test]
+    #[ignore = "pending CS04: the designated daemon reads lists from the store once CS04's list records land"]
     fn cs07_the_designated_daemon_sends_no_lists_or_changes_command_to_a_capable_machine() {
         unimplemented!("CS07");
     }
 
     #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
     fn cs07_an_offline_machines_changes_up_to_its_last_head_are_listed_marked_last_known() {
-        unimplemented!("CS07");
+        let mut p = person("cs07-offline");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        let base = Instant::now();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::Working)], base);
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::InputRequired)], base + Duration::from_secs(6));
+        // Stopped: its presence withdrawn, its records left.
+        p.alpha.a.api.delete_presence().unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        let a = machine(&reading, &p.alpha);
+        let live = a.live.as_ref().unwrap();
+        assert!(!live.fresh && live.head_received_at.is_some(), "last known, from its head: {a:?}");
+        assert!(a.reports.is_empty(), "every segment its head names was served: {:?}", a.reports);
+        let told = after(a.changes.clone().unwrap(), "");
+        assert_eq!(states(&told.changes, "a-1"), [TaskState::Working, TaskState::InputRequired]);
     }
 }
 

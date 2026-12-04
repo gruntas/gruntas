@@ -95,6 +95,13 @@ pub trait Fleet: Sync {
     /// `command` asked of the machine `to` (this one included), and its
     /// answer; `Err` is `(code, message)`.
     fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)>;
+    /// `machine`'s changes after `since`, read from its change log in the
+    /// store, when its state is read there (central state D21, D22: it
+    /// announces the `state` capability, or the store holds its records),
+    /// online or not; none: it is asked.
+    fn stored_changes(&self, _machine: &str, _since: &str) -> Option<ChangesSince> {
+        None
+    }
 }
 
 /// How a run's adapter is made for the designation (`account_adapter`).
@@ -615,6 +622,9 @@ impl Machines for Reach<'_> {
     }
 
     fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
+        if let Some(c) = self.fleet.stored_changes(machine, since) {
+            return Ok(c);
+        }
         match self.ask(machine, &HostCommand::Changes { since: since.into() })? {
             HostAnswer::Changes(c) => Ok(c),
             other => Err(format!("machine {} answered something else: {}", clean(machine), tag(&other))),
@@ -755,7 +765,8 @@ impl Reads<'_> {
             }
             tool::CHANGES => {
                 let since = s("since").ok_or_else(|| format!("{} takes since, an RFC 3339 time", tool::CHANGES))?;
-                Ok(Value::Array(self.each(s("machine").as_deref(), &HostCommand::Changes { since })?))
+                let stored = |m: &str| self.reach.fleet.stored_changes(m, &since).map(HostAnswer::Changes);
+                Ok(Value::Array(self.each_or(s("machine").as_deref(), &stored, &HostCommand::Changes { since: since.clone() })?))
             }
             tool::TRANSCRIPT => {
                 let (Some(machine), Some(session)) = (s("machine"), s("session")) else { return Err(format!("{} takes machine, session and page", tool::TRANSCRIPT)) };
@@ -779,11 +790,16 @@ impl Reads<'_> {
     /// `command` asked of the machine named, or of each in reach: each
     /// machine's answer, or why it gave none.
     fn each(&self, machine: Option<&str>, command: &HostCommand) -> Result<Vec<Value>, String> {
+        self.each_or(machine, &|_| None, command)
+    }
+
+    /// `each`, a machine `stored` answers for from the store left unasked.
+    fn each_or(&self, machine: Option<&str>, stored: &dyn Fn(&str) -> Option<HostAnswer>, command: &HostCommand) -> Result<Vec<Value>, String> {
         Ok(self
             .reach
             .named(machine)?
             .iter()
-            .map(|m| match self.reach.ask(m, command).and_then(|a| answered(Ok(a))) {
+            .map(|m| match stored(m).map_or_else(|| self.reach.ask(m, command), Ok).and_then(|a| answered(Ok(a))) {
                 Ok(v) => json!({ "machine": m, "answer": v }),
                 Err(e) => json!({ "machine": m, "error": e }),
             })
@@ -806,6 +822,49 @@ fn answered(a: Result<HostAnswer, String>) -> Result<Value, String> {
 struct Daemon<'a> {
     c: &'a super::auto::Config,
     a: &'a super::announce::Announcer,
+}
+
+/// The file under gruntas's home the designated daemon's store cache is
+/// kept in: its own, beside the one `gruntas status` keeps.
+pub const DAEMON_CACHE_FILE: &str = "state-cache-daemon.json";
+
+/// The machines as the designated daemon reaches them for state (central
+/// state D21, D22): a machine that publishes to the store (it announces
+/// the `state` capability, or the store holds its records) is read from
+/// there, online or not, and never asked for its changes; `fleet` is asked
+/// everything else. The store is read once, when first needed: one per
+/// look.
+pub struct FromStore<'a> {
+    pub fleet: &'a dyn Fleet,
+    pub reader: super::status_store::Reader<'a>,
+    reading: std::sync::OnceLock<Option<super::status_store::Reading>>,
+}
+
+impl<'a> FromStore<'a> {
+    pub fn new(fleet: &'a dyn Fleet, reader: super::status_store::Reader<'a>) -> FromStore<'a> {
+        FromStore { fleet, reader, reading: std::sync::OnceLock::new() }
+    }
+
+    fn reading(&self) -> Option<&super::status_store::Reading> {
+        self.reading.get_or_init(|| super::status_store::read(&self.reader).ok()).as_ref()
+    }
+}
+
+impl Fleet for FromStore<'_> {
+    fn online(&self) -> Vec<String> {
+        self.fleet.online()
+    }
+
+    fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)> {
+        self.fleet.ask(to, command)
+    }
+
+    fn stored_changes(&self, machine: &str, since: &str) -> Option<ChangesSince> {
+        let reading = self.reading()?;
+        let m = reading.machines.iter().find(|r| r.device.eq_ignore_ascii_case(machine));
+        let log = m.and_then(|r| r.changes.clone()).or_else(|| reading.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)).then(Vec::new))?;
+        Some(super::god::changes::after(log, since))
+    }
 }
 
 impl Fleet for Daemon<'_> {
@@ -875,7 +934,9 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
         };
         let store = super::records::Registry(&a.api);
         let adapter = |des: &Designation| account_adapter(&home, dir, des);
-        let fleet = Daemon { c, a: &a };
+        let daemon = Daemon { c, a: &a };
+        let cache = home.join(DAEMON_CACHE_FILE);
+        let fleet = FromStore::new(&daemon, super::status_store::Reader { api: &a.api, keys: &a.keys, chain: &a.chain, cache: Some(&cache) });
         let w = World { me: a.device, person: p, keys: &a.keys, chain: &a.chain, signing: &signing, store: &store, fleet: &fleet, dir, adapter: &adapter };
         for r in d.look(&w, Timestamp::now()) {
             if let Err(why) = &r.ended {

@@ -10,7 +10,7 @@
 use super::super::{arguments, Outcome};
 use crate::cli::{Asked, Machine};
 use gruntas_api::fail;
-use gruntas_client::host_command::{Change, HostAnswer, HostCommand, ListEvent};
+use gruntas_client::host_command::{Change, HostAnswer, ListEvent};
 use gruntas_client::status::TaskState;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -142,24 +142,27 @@ pub(super) fn changes(args: &Value) -> Outcome {
     let a: ChangesArgs = arguments(args, "gruntas_changes takes since: the since a gruntas_status or gruntas_changes returned, or an RFC 3339 time")?;
     let (each, rest) = since_for(&a.since).map_err(|why| fail("bad_arguments", why))?;
     let asked_since = |device: &str| each.get(&device.to_ascii_lowercase()).cloned().unwrap_or_else(|| rest.clone());
-    let asked = crate::cli::ask_every(|device| HostCommand::Changes { since: asked_since(device) })?;
-    Ok(told_changes(asked, &asked_since))
+    let (asked, last_known) = crate::cli::changes_every(asked_since)?;
+    Ok(told_changes(asked, &asked_since, &last_known))
 }
 
 /// Each machine's answer to `changes` as the tool says it: its changes,
 /// oldest first, or the machine listed as unknown with why; and the next
-/// `since`, an unknown machine's left where it was.
-fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String) -> (String, Value) {
+/// `since`, an unknown machine's left where it was. A machine in
+/// `last_known` (its device, how long ago) was read from the store and is
+/// offline: its changes up to its last head, said as last known.
+fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String, last_known: &BTreeMap<String, String>) -> (String, Value) {
     asked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut lines, mut unknown, mut answered, mut next) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, device, answer) in asked {
         let name = one_line(&name);
         let why = match answer {
             Ok(HostAnswer::Changes(c)) => {
-                lines.push(format!("{name}: {}since {}", if c.changes.is_empty() { "nothing " } else { "" }, c.since));
+                let known = last_known.get(&device);
+                lines.push(format!("{name}: {}since {}{}", if c.changes.is_empty() { "nothing " } else { "" }, c.since, known.map(|k| format!(" ({k})")).unwrap_or_default()));
                 lines.extend(c.changes.iter().map(change_line));
                 next.push((device.clone(), c.at.clone()));
-                answered.push(json!({ "name": name, "device": device, "since": c.since, "at": c.at, "changes": c.changes }));
+                answered.push(json!({ "name": name, "device": device, "since": c.since, "at": c.at, "changes": c.changes, "lastKnown": known }));
                 continue;
             }
             Ok(other) => other.refusal_line(&name).unwrap_or_else(|| format!("{name} answered as another command")),
@@ -247,7 +250,7 @@ mod tests {
 
     fn machine(name: &str, tasks: Vec<Task>) -> Machine {
         let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new() }
+        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new(), changes: None }
     }
 
     /// R-GOD-2: one line per session under its project and machine, one
@@ -283,12 +286,25 @@ mod tests {
             ("old".into(), "cc".into(), Err(("host_outdated".into(), "old: that machine needs updating — update gruntas there".into()))),
         ];
         let since = |d: &str| if d == "aa" { "2026-11-24T09:00:00Z".to_string() } else { rest.clone() };
-        let (text, data) = told_changes(asked, &since);
+        let (text, data) = told_changes(asked, &since, &BTreeMap::new());
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[..2], ["laptop: since 2026-11-24T09:00:00Z", "  2026-11-24T09:30:00Z  s1  completed  reported: built it"]);
         assert_eq!(lines[2..4], ["desk: unknown — desk didn't answer within 30 s", "old: unknown — old: that machine needs updating — update gruntas there"]);
         assert_eq!(data["unknown"].as_array().unwrap().len(), 2);
         assert_eq!(data["since"], "bb=2026-11-24T08:00:00Z,aa=2026-11-24T10:00:00Z,cc=2026-11-24T08:00:00Z");
+    }
+
+    /// CS07 (central state D21): an offline machine's changes, read from
+    /// its change log in the store up to its last head, are listed and
+    /// said as last known.
+    #[test]
+    fn cs07_an_offline_machines_changes_read_as_last_known() {
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None };
+        let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: change.at.clone(), changes: vec![change] })))];
+        let known = BTreeMap::from([("aa".to_string(), "last known 3m ago".to_string())]);
+        let (text, data) = told_changes(asked, &|_| "2026-11-24T09:00:00Z".to_string(), &known);
+        assert_eq!(text.lines().take(2).collect::<Vec<_>>(), ["laptop: since 2026-11-24T09:00:00Z (last known 3m ago)", "  2026-11-24T09:30:00Z  s1  input-required"]);
+        assert_eq!(data["machines"][0]["lastKnown"], "last known 3m ago");
     }
 
     /// R-CHG-1: a list's event reads with the list's key and title, the
