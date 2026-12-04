@@ -485,11 +485,11 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "logs", ..] => server::logs(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["host"] => server::status(ctx),
+        ["host"] => server::host_status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "serve", ..] => host::serve(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["host", "status", ..] => server::status(ctx),
+        ["host", "status", ..] => server::host_status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "attach", ..] => host::attach(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

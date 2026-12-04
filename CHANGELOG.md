@@ -19,28 +19,15 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-### Breaking change
+## [2026.12.2] - 2026-12-04
 
-- **`gruntas host status` is now `gruntas server status`.** It still runs, and
-  prints the server record. Its `--json` keeps every field it had, where it
-  had it, except one: the service file's path is `service.file`, since
-  `service` is now `{platform, file, unit}`.
-
-- **On Linux, run `gruntas server install` once to start at boot.** A server
-  installed before this release (`gruntas machines always-on on`) still
-  starts only when you log in and stops when you log out. Running
-  `gruntas server install` once turns on linger, so it starts at boot and keeps
-  running while you are logged out; until then `gruntas server status`
-  reports `linger_off`. A server running then is not restarted: its new unit
-  applies at its next start. gruntas never changes linger by itself.
-
-- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
-  this machine serves, or is held back only by its battery; otherwise it fails
-  with the first blocker's fix from `gruntas server status` (`gruntas server
-  install` when it is not installed). It is skipped when you declined the
-  server — a no at an earlier gruntas's first run counts — when this machine
-  is not registered for sync, and where there is no service. A script that
-  read `always_on` from `doctor --json` reads `server`.
+**Every machine of yours is ready for work from boot, and idle machines take
+it.** `gruntas server install` makes this machine's daemon a server that
+starts at boot on Linux (at login on macOS) and keeps running, and
+`gruntas server status` says in one line whether it serves your other
+machines, with one command for each thing in the way. A laptop on battery
+takes no one else's work, so first run now offers the server on every
+machine; and a delegated task goes to a machine with clearly more room.
 
 ### Added
 
@@ -135,6 +122,14 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **On Linux, run `gruntas server install` once to start at boot.** A server
+  installed before this release (`gruntas machines always-on on`) still
+  starts only when you log in and stops when you log out. Running
+  `gruntas server install` once turns on linger, so it starts at boot and keeps
+  running while you are logged out; until then `gruntas server status`
+  reports `linger_off`. A server running then is not restarted: its new unit
+  applies at its next start. gruntas never changes linger by itself.
+
 - **A delegated task goes to a machine with clearly more room.** A task
   handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
   to run on this machine unless it was busy, so your idle machines stayed idle.
@@ -163,6 +158,27 @@ breaking changes may affect it without notice.
   instead of `gruntas machines always-on on` or `gruntas host …`, which still
   work. `gruntas host` leaves `gruntas help` (`help --all` still lists it):
   every command under it is the server's now, and `host attach` stays, hidden.
+
+### Deprecated
+
+- **`gruntas host status --json` gives `service` as an object from
+  2026-12-11.** Today, under the old name, `service` is still the service
+  file's path (or null), as before; `gruntas server status --json` already
+  gives it as `{platform, file, unit}`, and from 2026-12-11 both names do.
+  A script that reads the path should read `service.file` from
+  `gruntas server status --json`.
+
+- **`gruntas doctor`'s `always_on` check becomes `server` on 2026-12-11.**
+  It is skipped, now and then, when you declined the server (a no at an
+  earlier gruntas's first run counts), when this machine is not registered
+  for sync, and where there is no service. Otherwise, until 2026-12-11, it
+  keeps its name and its meaning: it fails only when the server is not
+  installed, and an installed one passes, its line saying what stands in
+  the way and the fix. From 2026-12-11 it is named `server` in
+  `doctor --json`, and fails, exiting non-zero, on anything that keeps this
+  machine from serving but its battery (linger off, a stopped server, no
+  account ready, and the rest `gruntas server status` names). A script that
+  reads it by name should read either.
 
 ## [2026.12.1] - 2026-12-01
 
