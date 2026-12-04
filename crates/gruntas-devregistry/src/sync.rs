@@ -231,6 +231,9 @@ pub struct SyncStore {
     /// Person → their central state store (R-CST-1): sealed records by
     /// HMAC id, and the feed's sequence (`state.rs`).
     pub state: HashMap<String, crate::state::Store>,
+    /// Every store keeps every write, its first included: a test asked
+    /// (`state::hostile`, `record`).
+    pub state_recorded: bool,
     /// (Person, statistics id) → a machine's latest counts (R-STA-6).
     pub statistics: HashMap<(String, String), crate::status::Statistics>,
     /// The rings machines asked for, once per (person, digest) (the
