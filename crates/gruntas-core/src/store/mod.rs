@@ -444,8 +444,8 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
             return Err(Refusal::BrokenChain { version });
         }
     }
-    // After the pin, so old bytes served as a newer version read as the
-    // rollback they are.
+    // After the pin, so bytes older than the pin served as a later version
+    // read as the rollback they are.
     if version != stored.version {
         return Err(Refusal::Unreadable(format!("it is signed as version {version}, but the registry served it as version {}", stored.version)));
     }

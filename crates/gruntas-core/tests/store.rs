@@ -343,7 +343,7 @@ mod native {
                 assert!(s.bytes.len() >= store::PAD_UNIT);
             }
         }
-        assert!(store::seal(&store::Write { kind: Kind::Answer, id: RecordId([2; 32]), version: 2, previous: Some(b"x"), body: b"{}" }, &writer(&p, "alpha")).is_err(), "an answer is written once");
+        assert_eq!(store::seal(&store::Write { kind: Kind::Answer, id: RecordId([2; 32]), version: 2, previous: Some(b"x"), body: b"{}" }, &writer(&p, "alpha")).unwrap_err().code(), "broken_chain", "an answer is written once");
     }
 
     /// Writes `fixtures/store_vectors.json` when `UPDATE=1`; otherwise
@@ -519,11 +519,13 @@ mod native {
             created: &'a str,
             answer: [u8; 16],
             question: Option<[u8; 32]>,
+            /// Sealed under generation 1, before charlie's removal.
+            old: bool,
         }
 
         impl<'a> A<'a> {
             fn new(by: &'a Dev, decision: &'a Decision, n: u8, created: &'a str) -> A<'a> {
-                A { by, person: false, approval: None, verified: false, decision, choice: Choice::Option("a".into()), created, answer: [n; 16], question: None }
+                A { by, person: false, approval: None, verified: false, decision, choice: Choice::Option("a".into()), created, answer: [n; 16], question: None, old: false }
             }
             fn person(mut self, approval: Option<&'a SigningKey>) -> Self {
                 self.person = true;
@@ -548,13 +550,14 @@ mod native {
                 device: a.by.id().to_string(),
                 origin: IntentOrigin { kind: if a.person { OriginKind::Person } else { OriginKind::Agent }, session: (!a.person).then(|| "0190f3c2-0000-7000-8000-0000000000cc".into()), attended: true, via: None, role: None, ancestry: Vec::new() },
                 basis: None,
-                generation: 2,
+                generation: if a.old { 1 } else { 2 },
                 answer: a.id(),
                 created_at: a.created.into(),
                 not_after: not_after.to_string(),
                 verified: a.verified,
             };
-            let (id, s) = intent::seal_intent(&i, a.approval, &g.ids, &g.writer(a.by)).unwrap();
+            let old = Writer { device: a.by.id(), signing: &a.by.signing, keys: &g.old_keys, current_generation: 1 };
+            let (id, s) = intent::seal_intent(&i, a.approval, &g.ids, &if a.old { old } else { g.writer(a.by) }).unwrap();
             json!({"kind": Kind::Answer, "id": id.to_string(), "version": 1, "sealed": e2e::hex(&s.bytes)})
         }
 
@@ -611,6 +614,7 @@ mod native {
                 rec("a version past the next is taken: the ones between are gone", Kind::List, list_id, 2, &v2.bytes, Some(Pin { version: 0, hash: [0; 32] }), ok(&g.bravo, b2)),
                 rec("a head opens", Kind::Head, head_id, 1, &head.bytes, None, ok(&g.alpha, &head_json)),
                 rec("a lower version than the pin is a rollback", Kind::List, list_id, 1, &v1.bytes, Some(v2.pin), refused("rollback")),
+                rec("bytes older than the pin served as a later version are a rollback", Kind::List, list_id, 3, &v1.bytes, Some(v2.pin), refused("rollback")),
                 rec("the pinned version with other bytes is a fork", Kind::List, list_id, 2, &v2_fork.bytes, Some(v2.pin), refused("fork")),
                 rec("the next version not chaining from the pin is a broken chain", Kind::List, list_id, 2, &v2_unchained.bytes, Some(v1.pin), refused("broken_chain")),
                 rec("a signer never on the list", Kind::Session, session_id, 1, &stranger.bytes, None, refused("unlisted_signer")),
@@ -667,6 +671,11 @@ mod native {
             {
                 let any = A::new(&g.phone, &withdrawn, 12, "2026-12-04T09:10:00Z").person(Some(&g.approval));
                 cases.push(fold_case(&g, "a withdrawn decision takes no answer", vec![withdrawn.clone()], vec![], vec![seal_answer(&g, &list_id, &any)], "2026-12-04T10:00:00Z", json!([folded("d-4", Value::Null, vec![], vec![], vec![(any.id(), "closed")])])));
+            }
+
+            {
+                let before = A { old: true, ..A::new(&g.phone, &d, 13, "2026-12-04T09:10:00Z").person(Some(&g.approval)) };
+                cases.push(fold_case(&g, "an answer sealed before a rotation still counts: written once, it is never resealed", vec![d.clone()], vec![], vec![seal_answer(&g, &list_id, &before)], "2026-12-04T10:00:00Z", json!([folded("d-1", eff(&before, "person", false), vec![], vec![], vec![])])));
             }
 
             let mut out = json!({
