@@ -38,8 +38,10 @@ use gruntas_api::state::{self as wire, Put};
 use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Kind as DeviceKind};
 use gruntas_client::e2e::{self, DeviceId, SigningKey};
+use gruntas_client::host_command::Change;
 use gruntas_client::presence;
 use gruntas_client::status::{self, Board, Health, Task, TaskState};
+use gruntas_client::store::changes::{open_segment, seal_segment, segments, Segment};
 use gruntas_client::store::head::{open_head, seal_head, Head, HeadEntry};
 use gruntas_client::store::session::{open_session, seal_session, SessionRecord};
 use gruntas_client::store::{self, id_key, IdKey, Kind, Pin, RecordId, Refusal, Stored};
@@ -72,6 +74,11 @@ pub struct Publisher {
     /// After a failure other than a conflict, nothing is tried before
     /// then: a registry without the store is not asked every second.
     rest_until: Option<Instant>,
+    /// The change log's segments to publish (D21), by number, and what
+    /// they were cut from: its length and its first and last change's
+    /// times.
+    log: Vec<(u64, Vec<Change>)>,
+    log_of: Option<(usize, String, String)>,
 }
 
 /// How long a failed publish rests before it is tried again: a presence
@@ -93,6 +100,9 @@ struct Mine {
     /// The session records this daemon writes: the Task last written, and
     /// when (none: not since the publisher started).
     written: BTreeMap<RecordId, (Option<Task>, Option<Instant>)>,
+    /// The change-log segments this daemon writes, by number: their id,
+    /// the changes last written, and when (D21).
+    segments: BTreeMap<u64, Written>,
     /// Session records another of the person's machines wrote last, by a
     /// signature this daemon verified, with that record's publish time.
     /// While its Task here is over (a terminal state, or its harness not
@@ -106,6 +116,10 @@ struct Mine {
     /// The ids and versions the last head named.
     named: Option<Vec<HeadEntry>>,
 }
+
+/// A segment this daemon writes: its id, the changes last written, and
+/// when.
+type Written = (RecordId, Option<Vec<Change>>, Option<Instant>);
 
 /// An error: `(code, message)`.
 type Failed = (String, String);
@@ -122,7 +136,18 @@ impl Publisher {
     /// A publisher whose signing key is in `home`'s keystore (gruntas's
     /// home, `~/.gruntas`).
     pub fn new(home: Option<PathBuf>) -> Publisher {
-        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None }
+        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None }
+    }
+
+    /// The daemon's change log as it now stands, oldest first (its last 24
+    /// hours, `god::changes`): written as its segments at the next tick,
+    /// each as it changed, at most once every `boards::COALESCE`.
+    pub fn log(&mut self, changes: &[Change]) {
+        let of = (changes.len(), changes.first().map(|c| c.at.clone()).unwrap_or_default(), changes.last().map(|c| c.at.clone()).unwrap_or_default());
+        if self.log_of.as_ref() != Some(&of) {
+            self.log = segments(changes);
+            self.log_of = Some(of);
+        }
     }
 
     /// A publisher signing with `signing` (its secret), not the keystore's.
@@ -170,6 +195,7 @@ impl Publisher {
             // refuses one sealed under an older one.
             mine.generation = a.chain.generation();
             mine.written.values_mut().for_each(|w| *w = (None, None));
+            mine.segments.values_mut().for_each(|w| (w.1, w.2) = (None, None));
             self.head_owed = true;
         }
         if !mine.synced {
@@ -178,6 +204,7 @@ impl Publisher {
         let owed = self.head_owed;
         mine.conflicted = false;
         let sessions = mine.write_sessions(board, a, now);
+        let log = mine.write_log(&self.log, a, now);
         let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
         if head.is_ok() {
             self.head_owed = false;
@@ -186,7 +213,7 @@ impl Publisher {
         if mine.conflicted || matches!(&head, Err((code, _)) if code == wire::CONFLICT) {
             mine.synced = false;
         }
-        sessions.and(head)
+        sessions.and(log).and(head)
     }
 
     fn setup(&self, a: &Announcer) -> Result<Mine, Failed> {
@@ -199,13 +226,14 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None })
     }
 }
 
 impl Mine {
-    /// The store's session and head records read whole: their versions
-    /// and bytes, and which session records this device wrote last.
+    /// The store's session, head and change-log records read whole: their
+    /// versions and bytes, which session records this device wrote last,
+    /// and the segments it wrote, with what they hold.
     fn sync(&mut self, a: &Announcer) -> Result<(), Failed> {
         let (feed, whole) = snapshot(&a.api).map_err(|e| api_failed(&e))?;
         // A tombstone learnt from a conflict stays: the snapshot does not
@@ -213,10 +241,25 @@ impl Mine {
         self.stored.retain(|_, (_, bytes)| bytes.is_empty());
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         self.taken.clear();
+        // Rebuilt from a whole snapshot: a segment it does not hold is
+        // written again, not left out of the head.
+        if whole {
+            self.segments.clear();
+        }
         for r in feed.records {
             let Some(id) = RecordId::parse(&r.id) else { continue };
-            if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head) {
+            if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes) {
                 continue;
+            }
+            if r.kind == wire::Kind::Changes {
+                let stored = Stored { id, kind: Kind::Changes, version: r.version, sealed: r.sealed.clone() };
+                // One that does not open (sealed under an older generation)
+                // is kept, so its rewrite chains from it.
+                if let Ok((s, o)) = open_segment(&stored, None, &self.ids, &reader)
+                    && o.signer == self.device
+                {
+                    self.segments.insert(s.segment, (id, Some(s.changes), None));
+                }
             }
             if r.kind == wire::Kind::Session {
                 // Who wrote it is the record's verified signature, never
@@ -244,10 +287,12 @@ impl Mine {
         Ok(())
     }
 
-    /// The ids of the session records this daemon writes that the store
-    /// holds live: what its head names.
+    /// The ids of the session records and change-log segments this daemon
+    /// writes that the store holds live: what its head names.
     fn live(&self) -> Vec<HeadEntry> {
-        self.written.keys().filter_map(|id| self.stored.get(id).filter(|(_, b)| !b.is_empty()).map(|(v, _)| HeadEntry { id: id.to_string(), kind: Kind::Session, version: *v })).collect()
+        let entry = |id: &RecordId, kind: Kind| self.stored.get(id).filter(|(_, b)| !b.is_empty()).map(|(v, _)| HeadEntry { id: id.to_string(), kind, version: *v });
+        let sessions = self.written.keys().filter_map(|id| entry(id, Kind::Session));
+        sessions.chain(self.segments.values().filter_map(|(id, ..)| entry(id, Kind::Changes))).collect()
     }
 
     /// Whether the records the head would name now are other than those
@@ -314,6 +359,62 @@ impl Mine {
                     self.stored.remove(&id);
                 }
                 // Kept, so the removal is tried again next tick.
+                Err(e) => {
+                    first.get_or_insert(api_failed(&e));
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// The change log's segments `log` written as they changed, at most
+    /// once every `boards::COALESCE` each, oldest first: one held back (by
+    /// its coalescing, or a failure) holds back every later one, so no
+    /// reader is served a later change while an earlier one is unwritten
+    /// and reads past it. Those past the log (older than it keeps) are
+    /// removed. The first failure is returned.
+    fn write_log(&mut self, log: &[(u64, Vec<Change>)], a: &Announcer, now: Instant) -> Result<(), Failed> {
+        let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
+        let mut first: Option<Failed> = None;
+        for (n, changes) in log {
+            let id = self.ids.changes(&self.device, *n);
+            let (last, at) = self.segments.get(n).map(|(_, l, at)| (l.as_ref(), *at)).unwrap_or((None, None));
+            if last == Some(changes) {
+                continue;
+            }
+            if at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
+                break;
+            }
+            let segment = Segment { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), segment: *n, changes: changes.clone() };
+            let ids = &self.ids;
+            match put(&mut self.stored, a, wire::Kind::Changes, id, wire::Hint::None, |version, previous| seal_segment(&segment, version, previous, ids, &writer).map(|(_, s)| s)) {
+                Ok(()) => {
+                    self.segments.insert(*n, (id, Some(changes.clone()), Some(now)));
+                }
+                Err(e) => {
+                    self.conflicted |= e.0 == wire::CONFLICT;
+                    first.get_or_insert(e);
+                    break;
+                }
+            }
+        }
+        let gone: Vec<u64> = self.segments.keys().filter(|n| !log.iter().any(|(m, _)| m == *n)).copied().collect();
+        for n in gone {
+            let id = self.segments[&n].0;
+            let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
+                self.segments.remove(&n);
+                continue;
+            };
+            match a.api.remove_state_record(&id.to_string(), version) {
+                Ok(t) => {
+                    self.segments.remove(&n);
+                    self.stored.insert(id, (t.version.max(version.saturating_add(1)), Vec::new()));
+                }
+                Err(e) if e.code() == wire::CONFLICT || e.status == 404 => {
+                    self.conflicted |= e.code() == wire::CONFLICT;
+                    self.segments.remove(&n);
+                    self.stored.remove(&id);
+                }
                 Err(e) => {
                     first.get_or_insert(api_failed(&e));
                 }
@@ -412,12 +513,21 @@ pub struct Read {
     pub needs_update: bool,
     /// What its head caught, and the records of it refused.
     pub reports: Vec<String>,
+    /// Read from the store: its change log, oldest first, from the
+    /// segments its head names (D21); its last known when `live` is not
+    /// fresh. None: read through its board.
+    pub changes: Option<Vec<Change>>,
 }
 
 /// Every machine, and what was said of the read as a whole.
 #[derive(Debug, Default)]
 pub struct Reading {
     pub machines: Vec<Read>,
+    /// The machines, in lowercase hex, whose announcement names the `state`
+    /// capability: their state is read from the store, never asked of them
+    /// (D22), whether or not it holds any of theirs yet.
+    /// Empty when the store could not be read.
+    pub capable: Vec<String>,
     /// The registry could not be reached, so the cache was read as it was;
     /// or the store's id key could not be read.
     pub notes: Vec<String>,
@@ -514,6 +624,7 @@ impl Cache {
         let kind = match c.kind {
             wire::Kind::Session => Kind::Session,
             wire::Kind::Head => Kind::Head,
+            wire::Kind::Changes => Kind::Changes,
             _ => return None,
         };
         Some(Stored { id, kind, version: c.version, sealed: e2e::unhex(&c.sealed)? })
@@ -571,8 +682,12 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         .collect();
     let now = jiff::Timestamp::now();
     let used = !cache.pins.is_empty();
+    let mut caught_up = false;
     let changed = match catch_up(&mut cache, source, now) {
-        Ok(changed) => changed,
+        Ok(changed) => {
+            caught_up = true;
+            changed
+        }
         Err(e) if e.status == 404 => {
             // A registry without the store: every machine by its board.
             if used {
@@ -626,8 +741,13 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         };
         let received_at = jiff::Timestamp::now();
         let board = record.and_then(|rec| DeviceId::parse(&device).ok_or_else(|| "not a device id".to_string()).and_then(|d| status::open_board(&rec.sealed, &d, r.keys, r.chain)));
-        reading.machines.push(Read { needs_update: !capable.contains(&key), device, online, received_at, board, live: None, reports });
+        reading.machines.push(Read { needs_update: !capable.contains(&key), device, online, received_at, board, live: None, reports, changes: None });
     }
+    // Only a store read whole speaks for a machine with nothing in it.
+    if caught_up && ids.is_some() {
+        reading.capable = capable.into_iter().collect();
+    }
+    reading.capable.sort();
     if let Some(path) = r.cache
         && let Err(e) = cache.save(path)
     {
@@ -644,7 +764,8 @@ type Changed = BTreeMap<String, Option<Cached>>;
 /// what it held, a cursor's records and tombstones are applied over it. A
 /// cursor the registry no longer knows starts again from the snapshot.
 /// Every page is read before any is applied, so a catch-up that fails
-/// part way changes nothing. Only session and head records are kept.
+/// part way changes nothing. Only session, head and change-log records
+/// are kept.
 fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Result<Changed, gruntas_api::Error> {
     let mut since = cache.cursor;
     let mut pages = Vec::new();
@@ -680,7 +801,7 @@ fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Res
     }
     for feed in pages {
         for r in feed.records {
-            if RecordId::parse(&r.id).is_none() || !matches!(r.kind, wire::Kind::Session | wire::Kind::Head) {
+            if RecordId::parse(&r.id).is_none() || !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes) {
                 continue;
             }
             let sealed = e2e::hex(&r.sealed);
@@ -700,19 +821,29 @@ fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Res
 }
 
 /// One machine's records as opened: its head with when it was received,
-/// and its sessions with their ids, versions and receipts.
+/// its sessions with their ids, versions and receipts, and its change-log
+/// segments with their ids and versions.
 #[derive(Default)]
 struct Opened {
     head: Option<(Head, jiff::Timestamp)>,
     sessions: Vec<(RecordId, u64, SessionRecord, jiff::Timestamp)>,
+    segments: Vec<(RecordId, u64, Segment)>,
     reports: Vec<String>,
 }
 
-/// A session or head record opened against `pin`.
-fn open_one(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, reader: &store::Reader<'_>) -> Result<(Result<SessionRecord, Head>, store::Opened), Refusal> {
+/// A record's body, as opened.
+enum Body {
+    Session(Box<SessionRecord>),
+    Head(Head),
+    Segment(Segment),
+}
+
+/// A session, head or change-log record opened against `pin`.
+fn open_one(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, reader: &store::Reader<'_>) -> Result<(Body, store::Opened), Refusal> {
     match stored.kind {
-        Kind::Head => open_head(stored, pin, ids, reader).map(|(h, o)| (Err(h), o)),
-        _ => open_session(stored, pin, ids, reader).map(|(s, o)| (Ok(s), o)),
+        Kind::Head => open_head(stored, pin, ids, reader).map(|(h, o)| (Body::Head(h), o)),
+        Kind::Changes => open_segment(stored, pin, ids, reader).map(|(s, o)| (Body::Segment(s), o)),
+        _ => open_session(stored, pin, ids, reader).map(|(s, o)| (Body::Session(Box::new(s)), o)),
     }
 }
 
@@ -731,7 +862,11 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         let entry = cache.records[&name].clone();
         let Some(stored) = Cache::stored(id, &entry) else { continue };
         let pin = cache.pin(&name);
-        let what = if stored.kind == Kind::Head { "head" } else { "session record" };
+        let what = match stored.kind {
+            Kind::Head => "head",
+            Kind::Changes => "change-log segment",
+            _ => "session record",
+        };
         let (opened, at) = match open_one(&stored, pin.as_ref(), ids, reader) {
             Ok(o) => (o, entry.received()),
             Err(refusal) => {
@@ -756,8 +891,9 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         cache.pins.insert(name.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash), signer: o.signer.to_string() });
         let of = by.entry(o.signer.to_string()).or_default();
         match body {
-            Err(head) => of.head = Some((head, at)),
-            Ok(s) => of.sessions.push((id, o.version, s, at)),
+            Body::Head(head) => of.head = Some((head, at)),
+            Body::Session(s) => of.sessions.push((id, o.version, *s, at)),
+            Body::Segment(s) => of.segments.push((id, o.version, s)),
         }
     }
     for (signer, report) in refusals {
@@ -818,11 +954,8 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
     let mut resurrected: Vec<RecordId> = Vec::new();
     match &of.head {
         Some((head, _)) => {
-            // Its sessions only: no change-log segment is opened here, so
-            // none counts as served (D21 is another ticket's).
-            let mut named = head.clone();
-            named.records.retain(|e| e.kind == Kind::Session);
-            let mut served: Vec<(RecordId, u64)> = of.sessions.iter().map(|(id, v, ..)| (*id, *v)).collect();
+            let named = head;
+            let mut served: Vec<(RecordId, u64)> = of.sessions.iter().map(|(id, v, ..)| (*id, *v)).chain(of.segments.iter().map(|(id, v, _)| (*id, *v))).collect();
             for e in &named.records {
                 if let Some(id) = RecordId::parse(&e.id)
                     && !served.iter().any(|(s, _)| *s == id)
@@ -833,7 +966,7 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
             }
             let check = named.compare(&served);
             short = !check.withheld.is_empty() || !check.behind.is_empty();
-            let published = |id: &RecordId| of.sessions.iter().find(|(i, ..)| i == id).map(|(_, _, s, _)| s.published_at.clone());
+            let published = |id: &RecordId| of.sessions.iter().find(|(i, ..)| i == id).map(|(_, _, s, _)| s.published_at.clone()).or_else(|| of.segments.iter().find(|(i, ..)| i == id).map(|(_, _, s)| s.published_at.clone()));
             let head_at = head.published_at.parse::<jiff::Timestamp>().ok();
             // One newer than the head (written since it) is not resurrected.
             resurrected = check.unlisted.iter().filter(|id| published(id).and_then(|p| p.parse::<jiff::Timestamp>().ok()).zip(head_at).is_none_or(|(p, h)| p <= h)).copied().collect();
@@ -863,9 +996,15 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
         }
     }
     let sessions = shown.iter().map(|(_, _, s, at)| (s.task.id.clone(), (s.published_at.clone(), *at))).collect();
+    // Its change log: the segments not left out, their changes in the
+    // order logged (each later than the one before).
+    let mut changes: Vec<Change> = of.segments.iter().filter(|(id, ..)| !resurrected.contains(id)).flat_map(|(_, _, s)| s.changes.iter().cloned()).collect();
+    changes.sort_by_key(|c| c.at.parse::<jiff::Timestamp>().unwrap_or(jiff::Timestamp::UNIX_EPOCH));
+    // A change moved between two parts as the log was cut, served in both.
+    changes.dedup_by(|a, b| a.at == b.at && a.session == b.session);
     let published_at = of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, _)| h.published_at.clone());
     let board = Board { device: device.clone(), published_at, sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-    (Read { device, online, received_at: head_received_at.unwrap_or(now), board: Ok(board), live: Some(Live { fresh, head_received_at, sessions }), needs_update: false, reports }, short)
+    (Read { device, online, received_at: head_received_at.unwrap_or(now), board: Ok(board), live: Some(Live { fresh, head_received_at, sessions }), needs_update: false, reports, changes: Some(changes) }, short)
 }
 
 fn joined<'a>(ids: impl Iterator<Item = &'a RecordId>) -> String {

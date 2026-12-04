@@ -155,6 +155,7 @@ pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher
     // Each session's record, on its own pace (central state D3); its
     // failures are the publisher's to say.
     if let Some(store) = store {
+        store.log(c.changes.log());
         store.tick(&b, a, now);
     }
     if !c.due(&b.tasks, now) {

@@ -13,7 +13,7 @@
 /// (`status_store::Publisher`, as `boards::tick` runs it) against one
 /// stand-in, read as `gruntas status` and `gruntas_status` read
 /// (`status_store::read`, which both call).
-mod cs03 {
+pub(crate) mod cs03 {
     use gruntas_api::sync::ListPost;
     use gruntas_api::Client;
     use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
@@ -52,22 +52,22 @@ mod cs03 {
     }
 
     /// One daemon: its announcer, its publisher and its sessions.
-    struct Daemon {
-        a: Announcer,
-        publisher: Publisher,
-        signing: SigningKey,
+    pub(crate) struct Daemon {
+        pub(crate) a: Announcer,
+        pub(crate) publisher: Publisher,
+        pub(crate) signing: SigningKey,
         name: &'static str,
     }
 
     /// The stand-in, and alpha and bravo on the person's list.
-    struct Person {
+    pub(crate) struct Person {
         _registry: gruntas_devregistry::Running,
-        alpha: Daemon,
-        bravo: Daemon,
-        cache: PathBuf,
+        pub(crate) alpha: Daemon,
+        pub(crate) bravo: Daemon,
+        pub(crate) cache: PathBuf,
     }
 
-    fn person(test: &str) -> Person {
+    pub(crate) fn person(test: &str) -> Person {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let (alpha, bravo) = (Machine::new("alpha"), Machine::new("bravo"));
@@ -97,7 +97,7 @@ mod cs03 {
         }
     }
 
-    fn task(id: &str, state: TaskState) -> Task {
+    pub(crate) fn task(id: &str, state: TaskState) -> Task {
         let now = jiff::Timestamp::now().to_string();
         let mut t = Task { id: id.into(), status: TaskStatus { state, message: Some(Message::text(format!("{id}-m"), format!("{id} at work"))), timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
         let g = &mut t.metadata.gruntas;
@@ -108,12 +108,12 @@ mod cs03 {
     }
 
     impl Daemon {
-        fn board(&self, tasks: Vec<Task>) -> Board {
+        pub(crate) fn board(&self, tasks: Vec<Task>) -> Board {
             Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
         }
 
         /// Its presence, naming the `state` capability or not.
-        fn announce(&self, capable: bool) {
+        pub(crate) fn announce(&self, capable: bool) {
             let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, assistant_record: 0, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() } };
             let sealed = presence::seal(&a, &self.a.keys, self.a.chain.generation(), &self.a.device).unwrap();
             self.a.api.put_presence(&sealed, 30).unwrap();
@@ -130,7 +130,7 @@ mod cs03 {
 
         /// Every machine as this one reads them, from the feed `source`
         /// gives (the registry, unless a test's).
-        fn read_from(&self, cache: &std::path::Path, source: Option<&dyn Source>) -> Reading {
+        pub(crate) fn read_from(&self, cache: &std::path::Path, source: Option<&dyn Source>) -> Reading {
             let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(format!("{}-{}", self.name, status_store::CACHE_FILE))) };
             match source {
                 Some(s) => status_store::read_from(&r, s).unwrap(),
@@ -139,7 +139,7 @@ mod cs03 {
         }
     }
 
-    fn machine<'a>(reading: &'a Reading, d: &Daemon) -> &'a Read {
+    pub(crate) fn machine<'a>(reading: &'a Reading, d: &Daemon) -> &'a Read {
         reading.machines.iter().find(|m| m.device == d.a.device.to_string()).unwrap_or_else(|| panic!("{} is not read: {reading:?}", d.name))
     }
 
@@ -785,24 +785,246 @@ mod cs06 {
     }
 }
 
-/// CS07 — Move the change log into the store.
+/// CS07 — Move the change log into the store. alpha's daemon as
+/// `boards::tick` runs it: its change log kept by `god::changes::Watch`,
+/// handed to its publisher, which writes it as segments its head names;
+/// read on bravo as gruntas_changes and the designated daemon read it
+/// (`status_store::read`, then `god::changes::after`).
 mod cs07 {
+    use super::cs03::{machine, person, task, Daemon, Person};
+    use gruntas_client::host_command::Change;
+    use gruntas_client::status::{Task, TaskState};
+    use gruntas_harness::sync::god::changes::{after, Watch};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// A daemon's directory, where its change log is kept.
+    fn daemon_dir(p: &Person, name: &str) -> PathBuf {
+        let d = p.cache.join(format!("{name}-daemon"));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// One tick of `d`'s daemon at `at`, `tasks` on its board: a presence
+    /// refresh with it, the board looked at for changes, the log handed
+    /// to the publisher, its records written as due.
+    fn tick(d: &mut Daemon, dir: &std::path::Path, watch: &mut Watch, tasks: Vec<Task>, at: Instant) {
+        d.announce(true);
+        d.publisher.refreshed();
+        watch.observe(dir, &tasks, jiff::Timestamp::now());
+        d.publisher.log(watch.log());
+        let b = d.board(tasks);
+        d.publisher.publish(&b, &d.a, at).unwrap();
+    }
+
+    fn states(changes: &[Change], session: &str) -> Vec<TaskState> {
+        changes.iter().filter(|c| c.session == session).filter_map(|c| c.state).collect()
+    }
+
     #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
     fn cs07_working_input_required_working_between_two_looks_shows_all_three_in_gruntas_changes() {
-        unimplemented!("CS07");
+        let mut p = person("cs07-three");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        let base = Instant::now();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working)], base);
+        // The first look: what it read to is the next since.
+        let first = p.bravo.read_from(&p.cache, None);
+        let log = machine(&first, &p.alpha).changes.clone().expect("read from the store");
+        let since = after(log, "").at;
+        // Within a few seconds, a session works, asks for input and works
+        // again: each a look of the daemon, a second apart, the last
+        // write past the segment's coalescing.
+        for (i, state) in [TaskState::Working, TaskState::InputRequired, TaskState::Working].into_iter().enumerate() {
+            tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working), task("a-1", state)], base + Duration::from_secs(i as u64 + 1));
+        }
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-0", TaskState::Working), task("a-1", TaskState::Working)], base + Duration::from_secs(9));
+        // The second look: all three, though its session record shows
+        // only the last.
+        let second = p.bravo.read_from(&p.cache, None);
+        let a = machine(&second, &p.alpha);
+        assert!(a.reports.is_empty(), "{:?}", a.reports);
+        let told = after(a.changes.clone().unwrap(), &since);
+        assert_eq!(states(&told.changes, "a-1"), [TaskState::Working, TaskState::InputRequired, TaskState::Working], "{told:?}");
+        assert!(states(&told.changes, "a-0").is_empty(), "nothing before the since: {told:?}");
     }
 
+    /// The stand-in, misbehaving: every feed it answers leaves out alpha's
+    /// change-log segments.
+    struct NoSegments<'a>(&'a gruntas_api::Client);
+
+    impl gruntas_harness::sync::status_store::Source for NoSegments<'_> {
+        fn feed(&self, since: u64) -> Result<gruntas_api::state::Feed, gruntas_api::Error> {
+            let mut feed = self.0.state_feed(since, Duration::ZERO)?;
+            feed.records.retain(|r| r.kind != gruntas_api::state::Kind::Changes);
+            Ok(feed)
+        }
+    }
+
+    /// D8: a segment the head names and the registry withholds is caught
+    /// and reported, as a session record is.
     #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
+    fn cs07_a_withheld_segment_is_caught_by_the_head() {
+        let mut p = person("cs07-withheld");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::Working)], Instant::now());
+        let hostile = NoSegments(&p.bravo.a.api);
+        let reading = p.bravo.read_from(&p.cache, Some(&hostile));
+        let a = machine(&reading, &p.alpha);
+        assert!(a.reports.iter().any(|r| r.contains("withheld 1 of its records")), "{:?}", a.reports);
+        assert!(a.changes.as_ref().unwrap().is_empty());
+    }
+
+    /// The person's machines as the designated daemon reaches them for
+    /// anything it asks: every command recorded, none answered.
+    struct Asked {
+        online: Vec<String>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl gruntas_harness::sync::designated::Fleet for Asked {
+        fn online(&self) -> Vec<String> {
+            self.online.clone()
+        }
+
+        fn ask(&self, _: &gruntas_client::e2e::DeviceId, command: &gruntas_client::host_command::HostCommand) -> Result<gruntas_client::host_command::HostAnswer, (String, String)> {
+            let tag = serde_json::to_value(command).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
+            self.asked.lock().unwrap().push(tag);
+            Err(("host_silent".into(), "this test's machines answer nothing".into()))
+        }
+    }
+
+    /// Each tool called, and what it answered.
+    type Results = std::sync::Arc<std::sync::Mutex<Vec<(String, Result<serde_json::Value, String>)>>>;
+
+    /// A run fed a script, its calls' results kept.
+    struct Scripted {
+        script: gruntas_client::assistant::fake::ScriptedRun,
+        results: Results,
+    }
+
+    impl gruntas_harness::assistant::Adapter for Scripted {
+        fn harness(&self) -> &'static str {
+            "scripted"
+        }
+        fn model(&self, _: gruntas_harness::assistant::RunKind) -> Option<String> {
+            None
+        }
+        fn run<'a>(&'a self, _: &'a gruntas_harness::assistant::Run, tools: &'a dyn gruntas_harness::assistant::Tools) -> gruntas_harness::engine::BoxFuture<'a, Result<gruntas_harness::assistant::RunEnd, gruntas_harness::assistant::RunError>> {
+            Box::pin(async move {
+                let ran = self.script.run(&mut |name, args| {
+                    let mut call = tools.call(name, args);
+                    match std::future::Future::poll(call.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                        std::task::Poll::Ready(r) => r,
+                        std::task::Poll::Pending => Err("the tool did not answer at once".into()),
+                    }
+                });
+                self.results.lock().unwrap().extend(ran.calls.into_iter().map(|c| (c.call.name, c.result)));
+                Ok(gruntas_harness::assistant::RunEnd { tools: self.script.tools(), output: ran.output })
+            })
+        }
+    }
+
+    /// R-CST-19: over ten minutes of looks, the designated daemon (alpha)
+    /// collects bravo's changes and reads every list and decision from the
+    /// store, its triage run's changes and lists tools too, and asks
+    /// neither machine for its lists or changes.
+    #[test]
     fn cs07_the_designated_daemon_sends_no_lists_or_changes_command_to_a_capable_machine() {
-        unimplemented!("CS07");
+        use gruntas_client::assistant::{tool, AssistantRecord, Designation, DEFAULT_BRIEF};
+        use gruntas_client::lists::NewDecision;
+        use gruntas_harness::daemon::lists::{take, Asker, Caller};
+        use gruntas_harness::sync::designated::{Designated, FromStore, World};
+        use gruntas_harness::sync::records::{Keeper, Reader};
+        use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+        use gruntas_harness::sync::status_store;
+        use jiff::{SignedDuration, Timestamp};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        const PROJECT: &str = "github.com/acme/app";
+        const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000b1";
+        let mut p = person("cs07-designated");
+        let (alpha_dir, bravo_dir) = (daemon_dir(&p, "alpha"), daemon_dir(&p, "bravo"));
+        let (mut alpha_watch, mut bravo_watch) = (Watch::default(), Watch::default());
+        let base = Instant::now();
+        tick(&mut p.alpha, &alpha_dir, &mut alpha_watch, vec![task("a-1", TaskState::Working)], base);
+        tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base);
+        let shared = |d: &Daemon| Shared::connect(Keys { api: d.a.api.clone(), device: d.a.device, signing: gruntas_client::e2e::SigningKey::from_secret(&d.signing.secret_bytes()[..]).unwrap(), keys: gruntas_client::user_key::UserKeys::new(d.a.keys.newest().clone(), []).unwrap(), chain: d.a.chain.clone() }).unwrap();
+        let (on_alpha, on_bravo) = (Arc::new(shared(&p.alpha)), shared(&p.bravo));
+        // bravo's session holds a list in the store.
+        let who = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), here: [HOLDER.to_string()].into(), hosted: [HOLDER.to_string()].into() };
+        let list = gruntas_client::protocol::Activity::List { session_id: HOLDER.into(), key: "billing".into(), title: "Billing".into(), reference: None, tasks: Vec::new(), state: None, pr: None };
+        take(&bravo_dir, &list, &who, Some(&on_bravo), Timestamp::now()).unwrap();
+
+        // The assistant designates alpha, reaching both.
+        let person_id = p.alpha.a.api.user_id().unwrap();
+        let (alpha_id, bravo_id) = (p.alpha.a.device, p.bravo.a.device);
+        let t0 = Timestamp::now();
+        let record = AssistantRecord {
+            epoch: 1,
+            designation: Some(Designation { device: alpha_id.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![alpha_id.to_string(), bravo_id.to_string()], lease_start: (t0 - SignedDuration::from_mins(1)).to_string(), brief: DEFAULT_BRIEF.into() }),
+            ..AssistantRecord::default()
+        };
+        let registry = gruntas_client::assistant::fake::MemoryRegistry::new();
+        let records = registry.as_device(alpha_id);
+        let reader = Reader { person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain };
+        Keeper::new(alpha_id, None).update_assistant(&records, &reader, &p.alpha.signing, |r| *r = record.clone()).unwrap();
+
+        let asked = Asked { online: vec![alpha_id.to_string(), bravo_id.to_string()], asked: Mutex::default() };
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let script = gruntas_client::assistant::fake::ScriptedRun::new()
+            .call(tool::CHANGES, json!({ "since": (t0 - SignedDuration::from_hours(1)).to_string() }))
+            .call(tool::LISTS, json!({}))
+            .call(tool::DECISIONS, json!({}))
+            .saying("Looked.");
+        let adapter = |_: &Designation| -> Result<Box<dyn gruntas_harness::assistant::Adapter>, gruntas_harness::assistant::RunError> { Ok(Box::new(Scripted { script: script.clone(), results: results.clone() })) };
+        let cache = p.cache.join("designated-cache.json");
+        let mut daemon = Designated::new(alpha_id, None, jiff::tz::TimeZone::UTC);
+        let look = |daemon: &mut Designated, now: Timestamp| {
+            let fleet = FromStore::new(&asked, status_store::Reader { api: &p.alpha.a.api, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, cache: Some(&cache) }, Some(on_alpha.clone()));
+            let w = World { me: alpha_id, person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, signing: &p.alpha.signing, store: &records, fleet: &fleet, dir: &alpha_dir, adapter: &adapter };
+            daemon.look(&w, now)
+        };
+        let mut ran = look(&mut daemon, t0);
+        // Then a decision opens on bravo's list: its change log says so.
+        let ask = NewDecision { key: "db".into(), question: "Which database?".into(), options: vec!["Postgres".into(), "SQLite".into()], reversible: true, ..NewDecision::default() };
+        shared_lists::update(&bravo_dir, Timestamp::now(), Some(&on_bravo), Some(PROJECT), |s, _| s.ask(PROJECT, "billing", ask.clone(), HOLDER, Timestamp::now(), || "dec-1".into()).map(|_| ())).unwrap().unwrap();
+        tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base + Duration::from_secs(6));
+        let mut now = t0;
+        while now < t0 + SignedDuration::from_mins(10) {
+            now += SignedDuration::from_secs(10);
+            ran.extend(look(&mut daemon, now));
+        }
+        assert!(asked.asked.lock().unwrap().iter().all(|c| c != "lists" && c != "changes"), "{:?}", asked.asked.lock().unwrap());
+        assert!(!ran.is_empty() && ran.iter().all(|r| r.ended.is_ok()), "the decision opened started a run: {ran:?}");
+        let results = results.lock().unwrap();
+        let result = |name: &str| results.iter().find(|(n, _)| n == name).and_then(|(_, r)| r.as_ref().ok()).cloned().unwrap_or_else(|| panic!("{name}: {results:?}"));
+        let changes = result(tool::CHANGES).to_string();
+        assert!(changes.contains("decisionOpened"), "bravo's changes, from the store: {changes}");
+        assert!(result(tool::LISTS).to_string().contains("Billing"), "{results:?}");
+        let decisions = result(tool::DECISIONS);
+        let d = decisions["decisions"].as_array().unwrap().iter().find(|d| d["decision"]["question"] == "Which database?").unwrap_or_else(|| panic!("{decisions}"));
+        assert_eq!(d["machine"], bravo_id.to_string(), "the machine hosting its holder, which judges it: {d}");
     }
 
     #[test]
-    #[ignore = "pending CS07: move the change log into the store"]
     fn cs07_an_offline_machines_changes_up_to_its_last_head_are_listed_marked_last_known() {
-        unimplemented!("CS07");
+        let mut p = person("cs07-offline");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        let base = Instant::now();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::Working)], base);
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::InputRequired)], base + Duration::from_secs(6));
+        // Stopped: its presence withdrawn, its records left.
+        p.alpha.a.api.delete_presence().unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        let a = machine(&reading, &p.alpha);
+        let live = a.live.as_ref().unwrap();
+        assert!(!live.fresh && live.head_received_at.is_some(), "last known, from its head: {a:?}");
+        assert!(a.reports.is_empty(), "every segment its head names was served: {:?}", a.reports);
+        let told = after(a.changes.clone().unwrap(), "");
+        assert_eq!(states(&told.changes, "a-1"), [TaskState::Working, TaskState::InputRequired]);
     }
 }
 
