@@ -876,10 +876,131 @@ mod cs07 {
         assert!(a.changes.as_ref().unwrap().is_empty());
     }
 
+    /// The person's machines as the designated daemon reaches them for
+    /// anything it asks: every command recorded, none answered.
+    struct Asked {
+        online: Vec<String>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl gruntas_harness::sync::designated::Fleet for Asked {
+        fn online(&self) -> Vec<String> {
+            self.online.clone()
+        }
+
+        fn ask(&self, _: &gruntas_client::e2e::DeviceId, command: &gruntas_client::host_command::HostCommand) -> Result<gruntas_client::host_command::HostAnswer, (String, String)> {
+            let tag = serde_json::to_value(command).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
+            self.asked.lock().unwrap().push(tag);
+            Err(("host_silent".into(), "this test's machines answer nothing".into()))
+        }
+    }
+
+    /// A run fed a script, its calls' results kept.
+    struct Scripted {
+        script: gruntas_client::assistant::fake::ScriptedRun,
+        results: std::sync::Arc<std::sync::Mutex<Vec<(String, Result<serde_json::Value, String>)>>>,
+    }
+
+    impl gruntas_harness::assistant::Adapter for Scripted {
+        fn harness(&self) -> &'static str {
+            "scripted"
+        }
+        fn model(&self, _: gruntas_harness::assistant::RunKind) -> Option<String> {
+            None
+        }
+        fn run<'a>(&'a self, _: &'a gruntas_harness::assistant::Run, tools: &'a dyn gruntas_harness::assistant::Tools) -> gruntas_harness::engine::BoxFuture<'a, Result<gruntas_harness::assistant::RunEnd, gruntas_harness::assistant::RunError>> {
+            Box::pin(async move {
+                let ran = self.script.run(&mut |name, args| {
+                    let mut call = tools.call(name, args);
+                    match std::future::Future::poll(call.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                        std::task::Poll::Ready(r) => r,
+                        std::task::Poll::Pending => Err("the tool did not answer at once".into()),
+                    }
+                });
+                self.results.lock().unwrap().extend(ran.calls.into_iter().map(|c| (c.call.name, c.result)));
+                Ok(gruntas_harness::assistant::RunEnd { tools: self.script.tools(), output: ran.output })
+            })
+        }
+    }
+
+    /// R-CST-19: over ten minutes of looks, the designated daemon (alpha)
+    /// collects bravo's changes and reads every list and decision from the
+    /// store, its triage run's changes and lists tools too, and asks
+    /// neither machine for its lists or changes.
     #[test]
-    #[ignore = "pending CS04: the designated daemon reads lists from the store once CS04's list records land"]
     fn cs07_the_designated_daemon_sends_no_lists_or_changes_command_to_a_capable_machine() {
-        unimplemented!("CS07");
+        use gruntas_client::assistant::{tool, AssistantRecord, Designation, DEFAULT_BRIEF};
+        use gruntas_client::lists::NewDecision;
+        use gruntas_harness::daemon::lists::{take, Asker, Caller};
+        use gruntas_harness::sync::designated::{Designated, FromStore, World};
+        use gruntas_harness::sync::records::{Keeper, Reader};
+        use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+        use gruntas_harness::sync::status_store;
+        use jiff::{SignedDuration, Timestamp};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        const PROJECT: &str = "github.com/acme/app";
+        const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000b1";
+        let mut p = person("cs07-designated");
+        let (alpha_dir, bravo_dir) = (daemon_dir(&p, "alpha"), daemon_dir(&p, "bravo"));
+        let (mut alpha_watch, mut bravo_watch) = (Watch::default(), Watch::default());
+        let base = Instant::now();
+        tick(&mut p.alpha, &alpha_dir, &mut alpha_watch, vec![task("a-1", TaskState::Working)], base);
+        tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base);
+        let shared = |d: &Daemon| Shared::connect(Keys { api: d.a.api.clone(), device: d.a.device, signing: gruntas_client::e2e::SigningKey::from_secret(&d.signing.secret_bytes()[..]).unwrap(), keys: gruntas_client::user_key::UserKeys::new(d.a.keys.newest().clone(), []).unwrap(), chain: d.a.chain.clone() }).unwrap();
+        let (on_alpha, on_bravo) = (Arc::new(shared(&p.alpha)), shared(&p.bravo));
+        // bravo's session holds a list in the store.
+        let who = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), here: [HOLDER.to_string()].into(), hosted: [HOLDER.to_string()].into() };
+        let list = gruntas_client::protocol::Activity::List { session_id: HOLDER.into(), key: "billing".into(), title: "Billing".into(), reference: None, tasks: Vec::new(), state: None, pr: None };
+        take(&bravo_dir, &list, &who, Some(&on_bravo), Timestamp::now()).unwrap();
+
+        // The assistant designates alpha, reaching both.
+        let person_id = p.alpha.a.api.user_id().unwrap();
+        let (alpha_id, bravo_id) = (p.alpha.a.device, p.bravo.a.device);
+        let t0 = Timestamp::now();
+        let record = AssistantRecord {
+            epoch: 1,
+            designation: Some(Designation { device: alpha_id.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![alpha_id.to_string(), bravo_id.to_string()], lease_start: (t0 - SignedDuration::from_mins(1)).to_string(), brief: DEFAULT_BRIEF.into() }),
+            ..AssistantRecord::default()
+        };
+        let registry = gruntas_client::assistant::fake::MemoryRegistry::new();
+        let records = registry.as_device(alpha_id);
+        let reader = Reader { person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain };
+        Keeper::new(alpha_id, None).update_assistant(&records, &reader, &p.alpha.signing, |r| *r = record.clone()).unwrap();
+
+        let asked = Asked { online: vec![alpha_id.to_string(), bravo_id.to_string()], asked: Mutex::default() };
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let script = gruntas_client::assistant::fake::ScriptedRun::new()
+            .call(tool::CHANGES, json!({ "since": (t0 - SignedDuration::from_hours(1)).to_string() }))
+            .call(tool::LISTS, json!({}))
+            .call(tool::DECISIONS, json!({}))
+            .saying("Looked.");
+        let adapter = |_: &Designation| -> Result<Box<dyn gruntas_harness::assistant::Adapter>, gruntas_harness::assistant::RunError> { Ok(Box::new(Scripted { script: script.clone(), results: results.clone() })) };
+        let cache = p.cache.join("designated-cache.json");
+        let mut daemon = Designated::new(alpha_id, None, jiff::tz::TimeZone::UTC);
+        let look = |daemon: &mut Designated, now: Timestamp| {
+            let fleet = FromStore::new(&asked, status_store::Reader { api: &p.alpha.a.api, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, cache: Some(&cache) }, Some(on_alpha.clone()));
+            let w = World { me: alpha_id, person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, signing: &p.alpha.signing, store: &records, fleet: &fleet, dir: &alpha_dir, adapter: &adapter };
+            daemon.look(&w, now)
+        };
+        let mut ran = look(&mut daemon, t0);
+        // Then a decision opens on bravo's list: its change log says so.
+        let ask = NewDecision { key: "db".into(), question: "Which database?".into(), options: vec!["Postgres".into(), "SQLite".into()], reversible: true, ..NewDecision::default() };
+        shared_lists::update(&bravo_dir, Timestamp::now(), Some(&on_bravo), Some(PROJECT), |s, _| s.ask(PROJECT, "billing", ask.clone(), HOLDER, Timestamp::now(), || "dec-1".into()).map(|_| ())).unwrap().unwrap();
+        tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base + Duration::from_secs(6));
+        let mut now = t0;
+        while now < t0 + SignedDuration::from_mins(10) {
+            now += SignedDuration::from_secs(10);
+            ran.extend(look(&mut daemon, now));
+        }
+        assert!(asked.asked.lock().unwrap().iter().all(|c| c != "lists" && c != "changes"), "{:?}", asked.asked.lock().unwrap());
+        assert!(!ran.is_empty() && ran.iter().all(|r| r.ended.is_ok()), "the decision opened started a run: {ran:?}");
+        let results = results.lock().unwrap();
+        let result = |name: &str| results.iter().find(|(n, _)| n == name).and_then(|(_, r)| r.as_ref().ok()).cloned().unwrap_or_else(|| panic!("{name}: {results:?}"));
+        let changes = result(tool::CHANGES).to_string();
+        assert!(changes.contains("decisionOpened"), "bravo's changes, from the store: {changes}");
+        assert!(result(tool::LISTS).to_string().contains("Billing"), "{results:?}");
+        assert!(result(tool::DECISIONS).to_string().contains("Which database?"), "{results:?}");
     }
 
     #[test]
