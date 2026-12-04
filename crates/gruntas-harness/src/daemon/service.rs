@@ -62,13 +62,28 @@ pub fn path(platform: Platform, env: &dyn Fn(&str) -> String) -> Result<PathBuf,
 /// the default, and the installing shell's `PATH`.
 fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
     let mut vars = vec![("GRUNTAS_HOST_IDLE", "0".to_string()), (SERVICE_MARK, "1".to_string())];
-    for key in ["GRUNTAS_HOME", "PATH"] {
-        let value = env(key);
-        if !value.is_empty() {
-            vars.push((key, value));
-        }
+    let home = env("GRUNTAS_HOME");
+    if !home.is_empty() {
+        vars.push(("GRUNTAS_HOME", home));
+    }
+    let path = absolute_path(&env("PATH"));
+    if !path.is_empty() {
+        vars.push(("PATH", path));
     }
     vars
+}
+
+/// `path`'s absolute entries, each once, in order. An empty or relative
+/// entry is the current directory, which an always-on daemon whose agents
+/// work in cloned repositories is not to search.
+fn absolute_path(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for p in path.split(':').filter(|p| Path::new(p).is_absolute()) {
+        if !kept.contains(&p) {
+            kept.push(p);
+        }
+    }
+    kept.join(":")
 }
 
 /// The service file's text. `login`: installed with `--login`, which the
@@ -220,6 +235,23 @@ fn body(text: &str) -> Vec<&str> {
     text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("<!--")).collect()
 }
 
+/// A service file's body without its `PATH`: what decides whether a loaded
+/// launchd agent is reloaded. The `PATH` follows the shell `install` runs
+/// from, and a different one is no reason to cut a running turn short; it
+/// applies when the agent next loads.
+fn program(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut lines = body(text).into_iter();
+    while let Some(l) = lines.next() {
+        if l.trim() == "<key>PATH</key>" {
+            lines.next();
+        } else if !l.starts_with("Environment=\"PATH=") {
+            out.push(l);
+        }
+    }
+    out
+}
+
 /// What `install` does, from what it found: write the file when its text
 /// differs (a moved binary, a new gruntas, `--login` or not), then each
 /// command still missing, in order. Everything in place, it does nothing.
@@ -256,11 +288,13 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
         Platform::Launchd => {
             let (domain, file) = (format!("gui/{uid}"), file.display().to_string());
             // A loaded agent is booted out before it is bootstrapped again,
-            // since a second `bootstrap` of a loaded agent fails.
-            if found.active && changed {
+            // since a second `bootstrap` of a loaded agent fails; one whose
+            // file differs only in its `PATH` is left running.
+            let reload = found.text.as_deref().is_none_or(|t| program(t) != program(text));
+            if found.active && reload {
                 steps.push(step(&["launchctl", "bootout", &domain, &file], false));
             }
-            let starts = !found.active || changed;
+            let starts = !found.active || reload;
             if starts {
                 steps.push(step(&["launchctl", "bootstrap", &domain, &file], true));
             }
@@ -457,6 +491,23 @@ mod tests {
         let moved = install(Platform::Launchd, file, 501, "ada", false, "<!-- old -->\nthe new plist", &loaded);
         assert_eq!(argv(&moved.steps), ["launchctl bootout gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist", "launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
         assert!(!moved.steps[0].needed && moved.starts);
+        // Its PATH alone differs (another shell): written, not reloaded, so a
+        // running turn goes on; the new PATH applies when the agent next loads.
+        let env_of = |path: &'static str| move |k: &str| if k == "PATH" { path.to_string() } else { String::new() };
+        let old = render(Platform::Launchd, Path::new("/opt/gruntas"), Path::new("/h/host.log"), &env_of("/usr/bin"), false);
+        let new = render(Platform::Launchd, Path::new("/opt/gruntas"), Path::new("/h/host.log"), &env_of("/venv/bin:/usr/bin"), false);
+        let running = Found { text: Some(old), ..loaded.clone() };
+        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, &new, &running), Plan { write: true, steps: vec![], starts: false });
+    }
+
+    /// The PATH carried is its absolute entries, each once: an empty or a
+    /// relative entry is the current directory.
+    #[test]
+    fn the_service_path_keeps_absolute_entries_once() {
+        assert_eq!(absolute_path(":.:/a::b:/c:/a:"), "/a:/c");
+        assert_eq!(absolute_path(".:bin"), "");
+        let relative = |k: &str| if k == "PATH" { ".:bin".to_string() } else { String::new() };
+        assert!(!render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/x.log"), &relative, false).contains("PATH="));
     }
 
     /// R-SRV-6: a daemon gruntas started that runs a turn holds the socket:
