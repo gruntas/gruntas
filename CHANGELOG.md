@@ -169,15 +169,16 @@ machine; and a delegated task goes to a machine with clearly more room.
   `gruntas server status --json`.
 
 - **`gruntas doctor`'s `always_on` check becomes `server` on 2026-12-11.**
-  Until then it keeps its name and its meaning: it fails only when the
-  server is not installed, and an installed one passes, its line saying
-  what stands in the way and the fix. From 2026-12-11 it is named `server`
-  in `doctor --json`, and fails, exiting non-zero, on anything that keeps
-  this machine from serving but its battery (linger off, a stopped server,
-  no account ready, and the rest `gruntas server status` names). It is
-  skipped when you declined the server (a no at an earlier gruntas's first
-  run counts), when this machine is not registered for sync, and where
-  there is no service. A script that reads it by name should read either.
+  It is skipped, now and then, when you declined the server (a no at an
+  earlier gruntas's first run counts), when this machine is not registered
+  for sync, and where there is no service. Otherwise, until 2026-12-11, it
+  keeps its name and its meaning: it fails only when the server is not
+  installed, and an installed one passes, its line saying what stands in
+  the way and the fix. From 2026-12-11 it is named `server` in
+  `doctor --json`, and fails, exiting non-zero, on anything that keeps this
+  machine from serving but its battery (linger off, a stopped server, no
+  account ready, and the rest `gruntas server status` names). A script that
+  reads it by name should read either.
 
 ## [2026.12.1] - 2026-12-01
 

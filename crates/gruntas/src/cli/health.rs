@@ -142,8 +142,9 @@ pub(super) enum Served {
     /// one, and its blockers' codes, messages and fixes, most fundamental
     /// first.
     Record { state: &'static str, reachable: bool, blockers: Vec<(&'static str, String, Option<String>)> },
-    /// The record could not be read: why.
-    Unreadable(String),
+    /// The record could not be read: why, and whether the service file is
+    /// installed.
+    Unreadable(String, bool),
 }
 
 /// `server` (R-SRV-12): passes when this machine serves, or is held back
@@ -185,7 +186,9 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
             }
             None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet — gruntas server status", None),
         },
-        Served::Unreadable(why) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
+        // Installed, a pass until 2026-12-11, as above.
+        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why} — gruntas server status"), None),
+        Served::Unreadable(why, false) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
         Served::NoService | Served::Declined => unreachable!("answered above"),
     }
 }
@@ -314,7 +317,7 @@ fn served(ctx: &Ctx, machine: &Machine, accounts_ready: Option<bool>) -> Served 
             let blockers = inputs.blockers();
             Served::Record { state: inputs.state(&blockers), reachable: inputs.reachable(), blockers: blockers.into_iter().map(|b| (b.code, b.message, b.fix)).collect() }
         }
-        Err(e) => Served::Unreadable(e.fix()),
+        Err(e) => Served::Unreadable(e.fix(), installed),
     }
 }
 
@@ -475,8 +478,10 @@ mod tests {
         // battery alone: it says so, still a pass while installed.
         let unseen_on_battery = server(&here, &Served::Record { state: "limited", reachable: false, blockers: vec![("on_battery", "On battery".into(), None)] });
         assert_eq!((unseen_on_battery.status, unseen_on_battery.message.as_str()), (Status::Pass, "The server is installed, but: On battery"));
-        let unread = server(&here, &Served::Unreadable("the socket is not ours".into()));
+        let unread = server(&here, &Served::Unreadable("the socket is not ours".into(), false));
         assert_eq!((unread.status, unread.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
+        let unread_installed = server(&here, &Served::Unreadable("the socket is not ours".into(), true));
+        assert_eq!((unread_installed.status, unread_installed.fix.as_deref()), (Status::Pass, None));
     }
 
     /// R-SRV-12: skipped when declined, when the machine is not registered
