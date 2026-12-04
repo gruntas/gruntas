@@ -80,7 +80,14 @@ impl IdKey {
     /// ssh and https alike), under the key. None for a remote with no
     /// canonical form: a repository with no origin holds no list.
     pub fn project(&self, remote: &str) -> Option<ProjectId> {
-        normalise_origin(remote).map(|o| ProjectId(self.mac(PROJECT_TAG, &[o.as_bytes()])))
+        normalise_origin(remote).map(|o| self.canonical_project(&o))
+    }
+
+    /// The project of a repository whose origin remote, already in
+    /// `normalise_origin`'s canonical form, is `origin`: what a list's
+    /// `project` holds. `project(remote)` is this of its canonical form.
+    pub fn canonical_project(&self, origin: &str) -> ProjectId {
+        ProjectId(self.mac(PROJECT_TAG, &[origin.as_bytes()]))
     }
 
     /// A session's status record (D3), by the session's id.

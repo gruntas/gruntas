@@ -168,6 +168,8 @@ pub(crate) use agents::{ask_every, ask_some, boards, last_known_words, ping_data
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use synced::store_lists;
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the

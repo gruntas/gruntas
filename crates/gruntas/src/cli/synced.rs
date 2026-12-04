@@ -562,6 +562,35 @@ pub(super) fn announcer(ctx: &mut Ctx, fresh: bool) -> Result<gruntas_harness::s
     Ok(gruntas_harness::sync::announce::Announcer { api, keys: k.user, chain: k.chain, device: k.device })
 }
 
+/// This device's handle on the store's lists (central state D4): its keys
+/// as the list leaves them current, its signed client, and the person's id
+/// key, read or minted. Not set up here, or the registry unreachable, is
+/// an error. Asks the registry: never on the daemon's thread.
+pub(crate) fn shared_lists(ctx: &mut Ctx) -> Result<gruntas_harness::sync::shared_lists::Shared, Error> {
+    ready(ctx)?;
+    let k = keys(ctx)?;
+    let api = Arc::new(signed(ctx, &k, "the store's lists")?);
+    let signing = k.signing()?;
+    let keys = gruntas_harness::sync::shared_lists::Keys { api, device: k.device, signing, keys: k.user, chain: k.chain };
+    gruntas_harness::sync::shared_lists::Shared::connect(keys).map_err(|why| fail("store_unreachable", format!("the store's lists could not be reached: {why}")))
+}
+
+/// The store's lists installed for this process (`gruntas decide`), so an
+/// answer given here lands in the list record, not only in `lists.json`,
+/// which the next change from the store would write over (central state
+/// D4). Connected when first needed.
+pub(super) fn install_store_lists(ctx: &Ctx) {
+    let f = ctx.f.clone();
+    gruntas_harness::sync::shared_lists::install(Box::new(move || super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())));
+}
+
+/// This machine's handle on the store's lists, for a reader outside the
+/// daemon (gruntas_lists): none when sync is not set up here or the
+/// registry is not reached.
+pub(crate) fn store_lists() -> Option<gruntas_harness::sync::shared_lists::Shared> {
+    super::host::own_ctx(&super::flags::Flags::default(), |ctx| shared_lists(ctx).ok())
+}
+
 /// The `Placer` gruntas-mcp's delegation places by (R-ALLOC-11), made on
 /// the first call that asks and then kept, so its placements of the last 30
 /// seconds count: none when sync is not set up here. When `local`, its

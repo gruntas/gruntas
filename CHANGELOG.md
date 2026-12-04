@@ -349,6 +349,19 @@ machine; and a delegated task goes to a machine with clearly more room.
   reports `linger_off`. A server running then is not restarted: its new unit
   applies at its next start. gruntas never changes linger by itself.
 
+- **A list is one list across your machines.** With sync set up, a list
+  (`gruntas_list`) lives in your sealed store on the registry, one per
+  repository and key, instead of only on the machine that made it: the same
+  repository cloned over ssh on one machine and https on another names the
+  same list, two machines creating one key at once end with one list holding
+  both sets of tasks, a session moved to another machine keeps holding its
+  list, and a new session after a rollover takes it over. `gruntas_lists`
+  reads every machine's lists from the store without asking each machine. A
+  holder counts as live while its machine is online; one whose machine went
+  quiet can be taken over. The unfinished-list cap of 32 is now a project's,
+  not a machine's, and a list too large for the store (256 KiB sealed) is
+  refused saying so.
+
 - **A delegated task goes to a machine with clearly more room.** A task
   handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
   to run on this machine unless it was busy, so your idle machines stayed idle.

@@ -325,8 +325,42 @@ fn written(l: &List, me: &str) -> String {
 /// machine it reads on: `<device>/<cursor>`. The agents' text is framed as
 /// theirs when `frame` (for an agent), as it is (on a terminal) when not.
 pub(crate) fn read(env: &dyn Fn(&str) -> String, args: &Value, frame: bool) -> Outcome {
+    // The store, when this machine reaches it: every machine's lists from
+    // one snapshot, no machine asked (central state R-CST-17).
+    if let Some(shared) = crate::cli::store_lists()
+        && let Some(done) = read_store(&shared, env, args, frame)
+    {
+        return done;
+    }
     let others = |want: &dyn Fn(&str, bool) -> bool, q: &ListsQuery| crate::cli::ask_some(want, |_| HostCommand::Lists(q.clone())).map(|(me, asked)| (me, crate::cli::this_machine(), asked));
     read_from(env, args, frame, &others, crate::cli::this_device())
+}
+
+/// The device a page of the store's names (`<STORE>/<cursor>`).
+const STORE: &str = "store";
+
+/// gruntas_lists read from the store `shared` alone: none when the store
+/// is not read, or the page asked for is a machine's (then `read` asks the
+/// machines, as before the store).
+pub(crate) fn read_store(shared: &gruntas_harness::sync::shared_lists::Shared, env: &dyn Fn(&str) -> String, args: &Value, frame: bool) -> Option<Outcome> {
+    let a: ReadArgs = match arguments(args, "gruntas_lists takes optionally a project, a list (its key) and a page") {
+        Ok(a) => a,
+        Err(e) => return Some(Err(e)),
+    };
+    let page = match a.page.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(p.strip_prefix(STORE).and_then(|c| c.strip_prefix('/'))?.to_string()),
+        None => None,
+    };
+    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let q = ListsQuery { project, key: a.list.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()), page };
+    // This machine's own lists not in the store yet show too.
+    let local = gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok());
+    let answer = match gruntas_harness::sync::shared_lists::page(shared, &q, jiff::Timestamp::now(), local) {
+        Ok(Ok(p)) => HostAnswer::Lists(Box::new(p)),
+        Ok(Err(r)) => HostAnswer::refused(r.code(), r.to_string()),
+        Err(_) => return None,
+    };
+    Some(Ok(told(vec![("all your machines".into(), STORE.into(), Ok(answer))], &q, frame)))
 }
 
 /// What `read` asks of the other machines, given which it wants and the
