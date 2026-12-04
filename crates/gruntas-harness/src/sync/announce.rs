@@ -148,10 +148,12 @@ pub struct Options {
 /// The host's default permission mode for a directory.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
 
-/// Starts `gruntas sync take <session>` in `cwd`, detached from the daemon
-/// (it hosts the session once moved, so outlives it), stdin closed, its
-/// stdout and stderr to a file of its own: the child, and that file.
-pub type TakeUp = Box<dyn Fn(&str, &Path) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
+/// Starts `gruntas sync take <session>` in `cwd` (with `--from-log` when
+/// the third argument says so: continued from the synced log, its host
+/// asleep), detached from the daemon (it hosts the session once moved, so
+/// outlives it), stdin closed, its stdout and stderr to a file of its own:
+/// the child, and that file.
+pub type TakeUp = Box<dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
 
 /// The models announced for an instance of `kind` under models.dev's
 /// `provider`: its own default first (`default`, else its kind's), then the

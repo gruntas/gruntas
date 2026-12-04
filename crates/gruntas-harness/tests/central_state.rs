@@ -1303,35 +1303,443 @@ mod cs08 {
     }
 }
 
-/// CS09 — Run the inbox and push from the store.
+/// CS09 — Run the inbox and push from the store. A browser device, paired
+/// as the key origin pairs one, drives the module the inbox runs
+/// (`gruntas_wasm::device::Browser`, natively) against the stand-in: its
+/// own signed requests, sent as the inbox sends them.
 mod cs09 {
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, SignedEntry, Subject};
+    use gruntas_client::e2e::{hex, unhex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::host_command::{self, HostCommand};
+    use gruntas_client::lists::Choice;
+    use gruntas_client::pairing::{PairA, PeerKind};
+    use gruntas_client::pairing_payload;
+    use gruntas_client::protocol::OriginKind;
+    use gruntas_client::status::{Task, TaskMetadata, TaskState, TaskStatus};
+    use gruntas_client::store::fold::{self, ListRecord, Ruling, Verdict};
+    use gruntas_client::store::head::{seal_head, Head, HeadEntry};
+    use gruntas_client::store::intent::{self, AnswerIntent, IntentOrigin, PersonKey};
+    use gruntas_client::store::session::{seal_session, SessionRecord};
+    use gruntas_client::store::{self, id_key, IdKey, Kind, RecordId, Stored, Writer};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_wasm::device::{Browser, CommandRequest, SignedRequest};
+    use serde_json::{json, Value};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const TOKEN: &str = "krowk_sk_cs09";
+    const T0: u64 = 1_790_000_000;
+    const PROJECT: &str = "github.com/acme/app";
+    const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000bb";
+    const SEED: [u8; 32] = [7; 32];
+
+    struct Machine {
+        device: DeviceKey,
+        signing: SigningKey,
+        key: String,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            Machine { device: DeviceKey::generate(), signing: SigningKey::generate(), key: format!("{TOKEN}#{name}") }
+        }
+        fn subject(&self, name: &str) -> Subject {
+            Subject { kind: DeviceKind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing.public() }
+        }
+        fn client(&self, url: &str) -> Client {
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), SigningKey::from_secret(&self.signing.secret_bytes()[..]).unwrap()).shared())
+        }
+    }
+
+    /// The stand-in, two machines, the person's keys, and a paired browser.
+    struct Person {
+        registry: gruntas_devregistry::Running,
+        url: String,
+        user: String,
+        desk: Machine,
+        laptop: Machine,
+        chain: Chain,
+        keys: UserKeys,
+        ids: IdKey,
+        /// The browser's slots as the key origin keeps them.
+        slots: Vec<(String, Vec<u8>)>,
+    }
+
+    fn entries(b: &[SignedEntry]) -> Vec<(String, String)> {
+        b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect()
+    }
+
+    fn person() -> (Person, Browser) {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (desk, laptop) = (Machine::new("desk"), Machine::new("laptop"));
+        let (chain, start) = Chain::start(desk.subject("desk"), &desk.signing, None, T0).unwrap();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.device.id().to_string(), hex(&start.newest.wrap_to(&desk.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).init_device_list(&init).unwrap();
+        let (chain, added) = chain.batch(&start.newest, vec![Change::Add(laptop.subject("laptop"))], desk.device.id(), &desk.signing, T0 + 1).unwrap();
+        let append = ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(laptop.device.id().to_string(), hex(&start.newest.wrap_to(&laptop.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).append_device_list(&append).unwrap();
+        laptop.client(&url).claim_key_device().unwrap();
+        let keys = UserKeys::new(added.newest.clone(), added.links.clone()).unwrap();
+        let user = desk.client(&url).user_id().unwrap();
+        let mut all = [start.entries, added.entries].concat();
+
+        // The browser pairs as device B with the desk, which adds it to the
+        // list and publishes it.
+        let origin = registry.url().trim_end_matches('/').to_string();
+        let mut b = Browser::new(&origin).unwrap();
+        let a = PairA::new(PeerKind::SamePersonDevice, &user, desk.device.id()).unwrap();
+        let hello = b.pair_start("Firefox", "linux", &user, &desk.device.id().to_string(), &a.code().to_string()).unwrap();
+        let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
+        let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
+        let new = confirmed.device().clone();
+        let browser = Subject { kind: DeviceKind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (chain, batch) = chain.batch(keys.newest(), vec![Change::Add(browser)], desk.device.id(), &desk.signing, T0 + 2).unwrap();
+        all.extend(batch.entries.clone());
+        let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
+        let payload = pairing_payload::seal(&all, &keys, chain.generation(), &wrap, &desk.signing.public());
+        let (await_ack, reply) = confirmed.approve(&payload).unwrap();
+        b.pair_receive_reply(&reply).unwrap();
+        let slots: Vec<(String, Vec<u8>)> = b.take_writes().into_iter().filter_map(|w| Some((w.slot.to_string(), w.bytes?.to_vec()))).collect();
+        await_ack.receive_ack(&b.pair_acknowledge().unwrap()).unwrap();
+        desk.client(&url).append_device_list(&ListPost { entries: entries(&batch.entries), links: Vec::new(), wraps: vec![(new.id().to_string(), hex(&wrap))], start_over: false }).unwrap();
+
+        // The desk mints the store's id key, as a daemon's first write does.
+        let ids = IdKey::mint();
+        let p = Person { registry, url, user, desk, laptop, chain, keys, ids, slots };
+        let sealed = id_key::seal(&p.ids, &p.user, 1, &p.writer(&p.desk)).unwrap();
+        p.desk.client(&p.url).put_person_record(gruntas_api::state::ID_KEY, &sealed, 1, 0).unwrap();
+        (p, b)
+    }
+
+    impl Person {
+        fn writer<'a>(&'a self, m: &'a Machine) -> Writer<'a> {
+            Writer { device: m.device.id(), signing: &m.signing, keys: &self.keys, current_generation: self.chain.generation() }
+        }
+
+        /// A fresh module with the browser's kept slots: a reload.
+        fn reload(&self) -> Browser {
+            let mut b = Browser::new(self.registry.url().trim_end_matches('/')).unwrap();
+            for (slot, bytes) in &self.slots {
+                b.load_slot(slot, bytes).unwrap();
+            }
+            b
+        }
+
+        /// `m` publishes `session`'s record (at `version`, replacing
+        /// `previous`) and its head naming it.
+        #[allow(clippy::too_many_arguments)]
+        fn host(&self, m: &Machine, version: u64, previous: Option<&[u8]>, head_version: u64, head_previous: Option<&[u8]>, state: TaskState, hint: Hint) -> (Vec<u8>, Vec<u8>) {
+            let now = jiff::Timestamp::now().to_string();
+            let task = Task { id: SESSION.into(), status: TaskStatus { state, message: None, timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
+            let (sid, sealed) = seal_session(&SessionRecord { device: m.device.id().to_string(), published_at: now.clone(), task }, version, previous, &self.ids, &self.writer(m)).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &sid.to_string(), kind: WireKind::Session, version, replaces: version - 1, hint, sealed: &sealed.bytes }).unwrap();
+            let head = Head { device: m.device.id().to_string(), published_at: now, records: vec![HeadEntry { id: sid.to_string(), kind: Kind::Session, version }] };
+            let (hid, head_sealed) = seal_head(&head, head_version, head_previous, &self.ids, &self.writer(m)).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &hid.to_string(), kind: WireKind::Head, version: head_version, replaces: head_version - 1, hint: Hint::None, sealed: &head_sealed.bytes }).unwrap();
+            (sealed.bytes, head_sealed.bytes)
+        }
+
+        fn list_id(&self) -> RecordId {
+            self.ids.list(&self.ids.canonical_project(PROJECT), "cs09")
+        }
+
+        /// The list held by `SESSION`, written by `m` at `version`.
+        fn list(&self, m: &Machine, version: u64, previous: Option<&[u8]>, record: &ListRecord) -> Vec<u8> {
+            let id = self.list_id();
+            let hint = if record.decisions.iter().any(|d| d.state == gruntas_client::lists::DecisionState::Open) { Hint::NeedsYou } else { Hint::None };
+            let sealed = store::seal(&store::Write { kind: Kind::List, id, version, previous, body: &serde_json::to_vec(record).unwrap() }, &self.writer(m)).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::List, version, replaces: version - 1, hint, sealed: &sealed.bytes }).unwrap();
+            sealed.bytes
+        }
+    }
+
+    fn record(question: &str, state: &str, rulings: Vec<Ruling>) -> ListRecord {
+        let at = "2026-12-04T08:00:00Z";
+        serde_json::from_value(json!({
+            "list": {"project": PROJECT, "key": "cs09", "title": "Inbox from the store", "state": "working", "holder": {"session": SESSION, "since": at}, "tasks": [], "createdAt": at, "updatedAt": at},
+            "decisions": [{"id": "d-1", "key": "key-d-1", "project": PROJECT, "list": "cs09", "question": question, "options": [{"id": "a", "label": "central"}, {"id": "b", "label": "per machine"}], "reversible": true, "openedBy": "0190f3c2-0000-7000-8000-0000000000aa", "openedAt": at, "state": state}],
+            "rulings": rulings,
+        }))
+        .unwrap()
+    }
+
+    /// The browser's signed request, sent as the inbox's `fetch` sends it.
+    fn send(p: &Person, r: &SignedRequest) -> (u16, Value) {
+        let host = p.registry.url().trim_start_matches("http://").trim_end_matches('/').to_string();
+        let mut s = std::net::TcpStream::connect(&host).unwrap();
+        let body = r.body.clone().unwrap_or_default();
+        // The person's session, which speaks for no device: a browser's
+        // request is its signature's (the stand-in's D14).
+        let mut head = format!("{} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAuthorization: Bearer {TOKEN}#session\r\nContent-Length: {}\r\n", r.method, r.target, body.len());
+        if r.body.is_some() {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        for (k, v) in &r.headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        s.write_all(format!("{head}\r\n{body}").as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let status = out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let text = out.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        // A chunked answer: its one chunk's JSON.
+        let json = text.find('{').map_or("null", |i| &text[i..text.rfind('}').map_or(text.len(), |j| j + 1)]);
+        (status, serde_json::from_str(json).unwrap_or(Value::Null))
+    }
+
+    fn now_ms() -> i64 {
+        jiff::Timestamp::now().as_millisecond()
+    }
+
+    fn get(p: &Person, b: &mut Browser, target: &str) -> Value {
+        let r = b.sign_request("GET", target, now_ms()).unwrap();
+        let (status, body) = send(p, &r);
+        assert_eq!(status, 200, "{target}: {body}");
+        body
+    }
+
+    /// The id key's record, read by the browser, and the view.
+    fn keyed(p: &Person, b: &mut Browser) {
+        let held = get(p, b, &format!("/v1/users/{}/records/id_key", p.user));
+        let (sealed, revision) = (unhex(held["record"]["sealed"].as_str().unwrap()).unwrap(), held["record"]["revision"].as_u64().unwrap());
+        b.store_keys(Some((&sealed, revision)), None, now_ms()).unwrap();
+    }
+
+    /// The feed from the browser's cursor, applied, as the inbox's loop
+    /// does: pages until none is cut.
+    fn catch_up(p: &Person, b: &mut Browser, from: u64) -> Value {
+        let mut since = from;
+        loop {
+            let r = b.sign_request("GET", &format!("/v1/users/{}/state/feed?since={since}&wait=0", p.user), now_ms()).unwrap();
+            let (status, body) = send(p, &r);
+            assert_eq!(status, 200, "{body}");
+            let view = serde_json::to_value(b.store_feed(since, body.to_string().as_bytes(), now_ms()).unwrap()).unwrap();
+            since = view["cursor"].as_u64().unwrap();
+            if view["more"] != true {
+                return view;
+            }
+        }
+    }
+
+    fn mine(view: &Value) -> Vec<(String, Option<String>)> {
+        view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|a| a["mine"] == true).map(|a| (a["state"].as_str().unwrap().to_string(), a["reason"].as_str().map(String::from))).collect()
+    }
+
+    /// D20: a reload draws the store from the cache the key origin kept,
+    /// before any network answer, then the feed brings what changed since.
     #[test]
-    #[ignore = "pending CS09: run the inbox and push from the store"]
     fn cs09_the_inbox_renders_from_cache_before_the_network_answers_then_catches_up_from_the_feed() {
-        unimplemented!("CS09");
+        let (p, mut b) = person();
+        p.host(&p.desk, 1, None, 1, None, TaskState::Working, Hint::None);
+        let v1 = p.list(&p.desk, 1, None, &record("Which store?", "open", Vec::new()));
+        b.store_open(&p.user, None, now_ms()).unwrap();
+        keyed(&p, &mut b);
+        let view = catch_up(&p, &mut b, 0);
+        assert_eq!(view["lists"][0]["decisions"][0]["decision"]["question"], "Which store?");
+        assert_eq!((view["lists"][0]["holderName"].as_str(), view["lists"][0]["holderOnline"].as_bool()), (Some("desk"), Some(true)));
+        let cache = b.store_cache().unwrap();
+
+        // The page reloads: the cache alone draws the list and the desk's
+        // session, the registry not asked yet.
+        let mut again = p.reload();
+        let view = serde_json::to_value(again.store_open(&p.user, Some(&cache), now_ms()).unwrap()).unwrap();
+        assert_eq!(view["lists"][0]["decisions"][0]["decision"]["question"], "Which store?", "drawn from the cache: {view}");
+        let desk = view["machines"].as_array().unwrap().iter().find(|m| m["name"] == "desk").unwrap();
+        assert_eq!(desk["board"]["tasks"][0]["id"], SESSION);
+
+        // Meanwhile the question was asked again: the feed brings it.
+        p.list(&p.desk, 2, Some(&v1), &record("Which store, now?", "open", Vec::new()));
+        let view = catch_up(&p, &mut again, view["cursor"].as_u64().unwrap());
+        assert_eq!(view["lists"][0]["decisions"][0]["decision"]["question"], "Which store, now?");
     }
 
+    /// D11, D12, D19: an answer from the inbox is an intent this browser
+    /// signs and its approval key approves; the fold reads it as the
+    /// person's; it shows Sent, then Queued for the desk, then Accepted by
+    /// it; an agent's answer the holder refused reads its ruling's reason.
     #[test]
-    #[ignore = "pending CS09: run the inbox and push from the store"]
     fn cs09_an_inbox_answer_is_a_signed_intent_the_fold_accepts_and_shows_sent_queued_then_the_ruling() {
-        unimplemented!("CS09");
+        let (p, mut b) = person();
+        p.host(&p.desk, 1, None, 1, None, TaskState::InputRequired, Hint::None);
+        let v1 = p.list(&p.desk, 1, None, &record("Which store?", "open", Vec::new()));
+        b.store_open(&p.user, None, now_ms()).unwrap();
+        keyed(&p, &mut b);
+        let view = catch_up(&p, &mut b, 0);
+        // The browser's approval key, in the person's record, as /inbox puts it.
+        let put = b.approval_key_put(&p.user, &SEED, None, now_ms()).unwrap();
+        assert_eq!(send(&p, &put.request).0, 200);
+        let held = get(&p, &mut b, &format!("/v1/users/{}/records/approvalKeys", p.user));
+        b.store_keys(None, Some((&unhex(held["record"]["sealed"].as_str().unwrap()).unwrap(), held["record"]["revision"].as_u64().unwrap())), now_ms()).unwrap();
+
+        let list = p.list_id().to_string();
+        let answer = b.store_answer(&p.user, &list, "d-1", &Choice::Option("a".into()), Some(&SEED), Some("telegram".into()), now_ms()).unwrap();
+        assert_eq!(mine(&serde_json::to_value(b.store_view(now_ms()).unwrap()).unwrap()), [("sent".to_string(), None)]);
+        assert_eq!(send(&p, &answer.request).0, 200, "the registry takes it");
+        let view = catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        assert_eq!(mine(&view), [("queued".to_string(), None)]);
+        assert_eq!((view["lists"][0]["holderName"].as_str(), view["lists"][0]["decisions"][0]["effective"]["by"].as_str()), (Some("desk"), Some("person")));
+
+        // The holder's daemon reads it as the fold does: the person's, by
+        // the browser's approval key, standing over nothing.
+        let feed = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
+        let stored = feed.records.iter().find(|r| r.kind == WireKind::Answer).unwrap();
+        let stored = Stored { id: RecordId::parse(&stored.id).unwrap(), kind: Kind::Answer, version: 1, sealed: stored.sealed.clone() };
+        let r = store::Reader { keys: &p.keys, chain: &p.chain };
+        let opened = intent::open_answer(&stored, &p.user, &p.ids, &r).unwrap();
+        let approval = SigningKey::from_secret(&SEED).unwrap().public();
+        let keys = [PersonKey { device: opened.signer, key: approval }];
+        let cx = fold::Context { list: &p.list_id(), holder_device: Some(p.desk.device.id()), approval_keys: &keys, now: jiff::Timestamp::now() };
+        let folded = fold::fold(&record("Which store?", "open", Vec::new()), std::slice::from_ref(&opened), &cx);
+        let effective = folded[0].effective.as_ref().unwrap();
+        assert_eq!((effective.by, effective.applied, &effective.choice), (fold::By::Person, false, &Choice::Option("a".into())));
+
+        // An agent's answer from the laptop, which the desk refuses; then
+        // the desk applies the person's.
+        let agent = AnswerIntent {
+            format: intent::INTENT_V1,
+            user: p.user.clone(),
+            list: list.clone(),
+            decision: "d-1".into(),
+            question: hex(&intent::question_hash(&record("Which store?", "open", Vec::new()).decisions[0])),
+            choice: Choice::Option("b".into()),
+            device: p.laptop.device.id().to_string(),
+            origin: IntentOrigin { kind: OriginKind::Agent, session: Some("0190f3c2-0000-7000-8000-0000000000cc".into()), attended: false, via: None, role: None, ancestry: Vec::new() },
+            basis: None,
+            generation: p.chain.generation(),
+            answer: hex(&intent::answer_id()),
+            created_at: jiff::Timestamp::now().to_string(),
+            not_after: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)).to_string(),
+            verified: false,
+        };
+        let (aid, sealed) = intent::seal_intent(&agent, None, &p.ids, &p.writer(&p.laptop)).unwrap();
+        p.laptop.client(&p.url).put_state_record(&Put { id: &aid.to_string(), kind: WireKind::Answer, version: 1, replaces: 0, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+        let at = jiff::Timestamp::now().to_string();
+        let mut rulings = vec![Ruling { answer: agent.answer.clone(), decision: "d-1".into(), verdict: Verdict::Refused { reason: "the asker's own session can't answer its question".into() }, by: p.desk.device.id().to_string(), at: at.clone() }];
+        let v2 = p.list(&p.desk, 2, Some(&v1), &record("Which store?", "open", rulings.clone()));
+        let view = catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        let refused = view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().find(|a| a["answer"] == agent.answer.as_str()).unwrap().clone();
+        assert_eq!((refused["state"].as_str(), refused["mine"].as_bool()), (Some("refused"), Some(false)));
+        assert!(refused["reason"].as_str().unwrap().contains("the asker's own session can't answer"), "{refused}");
+        assert_eq!(mine(&view), [("queued".to_string(), None)], "the person's still stands");
+        rulings.push(Ruling { answer: opened_answer(&opened), decision: "d-1".into(), verdict: Verdict::Applied, by: p.desk.device.id().to_string(), at });
+        p.list(&p.desk, 3, Some(&v2), &record("Which store?", "applied", rulings));
+        let view = catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        assert_eq!(mine(&view), [("accepted".to_string(), None)]);
+        assert_eq!(view["lists"][0]["decisions"][0]["effective"]["state"], "accepted");
     }
 
+    fn opened_answer(a: &intent::Answered) -> String {
+        match &a.what {
+            intent::Answer::Intent { intent, .. } => intent.answer.clone(),
+            intent::Answer::Retraction { answer, .. } => answer.clone(),
+        }
+    }
+
+    /// D15, R-CST-14: with no passkey or Face ID ceremony's seed nothing is
+    /// sealed: free text, or an option, never reaches the registry.
     #[test]
-    #[ignore = "pending CS09: run the inbox and push from the store"]
     fn cs09_free_text_without_the_passkey_ceremony_cannot_be_sent() {
-        unimplemented!("CS09");
+        let (p, mut b) = person();
+        p.host(&p.desk, 1, None, 1, None, TaskState::InputRequired, Hint::None);
+        p.list(&p.desk, 1, None, &record("Which store?", "open", Vec::new()));
+        b.store_open(&p.user, None, now_ms()).unwrap();
+        keyed(&p, &mut b);
+        catch_up(&p, &mut b, 0);
+        let list = p.list_id().to_string();
+        for choice in [Choice::Text("central, with a cache".into()), Choice::Option("a".into())] {
+            let e = b.store_answer(&p.user, &list, "d-1", &choice, None, None, now_ms()).err().unwrap();
+            assert!(e.contains("passkey or Face ID"), "{e}");
+            assert!(b.store_answer(&p.user, &list, "d-1", &choice, Some(&[]), None, now_ms()).is_err(), "an empty seed is none");
+        }
+        let held = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
+        assert!(!held.records.iter().any(|r| r.kind == WireKind::Answer), "no answer was written");
+        assert!(mine(&serde_json::to_value(b.store_view(now_ms()).unwrap()).unwrap()).is_empty(), "nothing shows sent");
     }
 
+    /// D10, R-CST-20: a list asking the person and a session that finished
+    /// each push fixed text and the item's link, and nothing of the record.
     #[test]
-    #[ignore = "pending CS09: run the inbox and push from the store"]
     fn cs09_a_push_contains_no_record_content() {
-        unimplemented!("CS09");
+        let (p, _b) = person();
+        let question = "Ship the 7f3a9 migration to prod-eu-west?";
+        let (s1, h1) = p.host(&p.desk, 1, None, 1, None, TaskState::Working, Hint::None);
+        let v1 = p.list(&p.desk, 1, None, &record(question, "open", Vec::new()));
+        // Rewritten while the decision waits: pushed once.
+        p.list(&p.desk, 2, Some(&v1), &record(question, "open", Vec::new()));
+        p.host(&p.desk, 2, Some(&s1), 2, Some(&h1), TaskState::Completed, Hint::Finished);
+        let raw = {
+            let host = p.registry.url().trim_start_matches("http://").trim_end_matches('/').to_string();
+            let mut s = std::net::TcpStream::connect(&host).unwrap();
+            s.write_all(format!("GET /_pushes HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+        let body: Value = serde_json::from_str(&raw[raw.find('{').unwrap()..=raw.rfind('}').unwrap()]).unwrap();
+        let pushes = body["pushes"].as_array().unwrap();
+        let sid = p.ids.session(SESSION);
+        assert_eq!(
+            pushes.iter().map(|x| (x["text"].as_str().unwrap(), x["link"].as_str().unwrap().to_string())).collect::<Vec<_>>(),
+            [("A decision needs you", format!("https://keys.gruntas.com/inbox?item={}", p.list_id())), ("An agent finished", format!("https://keys.gruntas.com/inbox?item={sid}"))]
+        );
+        for leak in ["7f3a9", "prod-eu", "migration", "acme", "cs09", "Inbox from the store", SESSION, "desk"] {
+            assert!(!raw.contains(leak), "a push carries {leak:?}: {raw}");
+        }
+        // The contract gruntas/cloud's registry sends by says the same.
+        assert_eq!(gruntas_api::state::push(Hint::NeedsYou, Some(Hint::None), "ab").map(|x| x.text), Some("A decision needs you"));
+        assert_eq!(gruntas_api::state::push(Hint::NeedsYou, Some(Hint::NeedsYou), "ab"), None);
     }
 
+    /// D16, D18: the holder's machine off for ten minutes, the inbox offers
+    /// to continue the session on another machine; the continue is a take
+    /// from the synced log in the laptop's clone of the list's project; the
+    /// laptop then hosts the session, which keeps its id, so the list, with
+    /// no write of its own, shows held there and online.
     #[test]
-    #[ignore = "pending CS09: run the inbox and push from the store"]
     fn cs09_continue_on_another_machine_with_the_holders_machine_off_moves_the_session_and_the_list_follows() {
-        unimplemented!("CS09");
+        let (p, mut b) = person();
+        let (s1, _) = p.host(&p.desk, 1, None, 1, None, TaskState::InputRequired, Hint::None);
+        p.list(&p.desk, 1, None, &record("Which store?", "open", Vec::new()));
+        b.store_open(&p.user, None, now_ms()).unwrap();
+        keyed(&p, &mut b);
+        let view = catch_up(&p, &mut b, 0);
+        assert_eq!(view["lists"][0]["continueOffered"], false, "the desk is up");
+        let laptop = p.laptop.device.id().to_string();
+        let ask = |b: &mut Browser| b.seal_host_command(&p.user, &laptop, &CommandRequest::Continue { session: SESSION.into(), project: PROJECT.into(), via: None }, now_ms());
+
+        // The desk sleeps: eleven minutes on, by the browser's clock.
+        let later = now_ms() + 11 * 60_000;
+        let view = serde_json::to_value(b.store_view(later).unwrap()).unwrap();
+        let l = &view["lists"][0];
+        assert_eq!((l["holderName"].as_str(), l["holderOnline"].as_bool(), l["continueOffered"].as_bool()), (Some("desk"), Some(false), Some(true)));
+        assert!(l["holderOfflineMs"].as_i64().unwrap() >= 10 * 60_000);
+        // Only a holder of a list it opened, of that list's project.
+        assert!(b.seal_host_command(&p.user, &laptop, &CommandRequest::Continue { session: SESSION.into(), project: "github.com/acme/other".into(), via: None }, now_ms()).is_err());
+        assert!(b.seal_host_command(&p.user, &laptop, &CommandRequest::Continue { session: "0190f3c2-0000-7000-8000-0000000000ff".into(), project: PROJECT.into(), via: None }, now_ms()).is_err());
+        let post = ask(&mut b).unwrap();
+        let body: Value = serde_json::from_str(post.request.body.as_deref().unwrap()).unwrap();
+        let sealed = unhex(body["command"]["sealed"].as_str().unwrap()).unwrap();
+        let browser = gruntas_client::e2e::DeviceId::parse(serde_json::to_value(b.state().unwrap()).unwrap()["device"]["id"].as_str().unwrap()).unwrap();
+        let opened = host_command::open_command(&sealed, &post.command_id, &browser, &p.laptop.device.id(), &p.keys, &p.chain, gruntas_client::remote::Remote::Full).unwrap().unwrap();
+        match opened {
+            HostCommand::Take { session_id, cwd, origin, from_log } => {
+                assert_eq!((session_id.as_str(), cwd.as_str(), from_log.as_deref()), (SESSION, "", Some(PROJECT)));
+                assert_eq!(origin.map(|o| o.kind), Some(OriginKind::Person));
+            }
+            other => panic!("a take from the log, not {other:?}"),
+        }
+
+        // The laptop takes the session up: its record's next version, and
+        // its head naming it. The list is not written.
+        p.host(&p.laptop, 2, Some(&s1), 1, None, TaskState::Working, Hint::None);
+        let view = catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        let l = &view["lists"][0];
+        assert_eq!((l["holderName"].as_str(), l["holderOnline"].as_bool(), l["continueOffered"].as_bool()), (Some("laptop"), Some(true), Some(false)));
+        let held = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
+        assert_eq!(held.records.iter().find(|r| r.kind == WireKind::List).map(|r| r.version), Some(1), "the list follows without a write");
     }
 }

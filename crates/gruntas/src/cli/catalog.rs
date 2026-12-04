@@ -684,7 +684,7 @@ fn machine_commands() -> Vec<Command> {
     let id = || vec![arg("id", "The session's id, as `gruntas sessions` lists it", true)];
     vec![
         Command { args: id(), ..cmd("attach", "gruntas sessions attach <id>", "Follow a session on another machine, live") },
-        Command { args: id(), ..cmd("take", "gruntas sessions take <id>", "Move a live session here, uncommitted work and all") },
+        Command { args: id(), flags: vec![flag("from-log", BOOL, "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine")], ..cmd("take", "gruntas sessions take <id>", "Move a live session here, uncommitted work and all") },
         Command {
             args: vec![arg("prompt", "The session's first prompt; it seals to at most 16 KiB", true)],
             flags: vec![
@@ -761,7 +761,7 @@ fn sync_command() -> Command {
             #[cfg(unix)]
             Command { hidden: true, ..cmd("attach", "gruntas sync attach SESSION", "Follow a synced session as stream-json") },
             #[cfg(unix)]
-            Command { hidden: true, ..cmd("take", "gruntas sync take SESSION", "Move a live session here, uncommitted work and all") },
+            Command { hidden: true, flags: vec![flag("from-log", BOOL, "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine")], ..cmd("take", "gruntas sync take SESSION", "Move a live session here, uncommitted work and all") },
             #[cfg(unix)]
             Command {
                 hidden: true,

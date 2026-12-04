@@ -35,7 +35,8 @@ import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
 import { Inbox } from "../inbox/inbox.ts";
-import { ringOf } from "../inbox/model.ts";
+import { itemOf, ringOf } from "../inbox/model.ts";
+import { idbCache } from "../inbox/store.ts";
 import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
 import { remember, remembered } from "../assistant/person.ts";
 import { Registry, RegistryError, unhex } from "../assistant/gruntas.ts";
@@ -112,11 +113,11 @@ async function unlock(): Promise<void> {
     stepping = next.then(() => {}, () => {});
     return next;
   };
-  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: person.userId, gruntas: gruntasRoot });
+  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: person.userId, gruntas: gruntasRoot, cache: idbCache });
   const gruntas = mountGruntas({ worker: vault, stepUp, person });
   republish(person.userId, stepUp);
   try {
-    await inbox.open(ringOf(location.search));
+    await inbox.open(ringOf(location.search), itemOf(location.search));
   } catch (e) {
     title.hidden = message.hidden = false;
     say("Gruntas", `The inbox didn't open: ${e instanceof Error ? e.message : String(e)}`);

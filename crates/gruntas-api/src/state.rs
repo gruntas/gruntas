@@ -175,6 +175,32 @@ struct StoredAnswer {
     record: Stored,
 }
 
+/// Where a push's link opens its item: the inbox, which the Mini App opens
+/// too, at `?item=` the record's id.
+pub const PUSH_INBOX: &str = "https://keys.gruntas.com/inbox?item=";
+
+/// A push for a record (D10, R-CST-20): fixed text, and a link to the
+/// item that names only the record's id, which the registry holds in the
+/// clear anyway. Nothing from the record reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Push {
+    pub text: &'static str,
+    pub link: String,
+}
+
+/// The push a write of record `id` with `hint` sends, when `before`, the
+/// hint of the version it replaced, did not ask for the same: a list
+/// rewritten while its decision waits pushes once. What gruntas/cloud's
+/// registry sends, and the stand-in keeps for its tests (`GET /_pushes`).
+pub fn push(hint: Hint, before: Option<Hint>, id: &str) -> Option<Push> {
+    let text = match hint {
+        Hint::NeedsYou => "A decision needs you",
+        Hint::Finished => "An agent finished",
+        Hint::None | Hint::Unknown => return None,
+    };
+    (before != Some(hint)).then(|| Push { text, link: format!("{PUSH_INBOX}{id}") })
+}
+
 /// The stored version a `record_conflict` names.
 pub fn conflict_version(e: &Error) -> Option<u64> {
     (e.code() == CONFLICT).then(|| e.body.get("details").and_then(|d| d.get("version")).and_then(Value::as_u64)).flatten()

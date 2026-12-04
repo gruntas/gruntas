@@ -894,6 +894,7 @@ dependencies = [
  "gruntas-harness",
  "gruntas-import",
  "gruntas-store",
+ "gruntas-wasm",
  "if-addrs",
  "image",
  "jiff",

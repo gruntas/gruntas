@@ -167,7 +167,7 @@ impl Kept {
     }
 }
 
-fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
+pub fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
     let mut b = A::new(ORIGIN).unwrap();
     let mut kept = Kept::default();
     let id = w.pair(&mut b, None, &mut kept).unwrap();

@@ -83,6 +83,10 @@ pub struct Flags {
     pub list: bool,
     #[cfg(feature = "harness")]
     pub revoke: bool,
+    /// `sync take --from-log`: continue a session whose host is asleep
+    /// from its synced log (central state D18).
+    #[cfg(feature = "harness")]
+    pub from_log: bool,
     /// `server stop`: even with clients connected.
     #[cfg(feature = "harness")]
     pub force: bool,
@@ -451,6 +455,8 @@ impl Flags {
                     "list" => &mut self.list,
                     #[cfg(feature = "harness")]
                     "revoke" => &mut self.revoke,
+                    #[cfg(feature = "harness")]
+                    "from-log" => &mut self.from_log,
                     #[cfg(feature = "harness")]
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]

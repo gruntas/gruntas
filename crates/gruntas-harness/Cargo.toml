@@ -110,6 +110,9 @@ test-hooks = []
 [dev-dependencies]
 # The stand-in registry, in-process, for the sync tests' two devices.
 gruntas-devregistry = { path = "../gruntas-devregistry" }
+# The browser device's module, natively: the inbox's side of the central
+# state tests (CS09).
+gruntas-wasm = { path = "../gruntas-wasm" }
 # Itself, with the test hooks: no new crate, nothing in a shipped build.
 gruntas-harness = { path = ".", features = ["test-hooks"] }
 # The assistant's fakes (`assistant::fake`): nothing in a shipped build.

@@ -248,7 +248,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
 fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
     let exe = std::env::current_exe().ok()?;
     let dir = gruntas_api::home::dir(ctx.io.env).ok()?.join("takes");
-    Some(Box::new(move |session: &str, cwd: &std::path::Path| {
+    Some(Box::new(move |session: &str, cwd: &std::path::Path, from_log: bool| {
         use std::os::unix::fs::DirBuilderExt;
         use std::os::unix::fs::PermissionsExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("{} can't be made: {e}", dir.display()))?;
@@ -262,7 +262,8 @@ fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
             Err(e) => return Err(format!("{} can't be replaced: {e}", log.display())),
         }
         // Its error as JSON whatever the config says: the daemon reads the fix.
-        let child = daemon::spawn_detached_in(&exe, &["sync", "take", session, "--format", "json"], cwd, &log)?;
+        let args: &[&str] = if from_log { &["sync", "take", session, "--from-log", "--format", "json"] } else { &["sync", "take", session, "--format", "json"] };
+        let child = daemon::spawn_detached_in(&exe, args, cwd, &log)?;
         Ok((child, log))
     }))
 }

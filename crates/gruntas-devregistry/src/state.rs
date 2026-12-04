@@ -48,12 +48,39 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(25);
 const PAGE_BYTES: usize = 768 * 1024;
 const PAGE_COST: usize = 512;
 
-/// A person's store: their records by id, and the feed's sequence, the
-/// last one given.
+/// A person's store: their records by id, the feed's sequence, the last
+/// one given, and the pushes the stand-in would have sent.
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     pub seq: u64,
     pub records: HashMap<String, Record>,
+    pub pushes: Vec<Push>,
+}
+
+/// A push for a record whose hint asks for one (D10, R-CST-20): fixed text
+/// and a link to the item, the record's id, nothing from the record. The
+/// stand-in keeps them for a test to read (`GET /_pushes`); the registry
+/// sends them. `gruntas_api::state::push` is the contract.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Push {
+    pub text: &'static str,
+    pub link: String,
+}
+
+/// Where a push's link opens the item: the inbox, which the Mini App
+/// opens too.
+const PUSH_INBOX: &str = "https://keys.gruntas.com/inbox?item=";
+
+/// The push a write sends: one when its hint asks for one that the version
+/// it replaced did not, so a list rewritten while its decision waits
+/// pushes once.
+fn push_for(hint: &str, before: Option<&str>, id: &str) -> Option<Push> {
+    let text = match hint {
+        "needs_you" => "A decision needs you",
+        "finished" => "An agent finished",
+        _ => return None,
+    };
+    (before != Some(hint)).then(|| Push { text, link: format!("{PUSH_INBOX}{id}") })
 }
 
 impl Store {
@@ -189,6 +216,9 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
             return Err(conflict(stored));
         }
         let seq = store.advance();
+        if let Some(p) = push_for(hint, store.records.get(&id).filter(|r| !r.removed).map(|r| r.hint.as_str()), &id) {
+            store.pushes.push(p);
+        }
         let record = Record { kind, version, device: device.to_owned(), seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
         let answer = envelope(&id, &record, false);
         store.records.insert(id, record);
@@ -343,9 +373,30 @@ pub fn seen(app: &App) -> Resp {
     Resp::json(200, &Json::map([("records", Json::Arr(rows))]))
 }
 
+/// `GET /_pushes`: every push the stand-in would have sent, in order,
+/// each its text and its link (R-CST-20). Stand-in only.
+pub fn pushes_seen(app: &App) -> Resp {
+    let s = app.lock();
+    let mut people: Vec<_> = s.sync.state.iter().collect();
+    people.sort_by_key(|(p, _)| (*p).clone());
+    let rows = people.into_iter().flat_map(|(_, st)| st.pushes.iter()).map(|p| Json::map([("text", Json::str(p.text)), ("link", Json::str(&p.link))])).collect();
+    Resp::json(200, &Json::map([("pushes", Json::Arr(rows))]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-CST-20: a hint pushes fixed text and the item's link, once a
+    /// hint, never again while it stays.
+    #[test]
+    fn r_cst_20_a_push_is_fixed_text_and_the_items_link() {
+        let id = "ab".repeat(32);
+        assert_eq!(push_for("needs_you", None, &id), Some(Push { text: "A decision needs you", link: format!("https://keys.gruntas.com/inbox?item={id}") }));
+        assert_eq!(push_for("finished", Some("none"), &id).map(|p| p.text), Some("An agent finished"));
+        assert_eq!(push_for("needs_you", Some("needs_you"), &id), None, "a list rewritten while its decision waits pushes once");
+        assert_eq!(push_for("none", None, &id), None);
+    }
 
     fn wait(query: &str) -> Result<Duration, u16> {
         let mut body = std::io::empty();

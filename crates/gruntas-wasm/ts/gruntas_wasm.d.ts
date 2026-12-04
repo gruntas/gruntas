@@ -75,7 +75,8 @@ export type CommandRequest =
 | { type: "ring"; nonce: string }
 | { type: "assistantRequest"; text: string }
 | { type: "ledger"; page?: string | null }
-| { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
+| { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string }
+| { type: "continue"; session: string; project: string; via?: string | null };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {
@@ -346,6 +347,77 @@ export interface RingPreferences {
     timeZone: string;
 }
 
+/**
+ * An answer's progress (central state D19): sent, queued for the holder's machine, accepted or refused by it; or,
+ * said by this reader and never by the holder, replaced by a later answer or set aside (expired, retracted, not
+ * verifying).
+ */
+export interface Progress {
+    /** The answer id, hex. */
+    answer: string;
+    state: "sent" | "queued" | "accepted" | "refused" | "replaced" | "set_aside";
+    /** A person's answer, or an agent's; null when unknown. */
+    by: "person" | "agent" | null;
+    choice: { option: string } | { text: string } | null;
+    /** This browser gave it. */
+    mine: boolean;
+    /** Why it was refused, replaced or set aside, in words. */
+    reason: string | null;
+}
+
+/** One decision of a list in the store, folded. `decision` is the `lists` module's shape, left open here. */
+export interface StoreDecision {
+    decision: Record<string, unknown>;
+    effective: Progress | null;
+    answers: Progress[];
+}
+
+/** A list in the store. `list` is the `lists` module's shape, left open here. */
+export interface StoreList {
+    /** Its record id, hex. */
+    id: string;
+    list: Record<string, unknown>;
+    decisions: StoreDecision[];
+    holderDevice: string | null;
+    holderName: string | null;
+    holderOnline: boolean;
+    /** How long the holder's machine has been offline, ms. */
+    holderOfflineMs: number | null;
+    /** Offline ten minutes or more: Continue on another machine is offered. */
+    continueOffered: boolean;
+}
+
+/** A machine as the store shows it. */
+export interface StoreMachine {
+    device: string;
+    name: string;
+    /** It has a head in the store. */
+    capable: boolean;
+    /** Its head was written within the presence lapse. */
+    fresh: boolean;
+    headMs: number | null;
+    board: Board;
+}
+
+/** What the inbox draws from the central store. */
+export interface StoreView {
+    /** The feed's cursor, to ask with next. */
+    cursor: number;
+    /** A page was cut at its size: ask again at once. */
+    more: boolean;
+    /** The store's id key is held, so lists and sessions read. */
+    keyed: boolean;
+    machines: StoreMachine[];
+    lists: StoreList[];
+    problems: string[];
+}
+
+/** An answer intent, signed as the PUT that writes it. */
+export interface AnswerPut {
+    answer: string;
+    request: SignedRequest;
+}
+
 
 
 /**
@@ -480,6 +552,44 @@ export class BrowserDevice {
      */
     state(): State;
     /**
+     * The person's answer to a decision the store holds, as a signed
+     * intent approved by the key from `approvalSeed` (a passkey or Face
+     * ID ceremony's, wiped by the call; empty: refused, central state
+     * D12, D15), signed as the PUT that writes it.
+     */
+    storeAnswer(userId: string, list: string, decision: string, choice: { option: string } | { text: string }, approvalSeed: Uint8Array, via: string | null | undefined, nowMs: number): AnswerPut;
+    /**
+     * The store's cache, for the key origin to keep as it is.
+     */
+    storeCache(): Uint8Array;
+    /**
+     * A page of the store's feed as the registry answered it, asked
+     * `since` (the view's cursor; 0 starts again), applied; and the view.
+     */
+    storeFeed(since: number, body: Uint8Array, nowMs: number): StoreView;
+    /**
+     * The store's id key record and the approval keys record as the
+     * registry holds them, each at its revision (none: not read), opened
+     * and kept; and the view.
+     */
+    storeKeys(idKey: Uint8Array | null | undefined, idKeyRevision: number, approvalKeys: Uint8Array | null | undefined, approvalRevision: number, nowMs: number): StoreView;
+    /**
+     * The central store for `userId` from the cache the key origin kept
+     * (none: a first read), and what it shows: the inbox draws it before
+     * the network answers (central state D20).
+     */
+    storeOpen(userId: string, cache: Uint8Array | null | undefined, nowMs: number): StoreView;
+    /**
+     * The answer `answer`, which the registry did not take, no longer
+     * shown Sent: the person can answer again.
+     */
+    storeUnsent(answer: string): void;
+    /**
+     * The store as it shows now: a holder's machine goes offline with
+     * time alone.
+     */
+    storeView(nowMs: number): StoreView;
+    /**
      * The slot writes the keys made since the last call, to keep sealed.
      */
     takeWrites(): SlotWrite[];
@@ -514,6 +624,13 @@ export interface InitOutput {
     readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
+    readonly browserdevice_storeAnswer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => void;
+    readonly browserdevice_storeCache: (a: number, b: number) => void;
+    readonly browserdevice_storeFeed: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly browserdevice_storeKeys: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly browserdevice_storeOpen: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_storeUnsent: (a: number, b: number, c: number, d: number) => void;
+    readonly browserdevice_storeView: (a: number, b: number, c: number) => void;
     readonly browserdevice_takeWrites: (a: number, b: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
