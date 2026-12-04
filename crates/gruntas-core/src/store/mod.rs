@@ -39,6 +39,7 @@
 //! head and segments): a reader refuses a record sealed under an older
 //! generation, since a removed device still holds it.
 
+pub mod changes;
 pub mod fold;
 pub mod head;
 pub mod id_key;
