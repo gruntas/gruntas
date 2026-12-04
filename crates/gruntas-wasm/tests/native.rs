@@ -181,6 +181,7 @@ mod store {
     use super::Native;
     use gruntas_core::e2e;
     use gruntas_core::lists::Choice;
+    use gruntas_wasm::device::Browser;
     use gruntas_core::status::Task;
     use gruntas_core::store::fold::{ListRecord, Ruling, Verdict};
     use gruntas_core::store::head::{Head, HeadEntry};
@@ -210,6 +211,31 @@ mod store {
 
     fn page(records: Vec<Value>, next: u64) -> Vec<u8> {
         json!({"records": records, "removed": [], "next": next, "more": false}).to_string().into_bytes()
+    }
+
+    /// An answer the registry did not take is not shown Sent: the person
+    /// can answer again.
+    fn not_taken(b: &mut Browser, list: &str, now: i64) {
+        let lost = b.store_answer(USER, list, "d-1", &Choice::Option("b".into()), Some(&[7; 32]), None, now).unwrap();
+        b.store_unsent(&lost.answer).unwrap();
+        let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
+        assert_eq!(view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|p| p["mine"] == true).count(), 1, "only the one sent: {view}");
+    }
+
+    /// A reload draws the queued answer the same from the cache alone: the
+    /// approval keys are kept with it, so the person's own answer verifies
+    /// (D12). The registry serving the same head again with a later time
+    /// does not make its machine look up (D8): the head's first receipt
+    /// counts.
+    fn reloaded(mut cold: Browser, cache: &[u8], host: &str, hid: &store::RecordId, sealed_head: &[u8], now: i64) {
+        let view = serde_json::to_value(cold.store_open(USER, Some(cache), now).unwrap()).unwrap();
+        let mine: Vec<&str> = view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|p| p["mine"] == true).filter_map(|p| p["state"].as_str()).collect();
+        assert_eq!(mine, ["queued"], "{view}");
+        let later = now + 5 * 60_000;
+        let reserved = jiff::Timestamp::from_millisecond(later).unwrap().to_string();
+        let view = serde_json::to_value(cold.store_feed(4, &page(vec![rec(hid, Kind::Head, 1, sealed_head, &reserved)], 5), later).unwrap()).unwrap();
+        let studio = view["machines"].as_array().unwrap().iter().find(|m| m["device"] == host).unwrap();
+        assert_eq!(studio["fresh"], false, "{studio}");
     }
 
     /// CS09: the inbox opens the store from its cache before the network
@@ -274,12 +300,7 @@ mod store {
         let progress = |v: &Value| v["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().find(|p| p["mine"] == true).map(|p| p["state"].as_str().unwrap().to_string());
         let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
         assert_eq!(progress(&view).as_deref(), Some("sent"));
-        // One the registry did not take is not shown Sent: the person can
-        // answer again.
-        let lost = b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("b".into()), Some(&[7; 32]), None, now).unwrap();
-        b.store_unsent(&lost.answer).unwrap();
-        let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
-        assert_eq!(view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|p| p["mine"] == true).count(), 1, "only the one sent: {view}");
+        not_taken(&mut b, &lid.to_string(), now);
 
         // The approval keys the browser takes: its own, published.
         let published = serde_json::to_value(b.approval_key_put(USER, &[7; 32], None, now).unwrap()).unwrap();
@@ -295,19 +316,7 @@ mod store {
         assert_eq!(progress(&view).as_deref(), Some("queued"));
         let effective = &view["lists"][0]["decisions"][0]["effective"];
         assert_eq!((effective["by"].as_str(), effective["mine"].as_bool(), effective["choice"]["option"].as_str()), (Some("person"), Some(true), Some("a")));
-        // A reload draws it the same from the cache alone: the approval keys
-        // are kept with it, so the person's own answer verifies (D12).
-        let Native(mut cold) = kept.load::<Native>();
-        let view = serde_json::to_value(cold.store_open(USER, Some(&b.store_cache().unwrap()), now).unwrap()).unwrap();
-        assert_eq!(progress(&view).as_deref(), Some("queued"), "{view}");
-
-        // The registry serving the same head again with a later time does
-        // not make its machine look up (D8): the head's first receipt counts.
-        let later = now + 5 * 60_000;
-        let reserved = jiff::Timestamp::from_millisecond(later).unwrap().to_string();
-        let view = serde_json::to_value(cold.store_feed(4, &page(vec![rec(&hid, Kind::Head, 1, &sealed_head.bytes, &reserved)], 5), later).unwrap()).unwrap();
-        let studio = view["machines"].as_array().unwrap().iter().find(|m| m["device"] == host.to_string()).unwrap();
-        assert_eq!(studio["fresh"], false, "{studio}");
+        reloaded(kept.load::<Native>().0, &b.store_cache().unwrap(), &host.to_string(), &hid, &sealed_head.bytes, now);
 
         // The holder applies it: Accepted by its machine.
         let answer = view["lists"][0]["decisions"][0]["effective"]["answer"].as_str().unwrap().to_string();
