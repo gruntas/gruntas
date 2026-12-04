@@ -721,14 +721,16 @@ mod cs05 {
     struct Proxy {
         url: String,
         down: Arc<AtomicBool>,
+        /// Cuts a connection that writes a record, reads still answered.
+        writes_down: Arc<AtomicBool>,
     }
 
     impl Proxy {
         fn to(registry: SocketAddr) -> Proxy {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/v1", l.local_addr().unwrap());
-            let down = Arc::new(AtomicBool::new(false));
-            let d = down.clone();
+            let (down, writes_down) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (d, w) = (down.clone(), writes_down.clone());
             std::thread::spawn(move || {
                 for c in l.incoming() {
                     let Ok(c) = c else { continue };
@@ -736,13 +738,13 @@ mod cs05 {
                         continue;
                     }
                     let Ok(up) = TcpStream::connect(registry) else { continue };
-                    for (from, to) in [(c.try_clone().unwrap(), up.try_clone().unwrap()), (up, c)] {
+                    for (from, to, writes) in [(c.try_clone().unwrap(), up.try_clone().unwrap(), Some(w.clone())), (up, c, None)] {
                         let d = d.clone();
-                        std::thread::spawn(move || pipe(from, to, &d));
+                        std::thread::spawn(move || pipe(from, to, &d, writes.as_deref()));
                     }
                 }
             });
-            Proxy { url, down }
+            Proxy { url, down, writes_down }
         }
 
         fn set_down(&self, down: bool) {
@@ -750,7 +752,7 @@ mod cs05 {
         }
     }
 
-    fn pipe(mut from: TcpStream, mut to: TcpStream, down: &AtomicBool) {
+    fn pipe(mut from: TcpStream, mut to: TcpStream, down: &AtomicBool, writes: Option<&AtomicBool>) {
         from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -760,6 +762,11 @@ mod cs05 {
                 return;
             }
             match from.read(&mut buf) {
+                Ok(n) if n > 0 && buf.starts_with(b"PUT ") && writes.is_some_and(|w| w.load(Ordering::SeqCst)) => {
+                    let _ = from.shutdown(std::net::Shutdown::Both);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
                 Ok(0) => {
                     let _ = to.shutdown(std::net::Shutdown::Write);
                     return;
@@ -877,6 +884,28 @@ mod cs05 {
         px.set_down(false);
         let desk = p.shared(&p.desk);
         assert!(list_outbox::pending(&p.desk.dir));
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "b"]))));
+        assert!(!list_outbox::pending(&p.desk.dir));
+    }
+
+    /// D17: a replay whose write fails, the registry still answering
+    /// reads, stays in the outbox, and lands once writes go through.
+    #[test]
+    fn cs05_a_replay_whose_write_fails_stays_queued_until_it_lands() {
+        let p = person();
+        let px = Proxy::to(p._registry.addr());
+        let desk = shared_via(&p, &p.desk, &px.url);
+        let s = session(1);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        px.set_down(true);
+        take(&p.desk.dir, &list(&s, KEY, vec![task("b")]), &who(&s, &[&s]), Some(&desk), now()).unwrap();
+        px.set_down(false);
+        px.writes_down.store(true, Ordering::SeqCst);
+        list_outbox::flush(&p.desk.dir, now(), &desk);
+        assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "nothing written");
+        assert!(list_outbox::pending(&p.desk.dir), "still queued");
+        px.writes_down.store(false, Ordering::SeqCst);
         list_outbox::flush(&p.desk.dir, now(), &desk);
         assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "b"]))));
         assert!(!list_outbox::pending(&p.desk.dir));

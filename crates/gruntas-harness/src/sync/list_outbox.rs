@@ -71,6 +71,11 @@ struct Queued {
     /// The sends the store refused so far (`MOST_TRIES`).
     #[serde(default, skip_serializing_if = "is_zero")]
     tries: u32,
+    /// Moved on at each change kept again, even one that left the list as
+    /// it was (a replay whose write failed), so a send settles only the
+    /// entry it sent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    kept: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -101,6 +106,9 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
             // list change.
             let aside = format!("{OUTBOX}.{}.{}.unreadable", jiff::Timestamp::now().as_second(), std::process::id());
             std::fs::rename(dir.join(OUTBOX), dir.join(&aside))?;
+            // Its changes are still in lists.json: uploaded again, merged
+            // by id, they are not lost.
+            let _ = std::fs::remove_file(dir.join(UPLOADED));
             eprintln!("gruntas: {OUTBOX} does not read ({e}); it is kept as {aside} and the outbox starts over");
             Ok::<_, std::io::Error>(Outbox::default())
         })?,
@@ -121,8 +129,11 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
 pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRecord>, record: &ListRecord) -> std::io::Result<()> {
     with(dir, |o| {
         match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
-            Some(q) => q.record = record.clone(),
-            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false, tries: 0 }),
+            Some(q) => {
+                (q.record, q.tries) = (record.clone(), 0);
+                q.kept = q.kept.wrapping_add(1);
+            }
+            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false, tries: 0, kept: 0 }),
         }
         ((), true)
     })
@@ -326,7 +337,7 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
                 let key = &record.list.key;
                 match o.queued.iter_mut().find(|q| q.project == project && q.key == *key) {
                     Some(q) => q.upload = true,
-                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true, tries: 0 }),
+                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true, tries: 0, kept: 0 }),
                 }
             }
             ((), true)
