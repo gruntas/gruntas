@@ -68,7 +68,19 @@ struct Queued {
     /// never dropped for its holder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     upload: bool,
+    /// The sends the store refused so far (`MOST_TRIES`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tries: u32,
 }
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The sends of one change the store may refuse — every race lost, a
+/// record it holds refused — before the change is dropped, its session
+/// told.
+const MOST_TRIES: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +96,14 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
     lock.lock()?;
     let mut o: Outbox = match std::fs::read(dir.join(OUTBOX)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{OUTBOX} does not read: {e}")))?,
+        Ok(bytes) => serde_json::from_slice(&bytes).or_else(|e| {
+            // Set aside, as an unreadable lists.json is: it never blocks a
+            // list change.
+            let aside = format!("{OUTBOX}.{}.{}.unreadable", jiff::Timestamp::now().as_second(), std::process::id());
+            std::fs::rename(dir.join(OUTBOX), dir.join(&aside))?;
+            eprintln!("gruntas: {OUTBOX} does not read ({e}); it is kept as {aside} and the outbox starts over");
+            Ok::<_, std::io::Error>(Outbox::default())
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outbox::default(),
         Err(e) => return Err(e),
     };
@@ -103,7 +122,7 @@ pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRe
     with(dir, |o| {
         match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
             Some(q) => q.record = record.clone(),
-            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false }),
+            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false, tries: 0 }),
         }
         ((), true)
     })
@@ -225,32 +244,62 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
         return false;
     }
     let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else { return false };
-    for q in queued {
-        let done = shared_lists::rounds(dir, now, sh, &q.project, &mut |s, round| Ok(replay(s, round, &q, now)));
-        let why = match done {
+    let mut projects: Vec<&str> = queued.iter().map(|q| q.project.as_str()).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    for project in projects {
+        let mine: Vec<&Queued> = queued.iter().filter(|q| q.project == project).collect();
+        // One round for the project's changes; when the store refuses it,
+        // one each, so one list over the cap holds back no other.
+        let together = shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(mine.iter().map(|q| replay(s, round, q, now)).collect::<Vec<_>>()));
+        match together {
             Ok(None) | Err(_) => return false,
-            Ok(Some(Ok(Replay::Sent))) => None,
-            Ok(Some(Ok(Replay::Dropped { holder }))) => Some(format!("the list is now held by session {holder}")),
-            Ok(Some(Err(r @ Refusal::Cap { .. }))) => Some(format!("the store refused them ({r})")),
-            Ok(Some(Err(r))) => {
-                eprintln!("gruntas: the changes to list {:?} made while the registry was not reached are kept to send again: {r}", q.key);
-                continue;
+            Ok(Some(Ok(done))) => mine.iter().zip(done).for_each(|(q, r)| settle(dir, q, Ok(r))),
+            Ok(Some(Err(_))) => {
+                for q in mine {
+                    match shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(replay(s, round, q, now))) {
+                        Ok(None) | Err(_) => return false,
+                        Ok(Some(done)) => settle(dir, q, done),
+                    }
+                }
             }
-        };
-        let _ = with(dir, |o| {
-            // Only the entry as it was sent: a change kept since stays.
-            let Some(i) = o.queued.iter().position(|e| *e == q) else { return ((), false) };
-            o.queued.remove(i);
-            if let Some(why) = why {
-                eprintln!("gruntas: the changes to list {:?} made while the registry was not reached were dropped: {why}", q.key);
-                o.told.push(Told { session: q.record.list.holder.session.clone(), key: q.key.clone(), why });
-                let over = o.told.len().saturating_sub(TOLD_KEPT);
-                o.told.drain(..over);
-            }
-            ((), true)
-        });
+        }
     }
     true
+}
+
+/// The outbox entry `q` as its send came to: gone once sent or dropped
+/// (its session told), kept with one more try on a refusal that may pass.
+fn settle(dir: &Path, q: &Queued, done: Result<Replay, Refusal>) {
+    let why = match done {
+        Ok(Replay::Sent) => None,
+        Ok(Replay::Dropped { holder }) => Some(format!("the list is now held by session {holder}")),
+        Err(r @ Refusal::Cap { .. }) => Some(format!("the store refused them ({r})")),
+        Err(r) if q.tries + 1 >= MOST_TRIES => Some(format!("the store refused them {MOST_TRIES} times ({r})")),
+        Err(r) => {
+            eprintln!("gruntas: the changes to list {:?} made while the registry was not reached are kept to send again: {r}", q.key);
+            let _ = with(dir, |o| match o.queued.iter_mut().find(|e| *e == q) {
+                Some(e) => {
+                    e.tries += 1;
+                    ((), true)
+                }
+                None => ((), false),
+            });
+            return;
+        }
+    };
+    let _ = with(dir, |o| {
+        // Only the entry as it was sent: a change kept since stays.
+        let Some(i) = o.queued.iter().position(|e| e == q) else { return ((), false) };
+        o.queued.remove(i);
+        if let Some(why) = why {
+            eprintln!("gruntas: the changes to list {:?} made while the registry was not reached were dropped: {why}", q.key);
+            o.told.push(Told { session: q.record.list.holder.session.clone(), key: q.key.clone(), why });
+            let over = o.told.len().saturating_sub(TOLD_KEPT);
+            o.told.drain(..over);
+        }
+        ((), true)
+    });
 }
 
 /// This machine's `lists.json` queued for the store once (D22), each list
@@ -277,7 +326,7 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
                 let key = &record.list.key;
                 match o.queued.iter_mut().find(|q| q.project == project && q.key == *key) {
                     Some(q) => q.upload = true,
-                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true }),
+                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true, tries: 0 }),
                 }
             }
             ((), true)
@@ -294,7 +343,7 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
 /// change to carry it. While the store does not connect, it waits longer
 /// each time, up to `LONGEST`.
 pub fn keep_flushing(dir: std::path::PathBuf) {
-    const LONGEST: Duration = Duration::from_secs(30 * 60);
+    const LONGEST: Duration = Duration::from_secs(5 * 60);
     std::thread::Builder::new()
         .name("gruntas-list-outbox".into())
         .spawn(move || {
@@ -378,5 +427,19 @@ mod tests {
         let m = merged(&theirs, &ours, Some(&base), false);
         let got: Vec<(String, DecisionState)> = m.decisions.iter().map(|d| (d.id.clone(), d.state)).collect();
         assert_eq!(got, [("x".into(), DecisionState::Withdrawn), ("y".into(), DecisionState::Open), ("z".into(), DecisionState::Open)]);
+    }
+
+    #[test]
+    fn an_outbox_that_does_not_read_is_set_aside_and_blocks_nothing() {
+        let dir = std::env::temp_dir().join(format!("gruntas-outbox-{}-{}", std::process::id(), gruntas_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(OUTBOX), b"{ not json").unwrap();
+        assert!(!pending(&dir));
+        assert!(!dir.join(OUTBOX).exists());
+        let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".unreadable")).count();
+        assert_eq!(aside, 1);
+        queue(&dir, "p", "k", None, &record("s", "t", T1, &[])).unwrap();
+        assert!(pending(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
