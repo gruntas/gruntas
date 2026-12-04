@@ -4667,6 +4667,80 @@ async fn r_host_4_a_start_from_b_runs_on_a_in_a_trusted_directory() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
+/// `session`'s turns on A, once `n` have completed; panics at `by`.
+async fn turns_completed_on_a(w: &World, session: &str, n: usize, by: Instant) {
+    let path = log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE);
+    loop {
+        let done = std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<gruntas_harness::protocol::LogEvent>(l).ok()).filter(|e| matches!(e.body, LogBody::TurnCompleted { .. })).count();
+        if done >= n {
+            return;
+        }
+        assert!(Instant::now() < by, "{session} never completed {n} turns at {}", path.display());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// R-CST-18 (D20): with A's presence refresh a minute away, a command B
+/// sends A comes over A's hold of the registry's feed: a `message` to an
+/// idle session on A is delivered within 2 seconds of being sent, and
+/// handled as it is today — the session's next prompt.
+#[tokio::test]
+async fn r_cst_18_a_message_to_an_idle_session_arrives_within_2_seconds() {
+    let w = World::new("feed-message");
+    let (a, b) = (w.device("feed-host-a"), w.device("feed-b"));
+    let mut o = w.announcer(&a, "home", "run");
+    o.every = Duration::from_secs(60);
+    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let by = Instant::now() + Duration::from_secs(20);
+    // An agent on B starts a session on A, and steers it once idle.
+    let sender = "0190f3c2-0000-7000-8000-0000000000ab";
+    let id = command_id();
+    let mut start = start_json(&offered_dir(&w), &w.model(), "hello from b");
+    start["sendingSession"] = serde_json::json!(sender);
+    send_command(&w, &b, &a, &id, &start);
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+    turns_completed_on_a(&w, &session_id, 1, by).await;
+
+    let id = command_id();
+    let sent = Instant::now();
+    send_command(&w, &b, &a, &id, &serde_json::json!({"type": "message", "session": session_id, "text": "and now this", "origin": {"kind": "agent", "sessionId": sender, "device": "feed-b"}}));
+    let answer = answer_of(&w, &b, &a, &id, sent + Duration::from_secs(10)).await;
+    let took = sent.elapsed();
+    println!("R-CST-18 the message was answered {took:?} after it was sent");
+    assert!(matches!(answer, HostAnswer::Delivered { ref session } if *session == session_id), "{answer:?}");
+    assert!(took < Duration::from_secs(2), "answered {took:?} after it was sent");
+    turns_completed_on_a(&w, &session_id, 2, by).await;
+    auto.stop(Duration::from_secs(10)).await;
+}
+
+/// D20: a command is delivered by both paths — the feed at once, and each
+/// presence refresh (every 200 ms here) until it is answered — and runs
+/// once: three starts sent together start three sessions, no more.
+#[tokio::test]
+async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
+    let w = World::new("feed-once");
+    let (a, b) = (w.device("feed-host-a"), w.device("feed-b"));
+    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let (cwd, model) = (offered_dir(&w), w.model());
+    let ids: Vec<String> = (0..3).map(|_| command_id()).collect();
+    for id in &ids {
+        send_command(&w, &b, &a, id, &start_json(&cwd, &model, "hello from b"));
+    }
+    let by = Instant::now() + Duration::from_secs(30);
+    let mut started = BTreeSet::new();
+    for id in &ids {
+        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, id, by).await else { panic!("refused") };
+        started.insert(session_id);
+    }
+    assert_eq!(started.len(), 3);
+    // A moment for a second start, were one to come.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(daemon_sessions(&w).await.into_iter().collect::<BTreeSet<_>>(), started);
+    auto.stop(Duration::from_secs(10)).await;
+}
+
 /// R-SEC-2, R-SEC-3 (D4, D5): a host-command start is unattended, and one
 /// that names a sending session records it as the session that started it —
 /// its steering parent, never a subagent's `parentSessionId`, so it still

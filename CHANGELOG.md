@@ -147,6 +147,14 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **Steering a session on another machine takes effect within a second or
+  two.** A message, interrupt, start, take or run sent to another of your
+  machines used to wait for that machine's next check-in with the registry,
+  up to 10 seconds away. Its daemon now holds a long-poll the registry answers
+  the moment a command is sent to it; the check-in still delivers anything
+  missed, and a command delivered both ways still runs once. Commands stay
+  sealed to the machine they are for.
+
 - **A delegated task goes to a machine with clearly more room.** A task
   handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
   to run on this machine unless it was busy, so your idle machines stayed idle.
