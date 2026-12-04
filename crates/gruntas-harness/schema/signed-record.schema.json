@@ -40,10 +40,19 @@
   "$defs": {
     "RecordKind": {
       "description": "Which record (D3). Its wire name is the registry's kind.",
-      "type": "string",
-      "enum": [
-        "assistant",
-        "notebook"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "assistant",
+            "notebook"
+          ]
+        },
+        {
+          "description": "The central store's id key (`store::id_key`, central state D6). Not\none of the assistant's: it rides the same person records.",
+          "type": "string",
+          "const": "storeIdKey"
+        }
       ]
     }
   }
