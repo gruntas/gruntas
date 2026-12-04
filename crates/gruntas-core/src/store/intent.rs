@@ -15,7 +15,9 @@
 //!
 //! A **retraction** names an answer id and is honoured when the holder's
 //! daemon sees it before ruling (`fold`). Only the device that sent the
-//! intent retracts it.
+//! intent retracts it. It is a record of its own kind, `Kind::Retraction`
+//! (the registry's `retraction`), write-once like the intent, so neither
+//! can be served as the other.
 
 use super::{FIRST_VERSION, IdKey, Kind, Opened, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer};
 use crate::assistant::basis::Basis;
@@ -166,8 +168,8 @@ pub fn seal_intent(intent: &AnswerIntent, approver: Option<&SigningKey>, ids: &I
 pub fn seal_retraction(answer: &str, decision: &str, at: &str, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
     let bytes = answer_bytes(answer).ok_or_else(|| Refusal::Unreadable("the answer id is not 16 bytes of hex".into()))?;
     let body = serde_json::to_vec(&AnswerBody::Retraction { answer: answer.into(), decision: decision.into(), at: at.into() }).expect("a retraction encodes");
-    let id = ids.retraction(&bytes);
-    super::seal(&Write { kind: Kind::Answer, id, version: FIRST_VERSION, previous: None, body: &body }, by).map(|s| (id, s))
+    let id = ids.retraction(&bytes, &by.device);
+    super::seal(&Write { kind: Kind::Retraction, id, version: FIRST_VERSION, previous: None, body: &body }, by).map(|s| (id, s))
 }
 
 fn answer_bytes(hex: &str) -> Option<[u8; 16]> {
@@ -205,12 +207,9 @@ pub enum Answer {
 /// fold's (`fold::fold`).
 pub fn open_answer(stored: &Stored, user: &str, ids: &IdKey, r: &Reader<'_>) -> Result<Answered, Refusal> {
     let opened: Opened = super::open(stored, None, r)?;
-    if opened.kind != Kind::Answer {
-        return Err(Refusal::Unreadable("it is not an answer record".into()));
-    }
     let bad = |why: &str| Refusal::Unreadable(why.into());
-    let what = match opened.body::<AnswerBody>()? {
-        AnswerBody::Intent { intent: json, approval } => {
+    let what = match (opened.kind, opened.body::<AnswerBody>()?) {
+        (Kind::Answer, AnswerBody::Intent { intent: json, approval }) => {
             let intent: AnswerIntent = serde_json::from_str(&json).map_err(|e| Refusal::Unreadable(format!("the intent does not decode: {}", e.to_string().escape_debug())))?;
             let answer = answer_bytes(&intent.answer).ok_or_else(|| bad("the answer id is not 16 bytes of hex"))?;
             if intent.format != INTENT_V1 {
@@ -227,13 +226,15 @@ pub fn open_answer(stored: &Stored, user: &str, ids: &IdKey, r: &Reader<'_>) -> 
             }
             Answer::Intent { intent: Box::new(intent), json, approval }
         }
-        AnswerBody::Retraction { answer, decision, at } => {
+        (Kind::Retraction, AnswerBody::Retraction { answer, decision, at }) => {
             let bytes = answer_bytes(&answer).ok_or_else(|| bad("the retracted answer id is not 16 bytes of hex"))?;
-            if ids.retraction(&bytes) != opened.id {
+            if ids.retraction(&bytes, &opened.signer) != opened.id {
                 return Err(bad("the retraction is stored under another answer's id"));
             }
             Answer::Retraction { answer, decision, at }
         }
+        (Kind::Answer | Kind::Retraction, _) => return Err(bad("its body is not of its record's kind")),
+        _ => return Err(bad("it is not an answer or retraction record")),
     };
     Ok(Answered { signer: opened.signer, id: opened.id, what })
 }

@@ -29,12 +29,16 @@
 //! poll goes through. A poll that returns with sync turned off takes
 //! nothing and keeps its cursor.
 //!
-//! The records the feed carries are not read here yet: the readers of the
-//! store are.
+//! **Answers.** A poll that carries an answer intent, a retraction or a
+//! list record wakes this daemon's ruler (`answers::Ruler`, central state
+//! D13), which rules on and applies the answers to the lists it holds; the
+//! first poll, from 0, carries every one waiting. The other records are
+//! the store's readers'.
 
 use super::announce::{words, Announcer, FRESH_EVERY};
 use super::auto::Config;
 use super::commands::Commands;
+use gruntas_api::state::Kind;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -76,6 +80,7 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
     let mut said: HashSet<String> = HashSet::new();
     let mut next_at = Instant::now();
     let mut held: Option<(Announcer, Instant)> = None;
+    let ruler = c.socket.parent().and_then(|dir| super::answers::Ruler::spawn(dir.to_path_buf(), c.sessions.clone()));
     loop {
         if !rest_until(next_at, stop) {
             return;
@@ -115,6 +120,11 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 failed = 0;
                 said.clear();
                 let empty = feed.commands.is_empty();
+                if let Some(r) = &ruler
+                    && feed.records.iter().map(|r| r.kind).chain(feed.removed.iter().map(|r| r.kind)).any(|k| matches!(k, Kind::Answer | Kind::Retraction | Kind::List))
+                {
+                    r.wake();
+                }
                 if !feed.commands.is_empty() {
                     let host = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
                     Commands::take(commands, c, a, &host, feed.commands);

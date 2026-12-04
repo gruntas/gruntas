@@ -11,7 +11,8 @@
 //!
 //! The rules, in order:
 //!
-//! - A decision applied (a ruling `applied`, or the decision `applied`)
+//! - A decision applied (a ruling `applied`, or the decision `answered`
+//!   or `applied`: an answer its holder took before the store, as today)
 //!   keeps the answer applied; every other intent for it reads
 //!   `already_applied`. A withdrawn decision takes none (`closed`), even
 //!   one a ruling says was applied.
@@ -31,7 +32,10 @@
 //!   that sent it hosts the holder (`gruntas decide` on the holder's own
 //!   machine). A person's origin from any other device's daemon counts as
 //!   an agent's (D12).
-//! - A person's answer needs no ruling. It stands, waiting for the
+//! - A person's answer needs no ruling; one the device hosting the holder
+//!   (`Context::holder_device`) refused (its approval or step-up did not
+//!   verify there) reads that refusal.
+//!   Otherwise it stands, waiting for the
 //!   holder's machine, over any agent's; of two persons' answers the later
 //!   by its signed time stands (ties: the greater answer id), the earlier
 //!   `replaced`.
@@ -94,6 +98,10 @@ pub enum Verdict {
     Refused { reason: String },
     /// The answer the holder applied: a person's, or an accepted agent's.
     Applied,
+    /// An answer another stood over when the holder applied that one,
+    /// written as it applied it: a person's later one, or the first
+    /// accepted agent's.
+    Replaced,
 }
 
 /// Who an intent counts as (D12).
@@ -236,17 +244,22 @@ pub fn fold(record: &ListRecord, answers: &[Answered], cx: &Context<'_>) -> Vec<
 
 fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<Item = (DeviceId, &'a AnswerIntent, &'a String, &'a Option<super::intent::Approval>)>, retracted: &BTreeSet<(&str, [u8; 16])>, cx: &Context<'_>) -> Folded {
     let mut out = Folded { decision: d.id.clone(), effective: None, queued: Vec::new(), replaced: Vec::new(), ignored: Vec::new() };
-    let rulings: BTreeMap<&str, &Verdict> = record.rulings.iter().filter(|r| r.decision == d.id).rev().map(|r| (r.answer.as_str(), &r.verdict)).collect();
+    // Each answer's latest ruling (a later insert replaces an earlier one).
+    let rulings: BTreeMap<&str, &Ruling> = record.rulings.iter().filter(|r| r.decision == d.id).map(|r| (r.answer.as_str(), r)).collect();
+    let holder = cx.holder_device.map(|d| d.to_string());
     let withdrawn = d.state == DecisionState::Withdrawn;
     let applied = record.rulings.iter().find(|r| r.decision == d.id && r.verdict == Verdict::Applied && !withdrawn).map(|r| r.answer.as_str());
-    let closed = matches!(d.state, DecisionState::Applied | DecisionState::Withdrawn) || applied.is_some();
+    let closed = matches!(d.state, DecisionState::Answered | DecisionState::Applied | DecisionState::Withdrawn) || applied.is_some();
     let question = e2e::hex(&question_hash(d));
     let after = if withdrawn { Reason::Closed } else { Reason::AlreadyApplied };
     let mut candidates: Vec<Candidate<'a>> = Vec::new();
     for (signer, intent, json, approval) in intents {
         let is_applied = Some(intent.answer.as_str()) == applied;
         if closed && !is_applied {
-            out.ignored.push((intent.answer.clone(), after.clone()));
+            // Retracted by its sender before the holder ruled: so it reads
+            // once the decision is applied too.
+            let gone = !withdrawn && retracted.contains(&(intent.answer.as_str(), signer.0)) && !rulings.contains_key(intent.answer.as_str());
+            out.ignored.push((intent.answer.clone(), if gone { Reason::Retracted } else { after.clone() }));
             continue;
         }
         let created = intent.created_at.parse().unwrap_or(jiff::Timestamp::UNIX_EPOCH);
@@ -279,17 +292,23 @@ fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<I
     let mut persons: Vec<&Candidate<'a>> = Vec::new();
     let mut accepted: Vec<&Candidate<'a>> = Vec::new();
     for c in &candidates {
-        let ruling = rulings.get(c.intent.answer.as_str()).copied();
+        let ruled = rulings.get(c.intent.answer.as_str()).copied();
+        let ruling = ruled.map(|r| &r.verdict);
         let by_sender = retracted.contains(&(c.intent.answer.as_str(), c.signer.0));
         if by_sender && ruling.is_none() {
             out.ignored.push((c.intent.answer.clone(), Reason::Retracted));
             continue;
         }
         match (c.by, ruling) {
+            // The holder's machine found it no person's (its approval or
+            // step-up did not verify there): its word stands, and only its.
+            // Any refusal of it by the holder's device, whatever came after.
+            (By::Person, _) if let Some(reason) = held_refusal(record, &d.id, &c.intent.answer, holder.as_deref()) => out.ignored.push((c.intent.answer.clone(), Reason::Refused(reason.clone()))),
             (By::Person, _) => persons.push(c),
             (By::Agent, Some(Verdict::Accepted)) => accepted.push(c),
             (By::Agent, Some(Verdict::Refused { reason })) => out.ignored.push((c.intent.answer.clone(), Reason::Refused(reason.clone()))),
             (By::Agent, Some(Verdict::Applied)) => accepted.push(c),
+            (By::Agent, Some(Verdict::Replaced)) => out.replaced.push(c.intent.answer.clone()),
             (By::Agent, None) => out.queued.push(c.intent.answer.clone()),
         }
     }
@@ -303,6 +322,14 @@ fn fold_decision<'a>(record: &ListRecord, d: &Decision, intents: impl Iterator<I
         out.replaced = persons.iter().chain(accepted.iter()).filter(|c| c.intent.answer != w.intent.answer).map(|c| c.intent.answer.clone()).collect();
     }
     out
+}
+
+/// The reason the holder's device refused `answer` to `decision`, if it did.
+fn held_refusal<'r>(record: &'r ListRecord, decision: &str, answer: &str, holder: Option<&str>) -> Option<&'r String> {
+    record.rulings.iter().rev().find_map(|r| match &r.verdict {
+        Verdict::Refused { reason } if r.decision == decision && r.answer == answer && Some(r.by.as_str()) == holder => Some(reason),
+        _ => None,
+    })
 }
 
 /// Whether `intent` may answer `d` at all, and as whom (the module's
@@ -333,5 +360,68 @@ fn standing(d: &Decision, signer: DeviceId, intent: &AnswerIntent, json: &str, a
         Some(_) => Ok(By::Person),
         None if Some(signer) == cx.holder_device => Ok(By::Person),
         None => Ok(By::Agent),
+    }
+}
+
+/// Where one answer stands (D19), as every surface shows it: `Sent`, then
+/// `Queued` for the holder's machine, then `Accepted` or `Refused` by it.
+/// Only those two are the holder's word (its ruling, signed in the list
+/// record); nothing reads as taken before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Progress {
+    /// Written, and not among the answers the fold was given yet.
+    Sent,
+    /// Waiting for the holder's machine: a person's answer standing until
+    /// it applies it, or an agent's not yet ruled on.
+    Queued,
+    /// Taken by the holder's machine `by` (a device id, hex): an agent's
+    /// it accepted, or the answer it applied.
+    Accepted { by: String, applied: bool },
+    /// Refused: by the holder's machine `by` when its ruling says so, else
+    /// by the reader's own fold (an expired, changed or unproved answer).
+    Refused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        code: String,
+        reason: String,
+    },
+    /// Another answer stands over it: a person's, or an earlier accepted
+    /// agent's.
+    Replaced,
+    /// Retracted by the device that sent it, before the holder ruled.
+    Retracted,
+}
+
+/// Where the answer `answer` (its answer id, hex) stands on `folded`, one
+/// decision of `record` as `fold` left it.
+pub fn progress(record: &ListRecord, folded: &Folded, answer: &str) -> Progress {
+    let ruling = record.rulings.iter().rev().find(|r| r.decision == folded.decision && r.answer == answer);
+    if let Some(e) = folded.effective.as_ref().filter(|e| e.answer.as_deref() == Some(answer)) {
+        let by = if e.applied { record.rulings.iter().find(|r| r.answer == answer && r.verdict == Verdict::Applied) } else { ruling.filter(|r| r.verdict == Verdict::Accepted) };
+        return match by {
+            Some(r) => Progress::Accepted { by: r.by.clone(), applied: e.applied },
+            None => Progress::Queued,
+        };
+    }
+    if folded.replaced.iter().any(|a| a == answer) || ruling.is_some_and(|r| r.verdict == Verdict::Replaced) {
+        return Progress::Replaced;
+    }
+    if folded.queued.iter().any(|a| a == answer) {
+        return Progress::Queued;
+    }
+    let ignored = folded.ignored.iter().find(|(a, _)| a == answer).map(|(_, r)| r);
+    match (ruling, ignored) {
+        // The holder's own word first, whatever the decision did since.
+        (Some(Ruling { verdict: Verdict::Refused { reason: why }, by, .. }), Some(r)) => {
+            let r = match r {
+                Reason::AlreadyApplied | Reason::Closed => Reason::Refused(why.clone()),
+                r => r.clone(),
+            };
+            Progress::Refused { by: Some(by.clone()), code: r.code().into(), reason: r.to_string() }
+        }
+        (_, Some(Reason::Retracted)) => Progress::Retracted,
+        (_, Some(reason)) => Progress::Refused { by: None, code: reason.code().into(), reason: reason.to_string() },
+        (_, None) => Progress::Sent,
     }
 }

@@ -221,9 +221,9 @@ fn wire_kind(s: &str) -> Option<Kind> {
     Some(match s {
         "session" => Kind::Session,
         "list" => Kind::List,
-        // A retraction is an answer record (`intent::seal_retraction`);
-        // the registry names it apart only to keep it write-once.
-        "answer" | "retraction" => Kind::Answer,
+        "answer" => Kind::Answer,
+        // Its own kind, sealed as such (`intent::seal_retraction`).
+        "retraction" => Kind::Retraction,
         "head" => Kind::Head,
         // The change log is the god agent's and the CLI's, not the inbox's.
         _ => return None,
@@ -427,7 +427,8 @@ impl State {
             .collect();
         machines.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.device.cmp(&b.device)));
         // Answers, by list.
-        let answers: Vec<Answered> = self.opened(Kind::Answer, |s| intent::open_answer(s, &self.cache.person, ids, &r)).into_iter().map(|(_, _, a)| a).collect();
+        let mut answers: Vec<Answered> = self.opened(Kind::Answer, |s| intent::open_answer(s, &self.cache.person, ids, &r)).into_iter().map(|(_, _, a)| a).collect();
+        answers.extend(self.opened(Kind::Retraction, |s| intent::open_answer(s, &self.cache.person, ids, &r)).into_iter().map(|(_, _, a)| a));
         let now = jiff::Timestamp::from_millisecond(now_ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
         let mut lists = Vec::new();
         for (id, c, record) in self.opened(Kind::List, |s| open_list(s, ids, &r)) {

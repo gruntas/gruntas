@@ -105,10 +105,12 @@ impl IdKey {
         RecordId(self.mac(Kind::Answer.byte(), &[answer]))
     }
 
-    /// The retraction of the answer intent `answer` (D11): an answer
-    /// record of its own, so the intent stays write-once.
-    pub fn retraction(&self, answer: &[u8; 16]) -> RecordId {
-        RecordId(self.mac(RETRACTION_TAG, &[answer]))
+    /// The retraction of the answer intent `answer` by the device `by`
+    /// (D11): a record of its own, so the intent stays write-once, and one
+    /// per device, so another device writing first cannot take the
+    /// sender's id.
+    pub fn retraction(&self, answer: &[u8; 16], by: &DeviceId) -> RecordId {
+        RecordId(self.mac(RETRACTION_TAG, &[answer, &by.0]))
     }
 
     /// A daemon's head (D8), by its device.

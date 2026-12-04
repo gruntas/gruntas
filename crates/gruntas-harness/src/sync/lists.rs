@@ -135,7 +135,7 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
         if d.permission.is_some() && (o.kind != OriginKind::Person || o.role.is_some()) {
             return Err(Refusal::PersonOnly);
         }
-        permitted(s, d, o, &request.choice, sessions)?;
+        permitted(s, d, o, &[], &request.choice, sessions)?;
         let before = d.answer.clone();
         // A permission prompt's Allow, once (the Telegram spec, D12): its
         // approval spent in this same change, so an answer refused below
@@ -181,12 +181,12 @@ fn allow(d: &Decision, request: &DecideRequest, sessions: &Path, step_up: Option
 }
 
 /// Whether this daemon has `session` registered now.
-pub(crate) fn here(dir: &Path, session: &str) -> bool {
+pub fn here(dir: &Path, session: &str) -> bool {
     crate::daemon::registry::Registry::read(dir).get(session).is_some()
 }
 
 /// Whether this daemon hosted `session`: its tasks keep it.
-pub(crate) fn hosted(dir: &Path, session: &str) -> bool {
+pub fn hosted(dir: &Path, session: &str) -> bool {
     crate::daemon::tasks::Tasks::read(dir).get(session).is_some()
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn hosted(dir: &Path, session: &str) -> bool {
 /// list's holder in one line through its steer inbox, when the holder is
 /// registered, idle, and `origin` may steer it (D7): best effort, never the
 /// delivery, which the holder pulls.
-fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
+pub(crate) fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origin) {
     let idle = crate::daemon::registry::Registry::read(dir).get(holder).is_some() && crate::daemon::tasks::Tasks::read(dir).idle(holder);
     if !idle || steer::allow(steer::read(sessions), Some(origin), holder, sessions).is_err() {
         return;
@@ -206,16 +206,18 @@ fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, origin: &Origi
 }
 
 /// Whether `origin` may answer `d` with `choice` (D9): never the session
-/// that opened it or one it started; then the `decide` setting, judged as a
-/// steer of the list's holder, and for free text `steer` too.
-fn permitted(s: &Store, d: &Decision, origin: &Origin, choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
+/// that opened it or one it started (by this machine's start records, or
+/// the `ancestry` an answer intent names, central state D13); then the
+/// `decide` setting, judged as a steer of the list's holder, and for free
+/// text `steer` too.
+pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[String], choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::NotPermitted { why };
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
         let Some(from) = origin.session_id.as_deref() else {
             return Err(refuse("an agent's answer names its session, so it is never the asking session's own: answer from a session gruntas knows, or as a person on a terminal".into()));
         };
-        if from == d.opened_by || started_by(sessions, from, &d.opened_by) {
+        if from == d.opened_by || ancestry.contains(&d.opened_by) || started_by(sessions, from, &d.opened_by) {
             return Err(refuse(format!("session {from} asked decision {}, or was started by the session that did: its answer comes from someone else", d.id)));
         }
     }

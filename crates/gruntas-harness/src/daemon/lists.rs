@@ -1128,7 +1128,7 @@ pub fn asker(
 /// or `ListTask`, R-LIST-1, R-LIST-2), by `who`, made on `dir`'s store and,
 /// given `shared`, the central store's (`sync::shared_lists::update`). A
 /// holder is live while this daemon has it, or it is live elsewhere
-/// (`Round::holds`: a fresh head of any device names it, D16). A `List` answers the list and its
+/// (`Round::holds`: a fresh head of another device names it, D16). A `List` answers the list and its
 /// answered decisions not yet applied; a `ListTask` the list alone.
 /// Blocking, with `shared`: it reads and writes the registry.
 pub fn take(

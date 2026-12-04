@@ -66,6 +66,8 @@ pub struct Keys {
 /// key, and its mirror of the feed with the pin it keeps per record.
 pub struct Shared {
     k: Keys,
+    /// The person's user id, which every answer intent binds (D11).
+    person: String,
     ids: IdKey,
     mirror: Mutex<Mirror>,
     /// For tests: called in each round once the store is read, before
@@ -116,6 +118,8 @@ struct Read {
     gone: HashMap<String, u64>,
     /// The session record ids a fresh head names.
     live: HashSet<String>,
+    /// Those a fresh head of another device names.
+    elsewhere: HashSet<String>,
     /// Whether any head opened: without one, liveness is not known.
     heads: bool,
 }
@@ -145,11 +149,92 @@ impl Shared {
             let reader = Reader { keys: &k.keys, chain: &k.chain };
             store::id_key::establish(&super::records::Registry(&k.api), &person, &writer, &reader).map_err(|e| e.to_string())?.0
         };
-        Ok(Shared { k, ids, mirror: Mutex::default(), pause: None })
+        Ok(Shared { k, person, ids, mirror: Mutex::default(), pause: None })
     }
 
     pub fn ids(&self) -> &IdKey {
         &self.ids
+    }
+
+    pub fn person(&self) -> &str {
+        &self.person
+    }
+
+    /// The verified device list this handle reads under.
+    pub fn chain(&self) -> &Chain {
+        &self.k.chain
+    }
+
+    /// This device's writer: what its records are signed and sealed with.
+    pub fn writer(&self) -> Writer<'_> {
+        Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.k.chain.generation() }
+    }
+
+    /// Every answer intent for the list `list` in the store, and every
+    /// retraction, opened (D11): those that do not open are left out, each
+    /// said once a catch-up. Read up to the feed's end first.
+    pub fn answers(&self, list: &RecordId) -> Result<Vec<store::intent::Answered>, String> {
+        let m = self.catch_up()?;
+        let want = list.to_string();
+        let mut out = Vec::new();
+        for (id, e) in m.live.iter().filter(|(_, e)| matches!(e.kind, wire::Kind::Answer | wire::Kind::Retraction)) {
+            let (Some(rid), kind) = (RecordId::parse(id), if e.kind == wire::Kind::Answer { Kind::Answer } else { Kind::Retraction }) else { continue };
+            let stored = store::Stored { id: rid, kind, version: e.version, sealed: e.sealed.clone() };
+            match store::intent::open_answer(&stored, &self.person, &self.ids, &self.reader()) {
+                Ok(a) if matches!(&a.what, store::intent::Answer::Intent { intent, .. } if intent.list != want) => {}
+                Ok(a) => out.push(a),
+                Err(why) => eprintln!("gruntas: answer record {id} in the store is refused: {why}"),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A write-once record (an answer intent or its retraction) put in the
+    /// store, and in this handle's mirror.
+    pub fn put_once(&self, kind: Kind, id: &RecordId, sealed: &[u8]) -> Result<(), String> {
+        let wire = match kind {
+            Kind::Answer => wire::Kind::Answer,
+            Kind::Retraction => wire::Kind::Retraction,
+            _ => return Err(format!("a {} record is not written once", kind.wire())),
+        };
+        let at = id.to_string();
+        self.k.api.put_state_record(&Put { id: &at, kind: wire, version: store::FIRST_VERSION, replaces: 0, hint: Hint::None, sealed }).map_err(|e| super::announce::words(&e))?;
+        let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        m.live.insert(at, Entry { kind: wire, version: store::FIRST_VERSION, sealed: sealed.to_vec(), received: jiff::Timestamp::now(), updated: None });
+        Ok(())
+    }
+
+    /// A write-once record removed from the store (its tombstone), and
+    /// from this handle's mirror.
+    pub fn remove_once(&self, id: &RecordId) -> Result<(), String> {
+        let at = id.to_string();
+        let r = self.k.api.remove_state_record(&at, store::FIRST_VERSION).map_err(|e| super::announce::words(&e))?;
+        let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        m.live.remove(&at);
+        m.gone.insert(at, r.version);
+        Ok(())
+    }
+
+    /// The device hosting `session` as the heads say (D8): the one whose
+    /// newest head names it, and whether that head is fresh `now`; none
+    /// when no head names it.
+    pub fn host_of(&self, session: &str, now: jiff::Timestamp) -> Result<Option<(DeviceId, bool)>, String> {
+        let mut m = self.catch_up()?;
+        let want = self.ids.session(session).to_string();
+        let (live, _, _) = self.live(&mut m, now);
+        let heads: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Head).map(|(id, _)| id.clone()).collect();
+        let mut best: Option<(jiff::Timestamp, DeviceId)> = None;
+        for id in heads {
+            let (Some(rid), Some(e)) = (RecordId::parse(&id), m.live.get(&id)) else { continue };
+            let stored = store::Stored { id: rid, kind: Kind::Head, version: e.version, sealed: e.sealed.clone() };
+            let Ok((h, opened)) = head::open_head(&stored, m.pins.get(&id), &self.ids, &self.reader()) else { continue };
+            m.pins.insert(id, opened.pin);
+            let at = h.published_at.parse().unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+            if h.records.iter().any(|r| r.kind == Kind::Session && r.id == want) && best.is_none_or(|(b, _)| at > b) {
+                best = Some((at, opened.signer));
+            }
+        }
+        Ok(best.map(|(_, d)| (d, live.contains(&want))))
     }
 
     pub fn device(&self) -> DeviceId {
@@ -250,9 +335,11 @@ impl Shared {
     /// `fold::CLOCK_SKEW_SECONDS` of now, so a head a fresh reader meets
     /// for the first time is not taken as new when its writer says it is
     /// old.
-    fn live(&self, m: &mut Mirror, now: jiff::Timestamp) -> (HashSet<String>, bool) {
+    /// The session record ids fresh heads name, those another device's
+    /// head names, and whether any head opened.
+    fn live(&self, m: &mut Mirror, now: jiff::Timestamp) -> (HashSet<String>, HashSet<String>, bool) {
         let heads: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Head).map(|(id, _)| id.clone()).collect();
-        let (mut out, mut any) = (HashSet::new(), false);
+        let (mut out, mut elsewhere, mut any) = (HashSet::new(), HashSet::new(), false);
         let within = |at: jiff::Timestamp, most: i64| now.duration_since(at).as_secs() < most;
         for id in heads {
             let (Some(rid), Some(e)) = (RecordId::parse(&id), m.live.get(&id)) else { continue };
@@ -267,13 +354,21 @@ impl Shared {
             let Ok(published) = h.published_at.parse::<jiff::Timestamp>() else { continue };
             let lapse = LAPSE.as_secs() as i64;
             if within(received.min(updated), lapse) && within(published, lapse + store::fold::CLOCK_SKEW_SECONDS) {
-                out.extend(h.records.into_iter().filter(|r| r.kind == Kind::Session).map(|r| r.id));
+                let named = h.records.into_iter().filter(|r| r.kind == Kind::Session).map(|r| r.id);
+                if opened.signer == self.k.device {
+                    out.extend(named);
+                } else {
+                    let named: Vec<String> = named.collect();
+                    elsewhere.extend(named.iter().cloned());
+                    out.extend(named);
+                }
             }
         }
         // A head names every session record its device still writes, an
         // ended session's too: one whose record says it ended is not live.
         out.retain(|id| !self.ended(m, id));
-        (out, any)
+        elsewhere.retain(|id| out.contains(id));
+        (out, elsewhere, any)
     }
 
     /// Whether the session record `id` opens and says its session ended.
@@ -300,8 +395,8 @@ impl Shared {
                 Err(why) => refused.push(format!("list record {id}: {why}")),
             }
         }
-        let (live, heads) = self.live(&mut m, now);
-        Ok(Read { held, refused, gone: m.gone.clone(), live, heads })
+        let (live, elsewhere, heads) = self.live(&mut m, now);
+        Ok(Read { held, refused, gone: m.gone.clone(), live, elsewhere, heads })
     }
 
     /// `record` sealed at the version above `over` (the version read), or
@@ -375,6 +470,8 @@ impl Shared {
 pub struct Round<'a> {
     ids: Option<&'a IdKey>,
     live: HashSet<String>,
+    /// Those of `live` another device's head names.
+    elsewhere: HashSet<String>,
     heads: bool,
     /// The keys whose create by this change lost the race in the round
     /// before, to the list it now meets: the winner's, to join (D4).
@@ -384,6 +481,13 @@ pub struct Round<'a> {
     /// The keys the change sends whether or not it moved them in
     /// `lists.json` (`send`).
     send: std::cell::RefCell<HashSet<String>>,
+    /// The project's list records as this round read them.
+    held: &'a [Held],
+    /// Rulings this change adds, by list key (D13): written into the list
+    /// record with the change.
+    rulings: std::cell::RefCell<Vec<(String, store::fold::Ruling)>>,
+    /// That a write the store does not take keeps nothing here either.
+    strict: std::cell::Cell<bool>,
 }
 
 impl Round<'_> {
@@ -399,14 +503,16 @@ impl Round<'_> {
     }
 
     /// Whether `session`, a holder this daemon does not have, is live
-    /// elsewhere: a fresh head names it (D16). While no device publishes a
+    /// elsewhere: a fresh head of another device names it (D16). While no device publishes a
     /// head yet, a holder this daemon never hosted (`hosted`: its tasks
     /// know it) is taken as live on the machine that does, never claimable
     /// from here; one it hosted and no longer has is gone, as before the
     /// store.
     pub fn holds(&self, session: &str, hosted: bool) -> bool {
         match self.heads {
-            true => self.live(session),
+            // This device's own head only lags what the daemon knows: a
+            // session ended here is gone before its record says so.
+            true => self.ids.is_some_and(|ids| self.elsewhere.contains(&ids.session(session).to_string())),
             false => !hosted,
         }
     }
@@ -427,6 +533,34 @@ impl Round<'_> {
     /// yet (the outbox's, D17, D22).
     pub(crate) fn send(&self, key: &str) {
         self.send.borrow_mut().insert(key.to_string());
+    }
+
+    /// The list record `key` of the change's project as this round read
+    /// it from the store, if it holds one.
+    pub fn held(&self, key: &str) -> Option<&Held> {
+        self.held.iter().find(|h| h.record.list.key == key)
+    }
+
+    /// `ruling` written into the list record `key` with this change (D13).
+    pub fn rule(&self, key: &str, ruling: store::fold::Ruling) {
+        self.rulings.borrow_mut().push((key.to_string(), ruling));
+    }
+
+    /// That this change is kept only once the store takes it: a write that
+    /// fails keeps nothing in `lists.json` (a holder's ruling or apply,
+    /// which the next pass makes again).
+    pub fn require_store(&self) {
+        self.strict.set(true);
+    }
+
+    /// Whether this round read the store: false offline.
+    pub fn reached(&self) -> bool {
+        self.ids.is_some()
+    }
+
+    /// The rulings this change wrote so far.
+    pub fn ruled(&self) -> Vec<store::fold::Ruling> {
+        self.rulings.borrow().iter().map(|(_, r)| r.clone()).collect()
     }
 }
 
@@ -477,36 +611,46 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
     let mut lost: HashMap<String, u64> = HashMap::new();
     let mut refused = Vec::new();
     for _ in 0..ATTEMPTS {
-        let read = match sh.read(project, now) {
-            Ok(r) => r,
-            Err(why) => {
-                eprintln!("gruntas: the store's lists could not be read ({why}); this change is kept on this machine, to send when the registry is reached");
-                return Ok(None);
-            }
-        };
-        if let Some(pause) = &sh.pause {
-            pause();
-        }
-        refused.clone_from(&read.refused);
-        // A lost create joins only a list written at the version it tried
-        // or later: the winner's, not one a registry hid and then showed.
-        let raced = read.held.iter().filter(|h| lost.get(&h.record.list.key).is_some_and(|v| h.version >= *v)).map(|h| h.record.list.key.clone()).collect();
-        let stored = read.held.iter().map(|h| (h.record.list.key.clone(), &h.record)).collect();
-        let round = Round { ids: Some(&sh.ids), live: read.live.clone(), heads: read.heads, raced, stored, send: Default::default() };
-        let mut conflicted = false;
+        let (mut conflicted, mut unread) = (false, false);
+        let mut read_held: Option<Vec<Held>> = None;
+        // The store is read under `lists.json`'s lock, so a read taken
+        // before another process's write (a holder's apply, a claim) is
+        // never adopted over what that write kept here.
         let done = Store::update(dir, now, |s| {
+            let read = match sh.read(project, now) {
+                Ok(r) => r,
+                Err(why) => {
+                    eprintln!("gruntas: the store's lists could not be read ({why}); this change is kept on this machine, to send when the registry is reached");
+                    unread = true;
+                    return Err(Refusal::Invalid("the store was not read".into()));
+                }
+            };
+            if let Some(pause) = &sh.pause {
+                pause();
+            }
+            refused.clone_from(&read.refused);
+            read_held = Some(read.held.clone());
+            // A lost create joins only a list written at the version it tried
+            // or later: the winner's, not one a registry hid and then showed.
+            let raced = read.held.iter().filter(|h| lost.get(&h.record.list.key).is_some_and(|v| h.version >= *v)).map(|h| h.record.list.key.clone()).collect();
+            let stored = read.held.iter().map(|h| (h.record.list.key.clone(), &h.record)).collect();
+            let round = Round { ids: Some(&sh.ids), live: read.live.clone(), elsewhere: read.elsewhere.clone(), heads: read.heads, raced, stored, send: Default::default(), held: &read.held, rulings: Default::default(), strict: Default::default() };
             s.adopt(read.held.iter().map(|h| &h.record), now);
             let before = s.records(project);
             let t = change(s, &round)?;
             // Kept to send later only once the whole change stands.
             let mut unsent = Vec::new();
+            let ruled = round.rulings.take();
             for (key, record) in s.records(project) {
-                if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) {
+                let new: Vec<_> = ruled.iter().filter(|(k, _)| *k == key).map(|(_, r)| r.clone()).collect();
+                if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) && new.is_empty() {
                     continue;
                 }
                 let over = read.held.iter().find(|h| h.record.list.key == key);
                 let kept = record.clone();
-                let record = ListRecord { rulings: over.map(|h| h.record.rulings.clone()).unwrap_or_default(), ..record };
+                // Rulings of decisions no longer on the list go with them.
+                let rulings = over.map(|h| h.record.rulings.clone()).unwrap_or_default().into_iter().chain(new).filter(|r| record.decisions.iter().any(|d| d.id == r.decision)).collect();
+                let record = ListRecord { rulings, ..record };
                 let id = sh.ids.list(&sh.ids.canonical_project(project), &key).to_string();
                 let sealed = sh.seal(&record, over, read.gone.get(&id).copied()).map_err(|r| match r {
                     store::Refusal::TooLarge { size, most, .. } => Refusal::Cap { what: format!("list {key:?} sealed for the store ({size} bytes)"), most },
@@ -522,6 +666,7 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
                         conflicted = true;
                         return Err(Refusal::Invalid("lost the race".into()));
                     }
+                    Err(Fault::Failed(why)) if round.strict.get() => return Err(Refusal::Invalid(format!("list {key:?} could not be written to the store: {why}"))),
                     Err(Fault::Failed(why)) => {
                         eprintln!("gruntas: list {key:?} could not be written to the store ({why}); the change is kept on this machine, to send when the registry is reached");
                         unsent.push((key, kept));
@@ -534,10 +679,13 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
             Ok(t)
         })?;
         match done {
+            Err(_) if unread => return Ok(None),
             Err(_) if conflicted => continue,
             Err(r) => return Ok(Some(Err(r))),
             Ok(t) => {
-                sh.prune(&read.held, now);
+                if let Some(held) = &read_held {
+                    sh.prune(held, now);
+                }
                 return Ok(Some(Ok(t)));
             }
         }
@@ -589,7 +737,7 @@ pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: i
 pub fn page(shared: &Shared, q: &gruntas_client::host_command::ListsQuery, now: jiff::Timestamp, local: Option<Store>) -> Result<Result<lists::ListsPage, Refusal>, String> {
     use gruntas_client::status::Health;
     let held = shared.lists(None)?;
-    let (live, _) = {
+    let (live, _, _) = {
         let mut m = shared.catch_up()?;
         shared.live(&mut m, now)
     };
