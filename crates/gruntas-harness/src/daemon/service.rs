@@ -75,10 +75,11 @@ fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
 
 /// `path`'s absolute entries, each once, in order. An empty or relative
 /// entry is the current directory, which an always-on daemon whose agents
-/// work in cloned repositories is not to search.
+/// work in cloned repositories is not to search; one with a control
+/// character would break the service file's line.
 fn absolute_path(path: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
-    for p in path.split(':').filter(|p| Path::new(p).is_absolute()) {
+    for p in path.split(':').filter(|p| Path::new(p).is_absolute() && !p.chars().any(char::is_control)) {
         if !kept.contains(&p) {
             kept.push(p);
         }
@@ -506,6 +507,7 @@ mod tests {
     fn the_service_path_keeps_absolute_entries_once() {
         assert_eq!(absolute_path(":.:/a::b:/c:/a:"), "/a:/c");
         assert_eq!(absolute_path(".:bin"), "");
+        assert_eq!(absolute_path("/a\n/b:/c"), "/c");
         let relative = |k: &str| if k == "PATH" { ".:bin".to_string() } else { String::new() };
         assert!(!render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/x.log"), &relative, false).contains("PATH="));
     }
