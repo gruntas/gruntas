@@ -81,6 +81,11 @@ pub struct Cache {
     /// The id key's record as the registry held it: revision, sealed hex.
     #[serde(default)]
     id_key: Option<(u64, String)>,
+    /// The approval keys' record as the registry held it: revision, sealed
+    /// hex. Kept so a person's own answer verifies on the first, cached
+    /// draw (D12).
+    #[serde(default)]
+    approval: Option<(u64, String)>,
     #[serde(default)]
     sent: BTreeMap<String, Sent>,
     /// The ids a snapshot (`since=0`) carried so far: those it did not are
@@ -141,7 +146,9 @@ pub struct StoreMachine {
 }
 
 /// An answer's progress (D19): `sent`, `queued` for the holder's machine,
-/// `accepted` or `refused` by it with the reason.
+/// `accepted` or `refused` by it with the reason; or, said by this reader
+/// and never by the holder, `replaced` by a later answer or `set_aside`
+/// (expired, retracted, not verifying) with the reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -259,6 +266,15 @@ impl State {
             let sealed = e2e::unhex(sealed).ok_or("the cached id key is not hex")?;
             self.ids = Some(core::id_key::open(&sealed, *revision, &person, &r).map_err(|e| e.to_string())?);
         }
+        let cached;
+        let approval = match approval {
+            Some(a) => Some(a),
+            None if self.approval.is_empty() => {
+                cached = self.cache.approval.as_ref().and_then(|(revision, sealed)| Some((e2e::unhex(sealed)?, *revision)));
+                cached.as_ref().map(|(s, r)| (s.as_slice(), *r))
+            }
+            None => None,
+        };
         if let Some((sealed, revision)) = approval {
             use gruntas_core::assistant::{open_record, OpenRecord};
             let at = OpenRecord { person: &person, keys, chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
@@ -277,6 +293,7 @@ impl State {
                     Some(PersonKey { device, key: SigningPublic(key) })
                 })
                 .collect();
+            self.cache.approval = Some((revision, e2e::hex(sealed)));
         }
         Ok(())
     }
@@ -322,7 +339,13 @@ impl State {
             match core::open(&Stored { id, kind, version: rec.version, sealed: sealed.clone() }, pin.as_ref(), &r) {
                 Ok(opened) => {
                     self.cache.pins.insert(rec.id.clone(), (opened.pin.version, e2e::hex(&opened.pin.hash)));
-                    let received_ms = ms_of(&rec.updated_at).map_or(now_ms, |t| t.min(now_ms));
+                    // The same version served again keeps when it was first
+                    // taken: a registry re-serving a stale head with a new
+                    // time does not make its machine look up (D8).
+                    let received_ms = match self.cache.records.get(&rec.id) {
+                        Some(c) if c.version == rec.version => c.received_ms,
+                        _ => ms_of(&rec.updated_at).map_or(now_ms, |t| t.min(now_ms)),
+                    };
                     self.cache.records.insert(rec.id.clone(), Cached { kind, version: rec.version, sealed: rec.sealed.clone(), received_ms });
                 }
                 // The last good version stays: the registry served a
@@ -449,8 +472,14 @@ impl State {
             p
         });
         out.extend(f.queued.iter().map(|a| progress(a, "queued", Some(By::Agent), None)));
-        out.extend(f.replaced.iter().map(|a| progress(a, "refused", None, Some("a later answer replaced it".into()))));
-        out.extend(f.ignored.iter().map(|(a, why)| progress(a, "refused", None, Some(why.to_string()))));
+        // Only the holder's machine refuses (D19): its ruling, or the
+        // decision it applied. Anything else this reader set aside itself.
+        out.extend(f.replaced.iter().map(|a| progress(a, "replaced", None, Some("a later answer replaced it".into()))));
+        out.extend(f.ignored.iter().map(|(a, why)| match why {
+            fold::Reason::Refused(r) => progress(a, "refused", None, Some(r.clone())),
+            fold::Reason::AlreadyApplied => progress(a, "refused", None, Some(why.to_string())),
+            _ => progress(a, "set_aside", None, Some(why.to_string())),
+        }));
         for (answer, s) in &self.cache.sent {
             if s.list == list && s.decision == d.id && !out.iter().any(|p| &p.answer == answer) {
                 out.push(Progress { answer: answer.clone(), state: "sent", by: Some(By::Person), choice: None, mine: true, reason: None });
@@ -512,6 +541,12 @@ impl State {
         // Sent answers are kept a week, as long as an intent is good for.
         self.cache.sent.retain(|_, s| now_ms - s.at_ms <= intent::INTENT_SECONDS * 1000);
         Ok((id, sealed.bytes, answer))
+    }
+
+    /// The answer `answer` was not taken by the registry: not shown Sent,
+    /// so the person can answer again.
+    pub fn unsent(&mut self, answer: &str) {
+        self.cache.sent.remove(answer);
     }
 }
 

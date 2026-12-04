@@ -100,9 +100,10 @@ test("the store's view: machines with a head read from it, each list's decisions
       },
     ],
   } as never;
-  const { opened, capable } = fromStore(view);
+  const { opened, capable } = fromStore(view, 1 + 5 * 60_000);
   assert.deepEqual([...capable], [machine.id], "the laptop has no head: read through its board");
   assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.sessions[0]!.lastKnown, "5 min", "a machine whose head is stale shows its sessions as last known (R-CST-7)");
   const d = opened[0]!.decisions[0]!;
   assert.equal(d.question, "Which?", "an agent's words are cleaned as a lists answer's are");
   assert.equal(d.store?.list, "c".repeat(64));
@@ -114,6 +115,8 @@ test("the store's view: machines with a head read from it, each list's decisions
   assert.equal(progressLine(p("queued"), { ...s, holderOnline: true }), "Queued for studio");
   assert.equal(progressLine(p("accepted"), s), "Accepted by studio");
   assert.equal(progressLine(p("refused", "the decision was already applied"), s), "Refused by studio: the decision was already applied");
+  assert.equal(progressLine(p("replaced", "a later answer replaced it"), s), "Replaced by a later answer");
+  assert.equal(progressLine(p("set_aside", "the answer expired before the holder's machine took it"), s), "Not counted: the answer expired before the holder's machine took it");
   assert.deepEqual(storeLines({ ...d, store: { ...s, holderOnline: true, answers: [], effective: { ...p("accepted"), by: "agent", mine: false } } }), ["Answered by an agent"]);
   assert.equal(itemOf(`?item=${"c".repeat(64)}`), "c".repeat(64));
   assert.equal(itemOf(`?item=${"C".repeat(64)}`), null);

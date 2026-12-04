@@ -87,6 +87,8 @@ export class Store {
 
   /** What the cache draws, before any network answer; null when it holds nothing to draw. */
   async cached(): Promise<StoreView | null> {
+    // An open read again (the inbox refreshed) keeps what the worker holds: its newer pins and Sent answers are saved first.
+    await this.save();
     const bytes = await this.d.cache?.load(this.d.userId).catch(() => null);
     const view = await this.d.call<StoreView>("inboxStoreOpen", { userId: this.d.userId, cache: bytes ?? null });
     this.keyed = view.keyed;

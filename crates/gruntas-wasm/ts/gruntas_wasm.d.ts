@@ -347,17 +347,21 @@ export interface RingPreferences {
     timeZone: string;
 }
 
-/** An answer's progress (central state D19): sent, queued for the holder's machine, accepted or refused by it. */
+/**
+ * An answer's progress (central state D19): sent, queued for the holder's machine, accepted or refused by it; or,
+ * said by this reader and never by the holder, replaced by a later answer or set aside (expired, retracted, not
+ * verifying).
+ */
 export interface Progress {
     /** The answer id, hex. */
     answer: string;
-    state: "sent" | "queued" | "accepted" | "refused";
+    state: "sent" | "queued" | "accepted" | "refused" | "replaced" | "set_aside";
     /** A person's answer, or an agent's; null when unknown. */
     by: "person" | "agent" | null;
     choice: { option: string } | { text: string } | null;
     /** This browser gave it. */
     mine: boolean;
-    /** Why it was refused, in words. */
+    /** Why it was refused, replaced or set aside, in words. */
     reason: string | null;
 }
 
@@ -576,6 +580,11 @@ export class BrowserDevice {
      */
     storeOpen(userId: string, cache: Uint8Array | null | undefined, nowMs: number): StoreView;
     /**
+     * The answer `answer`, which the registry did not take, no longer
+     * shown Sent: the person can answer again.
+     */
+    storeUnsent(answer: string): void;
+    /**
      * The store as it shows now: a holder's machine goes offline with
      * time alone.
      */
@@ -620,6 +629,7 @@ export interface InitOutput {
     readonly browserdevice_storeFeed: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_storeKeys: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly browserdevice_storeOpen: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_storeUnsent: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_storeView: (a: number, b: number, c: number) => void;
     readonly browserdevice_takeWrites: (a: number, b: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;

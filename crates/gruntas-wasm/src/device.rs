@@ -911,6 +911,13 @@ impl Browser {
         Ok(crate::store::AnswerPut { answer, request })
     }
 
+    /// The answer `answer` was not taken by the registry: no longer shown
+    /// Sent.
+    pub fn store_unsent(&mut self, answer: &str) -> Result<(), String> {
+        self.store.as_mut().ok_or("the store is not open")?.unsent(answer);
+        Ok(())
+    }
+
     /// `f` over the open store and the loaded keys and list.
     fn with_store<T>(&mut self, f: impl FnOnce(&mut crate::store::State, &Loaded) -> Result<T, String>) -> Result<T, String> {
         let mut state = self.store.take().ok_or("the store is not open")?;

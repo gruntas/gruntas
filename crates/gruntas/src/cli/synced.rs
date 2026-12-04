@@ -693,9 +693,8 @@ fn log_id_for(ctx: &Ctx, id: &str) -> Option<String> {
 /// commits, and its uncommitted work stays on the sleeping machine.
 pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use gruntas_harness::sync::{handoff, store};
-    let from_log = args.iter().any(|a| a == "--from-log");
-    let args: Vec<String> = args.iter().filter(|a| *a != "--from-log").cloned().collect();
-    let session = one(&args, "take")?;
+    let from_log = ctx.f.from_log;
+    let session = one(args, "take")?;
     if !gruntas_harness::log::valid_id(&session) {
         return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
     }

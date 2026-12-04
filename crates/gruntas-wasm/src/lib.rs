@@ -20,7 +20,7 @@
 //! from the cache the key origin keeps and its feed (`storeOpen`,
 //! `storeKeys`, `storeFeed`, `storeView`, `storeCache`, central state
 //! D20) and answer a decision there as a signed intent the approval key
-//! signs (`storeAnswer`, D12, D15), and `lock`. No
+//! signs (`storeAnswer`, `storeUnsent`, D12, D15), and `lock`. No
 //! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
@@ -316,6 +316,13 @@ impl BrowserDevice {
         })();
         approval_seed.fill(0);
         out(&put?)
+    }
+
+    /// The answer `answer`, which the registry did not take, no longer
+    /// shown Sent: the person can answer again.
+    #[wasm_bindgen(js_name = storeUnsent)]
+    pub fn store_unsent(&mut self, answer: &str) -> Result<(), JsError> {
+        self.0.store_unsent(answer).map_err(js)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

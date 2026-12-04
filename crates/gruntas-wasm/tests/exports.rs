@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 31] = [
+const OPERATIONS: [&str; 32] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -38,6 +38,7 @@ const OPERATIONS: [&str; 31] = [
     "store_view",      // …drawn as it is now…
     "store_cache",     // …and kept
     "store_answer",    // a person's answer as a signed intent (central state D12, D15)
+    "store_unsent",    // …not shown Sent when the registry did not take it
     "lock",
 ];
 

@@ -35,7 +35,7 @@ const refuse = (what: string): never => {
 export const VIA_TELEGRAM = "telegram";
 
 /** The ops the gate answers; the worker passes anything else on, or refuses it. */
-export const INBOX_OPS = ["inboxState", "inboxSign", "inboxAdoptDeviceList", "inboxOpenBoard", "inboxOpenAnswer", "inboxOpenAssistant", "inboxCommand", "inboxStoreOpen", "inboxStoreKeys", "inboxStoreFeed", "inboxStoreView", "inboxStoreCache", "inboxStoreAnswer"] as const;
+export const INBOX_OPS = ["inboxState", "inboxSign", "inboxAdoptDeviceList", "inboxOpenBoard", "inboxOpenAnswer", "inboxOpenAssistant", "inboxCommand", "inboxStoreOpen", "inboxStoreKeys", "inboxStoreFeed", "inboxStoreView", "inboxStoreCache", "inboxStoreAnswer", "inboxStoreUnsent"] as const;
 
 /** A board's or a record's GET, beyond the routes the key frame signs: what the inbox reads, the central store's feed and its id key among them. */
 function inboxTarget(target: string): boolean {
@@ -130,6 +130,9 @@ export class InboxGate {
         return this.keys.use((d) => d.storeCache());
       case "inboxStoreAnswer":
         return this.storeAnswer(m);
+      case "inboxStoreUnsent":
+        if (!text(m.answer)) bad("an answer is named by its id");
+        return this.keys.use((d) => d.storeUnsent(m.answer as string));
       default:
         return refuse(`${String(m.op)} is not an operation the inbox has`);
     }

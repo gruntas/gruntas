@@ -412,7 +412,7 @@ export class Inbox {
   }
 
   private sessionCard(m: Machine, s: Session): HTMLElement {
-    const card = el("article", { class: "card", data: { kind: "session", session: s.id } }, el("p", { class: "kind" }, `${stateWord(s.state)} · ${shortSession(s.id)}`), el("p", {}, s.summary || "No word from it yet."));
+    const card = el("article", { class: "card", data: { kind: "session", session: s.id } }, el("p", { class: "kind" }, `${s.lastKnown ? `Last known ${s.lastKnown} ago` : stateWord(s.state)} · ${shortSession(s.id)}`), el("p", {}, s.summary || "No word from it yet."));
     if (s.id === this.ringed?.session && m.id === this.ringed.machine) card.dataset.ringed = "";
     card.append(el("p", { class: "actions" }, this.button("Read", () => this.read(m, s.id, card)), this.button("Message", () => this.compose(m, s.id, card)), this.button("Interrupt", () => this.steer(m, card, { type: "interrupt", session: s.id }, "Interrupted."))));
     return card;
@@ -488,14 +488,17 @@ export class Inbox {
   private async storeDecide(d: Decision, card: HTMLElement, choice: { option: string } | { text: string }, label: string): Promise<void> {
     this.busy(card);
     let a: HostAnswer;
+    let put: AnswerPut | null = null;
     try {
       const seed = await this.d.stepUp(`Answer ${clean(label, 60)} for ${d.store?.holder ?? "your machine"}`);
-      const put = await this.d.call<AnswerPut>("inboxStoreAnswer", { userId: this.d.userId, list: d.store!.list, decision: d.id, choice, seed }, [seed.buffer as ArrayBuffer]);
+      put = await this.d.call<AnswerPut>("inboxStoreAnswer", { userId: this.d.userId, list: d.store!.list, decision: d.id, choice, seed }, [seed.buffer as ArrayBuffer]);
       const sent = await this.send(put.request);
       a = sent.ok ? { type: "delivered", session: "" } : { type: "refused", code: "registry", message: `The registry didn't take it (${sent.status}).` };
     } catch (e) {
       a = { type: "refused", code: "failed", message: `It wasn't sent: ${errorWords(e)}` };
     }
+    // Not taken: not shown Sent, so the person can answer again.
+    if (put && a.type === "refused") await this.d.call("inboxStoreUnsent", { answer: put.answer }).catch(() => {});
     this.settle(card, a, "Sent");
     const v = await this.store.view().catch(() => null);
     if (v) this.useStore(v);

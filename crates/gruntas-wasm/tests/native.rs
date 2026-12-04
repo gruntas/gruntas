@@ -274,6 +274,12 @@ mod store {
         let progress = |v: &Value| v["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().find(|p| p["mine"] == true).map(|p| p["state"].as_str().unwrap().to_string());
         let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
         assert_eq!(progress(&view).as_deref(), Some("sent"));
+        // One the registry did not take is not shown Sent: the person can
+        // answer again.
+        let lost = b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("b".into()), Some(&[7; 32]), None, now).unwrap();
+        b.store_unsent(&lost.answer).unwrap();
+        let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
+        assert_eq!(view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|p| p["mine"] == true).count(), 1, "only the one sent: {view}");
 
         // The approval keys the browser takes: its own, published.
         let published = serde_json::to_value(b.approval_key_put(USER, &[7; 32], None, now).unwrap()).unwrap();
@@ -289,6 +295,19 @@ mod store {
         assert_eq!(progress(&view).as_deref(), Some("queued"));
         let effective = &view["lists"][0]["decisions"][0]["effective"];
         assert_eq!((effective["by"].as_str(), effective["mine"].as_bool(), effective["choice"]["option"].as_str()), (Some("person"), Some(true), Some("a")));
+        // A reload draws it the same from the cache alone: the approval keys
+        // are kept with it, so the person's own answer verifies (D12).
+        let Native(mut cold) = kept.load::<Native>();
+        let view = serde_json::to_value(cold.store_open(USER, Some(&b.store_cache().unwrap()), now).unwrap()).unwrap();
+        assert_eq!(progress(&view).as_deref(), Some("queued"), "{view}");
+
+        // The registry serving the same head again with a later time does
+        // not make its machine look up (D8): the head's first receipt counts.
+        let later = now + 5 * 60_000;
+        let reserved = jiff::Timestamp::from_millisecond(later).unwrap().to_string();
+        let view = serde_json::to_value(cold.store_feed(4, &page(vec![rec(&hid, Kind::Head, 1, &sealed_head.bytes, &reserved)], 5), later).unwrap()).unwrap();
+        let studio = view["machines"].as_array().unwrap().iter().find(|m| m["device"] == host.to_string()).unwrap();
+        assert_eq!(studio["fresh"], false, "{studio}");
 
         // The holder applies it: Accepted by its machine.
         let answer = view["lists"][0]["decisions"][0]["effective"]["answer"].as_str().unwrap().to_string();

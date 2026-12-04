@@ -70,6 +70,8 @@ export interface Session {
   id: string;
   state: string;
   summary: string;
+  /** Its machine's head is stale (central state R-CST-7): how long ago it was last known, in words; its state is not live. */
+  lastKnown?: string;
 }
 
 /** One machine, as the inbox opened it. */
@@ -199,9 +201,11 @@ export function age(ms: number): string {
  * records and its lists' decisions with their answers' progress; the machines without one, for the caller to read
  * through their boards and `lists` answers (D22). A list whose holder's machine is unknown goes under none of them.
  */
-export function fromStore(view: StoreView): { opened: Opened[]; capable: Set<string> } {
+export function fromStore(view: StoreView, now: number = Date.now()): { opened: Opened[]; capable: Set<string> } {
   const capable = new Set(view.machines.filter((m) => m.capable).map((m) => m.device));
-  const opened: Opened[] = view.machines.filter((m) => m.capable).map((m) => ({ machine: { id: m.device, name: clean(m.name, 64) }, sessions: sessionsOf(m.board), decisions: [], lists: [], problem: null }));
+  // A machine whose head is stale shows its sessions as last known, never live (R-CST-7).
+  const sessions = (m: StoreView["machines"][number]): Session[] => (m.fresh || m.headMs === null ? sessionsOf(m.board) : sessionsOf(m.board).map((s) => ({ ...s, lastKnown: age(now - (m.headMs as number)) })));
+  const opened: Opened[] = view.machines.filter((m) => m.capable).map((m) => ({ machine: { id: m.device, name: clean(m.name, 64) }, sessions: sessions(m), decisions: [], lists: [], problem: null }));
   for (const l of view.lists) {
     const list = obj(l.list) ? l.list : {};
     const holder = obj(list.holder) ? raw(list.holder.session).toLowerCase() : "";
@@ -234,6 +238,10 @@ export function progressLine(p: Progress, s: InStore): string {
       return `Accepted by ${machine}`;
     case "refused":
       return `Refused by ${machine}: ${clean(p.reason ?? "", 300) || "no reason given"}`;
+    case "replaced":
+      return "Replaced by a later answer";
+    case "set_aside":
+      return `Not counted: ${clean(p.reason ?? "", 300) || "no reason given"}`;
   }
 }
 
