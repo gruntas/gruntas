@@ -257,6 +257,9 @@ pub struct HostCommand {
     /// sealed to the sender, and when it expires, ten minutes from its
     /// first write.
     pub record: Option<(Vec<u8>, Timestamp)>,
+    /// Its place in the person's state feed (`state.rs`), which carries it
+    /// to the target's long-poll (central state D20, R-CST-18).
+    pub seq: u64,
 }
 
 /// A host's presence as the registry keeps it: the bytes, opaque, and when

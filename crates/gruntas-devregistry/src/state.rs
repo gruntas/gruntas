@@ -11,7 +11,10 @@
 //!
 //! One feed: `since=0` returns every live record, a cursor the records
 //! changed and removed after it and the next cursor, held up to 25 seconds
-//! while there are none and woken by a write. Every call is signed by a
+//! while there are none and woken by a write. It also carries the host
+//! commands sent the device that asks, unanswered, in the same sequence
+//! (`commands.rs`), so a daemon holding it is delivered one at once (D20,
+//! R-CST-18). Every call is signed by a
 //! device of the person that is not revoked or removed (`sync::signed`).
 //! The wire contract is `gruntas_api::state`.
 
@@ -61,8 +64,8 @@ impl Store {
         self.seq.max(1)
     }
 
-    /// The sequence the next write or removal takes.
-    fn advance(&mut self) -> u64 {
+    /// The sequence the next write, removal or host command takes.
+    pub(crate) fn advance(&mut self) -> u64 {
         self.seq = self.head() + 1;
         self.seq
     }
@@ -238,17 +241,20 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
     Ok(Duration::from_secs(n).min(LONGEST_WAIT))
 }
 
-/// GET /v1/users/:user_id/state/feed?since=N[&wait=S], signed: with
-/// `since` 0 (or none) every live record; with a cursor the records
+/// GET /v1/users/:user_id/state/feed?since=N[&wait=S], signed by `device`:
+/// with `since` 0 (or none) every live record; with a cursor the records
 /// changed after it in `records` and those removed in `removed`, in
-/// sequence order. `next` is the cursor to ask with next; `more` says a
-/// page was cut at its size and the rest is there at once. With nothing
-/// after the cursor the call is held until a write or `wait` seconds pass
-/// (25 at most, and by default), then answers empty with the same cursor.
-/// An empty store's snapshot gives cursor 1, so its next poll is held too.
-/// A cursor past the feed's last sequence is `422`: start again from 0.
-/// A held poll whose device is revoked or removed meanwhile is refused
-/// when it wakes (revocation and removal wake it).
+/// sequence order. `commands` carries the host commands sent `device` after
+/// the cursor (from 0, every one waiting), unanswered and live, in the same
+/// sequence: the daemon's pickup over its long-poll (D20, R-CST-18). `next`
+/// is the cursor to ask with next; `more` says a page was cut at its size
+/// and the rest is there at once. With nothing after the cursor the call is
+/// held until a write or a command or `wait` seconds pass (25 at most, and
+/// by default), then answers empty with the same cursor. An empty store's
+/// snapshot gives cursor 1, so its next poll is held too. A cursor past the
+/// feed's last sequence is `422`: start again from 0. A held poll whose
+/// device is revoked or removed meanwhile is refused when it wakes
+/// (revocation and removal wake it).
 pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let since = match req.query_get("since") {
@@ -263,35 +269,50 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
                 Some(d) => crate::devices::refuse_if_revoked(d)?,
                 None => return Err(error(403, "device_revoked", "the device this call is signed by is not on your device list", None)),
             }
+            let now = s.now();
             let empty = Store::default();
             let store = s.sync.state.get(&who).unwrap_or(&empty);
             if since > store.head() {
                 return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
             }
-            let mut after: Vec<(&String, &Record)> = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed)).collect();
+            // Records and commands, one sequence: (seq, bytes, the JSON).
+            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
+            let commands = crate::commands::after(&s.sync, device, since, now).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
+            let mut after: Vec<(u64, usize, Item)> = records.chain(commands).collect();
             let left = deadline.saturating_duration_since(Instant::now());
             if after.is_empty() && since > 0 && !left.is_zero() {
                 s = app.woken.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
                 continue;
             }
-            after.sort_by_key(|(_, r)| r.seq);
+            after.sort_by_key(|(seq, _, _)| *seq);
             // Not cut: the store's last sequence, past any tombstone a
             // snapshot leaves out. Cut: the last one given.
-            let (mut records, mut removed, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), 0, store.head(), false);
-            for (i, (id, r)) in after.iter().enumerate() {
-                let cost = 2 * r.sealed.len() + PAGE_COST;
+            let (mut records, mut removed, mut commands, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), Vec::new(), 0, store.head(), false);
+            for (i, (_, len, item)) in after.iter().enumerate() {
+                let cost = 2 * len + PAGE_COST;
                 if i > 0 && bytes + cost > PAGE_BYTES {
-                    (next, more) = (after[i - 1].1.seq, true);
+                    (next, more) = (after[i - 1].0, true);
                     break;
                 }
                 bytes += cost;
-                if r.removed { removed.push(envelope(id, r, false)) } else { records.push(envelope(id, r, true)) }
+                match item {
+                    Item::Record(id, r) if r.removed => removed.push(envelope(id, r, false)),
+                    Item::Record(id, r) => records.push(envelope(id, r, true)),
+                    Item::Command(id, c) => commands.push(crate::commands::delivered(id, c)),
+                }
             }
-            let page = [("records", Json::Arr(records)), ("removed", Json::Arr(removed)), ("next", Json::Int(next as i64)), ("more", Json::Raw(more.to_string()))];
+            let page = [("records", Json::Arr(records)), ("removed", Json::Arr(removed)), ("commands", Json::Arr(commands)), ("next", Json::Int(next as i64)), ("more", Json::Raw(more.to_string()))];
             return Ok(Resp::json(200, &Json::map(page)));
         }
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// What one feed page carries: a record (or its tombstone), or a host
+/// command for the device that asks.
+enum Item<'a> {
+    Record(&'a String, &'a Record),
+    Command(&'a String, &'a crate::sync::HostCommand),
 }
 
 /// `GET /_state_store`: every record the stand-in holds, every field it

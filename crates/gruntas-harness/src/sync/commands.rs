@@ -1,7 +1,7 @@
 //! The commands another of the person's devices sends this host (R-HOST-4;
 //! engineering/harness.md → Sync → Starting a session from another device),
 //! delivered in each presence refresh's answer (`announce`) until the host
-//! answers: `start`, a session in a directory this host announced, on a
+//! answers, and over the registry's feed as it is sent (`feed`): `start`, a session in a directory this host announced, on a
 //! model it has ready, in the host's own default permission mode for that
 //! directory, whatever the command says; and `take`, a session another host
 //! holds moved here (R-HAND-1, R-HAND-4).
@@ -140,9 +140,11 @@ struct Record {
     failed: Vec<u8>,
 }
 
-/// The commands this host has taken, across its publisher's runs.
+/// The commands this host has taken, across its publisher's runs; the
+/// second lock makes one `take` at a time, as two paths deliver (the
+/// presence refresh and the feed, `super::feed`).
 #[derive(Default)]
-pub(crate) struct Commands(Mutex<State>);
+pub(crate) struct Commands(Mutex<State>, Mutex<()>);
 
 #[derive(Default)]
 struct State {
@@ -227,6 +229,9 @@ impl Commands {
     /// list, named in a refusal. Nothing here waits on the network: an
     /// answer goes from a thread of its own.
     pub(crate) fn take(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, delivered: Vec<DeliveredCommand>) {
+        // One at a time: the same command delivered by both paths at once
+        // is checked against what the first did, never started twice.
+        let _one = me.1.lock().unwrap_or_else(|e| e.into_inner());
         for d in delivered {
             // The registry's, so said escaped.
             let id = d.id.to_ascii_lowercase();

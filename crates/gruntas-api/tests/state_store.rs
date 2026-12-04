@@ -383,3 +383,48 @@ fn r_cst_1_a_removed_device_is_refused() {
     assert!(matches!(phone.remove_state_record(&id(52), 1).unwrap_err().status, 401 | 403));
     assert_eq!(p.host.client(&p.url).state_feed(0, Duration::ZERO).unwrap().records.len(), 1);
 }
+
+const COMMAND: &str = "0190f3c2-0000-7000-8000-00000000c518";
+const DROPPED: &str = "0190f3c2-0000-7000-8000-00000000c519";
+
+/// R-CST-18 (D20): a host command sent the device that holds the feed's
+/// long-poll wakes it at once, as the command it is delivered in a presence
+/// refresh; another device's feed does not carry it.
+#[test]
+fn r_cst_18_a_held_poll_is_delivered_a_command_at_once() {
+    let p = person();
+    let host = p.host.client(&p.url);
+    host.put_state_record(&put(&id(40), Kind::Session, 1, 0, b"s")).unwrap();
+    let since = host.state_feed(0, Duration::ZERO).unwrap().next;
+    let at = Instant::now();
+    let waiting = std::thread::spawn(move || host.state_feed(since, state::LONGEST_WAIT).unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    let phone = p.phone.client(&p.url);
+    phone.send_host_command(&p.host.id(), COMMAND, b"sealed to the host").unwrap();
+    let woke = waiting.join().unwrap();
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    let got: Vec<(&str, &str, &[u8])> = woke.commands.iter().map(|c| (c.id.as_str(), c.from.as_str(), c.sealed.as_slice())).collect();
+    assert_eq!(got, [(COMMAND, p.phone.id().as_str(), b"sealed to the host".as_slice())]);
+    assert!(woke.records.is_empty() && woke.next > since);
+    assert_eq!(phone.state_feed(0, Duration::ZERO).unwrap().commands, vec![], "the sender's feed carries none");
+}
+
+/// D20: a poll that dropped loses no command — asked again from the same
+/// cursor, or from 0, it is there until answered; past it, and once
+/// answered, it is not.
+#[test]
+fn d20_a_poll_asked_again_loses_no_command_and_an_answered_one_is_gone() {
+    let p = person();
+    let host = p.host.client(&p.url);
+    let since = host.state_feed(0, Duration::ZERO).unwrap().next;
+    p.phone.client(&p.url).send_host_command(&p.host.id(), DROPPED, b"x").unwrap();
+    let ids = |f: &state::Feed| f.commands.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    let again = host.state_feed(since, Duration::ZERO).unwrap();
+    assert_eq!(ids(&again), [DROPPED]);
+    assert_eq!(ids(&host.state_feed(since, Duration::ZERO).unwrap()), [DROPPED], "the same cursor again");
+    assert_eq!(ids(&host.state_feed(0, Duration::ZERO).unwrap()), [DROPPED], "every one waiting, from 0");
+    assert_eq!(ids(&host.state_feed(again.next, Duration::ZERO).unwrap()), Vec::<String>::new());
+    host.answer_host_command(DROPPED, b"answered").unwrap();
+    assert_eq!(ids(&host.state_feed(since, Duration::ZERO).unwrap()), Vec::<String>::new());
+    assert_eq!(ids(&host.state_feed(0, Duration::ZERO).unwrap()), Vec::<String>::new());
+}

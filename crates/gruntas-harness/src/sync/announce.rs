@@ -17,6 +17,10 @@
 //! bridge it is a background client of the daemon, so never keeps it up,
 //! and a daemon that has gone is not announced.
 //!
+//! Beside it, its own thread holds the registry's feed (`feed`, central
+//! state D20), taking each command sent this machine as it is sent; the
+//! commands each refresh's answer carries are the fallback.
+//!
 //! The same thread publishes the machine's status board (`boards`, R-STA-5):
 //! checked every `boards::POLL` between refreshes, put on change and with
 //! every refresh, at most once every `boards::COALESCE`, and only while
@@ -554,6 +558,8 @@ struct Ticks {
     load: super::load::History,
     /// `Options::announced`.
     announced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    /// The announcement is up: the feed's thread polls while it is.
+    live: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Ticks {
@@ -570,7 +576,11 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
         return false;
     };
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone() };
+    let live: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    // The commands sent this machine, taken over the registry's feed as
+    // they are sent (D20); its own thread, ending with this one.
+    super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -696,6 +706,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
                 at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
             }
             t.published = true;
+            t.live.store(true, std::sync::atomic::Ordering::SeqCst);
             t.refreshes += 1;
             t.said.clear();
             Next::After(t.responsive.every(o.every, Instant::now()))
@@ -827,6 +838,7 @@ impl Records {
 
 /// The announcement taken down, if one is up.
 fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
+    t.live.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(at) = &t.announced {
         at.store(0, std::sync::atomic::Ordering::Relaxed);
     }
