@@ -452,6 +452,9 @@ pub fn create(app: &App, req: &mut Req, start_over: bool) -> Resp {
         }
         let written = append(&mut s.sync, &who, p, None, true, now)?;
         let epoch = s.sync.people[&who.person].epoch;
+        drop(s);
+        // A start over drops devices that may hold a state feed poll: wake it to be refused.
+        app.woken.notify_all();
         let seqs = written.into_iter().map(|q| Json::map([("seq", Json::Int(q as i64))])).collect();
         Ok(Resp::json(201, &Json::map([("epoch", Json::Int(epoch as i64)), ("entries", Json::Arr(seqs))])))
     };
