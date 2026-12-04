@@ -173,3 +173,153 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
     assert!(!allowed("GET", "/v1/users/u1/sessions", me));
 }
+
+// ------------------------------------------------------------- the store
+
+mod store {
+    use super::common::{self, NOW, USER};
+    use super::Native;
+    use gruntas_core::e2e;
+    use gruntas_core::lists::Choice;
+    use gruntas_core::status::Task;
+    use gruntas_core::store::fold::{ListRecord, Ruling, Verdict};
+    use gruntas_core::store::head::{Head, HeadEntry};
+    use gruntas_core::store::session::SessionRecord;
+    use gruntas_core::store::{self, id_key, IdKey, Kind, Writer};
+    use serde_json::{json, Value};
+
+    const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000bb";
+    const AT: &str = "2026-09-21T13:46:40Z";
+
+    fn task() -> Task {
+        serde_json::from_value(json!({"id": SESSION, "status": {"state": "TASK_STATE_WORKING", "timestamp": AT}, "metadata": {"https://gruntas.com/a2a/status/v1": {}}})).unwrap()
+    }
+
+    fn list(state: &str, rulings: Vec<Ruling>) -> ListRecord {
+        serde_json::from_value(json!({
+            "list": {"project": "github.com/gruntas/gruntas", "key": "cs09", "title": "Central state", "state": "working", "holder": {"session": SESSION, "since": AT}, "tasks": [], "createdAt": AT, "updatedAt": AT},
+            "decisions": [{"id": "d-1", "key": "key-d-1", "project": "github.com/gruntas/gruntas", "list": "cs09", "question": "Which store?", "options": [{"id": "a", "label": "central"}, {"id": "b", "label": "per machine"}], "reversible": true, "openedBy": "0190f3c2-0000-7000-8000-0000000000aa", "openedAt": AT, "state": state}],
+            "rulings": rulings,
+        }))
+        .unwrap()
+    }
+
+    fn rec(id: &store::RecordId, kind: Kind, version: u64, sealed: &[u8], at: &str) -> Value {
+        json!({"id": id.to_string(), "kind": kind.wire(), "version": version, "updated_at": at, "sealed": e2e::hex(sealed)})
+    }
+
+    fn page(records: Vec<Value>, next: u64) -> Vec<u8> {
+        json!({"records": records, "removed": [], "next": next, "more": false}).to_string().into_bytes()
+    }
+
+    /// CS09: the inbox opens the store from its cache before the network
+    /// answers, catches up from the feed, and answers a decision as an
+    /// intent its approval key signs, which the fold takes as the person's,
+    /// shown Sent, then Queued for the holder's machine, then Accepted.
+    #[test]
+    fn opens_the_store_from_its_cache_and_answers_as_a_signed_intent() {
+        let mut w = common::World::new();
+        let (Native(mut b), kept, me) = common::paired::<Native>(&mut w);
+        let host = w.host.id();
+        let by = Writer { device: host, signing: &w.host.signing, keys: &w.keys, current_generation: w.chain.generation() };
+        let ids = IdKey::mint();
+        let id_sealed = id_key::seal(&ids, USER, 1, &by).unwrap();
+        let s = SessionRecord { device: host.to_string(), published_at: AT.into(), task: task() };
+        let (sid, sealed_session) = store::session::seal_session(&s, 1, None, &ids, &by).unwrap();
+        let h = Head { device: host.to_string(), published_at: AT.into(), records: vec![HeadEntry { id: sid.to_string(), kind: Kind::Session, version: 1 }] };
+        let (hid, sealed_head) = store::head::seal_head(&h, 1, None, &ids, &by).unwrap();
+        let lid = ids.list(&ids.canonical_project("github.com/gruntas/gruntas"), "cs09");
+        let v1 = list("open", Vec::new());
+        let sealed_v1 = store::seal(&store::Write { kind: Kind::List, id: lid, version: 1, previous: None, body: &serde_json::to_vec(&v1).unwrap() }, &by).unwrap();
+        let now = NOW;
+        let fresh_at = jiff::Timestamp::from_millisecond(now - 1_000).unwrap().to_string();
+
+        // Before the id key is read, nothing of the store shows.
+        let view = serde_json::to_value(b.store_open(USER, None, now).unwrap()).unwrap();
+        assert_eq!((view["keyed"].as_bool(), view["cursor"].as_u64()), (Some(false), Some(0)));
+        b.store_keys(Some((&id_sealed, 1)), None, now).unwrap();
+        let first = page(vec![rec(&sid, Kind::Session, 1, &sealed_session.bytes, &fresh_at), rec(&hid, Kind::Head, 1, &sealed_head.bytes, &fresh_at), rec(&lid, Kind::List, 1, &sealed_v1.bytes, &fresh_at)], 3);
+        let view = serde_json::to_value(b.store_feed(0, &first, now).unwrap()).unwrap();
+        assert_eq!(view["cursor"], 3);
+        let studio = view["machines"].as_array().unwrap().iter().find(|m| m["device"] == host.to_string()).unwrap();
+        assert_eq!((studio["capable"].as_bool(), studio["fresh"].as_bool(), studio["board"]["tasks"][0]["id"].as_str()), (Some(true), Some(true), Some(SESSION)));
+        let l = &view["lists"][0];
+        assert_eq!((l["holderName"].as_str(), l["holderOnline"].as_bool(), l["decisions"][0]["decision"]["question"].as_str()), (Some("studio"), Some(true), Some("Which store?")));
+
+        // A fresh module from the kept slots and the kept cache draws it all
+        // before any network answer: the cached id key opens it.
+        let cache = b.store_cache().unwrap();
+        assert!(!String::from_utf8_lossy(&cache).contains("Which store?"), "the cache holds sealed bytes only");
+        let Native(mut again) = kept.load::<Native>();
+        let view = serde_json::to_value(again.store_open(USER, Some(&cache), now + 60_000).unwrap()).unwrap();
+        assert_eq!((view["keyed"].as_bool(), view["lists"][0]["decisions"][0]["decision"]["id"].as_str()), (Some(true), Some("d-1")));
+        assert_eq!(view["lists"][0]["holderOnline"], false, "a head received a minute ago is not fresh");
+        // Another person's cache is not used.
+        assert_eq!(serde_json::to_value(again.store_open("someone-else", Some(&cache), now).unwrap()).unwrap()["keyed"], false);
+
+        // No answer without the passkey or Face ID ceremony's seed: free
+        // text, or anything.
+        let text = Choice::Text("use the store".into());
+        assert!(b.store_answer(USER, &lid.to_string(), "d-1", &text, None, None, now).err().unwrap().contains("passkey"));
+        assert!(b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("a".into()), None, None, now).is_err());
+        assert!(b.store_answer(USER, &lid.to_string(), "d-9", &Choice::Option("a".into()), Some(&[7; 32]), None, now).is_err(), "a decision the list does not hold");
+        assert!(b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("z".into()), Some(&[7; 32]), None, now).is_err(), "an option it does not take");
+        let put = b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("a".into()), Some(&[7; 32]), Some("telegram".into()), now).unwrap();
+        let put = serde_json::to_value(&put).unwrap();
+        assert_eq!(put["request"]["method"], "PUT");
+        let target = put["request"]["target"].as_str().unwrap().to_string();
+        assert!(target.starts_with(&format!("/v1/users/{USER}/state/records/")));
+        let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
+        assert_eq!((body["record"]["kind"].as_str(), body["record"]["version"].as_u64(), body["record"]["replaces"].as_u64(), body["record"]["hint"].as_str()), (Some("answer"), Some(1), Some(0), Some("none")));
+        let progress = |v: &Value| v["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().find(|p| p["mine"] == true).map(|p| p["state"].as_str().unwrap().to_string());
+        let view = serde_json::to_value(b.store_view(now).unwrap()).unwrap();
+        assert_eq!(progress(&view).as_deref(), Some("sent"));
+
+        // The approval keys the browser takes: its own, published.
+        let published = serde_json::to_value(b.approval_key_put(USER, &[7; 32], None, now).unwrap()).unwrap();
+        let record: Value = serde_json::from_str(published["request"]["body"].as_str().unwrap()).unwrap();
+        let approval = e2e::unhex(record["record"]["sealed"].as_str().unwrap()).unwrap();
+        b.store_keys(None, Some((&approval, 1)), now).unwrap();
+
+        // The feed carries the intent: the fold takes it as the person's,
+        // waiting for the holder's machine.
+        let aid = store::RecordId::parse(target.rsplit('/').next().unwrap()).unwrap();
+        let sealed_answer = e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap();
+        let view = serde_json::to_value(b.store_feed(3, &page(vec![rec(&aid, Kind::Answer, 1, &sealed_answer, &fresh_at)], 4), now).unwrap()).unwrap();
+        assert_eq!(progress(&view).as_deref(), Some("queued"));
+        let effective = &view["lists"][0]["decisions"][0]["effective"];
+        assert_eq!((effective["by"].as_str(), effective["mine"].as_bool(), effective["choice"]["option"].as_str()), (Some("person"), Some(true), Some("a")));
+
+        // The holder applies it: Accepted by its machine.
+        let answer = view["lists"][0]["decisions"][0]["effective"]["answer"].as_str().unwrap().to_string();
+        let v2 = list("applied", vec![Ruling { answer: answer.clone(), decision: "d-1".into(), verdict: Verdict::Applied, by: host.to_string(), at: AT.into() }]);
+        let sealed_v2 = store::seal(&store::Write { kind: Kind::List, id: lid, version: 2, previous: Some(&sealed_v1.bytes), body: &serde_json::to_vec(&v2).unwrap() }, &by).unwrap();
+        let view = serde_json::to_value(b.store_feed(4, &page(vec![rec(&lid, Kind::List, 2, &sealed_v2.bytes, &fresh_at)], 5), now).unwrap()).unwrap();
+        assert_eq!(progress(&view).as_deref(), Some("accepted"));
+        // Settled: no answer is sealed for it now.
+        assert!(b.store_answer(USER, &lid.to_string(), "d-1", &Choice::Option("b".into()), Some(&[7; 32]), None, now).is_err());
+
+        // A rollback to version 1 keeps version 2, and says so.
+        let view = serde_json::to_value(b.store_feed(5, &page(vec![rec(&lid, Kind::List, 1, &sealed_v1.bytes, &fresh_at)], 6), now).unwrap()).unwrap();
+        assert_eq!(progress(&view).as_deref(), Some("accepted"));
+        assert!(view["problems"][0].as_str().unwrap().contains("conflicting version of this list"), "{view}");
+        // A page that is not the one after the cursor is refused.
+        assert!(b.store_feed(2, &page(Vec::new(), 7), now).is_err());
+
+        // The holder's machine offline ten minutes: Continue is offered.
+        let view = serde_json::to_value(b.store_view(now + 11 * 60_000).unwrap()).unwrap();
+        assert_eq!((view["lists"][0]["holderOnline"].as_bool(), view["lists"][0]["continueOffered"].as_bool()), (Some(false), Some(true)));
+        let _ = me;
+    }
+
+    #[test]
+    fn signs_the_feed_and_the_id_key_reads() {
+        let me = "0123456789abcdef0123456789abcdef";
+        use gruntas_wasm::device::allowed;
+        assert!(allowed("GET", &format!("/v1/users/{USER}/state/feed?since=0&wait=25"), me));
+        assert!(allowed("GET", &format!("/v1/users/{USER}/records/id_key"), me));
+        for bad in ["/state/feed?since=0&wait=26", "/state/feed?since=x&wait=1", "/state/feed", "/state/feed?wait=1&since=0", "/state/records/ab"] {
+            assert!(!allowed("GET", &format!("/v1/users/{USER}{bad}"), me), "{bad}");
+        }
+    }
+}

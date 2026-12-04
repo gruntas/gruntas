@@ -366,6 +366,9 @@ pub struct Browser {
     ack: Option<Vec<u8>>,
     loaded: Option<Loaded>,
     last_ms: i64,
+    /// The central store as this browser read it (`crate::store`): none
+    /// until the inbox opens it.
+    store: Option<crate::store::State>,
 }
 
 impl Browser {
@@ -376,7 +379,7 @@ impl Browser {
             return Err(format!("{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"));
         }
         let slots = Arc::new(Slots::default());
-        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0 })
+        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None })
     }
 
     /// Forgets everything held, wiping it: a lock. The keys are in the
@@ -826,6 +829,83 @@ impl Browser {
 
     /// The person's ring preferences (D8) checked, signed as the PUT that
     /// writes them to the registry, which keeps and applies them.
+    // ------------------------------------------------------- the store
+
+    /// The central store for `user_id` as the cache `cache` keeps it (none:
+    /// a first read), opened with the id key it keeps, and its view: what
+    /// the inbox draws before the network answers (D20).
+    pub fn store_open(&mut self, user_id: &str, cache: Option<&[u8]>, now_ms: i64) -> Result<crate::store::StoreView, String> {
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        self.store = Some(crate::store::State::load(user_id, cache));
+        // A cached id key that no longer opens is read again from the registry.
+        self.with_store(|state, l| {
+            let _ = state.keys(None, None, &l.keys, &l.chain);
+            Ok(state.view(&l.device.id(), now_ms, &l.keys, &l.chain, false))
+        })
+    }
+
+    /// The store's id key record and the person's approval keys record as
+    /// the registry holds them, each at its revision (none: not given),
+    /// opened and kept; and the view.
+    pub fn store_keys(&mut self, id_key: Option<(&[u8], u64)>, approval: Option<(&[u8], u64)>, now_ms: i64) -> Result<crate::store::StoreView, String> {
+        self.with_store(|state, l| {
+            state.keys(id_key, approval, &l.keys, &l.chain)?;
+            Ok(state.view(&l.device.id(), now_ms, &l.keys, &l.chain, false))
+        })
+    }
+
+    /// A page of the store's feed, asked `since` (the view's cursor; 0
+    /// starts again from a snapshot), applied; and the view.
+    pub fn store_feed(&mut self, since: u64, body: &[u8], now_ms: i64) -> Result<crate::store::StoreView, String> {
+        self.with_store(|state, l| {
+            if since == 0 && state.cursor() != 0 {
+                state.restart();
+            }
+            let more = state.apply(since, body, now_ms, &l.keys, &l.chain)?;
+            Ok(state.view(&l.device.id(), now_ms, &l.keys, &l.chain, more))
+        })
+    }
+
+    /// The store as it is drawn now.
+    pub fn store_view(&mut self, now_ms: i64) -> Result<crate::store::StoreView, String> {
+        self.with_store(|state, l| Ok(state.view(&l.device.id(), now_ms, &l.keys, &l.chain, false)))
+    }
+
+    /// The store's cache, for the key origin to keep: sealed records, pins
+    /// and the sealed id key, nothing that opens without the user keys.
+    pub fn store_cache(&self) -> Result<Vec<u8>, String> {
+        self.store.as_ref().map(crate::store::State::bytes).ok_or_else(|| "the store is not open".into())
+    }
+
+    /// The person's answer to a decision of a list the store holds, as a
+    /// signed intent (central state D11, D12, D15): sealed and signed by
+    /// this browser, approved by the key from `seed` (wiped by the caller),
+    /// and signed as the PUT that writes it once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_answer(&mut self, user_id: &str, list: &str, decision: &str, choice: &Choice, seed: Option<&[u8]>, via: Option<String>, now_ms: i64) -> Result<crate::store::AnswerPut, String> {
+        let signing = self.keystore.signing_key()?;
+        let (id, sealed, answer) = self.with_store(|state, l| {
+            if state.person() != user_id {
+                return Err("the store is open for another person".into());
+            }
+            let by = gruntas_core::store::Writer { device: l.device.id(), signing: &signing, keys: &l.keys, current_generation: l.chain.generation() };
+            state.answer(list, decision, choice, seed, via, &by, &l.chain, now_ms)
+        })?;
+        let body = serde_json::json!({ "record": { "kind": "answer", "version": 1, "replaces": 0, "hint": "none", "sealed": e2e::hex(&sealed) } }).to_string();
+        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/state/records/{id}"), Some(body), now_ms)?;
+        Ok(crate::store::AnswerPut { answer, request })
+    }
+
+    /// `f` over the open store and the loaded keys and list.
+    fn with_store<T>(&mut self, f: impl FnOnce(&mut crate::store::State, &Loaded) -> Result<T, String>) -> Result<T, String> {
+        let mut state = self.store.take().ok_or("the store is not open")?;
+        let out = self.ready().and_then(|l| f(&mut state, l));
+        self.store = Some(state);
+        out
+    }
+
     pub fn sign_preferences(&mut self, user_id: &str, preferences: &gruntas_core::ring::Preferences, now_ms: i64) -> Result<SignedRequest, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
@@ -884,7 +964,9 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     // The person's assistant record and notebook (the Telegram spec, D9,
     // D15), and their ring preferences (D8): read whole, never a query.
     match (&segs[4..], query) {
-        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire()].contains(kind),
+        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire(), RecordKind::StoreIdKey.wire()].contains(kind),
+        // The central store's feed (central state D20): a cursor and a wait.
+        (["state", "feed"], Some(q)) => return feed_query(q),
         ([PREFERENCES], None) => return true,
         _ if segs[4] != "devices" => return false,
         _ => {}
@@ -898,6 +980,13 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
         ([host, "commands", id], None) | ([host, "commands", id, "answer_record"], None) => device_shaped(host) && session_id_shaped(id) && !id.bytes().any(|b| b.is_ascii_uppercase()),
         _ => false,
     }
+}
+
+/// `since=N&wait=S`, each a whole number, the wait at most 25 seconds.
+fn feed_query(q: &str) -> bool {
+    let digits = |n: &str, most: usize| (1..=most).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    let Some((since, wait)) = q.split_once('&') else { return false };
+    since.strip_prefix("since=").is_some_and(|n| digits(n, 18)) && wait.strip_prefix("wait=").is_some_and(|n| digits(n, 2) && n.parse::<u8>().is_ok_and(|w| w <= 25))
 }
 
 fn device_shaped(s: &str) -> bool {

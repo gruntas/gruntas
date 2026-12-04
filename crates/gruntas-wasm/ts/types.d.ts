@@ -343,3 +343,70 @@ export interface RingPreferences {
   budget: number | null;
   timeZone: string;
 }
+
+/** An answer's progress (central state D19): sent, queued for the holder's machine, accepted or refused by it. */
+export interface Progress {
+  /** The answer id, hex. */
+  answer: string;
+  state: "sent" | "queued" | "accepted" | "refused";
+  /** A person's answer, or an agent's; null when unknown. */
+  by: "person" | "agent" | null;
+  choice: { option: string } | { text: string } | null;
+  /** This browser gave it. */
+  mine: boolean;
+  /** Why it was refused, in words. */
+  reason: string | null;
+}
+
+/** One decision of a list in the store, folded. `decision` is the `lists` module's shape, left open here. */
+export interface StoreDecision {
+  decision: Record<string, unknown>;
+  effective: Progress | null;
+  answers: Progress[];
+}
+
+/** A list in the store. `list` is the `lists` module's shape, left open here. */
+export interface StoreList {
+  /** Its record id, hex. */
+  id: string;
+  list: Record<string, unknown>;
+  decisions: StoreDecision[];
+  holderDevice: string | null;
+  holderName: string | null;
+  holderOnline: boolean;
+  /** How long the holder's machine has been offline, ms. */
+  holderOfflineMs: number | null;
+  /** Offline ten minutes or more: Continue on another machine is offered. */
+  continueOffered: boolean;
+}
+
+/** A machine as the store shows it. */
+export interface StoreMachine {
+  device: string;
+  name: string;
+  /** It has a head in the store. */
+  capable: boolean;
+  /** Its head was written within the presence lapse. */
+  fresh: boolean;
+  headMs: number | null;
+  board: Board;
+}
+
+/** What the inbox draws from the central store. */
+export interface StoreView {
+  /** The feed's cursor, to ask with next. */
+  cursor: number;
+  /** A page was cut at its size: ask again at once. */
+  more: boolean;
+  /** The store's id key is held, so lists and sessions read. */
+  keyed: boolean;
+  machines: StoreMachine[];
+  lists: StoreList[];
+  problems: string[];
+}
+
+/** An answer intent, signed as the PUT that writes it. */
+export interface AnswerPut {
+  answer: string;
+  request: SignedRequest;
+}
