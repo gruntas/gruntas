@@ -19,17 +19,20 @@
 //! which carries every one waiting.
 //!
 //! **Its pace.** A poll that carried anything is asked again at once, as is
-//! one held until it lapsed. One answered empty at once — a registry that only short-polls, or a feed with nothing in it
-//! yet, which a cursor of 0 cannot wait on — is asked again no sooner than
-//! `QUICKEST` after the last. A failed call waits, doubling from a second
-//! to a minute; a registry without the feed (a 404), or one
-//! refusing the key or the plan, is left `REST`. Each refusal is said once
-//! in host.log until a poll goes through.
+//! one held until it lapsed. One answered empty at once — a registry that
+//! only short-polls, or a feed with nothing in it yet, which a cursor of 0
+//! cannot wait on — is asked again no sooner than `QUICKEST` after the
+//! last. One client serves every poll, built again every `FRESH_EVERY` and
+//! after a failure. A failed call waits, doubling from a second to a
+//! minute; a registry without the feed (a 404), or one refusing the key or
+//! the plan, is left `REST`. Each refusal is said once in host.log until a
+//! poll goes through. A poll that returns with sync turned off takes
+//! nothing and keeps its cursor.
 //!
 //! The records the feed carries are not read here yet: the readers of the
 //! store are.
 
-use super::announce::words;
+use super::announce::{words, Announcer, FRESH_EVERY};
 use super::auto::Config;
 use super::commands::Commands;
 use std::collections::HashSet;
@@ -72,6 +75,7 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
     let mut failed = 0u32;
     let mut said: HashSet<String> = HashSet::new();
     let mut next_at = Instant::now();
+    let mut held: Option<(Announcer, Instant)> = None;
     loop {
         if !rest_until(next_at, stop) {
             return;
@@ -80,11 +84,20 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
             next_at = Instant::now() + QUICKEST;
             continue;
         }
-        let Ok(a) = (o.keys)(false) else {
-            // The publisher says why in host.log.
-            next_at = Instant::now() + QUICKEST_CURSOR;
-            continue;
-        };
+        // One client across polls, its connection and the person's id kept,
+        // built again every `FRESH_EVERY` and after a failed poll.
+        if held.as_ref().is_none_or(|(_, at)| at.elapsed() >= FRESH_EVERY) {
+            match (o.keys)(false) {
+                Ok(a) => held = Some((a, Instant::now())),
+                Err(_) => {
+                    // The publisher says why in host.log.
+                    held = None;
+                    next_at = Instant::now() + QUICKEST_CURSOR;
+                    continue;
+                }
+            }
+        }
+        let Some((a, _)) = held.as_ref() else { continue };
         let asked = Instant::now();
         match a.api.state_feed(since, gruntas_api::state::LONGEST_WAIT) {
             Ok(feed) => {
@@ -93,12 +106,18 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
+                // Sync turned off while it was held: nothing taken, and the
+                // cursor kept, so the feed carries it again once back on.
+                if !live.load(Ordering::SeqCst) {
+                    next_at = Instant::now() + QUICKEST;
+                    continue;
+                }
                 failed = 0;
                 said.clear();
                 let empty = feed.commands.is_empty();
                 if !feed.commands.is_empty() {
                     let host = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
-                    Commands::take(commands, c, &a, &host, feed.commands);
+                    Commands::take(commands, c, a, &host, feed.commands);
                 }
                 // Something came: asked again at once. Nothing came, at
                 // once: no sooner than the least time after the last.
@@ -108,6 +127,7 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 since = feed.next;
             }
             Err(e) => {
+                held = None;
                 let code = e.code();
                 // A cursor past the feed's end (a registry started over):
                 // from 0 again.

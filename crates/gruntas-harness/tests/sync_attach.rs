@@ -4741,6 +4741,37 @@ async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
+/// D20: a dropped poll reconnects and loses nothing. A's registry is cut
+/// while its daemon polls the feed, a start is sent A while it is, and once
+/// the registry is back the feed carries it — A's presence refresh is a
+/// minute away — and it starts one session.
+#[tokio::test]
+async fn d20_a_dropped_poll_reconnects_and_its_command_runs_once() {
+    let w = World::new("feed-drop");
+    let (a, b) = (w.device("feed-host-a"), w.device("feed-b"));
+    let mut o = w.announcer(&a, "home", "run");
+    o.every = Duration::from_secs(60);
+    // A's calls through its own proxy, which the test cuts.
+    let (api, device, user, chain) = (w.a_client(&a), a.key.id(), w.user_key(), w.chain());
+    o.keys = Box::new(move |_| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device }));
+    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    // Nothing in the feed yet, so it is asked again every second: cut, a
+    // poll drops, the command is sent, and it is tried again.
+    let tried = w.reg_refused.load(Ordering::SeqCst);
+    w.reg_mode.store(CUT, Ordering::SeqCst);
+    w.refused_more(tried, 1).await;
+    let id = command_id();
+    send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "hello from b"));
+    w.refused_more(tried, 2).await;
+    w.reg_mode.store(PASS, Ordering::SeqCst);
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("refused") };
+    // A moment for a second start, were one to come.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(daemon_sessions(&w).await, [session_id]);
+    auto.stop(Duration::from_secs(10)).await;
+}
+
 /// R-SEC-2, R-SEC-3 (D4, D5): a host-command start is unattended, and one
 /// that names a sending session records it as the session that started it —
 /// its steering parent, never a subagent's `parentSessionId`, so it still
