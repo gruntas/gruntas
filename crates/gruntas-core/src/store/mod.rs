@@ -437,7 +437,7 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
         if version == p.version && mine.hash != p.hash {
             return Err(Refusal::Fork { version });
         }
-        if version == p.version + 1 && previous != p.hash {
+        if p.version.checked_add(1) == Some(version) && previous != p.hash {
             return Err(Refusal::BrokenChain { version });
         }
     }

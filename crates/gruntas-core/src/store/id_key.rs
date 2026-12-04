@@ -215,8 +215,9 @@ pub fn establish(store: &impl RecordStore, person: &str, by: &super::Writer<'_>,
 /// generation at the next revision (D6): what the device that rotates the
 /// user key writes. The key, and so every id, is unchanged.
 pub fn rewrap(store: &impl RecordStore, key: &IdKey, revision: u64, person: &str, by: &super::Writer<'_>) -> Result<u64, IdKeyError> {
-    let sealed = seal(key, person, revision + 1, by).map_err(IdKeyError::Refused)?;
-    match store.put(RecordKind::StoreIdKey, &sealed, revision + 1, revision) {
+    let next = revision.checked_add(1).ok_or_else(|| IdKeyError::Refused(Refusal::Unreadable("the id key's revision has no next".into())))?;
+    let sealed = seal(key, person, next, by).map_err(IdKeyError::Refused)?;
+    match store.put(RecordKind::StoreIdKey, &sealed, next, revision) {
         Ok(row) => Ok(row.revision),
         Err(PutError::Conflict { stored }) => Err(IdKeyError::Store(StoreRefusal { code: "record_conflict".into(), message: format!("the id key moved on to revision {stored}; read it again") })),
         Err(PutError::Refused(s)) => Err(IdKeyError::Store(s)),
