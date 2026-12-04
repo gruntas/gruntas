@@ -489,6 +489,7 @@ mod native {
                 answer: None,
                 resolved_at: None,
                 asked_again: None,
+                permission: None,
             }
         }
 

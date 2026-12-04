@@ -635,6 +635,20 @@ fn kt07_the_plugins_hooks_run_gruntas_hook_for_their_own_event() {
             assert!(command.starts_with("command -v gruntas >/dev/null 2>&1 ||") && command.ends_with(&format!("; exec gruntas hook {harness} {event}")), "{file} {event}: {command}");
             // A failed call's payload is a finished one's (KT03).
             assert!(!fixture(harness, if *event == "PostToolUseFailure" { "PostToolUse" } else { event }).is_empty());
+            // TG05 (D12): a permission prompt held for the phone has 600 s,
+            // past its 540 s hold; worktrees run to their end; every other
+            // event is done in 5.
+            let timeout = hooks["hooks"][event][0]["hooks"][0]["timeout"].as_u64().unwrap();
+            let want = match *event {
+                "PermissionRequest" => 600,
+                "WorktreeCreate" | "WorktreeRemove" => 900,
+                _ => 5,
+            };
+            assert_eq!(timeout, want, "{file} {event}");
         }
     }
+    let hooks: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("hooks/hooks.json")).unwrap()).unwrap();
+    let description = hooks["description"].as_str().unwrap();
+    assert!(!description.contains("answers a prompt") && description.contains("permissions setting") && description.contains("540 seconds"), "{description}");
+    assert_eq!(gruntas_harness::daemon::held::HOLD.as_secs(), 540);
 }

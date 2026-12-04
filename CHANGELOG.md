@@ -19,29 +19,6 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-### Breaking change
-
-- **`gruntas host status` is now `gruntas server status`.** It still runs, and
-  prints the server record. Its `--json` keeps every field it had, where it
-  had it, except one: the service file's path is `service.file`, since
-  `service` is now `{platform, file, unit}`.
-
-- **On Linux, run `gruntas server install` once to start at boot.** A server
-  installed before this release (`gruntas machines always-on on`) still
-  starts only when you log in and stops when you log out. Running
-  `gruntas server install` once turns on linger, so it starts at boot and keeps
-  running while you are logged out; until then `gruntas server status`
-  reports `linger_off`. A server running then is not restarted: its new unit
-  applies at its next start. gruntas never changes linger by itself.
-
-- **`gruntas doctor`'s `always_on` check is now `server`.** It passes when
-  this machine serves, or is held back only by its battery; otherwise it fails
-  with the first blocker's fix from `gruntas server status` (`gruntas server
-  install` when it is not installed). It is skipped when you declined the
-  server — a no at an earlier gruntas's first run counts — when this machine
-  is not registered for sync, and where there is no service. A script that
-  read `always_on` from `doctor --json` reads `server`.
-
 ### Added
 
 - **`gruntas status` and `gruntas_status` read your sessions from one sealed
@@ -55,6 +32,223 @@ breaking changes may affect it without notice.
   machine on an older gruntas still shows, through its board, with
   `<machine> needs updating to show here live`. Machines keep publishing
   their boards for one more release.
+
+### Changed
+
+- **Steering a session on another machine takes effect within a second or
+  two.** A message, interrupt, start, take or run sent to another of your
+  machines used to wait for that machine's next check-in with the registry,
+  up to 10 seconds away. Its daemon now holds a long-poll the registry answers
+  the moment a command is sent to it; the check-in still delivers anything
+  missed, and a command delivered both ways still runs once. Commands stay
+  sealed to the machine they are for.
+
+## [2026.12.3] - 2026-12-04
+
+**Gruntas in Telegram: your agents reach you on your phone.** When an agent
+needs you, @GruntasBot rings your phone, and one Face ID later you answer,
+steer or approve, from a Telegram Mini App that is one of your paired
+devices, which neither gruntas.com nor the bot can impersonate. Pair it with
+`gruntas telegram`; `gruntas remote` sets how much a phone may do on each
+machine, and approving what widens your agents' reach asks a second Face ID.
+The same inbox opens in a browser at keys.gruntas.com/inbox.
+
+### Added
+
+- **The same inbox in your browser: keys.gruntas.com/inbox.** A browser
+  you paired as a device opens Needs you, Sessions and the Gruntas tab
+  top-level at keys.gruntas.com/inbox, for a desk, or for a phone whose
+  Telegram can't keep keys. Its passkey unlocks it, for the same 24 hours
+  as the dashboard's key frame, and a ring's link (`?m=&r=`) opens its
+  decision or session. Answers and steers go on the page's own buttons,
+  armed after 800 ms. Approving a plan, accepting or deleting a rule,
+  renewing the lease, resuming and allowing a permission prompt ask your
+  passkey again at that moment, under a second PRF salt, for this
+  browser's approval key. Settings publishes that key, after one passkey
+  ceremony, where `gruntas remote full` on any machine lists it to pin, and
+  shows its fingerprint. A ring's Open button for a phone that falls back to
+  the browser now carries the ring's item too. A browser that isn't paired
+  is told so, with a link to pairing. The page talks to the registry's API
+  alone and runs no Telegram code.
+
+- **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
+  Mini App shows what needs you across your machines: open decisions with
+  Gruntas's recommendation (from the assistant's notebook) and the asking
+  agent's own, the options and "Answer in your own words"; answers your
+  rules gave that you can still override; Claude Code permission prompts,
+  denied in one tap or allowed with a second Face ID; failed lists; and
+  sessions waiting for input. Sessions lists every machine's sessions, with
+  a page of the redacted transcript (on machines at `remote` full), Message
+  and Interrupt. A ring's Open button opens its decision or session; a ring
+  the machine doesn't know opens Needs you. A machine whose `remote`
+  setting is too low says so, with the command that raises it ("studio
+  doesn't take this from a phone. On studio, run gruntas remote full.").
+  Every button arms 800 ms after it shows, an answer or steer is signed
+  only for a decision or session the Mini App itself opened from that
+  machine, and everything an agent wrote is drawn as text, never as markup.
+  Commands from the Mini App say `via: telegram`.
+
+- **Talk to Gruntas from your phone: the Mini App's Gruntas tab.** Type to
+  Gruntas ("Tell Gruntas…") and its reply shows when the run ends; your
+  words go sealed to the assistant's machine, which only it and your devices
+  can open. A proposed plan links to its review: the exact steps, each with
+  its machine, session and text, "Expires 30 min after approval. Each step
+  runs once.", and Approve with Face ID. Rules show their fields and
+  statement, and you accept or delete them; you renew the lease (asked when
+  it is due), resume after a cap pause, turn the assistant off, set the
+  focus and the brief's and wrap's times, read the ledger, lower any setting
+  on any machine, switch each ring on or off and set the quiet hours and the
+  budget, and see this phone's approval-key fingerprint. Approving a plan,
+  accepting or deleting a rule, renewing the lease and resuming each ask a
+  second Face ID at that moment, and a machine counts them only under the
+  approval key it pinned at a terminal. A machine below `remote full` is
+  named in the refusal with the command that raises it there.
+
+- **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
+  that opens the Gruntas Mini App in Telegram, and an 8-character code you
+  type there; then Telegram's Face ID Allow, one Face ID, and two questions
+  at the terminal: add "Telegram on iPhone" to your devices, and let it do
+  everything on this machine, approvals included (a yes sets `remote` full
+  and pins the phone's approval key). The QR carries only a pairing session
+  id; the code never travels in a link. The phone's keys are split: sealed
+  in keys.gruntas.com's own storage inside Telegram, and unwrapped by a
+  secret in Telegram's biometric store, so a copied page gets the secret and
+  not the keys, and a copy of the phone's files the keys and not the secret.
+  They stay in memory only while the Mini App is open, and lock when it has
+  been hidden for 60 seconds. If a Telegram device is already listed,
+  `gruntas telegram` says so first (a page that asks you to pair again
+  without your doing anything may be fake) and offers to remove the old one
+  afterwards. Telegram Desktop and Web have no biometric store and can't be
+  devices; the Mini App says so. The Mini App, keys.gruntas.com/tg/, is the
+  key origin's own code with its own minimal Telegram bridge (Telegram's
+  script is never loaded); it alone may talk to the registry's API, and
+  every other key-origin page keeps `connect-src 'none'`.
+
+- **Your phone's approval key reaches every machine, not just the one you
+  paired it at.** Once paired, the Mini App publishes its approval key,
+  signed by the phone's own device key, where `gruntas remote full` on any
+  of your machines lists it to pin, as the browser inbox does; until now
+  only the pairing terminal could pin it. If that doesn't land, the phone is
+  paired all the same and says your other machines can't list it yet; the
+  next time you open the Mini App it asks a second Face ID and tries again
+  (up to three times).
+
+- **Each machine sets how much your phone may do there: `gruntas remote`.**
+  A browser device (the dashboard's, and soon Telegram's) used to get a
+  fixed set of commands everywhere. Now each machine has a `remote` setting:
+  `off` (only a ping), `answer` (adds reading lists, answering decisions and
+  opening a ring's item), `steer` (adds messaging and interrupting sessions;
+  the default, what a browser could do before, and rings' items) or `full` (adds reading transcripts, what
+  changed, the assistant's ledger, and talking to Gruntas). Raise it with
+  `gruntas remote <level>` (or `gruntas config set remote <level>`), which
+  asks for a yes at a terminal and refuses without one; `gruntas remote`
+  alone shows it. A command above the level is refused with the command
+  that raises it ("studio doesn't take this from a phone. On studio, run
+  gruntas remote full."). Any device can lower `remote`, `steer`, `decide`
+  or `permissions` at once, at every level, but never raise one. Machines
+  are unaffected.
+
+- **Pin your phone's approval key: `gruntas remote full` asks which.** A
+  browser device can now hold a second key, its approval key, which only an
+  unlock of its own opens (a second Face ID on the phone, a second passkey
+  prompt on a desktop) and which signs the acts that widen what agents may
+  do: approving a plan, accepting or deleting a rule, renewing the lease,
+  resume, and allowing a permission prompt. Each device publishes the key
+  signed by its own device key. `gruntas remote full` lists your browser
+  devices with their approval-key fingerprints, asks which to pin (compare
+  each with the one the device shows), and sets `full` after a yes, at a
+  terminal only. A machine takes such an act from a browser only at
+  `remote full` and only under a key it pinned, for the current assistant
+  epoch, and starts at most 20 delegated sessions a day from plans a phone
+  approved. A re-paired phone has a new key, which you pin again. The phone
+  side that uses it comes with Telegram pairing.
+
+- **The assistant record says who added each rule and approval, so your
+  phone can write it.** The record that bounds what the assistant may do is
+  now kept in a new format: every rule, plan approval, lease renewal and
+  resume carries the signature of the device that added it, and one a
+  browser device added also carries its approval-key signature. A machine
+  counts such an entry only if it pinned that approval key; a rule's
+  deletion counts everywhere, since it only narrows. A browser device can
+  approve a plan, accept or delete a rule, renew the lease, resume, turn the
+  assistant off, and set the focus and the brief's and wrap's times, but
+  never designate a machine, and its `off` raises the epoch by one only. A
+  plan's approval covers the time it was approved, so its 30 minutes can't
+  be moved later. No device can bring back what a machine signed earlier: a
+  machine that saw a rule deleted never counts that entry again, and one
+  that accepted a narrower reach counts an older designation of the same
+  epoch as the assistant off. The first write from this release copies the
+  old record and turns the assistant off for older releases, which refuse
+  its actions until upgraded; `gruntas assistant on` and `gruntas assistant`
+  name each machine in the reach that "needs updating before it takes the
+  assistant's actions."
+
+- **The ring relay, released with its hash.** @GruntasBot's token now has
+  one holder: a small Cloudflare Worker in this repository (`web/ring`) that
+  the registry asks to ring and that sends only a fixed message per kind of
+  news ("1 decision needs you · primevise-arch", "Your brief is ready") with
+  one Open button, never text an agent wrote. It refuses any other field,
+  checks Telegram's webhook secret, answers whatever is typed to the bot with
+  the same "Open Gruntas" button, and sends a chat at most one message a
+  second and 30 an hour. Every release attaches it as
+  `gruntas-ring_<version>.tar.gz` with its SHA-256 in a signed `.sha256`
+  file, which is the only hash it is deployed at; its README is the bot
+  custodian's runbook.
+
+- **Machines ring your phone when they need you.** The machine that has the
+  news now asks the registry to ring you: a decision your rules did not answer
+  (at once, or once the assistant's rule check had its time when a rule could
+  answer it), a list that failed, a list's holder session gone, and a session
+  waiting on you for over five minutes, once per wait. The assistant's machine
+  rings the scheduled brief and a plan step that failed. A rule answer and a
+  finished list are sent too, for the registry to drop unless you turned them
+  on. A ring carries only its kind, a count, the machine's name and
+  fingerprint, and a random nonce, never anything an agent wrote; the machine
+  keeps each nonce for 7 days, and the new `ring` host command, which a
+  browser device may send, answers what it opened on. A registry that is down
+  delays rings for up to a day and loses none. Telegram delivery comes with
+  the registry's side.
+
+- **An evening wrap.** `gruntas assistant on --wrap 18:30` has the assistant
+  write a short wrap of the day at that time on its machine: what finished
+  today, what still waits on you, and what runs overnight with the next
+  follow-ups. It is off by default; `--wrap off` turns it off again. Like the
+  brief it starts once a day, late if its machine was down at that time, is
+  kept with the briefs (`gruntas brief` shows the latest of either), and
+  rings your phone. `gruntas assistant` now shows the brief's and the wrap's
+  times. The brief's and the wrap's times are kept in the assistant record
+  apart from the designation, so a phone can set them later.
+
+- **Answer a Claude Code permission prompt from your phone:
+  `gruntas config set permissions deny|allow`.** Off by default. Once a
+  person raises it on a terminal, the gruntas plugin holds each Claude Code
+  permission prompt on that machine for up to 9 minutes as a decision of
+  kind `permission` ("Allow once" or "Deny"), carrying the tool and its whole
+  input (up to 16 KB), and rings your phone: an unattended session's at once,
+  an attended one's only if its own dialog is still open after 2 minutes,
+  once either way. Only a person answers it, never an agent, a rule or the
+  assistant. Deny takes one tap. Allow needs `allow` here, `remote full` and
+  your phone's pinned approval key, signed over this session, tool and exact
+  input, and counts for that one prompt. `ExitPlanMode`, `AskUserQuestion`
+  and inputs over 16 KB can only be denied. The plugin never changes the
+  input and never adds an "always allow" rule. Whichever answers first wins,
+  the session's own dialog or the phone. With no answer in 9 minutes, Claude
+  Code's own handling takes over. With the setting off, the plugin answers no
+  prompt, as before. The plugin's `PermissionRequest` hook now has a
+  600-second timeout. Your phone lowers the setting with `lower`, as it does
+  `remote`.
+
+## [2026.12.2] - 2026-12-04
+
+**Every machine of yours is ready for work from boot, and idle machines take
+it.** `gruntas server install` makes this machine's daemon a server that
+starts at boot on Linux (at login on macOS) and keeps running, and
+`gruntas server status` says in one line whether it serves your other
+machines, with one command for each thing in the way. A laptop on battery
+takes no one else's work, so first run now offers the server on every
+machine; and a delegated task goes to a machine with clearly more room.
+
+### Added
 
 - **`gruntas server` says whether this machine serves your other machines.**
   `gruntas server` (or `gruntas server status`) prints one line on whether this
@@ -147,13 +341,13 @@ breaking changes may affect it without notice.
 
 ### Changed
 
-- **Steering a session on another machine takes effect within a second or
-  two.** A message, interrupt, start, take or run sent to another of your
-  machines used to wait for that machine's next check-in with the registry,
-  up to 10 seconds away. Its daemon now holds a long-poll the registry answers
-  the moment a command is sent to it; the check-in still delivers anything
-  missed, and a command delivered both ways still runs once. Commands stay
-  sealed to the machine they are for.
+- **On Linux, run `gruntas server install` once to start at boot.** A server
+  installed before this release (`gruntas machines always-on on`) still
+  starts only when you log in and stops when you log out. Running
+  `gruntas server install` once turns on linger, so it starts at boot and keeps
+  running while you are logged out; until then `gruntas server status`
+  reports `linger_off`. A server running then is not restarted: its new unit
+  applies at its next start. gruntas never changes linger by itself.
 
 - **A delegated task goes to a machine with clearly more room.** A task
   handed over with no host (gruntas's own subagents, `gruntas_delegate`) used
@@ -183,6 +377,27 @@ breaking changes may affect it without notice.
   instead of `gruntas machines always-on on` or `gruntas host …`, which still
   work. `gruntas host` leaves `gruntas help` (`help --all` still lists it):
   every command under it is the server's now, and `host attach` stays, hidden.
+
+### Deprecated
+
+- **`gruntas host status --json` gives `service` as an object from
+  2026-12-11.** Today, under the old name, `service` is still the service
+  file's path (or null), as before; `gruntas server status --json` already
+  gives it as `{platform, file, unit}`, and from 2026-12-11 both names do.
+  A script that reads the path should read `service.file` from
+  `gruntas server status --json`.
+
+- **`gruntas doctor`'s `always_on` check becomes `server` on 2026-12-11.**
+  It is skipped, now and then, when you declined the server (a no at an
+  earlier gruntas's first run counts), when this machine is not registered
+  for sync, and where there is no service. Otherwise, until 2026-12-11, it
+  keeps its name and its meaning: it fails only when the server is not
+  installed, and an installed one passes, its line saying what stands in
+  the way and the fix. From 2026-12-11 it is named `server` in
+  `doctor --json`, and fails, exiting non-zero, on anything that keeps this
+  machine from serving but its battery (linger off, a stopped server, no
+  account ready, and the rest `gruntas server status` names). A script that
+  reads it by name should read either.
 
 ## [2026.12.1] - 2026-12-01
 

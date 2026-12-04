@@ -100,6 +100,16 @@ pub struct Announcement {
     /// a host older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// The assistant record's format it reads (`assistant::attributed::
+    /// FORMAT`, the Telegram spec's D14). 0 from a host older than the
+    /// attributed record, which refuses the assistant's actions:
+    /// `gruntas assistant on` names it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assistant_record: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The capability of a host that publishes its sessions' status to the

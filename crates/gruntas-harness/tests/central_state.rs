@@ -114,7 +114,7 @@ mod cs03 {
 
         /// Its presence, naming the `state` capability or not.
         fn announce(&self, capable: bool) {
-            let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() } };
+            let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, assistant_record: 0, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() } };
             let sealed = presence::seal(&a, &self.a.keys, self.a.chain.generation(), &self.a.device).unwrap();
             self.a.api.put_presence(&sealed, 30).unwrap();
         }

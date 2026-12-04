@@ -208,6 +208,41 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "The answer to a `lower`: the setting and the value it has now.",
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/Lowered"
+        },
+        "value": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "lowered"
+        }
+      },
+      "required": [
+        "type",
+        "setting",
+        "value"
+      ]
+    },
+    {
+      "description": "The answer to a `ring`: what the nonce names.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ring"
+        }
+      },
+      "$ref": "#/$defs/Rang",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -774,6 +809,17 @@
             }
           ]
         },
+        "permission": {
+          "description": "For a Claude Code permission prompt held for the phone (kind\n`permission`, Telegram spec D12): the tool and its whole input,\nbeside the text caps. Only gruntas's daemon opens one, and only a\nperson answers it (`Refusal::PersonOnly`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "resolvedAt": {
           "description": "When it was applied or withdrawn.",
           "type": [
@@ -977,6 +1023,35 @@
         }
       ]
     },
+    "Prompt": {
+      "description": "What a permission decision carries beside its question.",
+      "type": "object",
+      "properties": {
+        "tool": {
+          "description": "The tool, as Claude Code names it (`Bash`, `mcp__github__merge`).",
+          "type": "string"
+        },
+        "input": {
+          "description": "Its whole input; none when over `MAX_INPUT`."
+        },
+        "denyOnly": {
+          "description": "Only Deny is taken: an excluded tool, or an input left out.",
+          "type": "boolean"
+        },
+        "attended": {
+          "description": "A person is at the session's terminal, whose own dialog races the\nphone: it rings only once the prompt is 2 minutes open.",
+          "type": "boolean"
+        },
+        "call": {
+          "description": "Its call's `call_key`, which the call's end names: the session's\nown dialog answered it.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "tool"
+      ]
+    },
     "ListsPage": {
       "description": "A machine's answer to a `lists` host command (R-LIST-4, R-DEC-2): its\nlists, one list's tasks when one was asked for, and its open and\nanswered decisions, of that list alone when one was; filled up to\n`PAGE_BUDGET`, in that order, `next` saying where the rest starts.",
       "type": "object",
@@ -1128,6 +1203,217 @@
       },
       "required": [
         "text"
+      ]
+    },
+    "Lowered": {
+      "description": "A setting the `lower` command narrows (D10, D11): any of them, from\nany device, at every remote level.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "steer",
+        "decide",
+        "permissions"
+      ]
+    },
+    "Class": {
+      "description": "What a ring is about: the fixed list the ring relay takes (D3).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "list_failed"
+          ]
+        },
+        {
+          "description": "A decision opened that no rule answered.",
+          "type": "string",
+          "const": "decision"
+        },
+        {
+          "description": "A decision answered under one of the person's rules: off by default\nat the registry (D8).",
+          "type": "string",
+          "const": "rule_answer"
+        },
+        {
+          "description": "A list finished: off by default at the registry (D8).",
+          "type": "string",
+          "const": "list_finished"
+        },
+        {
+          "description": "An unfinished list's holder session gone, rung by the list's machine.",
+          "type": "string",
+          "const": "holder_gone"
+        },
+        {
+          "description": "A session input-required for over 5 minutes, once per stall.",
+          "type": "string",
+          "const": "stalled"
+        },
+        {
+          "description": "A tool-permission prompt held for the phone (D12).",
+          "type": "string",
+          "const": "permission"
+        },
+        {
+          "description": "The brief is ready (the designated machine).",
+          "type": "string",
+          "const": "brief"
+        },
+        {
+          "description": "The evening wrap is ready (the designated machine, D13).",
+          "type": "string",
+          "const": "wrap"
+        },
+        {
+          "description": "A step of an approved plan failed (the designated machine).",
+          "type": "string",
+          "const": "plan_failed"
+        }
+      ]
+    },
+    "Item": {
+      "description": "What a ring was for, as the ringing machine keeps it beside the nonce.",
+      "oneOf": [
+        {
+          "description": "One of this machine's decisions, on its list.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "list": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "decision"
+            }
+          },
+          "required": [
+            "what",
+            "decision",
+            "project",
+            "list"
+          ]
+        },
+        {
+          "description": "One of this machine's lists.",
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string"
+            },
+            "list": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "what",
+            "project",
+            "list"
+          ]
+        },
+        {
+          "description": "One of this machine's sessions.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "what",
+            "session"
+          ]
+        },
+        {
+          "description": "A brief kept in the notebook, by its id.",
+          "type": "object",
+          "properties": {
+            "brief": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "brief"
+            }
+          },
+          "required": [
+            "what",
+            "brief"
+          ]
+        },
+        {
+          "description": "An evening wrap kept with the briefs, by its id.",
+          "type": "object",
+          "properties": {
+            "wrap": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "wrap"
+            }
+          },
+          "required": [
+            "what",
+            "wrap"
+          ]
+        },
+        {
+          "description": "A step of an approved plan, from 0.",
+          "type": "object",
+          "properties": {
+            "plan": {
+              "type": "string"
+            },
+            "step": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "what": {
+              "type": "string",
+              "const": "planStep"
+            }
+          },
+          "required": [
+            "what",
+            "plan",
+            "step"
+          ]
+        }
+      ]
+    },
+    "Rang": {
+      "description": "The answer to a `ring`: what the nonce names, and when it was rung\n(RFC 3339, the machine's clock).",
+      "type": "object",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/Class"
+        },
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "item",
+        "at"
       ]
     }
   }

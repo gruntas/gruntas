@@ -1,7 +1,8 @@
 // Builds the key origin's site into dist/: every page's script and the
 // SharedWorker (`/worker.js`, an ES module carrying the WebAssembly module
 // it runs, src/worker/module.ts), with the pages' HTML and CSS beside them:
-// /frame (the key frame), /confirm (the confirmation popup), /unlock and /pair (the pairing page). The
+// /frame (the key frame), /confirm (the confirmation popup), /unlock, /pair (the pairing page),
+// /inbox (the desktop inbox) and /tg/ (the Telegram Mini App, with its dedicated worker `/tg-worker.js`). The
 // module and its glue come from `make wasm-pkg` (target/wasm-pkg, or
 // GRUNTAS_WASM_PKG). `--test` also builds the browser tests' harness into
 // dist-test/, which never ships.
@@ -24,7 +25,7 @@ for (const f of ["gruntas_wasm.js", "gruntas_wasm_bg.wasm"]) {
 }
 
 /** The site's scripts: one entry each, served at the site's root by name. */
-const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts", pair: "src/pair/main.ts" };
+const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts", pair: "src/pair/main.ts", inbox: "src/inbox/main.ts", tg: "src/tg/main.ts", "tg-worker": "src/tg/worker.ts" };
 
 const common = {
   bundle: true,
@@ -41,7 +42,11 @@ const common = {
 
 function pages(from, to) {
   for (const dir of readdirSync(from, { recursive: true, withFileTypes: true })) {
-    if (dir.isFile() && /\.(html|css)$/.test(dir.name)) cpSync(join(dir.parentPath, dir.name), join(to, basename(dir.name)));
+    if (!dir.isFile() || !/\.(html|css)$/.test(dir.name)) continue;
+    // The Mini App is a directory's page, /tg/, which Pages serves from tg/index.html.
+    const out = dir.name === "tg.html" ? join(to, "tg", "index.html") : join(to, basename(dir.name));
+    mkdirSync(dirname(out), { recursive: true });
+    cpSync(join(dir.parentPath, dir.name), out);
   }
 }
 

@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AttributedRecord",
+  "description": "The assistant record of kind `assistantV2` as written (D14): every\nentry, whether or not it counts here. Unknown fields are ignored, as in\nthe record before it.",
+  "type": "object",
+  "properties": {
+    "epoch": {
+      "description": "As `AssistantRecord::epoch`: raised by `on`, `off` and `move`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "default": 0
+    },
+    "designation": {
+      "description": "Signed by a machine; a browser never writes it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Signed"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Signed2"
+      }
+    },
+    "plans": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Signed3"
+      }
+    },
+    "lease": {
+      "description": "The latest renewal not folded into the designation: a browser's.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Signed4"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "resume": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Signed5"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "focus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "briefAsked": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "briefAt": {
+      "description": "The brief's time, top-level, outside the designation (D14), as\n`AssistantRecord::brief_at`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wrapAt": {
+      "description": "The evening wrap's time, as `AssistantRecord::wrap_at`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "Signed": {
+      "description": "An entry and who added it (D14).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Designation"
+        },
+        "device": {
+          "description": "The device that added it, in hex.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was added under: what its approval signs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signature": {
+          "description": "The device's signature over `entry_message`, in hex.",
+          "type": "string"
+        },
+        "approval": {
+          "description": "A browser's approval of the entry's act under `epoch` (D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "device",
+        "epoch",
+        "signature"
+      ]
+    },
+    "Designation": {
+      "description": "Who the assistant is (D13): the designated machine and account, under\nan epoch, reaching the machines listed, on a lease.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "description": "The designated device, in hex: the notebook's one writer, the one\nsender every target accepts the assistant's actions from.",
+          "type": "string"
+        },
+        "account": {
+          "description": "The launcher's account the runs use (`claude:work`, say).",
+          "type": "string"
+        },
+        "harness": {
+          "description": "The harness the runs use when the person named one (`gruntas\nassistant on --harness pi`), as `gruntas run` names it: `pi` runs on\na Claude Code account. None: the harness the account's kind runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "epoch": {
+          "description": "The epoch it was made under. It is current while it equals the\nrecord's `epoch`; `off` raises the record's and leaves this one, so\nthe next `on` can name it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "previous": {
+          "description": "The designation before this one, if one was: whose notebook a new\nwriter adopts (D3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviousDesignation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reach": {
+          "description": "The machines, device ids in hex, the assistant may act on: every\nother refuses its actions (D13).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "leaseStart": {
+          "description": "When the lease started, RFC 3339: it lapses `LEASE_SECONDS` later.\nRenewing moves it and keeps the epoch.",
+          "type": "string"
+        },
+        "brief": {
+          "description": "The brief's time, `HH:MM` in the designated machine's local time.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "account",
+        "epoch",
+        "leaseStart",
+        "brief"
+      ]
+    },
+    "PreviousDesignation": {
+      "description": "The designation one names as before it.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "device",
+        "epoch"
+      ]
+    },
+    "Approval": {
+      "description": "An approval: the approval key, and its signature over the act's\n`message`, each lowercase hex.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "signature"
+      ]
+    },
+    "Signed2": {
+      "description": "An entry and who added it (D14).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Rule"
+        },
+        "device": {
+          "description": "The device that added it, in hex.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was added under: what its approval signs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signature": {
+          "description": "The device's signature over `entry_message`, in hex.",
+          "type": "string"
+        },
+        "approval": {
+          "description": "A browser's approval of the entry's act under `epoch` (D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "device",
+        "epoch",
+        "signature"
+      ]
+    },
+    "Rule": {
+      "description": "A rule (D8): a standing answer the person accepted. It answers a\ndecision whose project and kind (and list key, if it names one) are its\nown, whose option labels are exactly `labels`, marked reversible, with\nthe option labelled `answer` (D9).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Minted when the person accepts it: what an answer under it cites.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The repository's normalised origin.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The decisions' kind (`lists::kind_shaped`).",
+          "type": "string"
+        },
+        "list": {
+          "description": "The list's key, when the person narrowed it to one list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "description": "The option labels it was learned from, sorted, each once.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "description": "The label it answers with: one of `labels`.",
+          "type": "string"
+        },
+        "statement": {
+          "description": "One sentence, the run's words (`MAX_STATEMENT`).",
+          "type": "string"
+        },
+        "acceptedAt": {
+          "description": "When the person accepted it, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "labels",
+        "answer",
+        "statement",
+        "acceptedAt"
+      ]
+    },
+    "Signed3": {
+      "description": "An entry and who added it (D14).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/ApprovedPlan"
+        },
+        "device": {
+          "description": "The device that added it, in hex.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was added under: what its approval signs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signature": {
+          "description": "The device's signature over `entry_message`, in hex.",
+          "type": "string"
+        },
+        "approval": {
+          "description": "A browser's approval of the entry's act under `epoch` (D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "device",
+        "epoch",
+        "signature"
+      ]
+    },
+    "ApprovedPlan": {
+      "description": "A plan the person approved on a terminal (D11): its steps' hashes, when,\nunder which epoch, and from which device.",
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "string"
+        },
+        "steps": {
+          "description": "`Plan::hashes`, in the plan's order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approvedAt": {
+          "description": "RFC 3339, the approving device's clock.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was approved under: void under any other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "device": {
+          "description": "The approving device, in hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan",
+        "steps",
+        "approvedAt",
+        "epoch",
+        "device"
+      ]
+    },
+    "Signed4": {
+      "description": "An entry and who added it (D14).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Lease"
+        },
+        "device": {
+          "description": "The device that added it, in hex.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was added under: what its approval signs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signature": {
+          "description": "The device's signature over `entry_message`, in hex.",
+          "type": "string"
+        },
+        "approval": {
+          "description": "A browser's approval of the entry's act under `epoch` (D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "device",
+        "epoch",
+        "signature"
+      ]
+    },
+    "Lease": {
+      "description": "A lease renewed (D10): when it now lapses, RFC 3339 in UTC.",
+      "type": "object",
+      "properties": {
+        "lapses": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "lapses"
+      ]
+    },
+    "Signed5": {
+      "description": "An entry and who added it (D14).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Resume"
+        },
+        "device": {
+          "description": "The device that added it, in hex.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The record's epoch it was added under: what its approval signs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signature": {
+          "description": "The device's signature over `entry_message`, in hex.",
+          "type": "string"
+        },
+        "approval": {
+          "description": "A browser's approval of the entry's act under `epoch` (D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "device",
+        "epoch",
+        "signature"
+      ]
+    },
+    "Resume": {
+      "description": "`resume` (D14): when, RFC 3339, and the day its approval names.",
+      "type": "object",
+      "properties": {
+        "day": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "day",
+        "at"
+      ]
+    }
+  }
+}

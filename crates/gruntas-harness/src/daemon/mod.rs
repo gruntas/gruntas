@@ -35,6 +35,7 @@
 //! spawn one.
 
 pub mod client;
+pub mod held;
 pub mod lists;
 pub mod outbox;
 pub mod registry;

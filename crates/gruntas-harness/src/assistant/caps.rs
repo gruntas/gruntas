@@ -34,7 +34,7 @@ pub const REQUESTS: u32 = 30;
 pub enum Started {
     /// Changes on the person's machines.
     Changes,
-    /// The schedule: the brief.
+    /// The schedule: the brief and the evening wrap.
     Schedule,
     /// One of the assistant's follow-ups.
     FollowUp,

@@ -281,6 +281,41 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "`setting` narrowed to `value` (Telegram spec, D10, D11), taken from\nany device at every `remote` level. Answered `lowered` with the\nvalue now set, or refused `widen_on_terminal` for a value wider\nthan the current one, which only a person at a terminal sets.",
+      "type": "object",
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/Lowered"
+        },
+        "value": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "lower"
+        }
+      },
+      "required": [
+        "type",
+        "setting",
+        "value"
+      ]
+    },
+    {
+      "description": "What a ring's nonce names (the Telegram spec, D7), on the machine\nthat rang. Answered `ring`, or refused `unknown_ring` for a nonce it\ndoes not hold or held for over 7 days.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ring"
+        }
+      },
+      "$ref": "#/$defs/RingQuery",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -560,6 +595,22 @@
         }
       ]
     },
+    "Approval": {
+      "description": "An approval: the approval key, and its signature over the act's\n`message`, each lowercase hex.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "signature"
+      ]
+    },
     "DecideRequest": {
       "description": "What a `decide` carries: the decision, the answer, and the `Origin` it\ncame from: an agent's (the tools only ever send one; a person's kind is\nonly what the command claims), the answering session and the channel.\nThe origin's `device` is never read: who answered is the device that\nsent it, as the host opened it (D10).",
       "type": "object",
@@ -572,6 +623,17 @@
         },
         "origin": {
           "$ref": "#/$defs/Origin"
+        },
+        "approval": {
+          "description": "A permission prompt's Allow (the Telegram spec, D12): the approval\nkey's signature over its input hash (`approval::Act::Permission`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -895,6 +957,28 @@
       "required": [
         "text",
         "origin"
+      ]
+    },
+    "Lowered": {
+      "description": "A setting the `lower` command narrows (D10, D11): any of them, from\nany device, at every remote level.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "steer",
+        "decide",
+        "permissions"
+      ]
+    },
+    "RingQuery": {
+      "description": "What a `ring` host command asks: the nonce a ring carried.",
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nonce"
       ]
     }
   }

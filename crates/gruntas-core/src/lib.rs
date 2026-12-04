@@ -27,8 +27,12 @@
 //!   by the writing device, named by HMACs under the id key, chained and
 //!   pinned — the answer intent, the head, and the fold that says each
 //!   decision's effective answer.
+//! - `approval`: a browser device's approval key, the step-up acts it
+//!   signs, the pins a machine keeps, and the check a target runs.
 //! - `assistant`: the assistant's two records sealed to the person, its
 //!   rules, plans and allow-list, and the basis check every target runs.
+//! - `permission`: a Claude Code permission prompt held for the phone, and
+//!   the RFC 8785 input hash an Allow's approval signs.
 //! - `lists`: lists, their tasks, and decisions — the records the daemon
 //!   of the machine where work runs keeps, and their wire shapes.
 //! - `presence`: a host's announcement of itself — its instances, models,
@@ -68,6 +72,7 @@
 //! The design, and what a hostile server can and cannot learn from it, is
 //! `docs/security/crypto.md` (R-OSS-1).
 
+pub mod approval;
 pub mod assistant;
 pub mod device_chain;
 pub mod e2e;
@@ -76,11 +81,14 @@ pub mod keystore;
 pub mod lists;
 pub mod pairing;
 pub mod pairing_payload;
+pub mod permission;
 pub mod presence;
 pub mod protocol;
 pub mod recovery;
 pub mod relay_link;
 pub mod relay_ticket;
+pub mod remote;
+pub mod ring;
 pub mod session_record;
 pub mod status;
 pub mod store;

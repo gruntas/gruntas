@@ -23,7 +23,7 @@ mod as08 {
     use super::device_list::{self, People};
     use super::pty::Pty;
     use gruntas_client::assistant::basis::{self, Basis, BasisRefusal, Cites, Sent, Setting, Target};
-    use gruntas_client::assistant::{open_record, AssistantRecord, OpenRecord};
+    use gruntas_client::assistant::{AssistantRecord, OpenRecord};
     use gruntas_client::keystore::Keystore;
     use gruntas_client::presence::{self, Announcement, Steer};
     use gruntas_client::protocol::{Origin, OriginKind, OriginRole};
@@ -45,6 +45,12 @@ mod as08 {
 
     impl World {
         pub fn new(name: &str) -> World {
+            World::with_outdated(name, &[])
+        }
+
+        /// A world in which the machines named `outdated` announce a build
+        /// older than the attributed assistant record (Telegram spec D14).
+        pub fn with_outdated(name: &str, outdated: &[&str]) -> World {
             let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
             let api = format!("{}/v1", registry.url());
             let root = std::env::temp_dir().join(format!("gruntas-as08-{name}-{}", std::process::id()));
@@ -61,7 +67,7 @@ mod as08 {
             for (i, (machine, steer)) in machines.into_iter().enumerate() {
                 let ks = Keystore::new(&root.join(machine).join(".gruntas"));
                 let device = ks.device().unwrap().unwrap().id();
-                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: Some(steer), form: None, capabilities: Vec::new() };
+                let a = Announcement { device: device.to_string(), name: machine.into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: announced(machine), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer), form: None, not_accepting_reason: None, assistant_record: if outdated.contains(&machine) { 0 } else { gruntas_client::assistant::attributed::FORMAT }, capabilities: Vec::new() };
                 let keys = ks.user_keys().unwrap().unwrap();
                 let sealed = presence::seal(&a, &keys, people.chain().generation(), &device).unwrap();
                 people.client(&api, TOKEN, i).put_presence(&sealed, 120).unwrap();
@@ -115,13 +121,11 @@ mod as08 {
         /// The assistant record as the registry stand-in holds it, opened
         /// on the laptop; none before one was written.
         pub fn record(&self) -> Option<(AssistantRecord, u64)> {
-            use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
-            let Fetched::Record(row) = gruntas_harness::sync::records::Registry(&self.laptop).get(RecordKind::Assistant, 0).unwrap() else { return None };
-            let sealed = row.sealed;
             let ks = Keystore::new(&self.home("laptop").join(".gruntas"));
             let (keys, chain) = (ks.user_keys().unwrap().unwrap(), ks.device_list().unwrap().unwrap());
-            let opened = open_record::<AssistantRecord>(&sealed, &OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None }).unwrap();
-            Some((opened.record, opened.revision))
+            let at = OpenRecord { person: &self.person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
+            let followed = gruntas_client::assistant::attributed::follow(&gruntas_harness::sync::records::Registry(&self.laptop), &at).unwrap()?;
+            Some((followed.opened.record, followed.opened.revision))
         }
 
         pub fn names(&self, devices: &[String]) -> Vec<&'static str> {
@@ -152,6 +156,7 @@ mod as08 {
                 opened_at: "2026-11-29T08:00:00Z".into(),
                 state: gruntas_client::lists::DecisionState::Open,
                 answer: None,
+                permission: None,
                 resolved_at: None,
                 asked_again: None,
             };
@@ -305,11 +310,71 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     // A machine that accepted a later revision than the registry now holds
     // (rolled back) refuses to build on it, and says so, rather than
     // writing a revision its daemons would never take.
-    let seen = serde_json::json!({ "person": w.person(), "device": w.device("laptop").to_string(), "assistant": 99 });
+    // The laptop already follows the attributed record (TG04), so its
+    // floor is that kind's own.
+    let seen = serde_json::json!({ "person": w.person(), "device": w.device("laptop").to_string(), "assistant": 99, "assistantV2": 99 });
     std::fs::write(w.home("laptop").join(".gruntas").join(gruntas_harness::sync::records::SEEN_FILE), seen.to_string()).unwrap();
     let stale = w.gruntas("laptop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
     assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("lower than revision 99"), "{stale:?}");
     assert_eq!(w.record().unwrap().0.epoch, 2, "nothing was written");
+}
+
+/// TG04 (Telegram spec D14): `gruntas assistant on` and `gruntas
+/// assistant` name each machine in the reach that announced a build older
+/// than the attributed record; one outside the reach is not named.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn tg04_assistant_on_names_machines_in_reach_that_need_updating() {
+    let w = as08::World::with_outdated("outdated", &["desktop", "server"]);
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    assert!(said.contains("desktop needs updating before it takes the assistant's actions."), "{said}");
+    assert!(!said.contains("server needs updating"), "the server is not in the reach: {said}");
+    let got = w.gruntas("laptop", &["assistant"]).output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&got.stderr));
+    assert!(out.contains("desktop needs updating before it takes the assistant's actions."), "{out}");
+    let got = w.gruntas("laptop", &["assistant", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
+    assert_eq!(v["data"]["outdated"], serde_json::json!(["desktop"]), "{v}");
+}
+
+/// TG07 (the Telegram spec, D13): the wrap is off by default; `on --wrap`
+/// sets its time and `--wrap off` clears it, both as the record's own
+/// fields, and `gruntas assistant` shows the brief's and the wrap's times.
+/// A time that is not `HH:MM` is refused before anything is written.
+#[test]
+#[cfg(all(feature = "harness", unix))]
+fn tg07_wrap_sets_and_clears_the_time_and_gruntas_assistant_shows_it() {
+    let w = as08::World::new("wrap");
+    let shown = |machine: &str| String::from_utf8_lossy(&w.gruntas(machine, &["assistant"]).output().unwrap().stdout).to_string();
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--account", "claude:work"], "Turn the assistant on? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.brief_at.as_deref(), r.wrap_at.as_deref(), r.brief_time()), (None, None, Some("08:30")), "the wrap is off by default");
+    assert!(shown("desktop").contains("· brief 08:30 · wrap off"), "{}", shown("desktop"));
+
+    let bad = w.gruntas("laptop", &["assistant", "on", "--wrap", "25:00"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("not a wrap time"), "{bad:?}");
+    let off_flag = w.gruntas("laptop", &["assistant", "off", "--wrap", "18:30"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
+    assert!(!off_flag.status.success() && String::from_utf8_lossy(&off_flag.stderr).contains("`--wrap` is only a flag of `gruntas assistant on`"), "{off_flag:?}");
+    assert_eq!(w.record().unwrap().0.wrap_at, None, "nothing was written");
+
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--wrap", "18:30", "--brief", "07:15"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.wrap_at.as_deref(), r.brief_at.as_deref(), r.current().unwrap().brief.as_str()), (Some("18:30"), Some("07:15"), "07:15"));
+    assert!(shown("server").contains("· brief 07:15 · wrap 18:30"), "{}", shown("server"));
+    let json: serde_json::Value = serde_json::from_slice(&w.gruntas("server", &["assistant", "--json"]).output().unwrap().stdout).unwrap();
+    assert_eq!((json["data"]["brief"].as_str(), json["data"]["wrap"].as_str()), (Some("07:15"), Some("18:30")), "{json}");
+
+    // A renewal without --wrap keeps it; --wrap off clears it.
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok && w.record().unwrap().0.wrap_at.as_deref() == Some("18:30"), "{said}");
+    let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--wrap", "off"], "Keep it on for 30 more days? [y/N]", "y");
+    assert!(ok, "{said}");
+    let (r, _) = w.record().unwrap();
+    assert_eq!((r.wrap_at.as_deref(), r.brief_time()), (None, Some("07:15")));
+    assert!(shown("desktop").contains("· wrap off"), "{}", shown("desktop"));
 }
 
 /// D13: the server, set to `steer: children` and not named at `on`, is
@@ -794,6 +859,7 @@ mod as14 {
             opened_at: "2026-11-29T08:00:00Z".into(),
             state: DecisionState::Open,
             answer: None,
+            permission: None,
             resolved_at: None,
             asked_again: None,
         }
@@ -926,7 +992,16 @@ fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal(
     let lease_started = |days: i64| {
         let started = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(days * 24)).unwrap().to_string();
         as14::as_machine(&w, "laptop", |k, store, reader, signing| {
-            k.update_assistant(store, reader, signing, |r| r.designation.as_mut().unwrap().lease_start = started.clone()).unwrap()
+            // Under a new epoch: within one, a lease start only moves
+            // forward (TG04, D14), so a lease aged in place would be held
+            // to the one before it.
+            k.update_assistant(store, reader, signing, |r| {
+                r.epoch += 1;
+                let d = r.designation.as_mut().unwrap();
+                d.epoch = r.epoch;
+                d.lease_start = started.clone();
+            })
+            .unwrap()
         });
         started
     };
@@ -944,11 +1019,12 @@ fn as14_the_lease_prompt_appears_only_in_the_last_3_days_and_only_on_a_terminal(
     assert!(ok && said.contains("The assistant has been on since") && said.contains("on laptop") && said.contains("Not renewed"), "{said}");
     assert_eq!(w.record().unwrap().1, revision, "Enter is a no");
 
+    let epoch = w.record().unwrap().0.epoch;
     let (said, ok) = w.on_terminal("desktop", &["brief"], "Keep it on for 30 more days? [y/N]", "y");
-    assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
+    assert!(ok && said.contains(&format!("The epoch is unchanged ({epoch})")), "{said}");
     let (r, _) = w.record().unwrap();
     let d = r.current().unwrap();
-    assert!(r.epoch == 1 && d.lease_start > started, "renewed, the epoch kept: {r:?}");
+    assert!(r.epoch == epoch && d.lease_start > started, "renewed, the epoch kept: {r:?}");
     let (said, ok) = as14::at_terminal(&w, "laptop", &["brief"]);
     assert!(ok && !said.contains("Keep it on"), "renewed, it asks no more: {said}");
 }

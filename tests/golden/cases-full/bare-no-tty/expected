@@ -685,7 +685,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
               "required": true
             }
           ],
@@ -698,7 +698,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
               "required": true
             },
             {
@@ -1682,6 +1682,25 @@ stdout:
       "hidden": true
     },
     {
+      "name": "remote",
+      "usage": "gruntas remote [off|answer|steer|full]",
+      "summary": "How much a phone or other browser device may do here",
+      "args": [
+        {
+          "name": "level",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "telegram",
+      "usage": "gruntas telegram",
+      "summary": "Pair your phone from Telegram: a QR, then a code",
+      "hidden": true
+    },
+    {
       "name": "decide",
       "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
       "summary": "Answer one of this machine's decisions, or a brief's",
@@ -1737,7 +1756,7 @@ stdout:
       "subcommands": [
         {
           "name": "on",
-          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM] [--wrap HH:MM|off]",
           "summary": "Turn the assistant on, or renew its lease",
           "flags": [
             {
@@ -1757,6 +1776,12 @@ stdout:
               "type": "string",
               "default": "",
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "wrap",
+              "type": "string",
+              "default": "",
+              "usage": "When the evening wrap is due, HH:MM in that machine's local time, or off (default: off)"
             },
             {
               "name": "harness",
@@ -3243,7 +3268,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide or assistant",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
               "required": true
             }
           ],
@@ -3256,7 +3281,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide` and `assistant`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
               "required": true
             },
             {
@@ -4240,6 +4265,25 @@ tty:
       "hidden": true
     },
     {
+      "name": "remote",
+      "usage": "gruntas remote [off|answer|steer|full]",
+      "summary": "How much a phone or other browser device may do here",
+      "args": [
+        {
+          "name": "level",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "required": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "telegram",
+      "usage": "gruntas telegram",
+      "summary": "Pair your phone from Telegram: a QR, then a code",
+      "hidden": true
+    },
+    {
       "name": "decide",
       "usage": "gruntas decide <decision> <option|text> | --brief <id> <option|-…>",
       "summary": "Answer one of this machine's decisions, or a brief's",
@@ -4295,7 +4339,7 @@ tty:
       "subcommands": [
         {
           "name": "on",
-          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM]",
+          "usage": "gruntas assistant on [--host <machine>] [--account <account>] [--brief HH:MM] [--wrap HH:MM|off]",
           "summary": "Turn the assistant on, or renew its lease",
           "flags": [
             {
@@ -4315,6 +4359,12 @@ tty:
               "type": "string",
               "default": "",
               "usage": "When the brief is due, HH:MM in that machine's local time (default: 08:30)"
+            },
+            {
+              "name": "wrap",
+              "type": "string",
+              "default": "",
+              "usage": "When the evening wrap is due, HH:MM in that machine's local time, or off (default: off)"
             },
             {
               "name": "harness",

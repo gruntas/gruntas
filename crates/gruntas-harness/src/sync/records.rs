@@ -30,6 +30,8 @@
 //! came, and opened again at the first call after a start.
 
 use crate::daemon::registry::write_private_synced;
+use gruntas_client::approval::Pin;
+use gruntas_client::assistant::attributed::{self, AttributedRecord, Floors, Followed, WriteError};
 use gruntas_client::assistant::{self, AssistantRecord, Body, Fetched, Notebook, OpenRecord, Opened, PutError, RecordKind, RecordRefusal, RecordStore, Stored, StoreRefusal};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
@@ -149,9 +151,29 @@ struct Seen {
     /// designation's own, the previous designation's is never adopted again.
     #[serde(default)]
     notebook_epoch: u64,
+    /// The highest assistant record epoch accepted: a record below it is
+    /// refused (an `off` undone, Telegram spec D14).
+    #[serde(default)]
+    assistant_epoch: u64,
+    /// The highest attributed assistant record revision accepted (0:
+    /// none): from the first, the old kind is never read again, and the
+    /// attributed record is held to this floor, its own, since an old kind
+    /// written past it by an older release must not hide it.
+    #[serde(default)]
+    assistant_v2: u64,
+    /// The rule entries seen deleted and the designation accepted, against
+    /// an entry a machine signed before being put back (Telegram spec D14).
+    #[serde(default)]
+    floors: Floors,
 }
 
 impl Seen {
+    /// The assistant record's revision floor: the attributed record's once
+    /// one was accepted, else the old kind's.
+    fn floor(&self) -> u64 {
+        if self.assistant_v2 > 0 { self.assistant_v2 } else { self.assistant }
+    }
+
     fn of(person: &str, device: &DeviceId) -> Seen {
         Seen { person: person.into(), device: device.to_string(), ..Seen::default() }
     }
@@ -162,6 +184,9 @@ impl Seen {
             self.assistant = self.assistant.max(o.assistant);
             self.notebook = self.notebook.max(o.notebook);
             self.notebook_epoch = self.notebook_epoch.max(o.notebook_epoch);
+            self.assistant_epoch = self.assistant_epoch.max(o.assistant_epoch);
+            self.assistant_v2 = self.assistant_v2.max(o.assistant_v2);
+            self.floors.merge(&o.floors);
         }
     }
 }
@@ -197,7 +222,17 @@ pub struct Keeper {
     list: Option<[u8; 32]>,
     /// Whose records kept in `home` were read back, at the first call.
     loaded: bool,
+    /// The assistant record as this device follows it: from the
+    /// attributed record (`assistantV2`), else, while none was written,
+    /// the old kind's. `asked` serves both kinds: their revisions run on
+    /// from one to the other.
     assistant: Slot<AssistantRecord>,
+    /// The attributed record held, as written: every entry, those this
+    /// machine does not count too. None while the old kind's is held.
+    written: Option<AttributedRecord>,
+    /// The approval keys pinned in `home`'s config the records were last
+    /// judged under (Telegram spec D14).
+    pins: Vec<Pin>,
     notebook: Slot<Notebook>,
 }
 
@@ -206,7 +241,7 @@ impl Keeper {
     /// `home`'s `SEEN_FILE` (none without a home: a test's, or a terminal's
     /// that has none).
     pub fn new(device: DeviceId, home: Option<PathBuf>) -> Keeper {
-        Keeper { device, home, seen: Seen::default(), list: None, loaded: false, assistant: Slot::default(), notebook: Slot::default() }
+        Keeper { device, home, seen: Seen::default(), list: None, loaded: false, assistant: Slot::default(), written: None, pins: Vec::new(), notebook: Slot::default() }
     }
 
     /// The device it keeps them for.
@@ -242,8 +277,9 @@ impl Keeper {
     }
 
     /// The assistant record changed by `change`, from a terminal (D3), at
-    /// one revision above the latest: on a conflict, read again and changed
-    /// again. Answers the revision written.
+    /// one revision above the latest, written as the attributed record
+    /// (`attributed::write`, Telegram spec D14): on a conflict, read again
+    /// and changed again. Answers the revision written.
     pub fn update_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>, signing: &SigningKey, mut change: impl FnMut(&mut AssistantRecord)) -> Result<u64, Problem> {
         let mut stored = 0;
         self.judged_under(r);
@@ -251,23 +287,25 @@ impl Keeper {
             // A later revision refused before is read again.
             self.assistant.asked = self.assistant.revision();
             let fetched = self.fetch_assistant(store, r);
-            let replaces = over(fetched, self.assistant.held.as_ref().map(|o| o.revision), self.seen.assistant, r)?;
-            let mut next = self.assistant.held.as_ref().map(|o| o.record.clone()).unwrap_or_default();
+            let replaces = over(fetched, self.assistant.held.as_ref().map(|o| o.revision), self.seen.floor(), r)?;
+            let before = self.assistant.held.as_ref().map(|o| Followed { opened: Opened { revision: if self.written.is_some() { replaces } else { o.revision }, ..o.clone() }, written: self.written.clone() });
+            let mut next = before.as_ref().map(|f| f.opened.record.clone()).unwrap_or_default();
             change(&mut next);
-            match self.write(store, r, signing, &next, replaces, self.seen.assistant) {
-                Ok((revision, sealed)) => {
-                    self.keep(r, RecordKind::Assistant, revision, &sealed);
-                    let was = self.assistant.held.take();
-                    self.assistant = Slot { held: Some(Opened { record: next, revision, signer: self.device }), asked: revision };
-                    self.moved(was.as_ref());
-                    self.saw(r, |s| s.assistant = s.assistant.max(revision));
+            let seen = self.seen.clone();
+            let at = reader(r, seen.floor(), seen.assistant_epoch, &self.pins, &seen.floors);
+            match attributed::write(store, &at, &self.device, signing, before.as_ref(), &next, seen.floor()) {
+                Ok(wrote) => {
+                    let revision = wrote.followed.opened.revision;
+                    self.keep(r, RecordKind::AssistantV2, revision, &wrote.sealed);
+                    self.hold(r, wrote.followed);
                     return Ok(revision);
                 }
-                Err(Written::Conflict(s)) => stored = s,
-                Err(Written::Problem(p)) => return Err(p),
+                Err(WriteError::Conflict { stored: s }) => stored = s,
+                Err(WriteError::Store(s)) => return Err(Problem::Store(s)),
+                Err(WriteError::Record(e)) => return Err(Problem::Unsealed(e)),
             }
         }
-        Err(Problem::Conflict { kind: RecordKind::Assistant, stored })
+        Err(Problem::Conflict { kind: RecordKind::AssistantV2, stored })
     }
 
     /// The notebook changed by `change`, by the designated device (D3),
@@ -329,17 +367,74 @@ impl Keeper {
         }
     }
 
-    /// The assistant record read past the one held.
+    /// The assistant record read past the one held: the attributed one,
+    /// else, while none was ever written, the old kind's (Telegram spec
+    /// D14), held to the revision and the epoch this device accepted.
     fn fetch_assistant(&mut self, store: &dyn RecordStore, r: &Reader<'_>) -> Result<(), Problem> {
-        let Some(row) = fetch(&mut self.assistant, store, RecordKind::Assistant)? else { return Ok(()) };
-        let seen = self.seen_now(r).assistant;
-        let opened = assistant::open_stored(&row, &reader(r, seen)).map_err(|why| Problem::Refused { kind: RecordKind::Assistant, revision: row.revision, why })?;
-        let revision = opened.revision;
-        self.keep(r, RecordKind::Assistant, revision, &row.sealed);
-        let was = self.assistant.held.replace(opened);
-        self.moved(was.as_ref());
-        self.saw(r, |s| s.assistant = s.assistant.max(revision));
+        let asked = self.assistant.asked;
+        let v2 = self.seen_now(r).assistant_v2 > 0;
+        // Until one is accepted, the attributed record is asked for
+        // whatever its revision and taken above none: the two kinds'
+        // revisions run on from one to the other, and an old kind written
+        // past it (a race with an older release's write) must not hide it.
+        let asked_v2 = if self.written.is_some() { asked } else { 0 };
+        let (kind, row) = match store.get(RecordKind::AssistantV2, asked_v2).map_err(Problem::Store)? {
+            Fetched::Record(row) => (RecordKind::AssistantV2, row),
+            Fetched::Unchanged => return Ok(()),
+            // Once one was accepted, never back to the old kind.
+            Fetched::Absent if v2 || self.written.is_some() => return Ok(()),
+            Fetched::Absent => match store.get(RecordKind::Assistant, asked).map_err(Problem::Store)? {
+                Fetched::Record(row) => (RecordKind::Assistant, row),
+                Fetched::Unchanged | Fetched::Absent => return Ok(()),
+            },
+        };
+        // Past what the registry stores, and past where `+ 1` is safe.
+        if row.revision > MOST_REVISION {
+            self.assistant.asked = MOST_REVISION;
+            return Err(Problem::Refused { kind, revision: row.revision, why: RecordRefusal::Unreadable(format!("its revision is past {MOST_REVISION}")) });
+        }
+        self.assistant.asked = asked.max(row.revision);
+        let seen = self.seen_now(r).clone();
+        let floor = if kind == RecordKind::AssistantV2 { seen.assistant_v2 } else { seen.assistant };
+        let at = reader(r, floor, seen.assistant_epoch, &self.pins, &seen.floors);
+        let opened = match kind {
+            RecordKind::AssistantV2 => attributed::open_attributed(&row, &at),
+            _ => attributed::open_old(&row, &at),
+        };
+        let followed = opened.map_err(|why| Problem::Refused { kind, revision: row.revision, why })?;
+        self.keep(r, kind, followed.opened.revision, &row.sealed);
+        self.hold(r, followed);
         Ok(())
+    }
+
+    /// `f` held as the assistant record this device follows, and seen.
+    fn hold(&mut self, r: &Reader<'_>, f: Followed) {
+        let (revision, epoch) = (f.opened.revision, f.opened.record.epoch);
+        let was_old = self.written.is_none();
+        // The rule entries the record held dropped, and its designation:
+        // never counted again if put back (D14).
+        let mut floors = Floors::default();
+        if let Some(next) = &f.written {
+            floors.accepted(self.written.as_ref(), next, &f.opened.record);
+        }
+        self.written = f.written;
+        let was = self.assistant.held.replace(f.opened);
+        self.assistant.asked = self.assistant.asked.max(revision);
+        self.moved(was.as_ref());
+        let v2 = self.written.is_some();
+        // From the old kind to the attributed one: asked from its own
+        // revision, below the old kind's when an older release wrote on.
+        if v2 && was_old {
+            self.assistant.asked = revision;
+        }
+        self.saw(r, |s| {
+            s.assistant = s.assistant.max(revision);
+            s.assistant_epoch = s.assistant_epoch.max(epoch);
+            if v2 {
+                s.assistant_v2 = s.assistant_v2.max(revision);
+            }
+            s.floors.merge(&floors);
+        });
     }
 
     /// The notebook judged again, from the registry, when the assistant
@@ -358,11 +453,17 @@ impl Keeper {
     /// a record refused may be signed by a device it now lists, so it is
     /// asked for again.
     fn judged_under(&mut self, r: &Reader<'_>) {
+        let pins = self.home.as_deref().map_or_else(Vec::new, super::remote::pins_in);
+        let pinned = pins != self.pins;
+        self.pins = pins;
         self.load(r);
         let head = r.chain.head().hash;
-        if self.list != Some(head) {
+        if self.list != Some(head) || pinned {
             self.list = Some(head);
-            self.assistant.asked = self.assistant.revision();
+            // The record held is counted again under the new list and pins
+            // (an entry of a device removed, or of a key unpinned, stops
+            // counting): asked for from the start.
+            self.assistant.asked = 0;
             self.notebook.asked = self.notebook.revision();
         }
     }
@@ -375,7 +476,7 @@ impl Keeper {
         let Some(row) = fetch(&mut self.notebook, store, RecordKind::Notebook)? else { return Ok(()) };
         let Seen { notebook: seen, notebook_epoch, .. } = *self.seen_now(r);
         let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && notebook_epoch < d.epoch);
-        let opened = assistant::open_notebook(&row, &reader(r, seen), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
+        let opened = assistant::open_notebook(&row, &reader(r, seen, 0, &[], Floors::NONE), &record, adopting).map_err(|why| Problem::Refused { kind: RecordKind::Notebook, revision: row.revision, why })?;
         let (revision, epoch) = (opened.revision, opened.record.epoch);
         self.keep(r, RecordKind::Notebook, revision, &row.sealed);
         self.notebook.held = Some(opened);
@@ -400,15 +501,18 @@ impl Keeper {
             let k: Kept = serde_json::from_slice(&std::fs::read(home.join(kept_file(kind))).ok()?).ok()?;
             ((k.person.as_str(), k.device.as_str()) == (r.person, self.device.to_string().as_str())).then_some(Stored { revision: k.revision, device: None, sealed: gruntas_client::e2e::unhex(&k.sealed)? })
         };
-        if let Some(row) = kept(RecordKind::Assistant)
-            && let Ok(opened) = assistant::open_stored(&row, &reader(r, seen.assistant))
-        {
-            self.assistant = Slot { asked: opened.revision, held: Some(opened) };
+        let followed = match kept(RecordKind::AssistantV2) {
+            Some(row) => attributed::open_attributed(&row, &reader(r, seen.assistant_v2, seen.assistant_epoch, &self.pins, &seen.floors)).ok(),
+            None => kept(RecordKind::Assistant).and_then(|row| attributed::open_old(&row, &reader(r, seen.assistant, seen.assistant_epoch, &self.pins, &seen.floors)).ok()),
+        };
+        if let Some(f) = followed {
+            self.assistant = Slot { asked: f.opened.revision, held: Some(f.opened) };
+            self.written = f.written;
         }
         let Some(record) = self.assistant.held.as_ref().map(|o| o.record.clone()) else { return };
         let adopting = record.current().is_some_and(|d| d.device == self.device.to_string() && seen.notebook_epoch < d.epoch);
         if let Some(row) = kept(RecordKind::Notebook)
-            && let Ok(opened) = assistant::open_notebook(&row, &reader(r, seen.notebook), &record, adopting)
+            && let Ok(opened) = assistant::open_notebook(&row, &reader(r, seen.notebook, 0, &[], Floors::NONE), &record, adopting)
         {
             self.notebook = Slot { asked: opened.revision, held: Some(opened) };
         }
@@ -513,8 +617,8 @@ fn fetch<T>(slot: &mut Slot<T>, store: &dyn RecordStore, kind: RecordKind) -> Re
     }
 }
 
-fn reader<'a>(r: &Reader<'a>, seen: u64) -> OpenRecord<'a> {
-    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen) }
+fn reader<'a>(r: &Reader<'a>, seen: u64, epoch: u64, pins: &'a [Pin], floors: &'a Floors) -> OpenRecord<'a> {
+    OpenRecord { person: r.person, keys: r.keys, chain: r.chain, seen: (seen > 0).then_some(seen), pins, epoch, attributed: false, floors }
 }
 
 /// The highest assistant record revision `device` accepted for `person`,
@@ -523,7 +627,33 @@ fn reader<'a>(r: &Reader<'a>, seen: u64) -> OpenRecord<'a> {
 pub fn seen_assistant(home: &std::path::Path, person: &str, device: &DeviceId) -> u64 {
     let mut seen = Seen::of(person, device);
     seen.merge(&read_seen(home));
-    seen.assistant
+    seen.floor()
+}
+
+/// Whether `device` accepted an attributed assistant record for `person`
+/// (`OpenRecord::attributed`): from then on the old kind is never read.
+pub fn seen_attributed(home: &std::path::Path, person: &str, device: &DeviceId) -> bool {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.assistant_v2 > 0
+}
+
+/// What `device` keeps for `person` against an entry a machine signed
+/// before being put back (`attributed::Floors`), kept as
+/// `seen_assistant`'s: the floors a record read here is held to.
+pub fn seen_floors(home: &std::path::Path, person: &str, device: &DeviceId) -> Floors {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.floors
+}
+
+/// The highest assistant record epoch `device` accepted for `person`, kept
+/// as `seen_assistant`'s: the floor a record read here is held to, so no
+/// writer undoes an `off` (Telegram spec D14).
+pub fn seen_assistant_epoch(home: &std::path::Path, person: &str, device: &DeviceId) -> u64 {
+    let mut seen = Seen::of(person, device);
+    seen.merge(&read_seen(home));
+    seen.assistant_epoch
 }
 
 /// The highest notebook revision `device` accepted for `person`, kept as

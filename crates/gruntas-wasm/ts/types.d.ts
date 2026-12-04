@@ -66,13 +66,18 @@ export interface KeyWraps {
 export type CommandRequest =
   | { type: "ping"; session?: string | null }
   | { type: "lists"; project?: string | null; key?: string | null; page?: string | null }
-  | { type: "decide"; decision: string; choice: { option: string } | { text: string } }
-  | { type: "message"; session: string; text: string }
-  | { type: "interrupt"; session: string };
+  | { type: "decide"; decision: string; choice: { option: string } | { text: string }; approval?: Approval; via?: string | null }
+  | { type: "message"; session: string; text: string; via?: string | null }
+  | { type: "interrupt"; session: string; via?: string | null }
+  | { type: "read"; session: string; page?: string | null }
+  | { type: "ring"; nonce: string }
+  | { type: "assistantRequest"; text: string }
+  | { type: "ledger"; page?: string | null }
+  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   /** Path and query as sent, with the API's `/v1`. */
   target: string;
   /** The body as sent; null for a GET. */
@@ -193,4 +198,148 @@ export type HostAnswer =
   | { type: "changes"; since: string; at: string; changes: Json[] }
   | { type: "delivered"; session: string }
   | { type: "lists"; [key: string]: Json }
-  | { type: "decided"; [key: string]: Json };
+  | { type: "decided"; [key: string]: Json }
+  | { type: "ring"; class: string; item: RingItem; at: string }
+  | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
+  | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
+  | { type: "lowered"; setting: string; value: string };
+
+/** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
+export type RingItem =
+  | { what: "decision"; decision: string; project: string; list: string }
+  | { what: "list"; project: string; list: string }
+  | { what: "session"; session: string }
+  | { what: "brief"; brief: string }
+  | { what: "wrap"; wrap: string }
+  | { what: "planStep"; plan: string; step: number };
+
+/** The assistant's recommendation for one open decision, from the notebook (`assistant::StoredRecommendation`). */
+export interface StoredRecommendation {
+  /** The machine that owns the decision, hex. */
+  machine: string;
+  decision: string;
+  option: string;
+  why: string;
+  evidence?: string[];
+}
+
+/** One entry of the assistant's ledger: a call a run made. `summary` and `why` are a run's words, untrusted. */
+export interface LedgerEntry {
+  seq: number;
+  at: string;
+  run: string;
+  tool: string;
+  summary: string;
+  outcome: string;
+  why?: string | null;
+  prev?: string | null;
+}
+
+/** A rule of the assistant record, as an approval signs it. */
+export interface Rule {
+  id: string;
+  project: string;
+  kind: string;
+  list?: string | null;
+  labels: string[];
+  answer: string;
+  statement: string;
+  acceptedAt: string;
+}
+
+/** A step-up act (Telegram spec, D10), as the approval key signs it. Hashes are 64 lowercase hex digits. */
+export type Act =
+  | { type: "plan"; steps: string[]; approvedAt: string }
+  | { type: "ruleAccept"; rule: Rule }
+  | { type: "ruleDelete"; rule: Rule }
+  | { type: "lease"; lapses: string }
+  | { type: "resume"; day: string }
+  | { type: "permission"; inputHash: string };
+
+/** An approval: the approval key's public half and its signature over the act, each lowercase hex. */
+export interface Approval {
+  key: string;
+  signature: string;
+}
+
+/** A browser's write of the assistant record (Telegram spec, D11, D14). Step-up writes (approvePlan, acceptRule, deleteRule, renewLease, resume) are made with the approval key; times are `HH:MM`, 24-hour. */
+export type RecordWrite =
+  | { type: "approvePlan"; plan: string; steps: string[] }
+  | { type: "acceptRule"; rule: Rule }
+  | { type: "deleteRule"; rule: string }
+  | { type: "renewLease" }
+  | { type: "resume" }
+  | { type: "off" }
+  | { type: "focus"; focus: string | null }
+  | { type: "times"; briefAt: string | null; wrapAt: string | null };
+
+/** A write of the assistant record, ready to send: the revision it writes, the one it replaces, and the signed PUT. */
+export interface RecordPut {
+  revision: number;
+  replaces: number;
+  request: SignedRequest;
+}
+
+/** An approval key published: the entry for the person's `approvalKeys` record (hex), and the key's fingerprint, which the device shows under Settings. */
+export interface ApprovalPublication {
+  published: { device: string; key: string; signature: string };
+  fingerprint: string;
+}
+
+/** The desktop's approval key put into the person's `approvalKeys` record: the signed PUT, the revision it writes and the one it replaces, and the key's fingerprint. */
+export interface ApprovalRecordPut {
+  fingerprint: string;
+  revision: number;
+  replaces: number;
+  request: SignedRequest;
+}
+
+/** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */
+export type Step =
+  | { type: "message"; machine: string; session: string; text: string }
+  | { type: "interrupt"; machine: string; session: string }
+  | { type: "delegate"; machine: string; repository: string; directory: string; harness: string; account: string; model: string; text: string };
+
+/** A rule the assistant proposes: every field but the statement derived from two answers. */
+export interface RuleProposal {
+  id: string;
+  project: string;
+  kind: string;
+  labels: string[];
+  answer: string;
+  statement: string;
+  from: string[];
+  proposedAt: string;
+}
+
+/** The assistant as the Mini App's Gruntas tab shows it (`openAssistant`, Telegram spec D9). */
+export interface AssistantView {
+  revision: number;
+  epoch: number;
+  on: boolean;
+  designated: string | null;
+  reach: string[];
+  since: string | null;
+  lapses: string | null;
+  renewalDue: boolean;
+  focus: string | null;
+  briefAt: string | null;
+  wrapAt: string | null;
+  paused: { reason: string; since: string } | null;
+  rules: Rule[];
+  proposals: RuleProposal[];
+  plans: { id: string; proposedAt: string; steps: Step[]; hashes: string[] }[];
+  approved: string[];
+  brief: { id: string; at: string; text: string; wrap?: boolean } | null;
+  notebookRefused: string | null;
+  /** Gruntas's recommendations for open decisions, from the notebook (the inbox's Needs you). */
+  recommendations: StoredRecommendation[];
+}
+
+/** The person's ring preferences (Telegram spec D8): each class on or off by its wire name, quiet hours (`HH:MM`) and the loud rings an hour; null turns either off. */
+export interface RingPreferences {
+  classes: Record<string, boolean>;
+  quiet: { from: string; to: string } | null;
+  budget: number | null;
+  timeZone: string;
+}

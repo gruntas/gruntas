@@ -77,7 +77,7 @@ stdout:
       "message": "This build carries no sync"
     },
     {
-      "name": "server",
+      "name": "always_on",
       "status": "skip",
       "message": "There is no service to run the server on this platform"
     },

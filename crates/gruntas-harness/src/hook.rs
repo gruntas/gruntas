@@ -42,7 +42,9 @@ use crate::protocol::{Activity, Attendance, ClientFrame, PluginHarness, Registra
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
+use crate::daemon;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The most `send` waits on the daemon, to write or to read.
@@ -120,8 +122,9 @@ pub enum HookEvent {
     /// a Stop hook's answer (`stop_hook_active`).
     Stop { session: Session, active: bool },
     /// A permission prompt about to be shown: Claude Code's
-    /// `PermissionRequest`.
-    PermissionRequest { session: Session },
+    /// `PermissionRequest`, with the tool and its input (it carries no
+    /// tool-use id).
+    PermissionRequest { session: Session, tool_name: Option<String>, input: Option<Value> },
     /// A permission refused without a prompt: Claude Code's
     /// `PermissionDenied`.
     PermissionDenied { session: Session },
@@ -202,7 +205,11 @@ pub fn normalise(_harness: PluginHarness, event: &str, payload: &Value) -> Resul
             HookEvent::ToolEnd { session: session()?, tool_call_id: t.tool_use_id, tool_name: t.tool_name, input: t.tool_input }
         }
         "Stop" => HookEvent::Stop { session: session()?, active: payload.get("stop_hook_active").and_then(Value::as_bool).unwrap_or(false) },
-        "PermissionRequest" => HookEvent::PermissionRequest { session: session()? },
+        "PermissionRequest" => HookEvent::PermissionRequest {
+            session: session()?,
+            tool_name: payload.get("tool_name").and_then(Value::as_str).map(String::from),
+            input: payload.get("tool_input").cloned(),
+        },
         "PermissionDenied" => HookEvent::PermissionDenied { session: session()? },
         "usage" => {
             let u = UsagePayload::deserialize(payload).map_err(|e| format!("a usage payload that is not one: {e}"))?;
@@ -236,11 +243,16 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
             true => Activity::HeavyStart { session_id: session.id.clone(), tool_call_id: tool_call_id.clone() },
             false => Activity::Active { session_id: session.id.clone() },
         }),
-        HookEvent::ToolEnd { session, tool_call_id, input, .. } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone() }),
+        HookEvent::ToolEnd { session, tool_call_id, tool_name, input } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::ToolEnd { tool_name, .. } if reports(tool_name) => None,
-        HookEvent::ToolEnd { session, .. } => Some(Activity::ToolEnd { session_id: session.id.clone() }),
+        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::Stop { session, .. } => Some(Activity::TurnEnd { session_id: session.id.clone() }),
-        HookEvent::PermissionRequest { session } => Some(Activity::PermissionRequest { session_id: session.id.clone() }),
+        // Held for the phone (D12): Claude Code's prompts only, so only its
+        // hook tells the tool.
+        HookEvent::PermissionRequest { session, tool_name, input } => {
+            let claude = harness == PluginHarness::Claude;
+            Some(Activity::PermissionRequest { session_id: session.id.clone(), tool_name: tool_name.clone().filter(|_| claude), tool_input: input.clone().filter(|_| claude) })
+        }
         HookEvent::PermissionDenied { session } => Some(Activity::Active { session_id: session.id.clone() }),
         HookEvent::Usage { config_home, windows } => Some(Activity::Usage { config_home: config_home.clone(), windows: windows.clone() }),
     }
@@ -292,6 +304,15 @@ pub struct Answer {
     /// For a turn's end: a replacement of a rule answer among `answered`
     /// not handed before, which blocks even right after another block.
     pub renewed: bool,
+    /// For a permission prompt held for the phone: the decision to wait on.
+    pub hold: Option<String>,
+}
+
+/// A Claude Code tool call's `permission::call_key`, which names the
+/// prompt the daemon may hold for it (D12): the call's end says the
+/// session's own dialog answered that prompt.
+fn prompted(harness: PluginHarness, session: &str, tool: &str, input: &Value) -> Option<String> {
+    (harness == PluginHarness::Claude).then(|| gruntas_client::permission::call_key(session, tool, input))
 }
 
 /// Whether a tool call's input is a shell command on the heavy list: any
@@ -519,7 +540,7 @@ fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &s
     for line in BufReader::new(stream).lines() {
         let line = line.map_err(|e| (None, format!("the daemon's answer could not be read: {e}")))?;
         match serde_json::from_str::<ServerFrame>(&line) {
-            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered, renewed }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered, renewed }),
+            Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered, renewed, hold }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered, renewed, hold }),
             Ok(ServerFrame::Activity { id: 1, error: Some(e), .. }) => return Err((Some(e.code), e.message)),
             Ok(ServerFrame::Refused { message, .. }) => return Err((None, format!("the daemon refused the hello: {message}"))),
             _ => {}
@@ -573,6 +594,13 @@ pub fn lists(socket: &Path, cwd: &str, version: &str, call: gruntas_client::list
 /// One hook's work, on the worker: what to print on stdout, if anything,
 /// and why it gave up, if it did.
 pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, version: &str) -> (Option<String>, Option<String>) {
+    run_holding(args, stdin, env, version, &|| {}, &AtomicBool::new(false), daemon::held::HOLD)
+}
+
+/// `run`, a permission prompt the daemon holds for the phone (D12) waited
+/// on up to `hold`, `holding` told first so the caller stops bounding the
+/// hook by `GIVE_UP`; `stop` (a SIGTERM) ends the wait.
+pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, version: &str, holding: &dyn Fn(), stop: &AtomicBool, hold: Duration) -> (Option<String>, Option<String>) {
     let (Some(h), Some(event)) = (args.first().and_then(|w| harness(w)), args.get(1)) else {
         return (None, Some(format!("`gruntas hook {}`: say a harness (claude, codex, pi) and an event", args.join(" "))));
     };
@@ -617,7 +645,7 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
         | HookEvent::ToolStart { session, .. }
         | HookEvent::ToolEnd { session, .. }
         | HookEvent::Stop { session, .. }
-        | HookEvent::PermissionRequest { session }
+        | HookEvent::PermissionRequest { session, .. }
         | HookEvent::PermissionDenied { session } => session.cwd.clone(),
         HookEvent::Usage { .. } => None,
     };
@@ -635,7 +663,14 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
         Activity::Deregister { .. } | Activity::HeavyStart { .. } | Activity::HeavyEnd { .. } | Activity::TurnEnd { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::List { .. } | Activity::ListTask { .. } => std::os::unix::net::UnixStream::connect(&socket).map_err(|e| format!("no daemon on {}: {e}", socket.display())),
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
-    match stream.and_then(|s| talk(s, &cwd, version, activity)) {
+    let answered = stream.and_then(|s| talk(s, &cwd, version, activity));
+    if let Ok(Answer { hold: Some(id), .. }) = &answered {
+        holding();
+        let until = std::time::Instant::now() + hold;
+        let dir = socket.parent().unwrap_or(Path::new("/"));
+        return (daemon::held::wait(dir, id, until, daemon::held::POLL, stop).output(), None);
+    }
+    match answered {
         // Never two blocks in a row: one the harness carries on from is
         // the last (`stop_hook_active`), unless a person's answer replaced
         // a rule answer since, which the daemon hands once (the
@@ -769,17 +804,34 @@ pub fn main(args: &[String], version: &str) -> i32 {
             Err(e) => note(&env, &format!("SessionEnd: not handed to the background ({e}): deregistering here")),
         }
     }
+    // A held permission prompt (D12) waits for the phone: a SIGTERM (Claude
+    // Code's, when its own dialog says No), a SIGINT or a SIGHUP ends the
+    // wait, withdrawing it.
+    if args.get(1).map(String::as_str) == Some("PermissionRequest") {
+        extern "C" fn stopped(_: libc::c_int) {
+            STOP.store(true, Ordering::Relaxed);
+        }
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the handler only stores to an atomic, which is
+            // async-signal-safe.
+            unsafe { libc::signal(signal, stopped as *const () as libc::sighandler_t) };
+        }
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     {
-        let (args, version) = (args.to_vec(), version.to_string());
+        let (args, version, held) = (args.to_vec(), version.to_string(), tx.clone());
         std::thread::spawn(move || {
             let env = |k: &str| std::env::var(k).unwrap_or_default();
-            let _ = tx.send(run(&args, std::io::stdin().lock(), &env, &version));
+            let holding = move || _ = held.send(None);
+            let _ = tx.send(Some(run_holding(&args, std::io::stdin().lock(), &env, &version, &holding, &STOP, daemon::held::HOLD)));
         });
     }
+    let gave_up = || (None, Some(format!("{}: gave up after {} ms", args.join(" "), GIVE_UP.as_millis())));
     let (stdout, why) = match rx.recv_timeout(GIVE_UP) {
-        Ok(r) => r,
-        Err(_) => (None, Some(format!("{}: gave up after {} ms", args.join(" "), GIVE_UP.as_millis()))),
+        Ok(Some(r)) => r,
+        // Held: waited on past `GIVE_UP`, the wait bounding itself.
+        Ok(None) => rx.recv().ok().flatten().unwrap_or_else(gave_up),
+        Err(_) => gave_up(),
     };
     // Never `println!`: a closed stdout would panic, and the release build
     // aborts on a panic, which the harness would see as a failed hook.
@@ -791,6 +843,9 @@ pub fn main(args: &[String], version: &str) -> i32 {
     }
     0
 }
+
+/// Set by a SIGTERM while a permission prompt is held.
+static STOP: AtomicBool = AtomicBool::new(false);
 
 /// Notes why a hook gave up in `hook.log`, beside the daemon's socket.
 /// Best effort: a hook that cannot log still never fails.

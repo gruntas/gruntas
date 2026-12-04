@@ -1,8 +1,10 @@
 //! A person's sealed records (the assistant's spec, D3), standing in for
 //! the registry's (gruntas/cloud `registry/`, `Api::V1::Users::
 //! RecordsController` and `PersonRecord`, ticket AS02): kind `assistant`,
-//! `notebook` or `id_key` (the central state store's id key, its spec's
-//! D6), one row per person and kind, latest only, bytes it never
+//! `notebook`, `approvalKeys` (the Telegram spec's D10), `assistantV2`
+//! (its D14: the attributed assistant record), which the registry takes
+//! too, or `id_key` (the central state store's id key, its spec's D6), one
+//! row per person and kind, latest only, bytes it never
 //! opens. A write names the revision it replaces and is stored only if
 //! that is the stored one; a read names the revision the device has and
 //! gets nothing when the stored one is not above it. Both calls are signed
@@ -18,7 +20,7 @@ use crate::sync::{blob, burst, caller};
 use jiff::Timestamp;
 
 /// The kinds there are.
-const KINDS: [&str; 3] = ["assistant", "notebook", "id_key"];
+const KINDS: [&str; 5] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key"];
 /// The most sealed bytes a record takes (`PersonRecord::SEALED_BYTES`).
 const SEALED_BYTES: usize = gruntas_client::assistant::MAX_SEALED;
 /// The highest revision: whole numbers a JSON client reads back exactly.
@@ -39,7 +41,7 @@ fn person(req: &Req) -> String {
 }
 
 fn kind_of(kind: &str) -> Result<(), Resp> {
-    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook or id_key", None)) }
+    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2 or id_key", None)) }
 }
 
 /// Room for the hex of a full record and its JSON around it

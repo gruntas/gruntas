@@ -1,0 +1,16 @@
+/* The inbox (inbox/inbox.ts): Needs you and Sessions, in the Mini App and at /inbox. */
+.tabs { display: flex; gap: .25rem; margin-bottom: .75rem; position: sticky; top: 0; background: Canvas; padding: .25rem 0; }
+.tab { flex: 1; border: 0; border-bottom: 2px solid transparent; background: none; }
+.tab.on { border-bottom-color: currentColor; font-weight: 600; }
+.card { border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: .6rem; padding: .6rem .8rem; margin: 0 0 .75rem; }
+.card[data-ringed] { border-color: Highlight; }
+.card h2 { font-size: 1rem; margin: .25rem 0; overflow-wrap: anywhere; unicode-bidi: plaintext; white-space: pre-wrap; }
+.card p { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.kind, .meta, .hint { font-size: .85rem; opacity: .75; margin: .2rem 0; }
+.machine { font-size: .95rem; margin: 1rem 0 .4rem; }
+.gruntas { font-weight: 600; }
+.options { flex-wrap: wrap; justify-content: flex-start; }
+.words { width: 100%; min-height: 4rem; font: inherit; box-sizing: border-box; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; max-height: 20rem; overflow: auto; }
+.done { font-weight: 600; }
+.refused, .problem { color: color-mix(in srgb, CanvasText 60%, red); }

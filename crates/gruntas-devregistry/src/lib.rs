@@ -34,6 +34,7 @@ mod page;
 mod pairing_requests;
 mod pairings;
 mod records;
+mod rings;
 mod runs;
 mod state;
 mod status;
@@ -245,6 +246,10 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // for any key. Its device listing has no route left at all.
         ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // The Mini App's side of a pairing `gruntas telegram` opened, under
+        // the pairing session's id alone (the Telegram spec, D6): a stand-in
+        // for the registry train's route.
+        (_, ["v1", "telegram", "pairing", rest @ ..]) => pairings::telegram_route(a, req, &m, rest).unwrap_or_else(no_such_endpoint),
         // Session reads are signed, as the registry has them: the key alone
         // reads nothing.
         (_, ["v1", "sessions"]) if get => sync::signed(a, req, |a, req, _| sync::list_sessions(a, req)),
@@ -285,7 +290,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -305,6 +310,8 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_status_layer"]) if get => status::seen(a),
         // The central state store as stored, every field (R-CST-2).
         (_, ["_state_store"]) if get => state::seen(a),
+        // The rings kept (the Telegram spec, D7).
+        (_, ["_rings"]) if get => rings::seen(a),
         _ => no_such_endpoint(),
     }
 }
@@ -334,6 +341,12 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         // random statistics id (R-STA-5, R-STA-6).
         (_, ["devices", id, "status_board"]) if get => status::show_board(a, req, id),
         ("PUT", ["statistics", id]) => status::put_statistics(a, req, id),
+        // A machine's ring, on its key alone (the Telegram spec, D7, D15).
+        ("POST", ["rings"]) => rings::create(a, req),
+        // The person's ring preferences, from the Mini App (D8), signed by
+        // one of their devices: a stand-in for the registry train's route.
+        ("PUT", ["ring_preferences"]) => sync::signed(a, req, |a, req, _| rings::put_preferences(a, req)),
+        (_, ["ring_preferences"]) if get => sync::signed(a, req, |a, req, _| rings::show_preferences(a, req)),
         // The person's sealed records, the assistant's and its notebook
         // (the assistant's spec, D3), signed by one of their devices.
         ("PUT", ["records", _]) if records::oversized(req) => records::too_large(),

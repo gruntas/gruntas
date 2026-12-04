@@ -19,8 +19,11 @@
 //! its reply. A plan step and a rule answer carry their basis
 //! (`assistant::basis`), which the target checks in place of `steer` and
 //! `decide`.
-//! A browser device sends only `ping`, `lists`, `decide`, `message` and
-//! `interrupt` (`BROWSER_MAY`); a host refuses every other `not_for_browser`.
+//! And `lower`, a setting narrowed (Telegram spec, D10, D11): `remote`,
+//! `steer`, `decide` or `permissions`, applied only when it narrows.
+//! A browser device sends what the host's `remote` setting takes
+//! (`remote::Remote`): a command above it is refused `remote_too_low`,
+//! naming the level that takes it; one no level takes, `not_for_browser`.
 //! A browser's steers and answers carry the person as their origin, which
 //! the `steer` and `decide` settings (they govern agents) let through, as
 //! a terminal's person does (`steer` module docs).
@@ -42,6 +45,7 @@
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
 use crate::protocol::{BudgetLimits, ModelRef, Origin, PermissionMode};
+use crate::remote::{Lowered, Remote};
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -150,6 +154,15 @@ pub enum HostCommand {
     /// The person's words to the assistant (D15), on the designated
     /// machine: answered `reply` when the run they start ends.
     AssistantRequest(AssistantAsk),
+    /// `setting` narrowed to `value` (Telegram spec, D10, D11), taken from
+    /// any device at every `remote` level. Answered `lowered` with the
+    /// value now set, or refused `widen_on_terminal` for a value wider
+    /// than the current one, which only a person at a terminal sets.
+    Lower { setting: Lowered, value: String },
+    /// What a ring's nonce names (the Telegram spec, D7), on the machine
+    /// that rang. Answered `ring`, or refused `unknown_ring` for a nonce it
+    /// does not hold or held for over 7 days.
+    Ring(crate::ring::RingQuery),
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -289,6 +302,10 @@ pub struct DecideRequest {
     pub decision: String,
     pub choice: crate::lists::Choice,
     pub origin: Origin,
+    /// A permission prompt's Allow (the Telegram spec, D12): the approval
+    /// key's signature over its input hash (`approval::Act::Permission`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::approval::Approval>,
 }
 
 /// The longest message text a `message` carries: far within the 16 KB a
@@ -319,8 +336,13 @@ pub mod refusal {
     /// A host that knows the command but does not answer it yet: the
     /// god agent's build in progress, its message naming the ticket.
     pub const NOT_YET: &str = "not_yet";
-    /// A command a browser device may not send (`BROWSER_MAY`).
+    /// A command no `remote` level takes from a browser device.
     pub const NOT_FOR_BROWSER: &str = "not_for_browser";
+    /// A command a browser device may send at a wider `remote` setting
+    /// than this host's: the message names the level and how to raise it.
+    pub const REMOTE_TOO_LOW: &str = "remote_too_low";
+    /// A `lower` whose value widens the setting: only a terminal does that.
+    pub const WIDEN_ON_TERMINAL: &str = "widen_on_terminal";
     // A `decide` or `lists` refused carries a `lists::Refusal`'s code
     // (`over_cap`, `unknown_task`, `already_answered`, `not_permitted`, …).
 }
@@ -554,17 +576,11 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 15] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
+const KNOWN: [&str; 17] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
 pub const ASSISTANT_COMMANDS: [&str; 5] = ["repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
-
-/// The command types a host accepts from a browser device (browser-device
-/// spec, D9): what the dashboard needs. A command not named here is refused
-/// from a browser, so one added later stays closed to it until it is added
-/// here on purpose.
-pub const BROWSER_MAY: [&str; 5] = ["ping", "lists", "decide", "message", "interrupt"];
 
 /// The host's answer to a command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -605,6 +621,10 @@ pub enum HostAnswer {
     Ledger(Box<LedgerPage>),
     /// The answer to an `assistantRequest`.
     Reply(Box<AssistantReply>),
+    /// The answer to a `lower`: the setting and the value it has now.
+    Lowered { setting: Lowered, value: String },
+    /// The answer to a `ring`: what the nonce names.
+    Ring(Box<crate::ring::Rang>),
 }
 
 impl HostAnswer {
@@ -656,29 +676,48 @@ pub fn seal_command(c: &HostCommand, id: &str, me: &DeviceId, to: &DeviceId, key
 /// A command delivered to `me` under `id`, said to be `from`, opened. `Err`
 /// is one that does not open, which gets no answer: an answer would need a
 /// key the sender proved it holds. `Ok(Err(answer))` opened but cannot run
-/// — an unknown `type`, a prompt too long — and `answer` is what to send.
+/// — an unknown `type`, a prompt too long, a browser's command above
+/// `remote`, this host's setting — and `answer` is what to send.
 ///
 /// The sender must be on the verified list `chain`, and not the recovery
 /// device, which runs nothing; the command must be sealed under the list's
 /// current generation, since a device removed since still holds the older
-/// ones.
-pub fn open_command(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Result<HostCommand, HostAnswer>, String> {
+/// ones. Whether it is a browser is its kind on that list.
+#[allow(clippy::too_many_arguments)]
+pub fn open_command(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain, remote: Remote) -> Result<Result<HostCommand, HostAnswer>, String> {
     // Bounded by what a host takes, not by what today's registry carries:
     // a registry that carries more meets the host's own limit.
     let json = open(sealed, MAX_PROMPT + MAX_SEALED, Label::HostCommand, &binding(id, from, me), from, keys, chain, "command")?;
     let typed: serde_json::Value = serde_json::from_slice(&json).map_err(|_| format!("the command from {from} is not JSON"))?;
-    let browser = chain.devices().iter().any(|d| d.id() == *from && d.kind == Kind::Browser);
-    Ok(admit(typed, from, browser))
+    let devices = chain.devices();
+    let browser = devices.iter().any(|d| d.id() == *from && d.kind == Kind::Browser);
+    let machine = devices.iter().find(|d| d.id() == *me).map_or("this machine", |d| d.name.as_str());
+    Ok(admit(typed, from, browser.then_some(Browser { remote, machine })))
+}
+
+/// What a host takes from a browser device: its `remote` setting, and its
+/// own name on the list, which a refusal names.
+#[derive(Debug, Clone, Copy)]
+pub struct Browser<'a> {
+    pub remote: Remote,
+    pub machine: &'a str,
 }
 
 /// A command opened from `from` as JSON, judged: `Err` is the refusal to
-/// answer with. `browser` is whether `from` is a browser device, which
-/// takes only `BROWSER_MAY` and whose steers carry the person's origin.
-pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: bool) -> Result<HostCommand, HostAnswer> {
+/// answer with. `browser` is set when `from` is a browser device, which
+/// takes what its `remote` setting takes and whose steers carry the
+/// person's origin.
+pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<'_>>) -> Result<HostCommand, HostAnswer> {
     let kind = typed.get("type").and_then(|t| t.as_str()).unwrap_or_default().to_string();
-    if browser && !BROWSER_MAY.contains(&kind.as_str()) {
-        return Err(HostAnswer::refused(refusal::NOT_FOR_BROWSER, format!("a browser may send only {}, not {:?}", BROWSER_MAY.join(", "), kind.escape_debug().to_string())));
+    if let Some(b) = browser
+        && !b.remote.takes(&kind)
+    {
+        return Err(match Remote::needed(&kind) {
+            Some(needed) => HostAnswer::refused(refusal::REMOTE_TOO_LOW, format!("{0} doesn't take this from a phone. On {0}, run gruntas remote {1}.", b.machine, needed.name())),
+            None => HostAnswer::refused(refusal::NOT_FOR_BROWSER, format!("a browser may send only {}, not {:?}", Remote::Full.commands().join(", "), kind.escape_debug().to_string())),
+        });
     }
+    let browser = browser.is_some();
     if !KNOWN.contains(&kind.as_str()) {
         return Err(HostAnswer::refused("unknown_command", format!("this host does not know the command {kind:?} — upgrade gruntas on it")));
     }
@@ -753,6 +792,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
+        HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }
 }

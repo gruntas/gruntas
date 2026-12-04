@@ -420,6 +420,10 @@ pub struct Pairing {
     pub sealed_reply: String,
     #[serde(default, deserialize_with = "nullable")]
     pub joiner_ack: String,
+    /// The Mini App's approval key, hex of the JSON it published, written
+    /// after the acknowledgement of a pairing `gruntas telegram` opened.
+    #[serde(default, deserialize_with = "nullable")]
+    pub approval_key: String,
     #[serde(default, deserialize_with = "nullable")]
     pub expires_at: String,
     #[serde(default, deserialize_with = "nullable")]
@@ -1043,6 +1047,17 @@ impl Client {
         self.call::<Value>("PUT", &path, Some(body), ATTEMPTS, None).map(|_| ())
     }
 
+    /// Asks the registry to ring the person (the Telegram spec, D7, D15):
+    /// `ring` is `gruntas_client::ring::RingRequest`, content-free, and
+    /// nothing else is sent. The API key's alone, as the counts are; the
+    /// registry deduplicates by its digest. Tried once: the caller's outbox
+    /// tries again (`gruntas_harness::sync::rings::flush`).
+    pub fn ring<T: Serialize>(&self, ring: &T) -> Result<(), Error> {
+        let body = json!({ "ring": ring });
+        let path = format!("{}/rings", self.user_path()?);
+        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
     /// The counts last sent under `statistics_id`, as the registry holds
     /// them: the counts' fields, and `updated_at` by the registry's clock.
     /// `no_statistics` when none were sent.
@@ -1086,6 +1101,15 @@ impl Client {
     /// so an open that landed and is sent again is `pairing_open`.
     pub fn open_pairing(&self) -> Result<Pairing, Error> {
         Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": {} })), 1, None)?.0)
+    }
+
+    /// A's open for `gruntas telegram` (the Telegram spec, D6): the pairing
+    /// routed to the Mini App by `session`, 128 random bits in hex that the
+    /// QR carries. It routes; the code is the secret, and never travels.
+    /// `taken` names the Telegram devices already listed, so the Mini App
+    /// names itself apart from them.
+    pub fn open_telegram_pairing(&self, session: &str, taken: &[String]) -> Result<Pairing, Error> {
+        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session, "telegram_names": taken } })), 1, None)?.0)
     }
 
     /// The one open pairing of the person this key speaks for, as a new

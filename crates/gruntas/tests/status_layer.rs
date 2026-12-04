@@ -1289,6 +1289,10 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
     assert_eq!(v["data"]["daemon"]["mode"], "on_demand", "{v}");
     // And what it printed before, where it printed it (R-SRV-13).
     assert_eq!((v["data"]["pid"].as_u64(), v["data"]["idleExitMs"].as_u64()), (data["daemon"]["pid"].as_u64(), Some(600_000)), "{v}");
+    // `service` as it was, the file's path (null: not installed), until
+    // 2026-12-11; `server status` has it as {platform, file, unit}.
+    let unit = if cfg!(target_os = "macos") { "com.gruntas.host" } else { "gruntas-host.service" };
+    assert_eq!((&v["data"]["service"], data["service"]["unit"].as_str()), (&serde_json::Value::Null, Some(unit)), "{v}");
     let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
     assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(4), Some("server_limited"), Some("limited")), "{v}");
 }

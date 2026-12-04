@@ -288,7 +288,7 @@ mod tests {
         let reg = |id: &str| Activity::Register(Registration { session_id: id.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None });
         let mut t = tasks::Tasks::default();
         t.apply(&reg("kept"), "2026-11-23T12:00:00Z");
-        t.apply(&Activity::PermissionRequest { session_id: "kept".into() }, "2026-11-23T12:00:01Z");
+        t.apply(&Activity::PermissionRequest { session_id: "kept".into(), tool_name: None, tool_input: None }, "2026-11-23T12:00:01Z");
         t.save(&dir).unwrap();
         let mut r = registry::Registry::default();
         r.apply(&reg("kept"));

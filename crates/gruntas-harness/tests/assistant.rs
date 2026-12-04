@@ -133,7 +133,7 @@ fn as03_two_terminals_changing_the_focus_and_a_rule_at_once_both_land() {
     };
     let busy = Busy { inner: store(&p, &r, "laptop"), other: &other };
     let written = laptop.update_assistant(&busy, &reader(&p), &p.device("laptop").signing, |rec| rec.focus = None);
-    assert!(matches!(written, Err(Problem::Conflict { kind: RecordKind::Assistant, .. })), "{written:?}");
+    assert!(matches!(written, Err(Problem::Conflict { kind: RecordKind::AssistantV2, .. })), "{written:?}");
     assert!(written.unwrap_err().to_string().contains("kept changing"));
 }
 
@@ -169,12 +169,14 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     drop(k);
     // Even with the record it kept gone (a terminal's process shares the
     // home, not the memory), what it saw is kept.
-    std::fs::remove_file(dir.join("assistant-assistant-record.json")).unwrap();
+    std::fs::remove_file(dir.join("assistant-assistantV2-record.json")).unwrap();
     let old = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
-    r.set_row(RecordKind::Assistant, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
+    let laptop = p.device("laptop");
+    let old = gruntas_client::assistant::attributed::attribute(None, &AssistantRecord::default(), &old, &p.id, &laptop.id(), &laptop.signing).unwrap();
+    r.set_row(RecordKind::AssistantV2, Stored { revision: 2, device: None, sealed: p.seal("laptop", &old, 2).unwrap() });
     let mut restarted = keeper(&p, "host", Some(dir.clone()));
     let problems = restarted.refresh(&store(&p, &r, "host"), &reader(&p));
-    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Assistant, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }, ..]), "{problems:?}");
+    assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::AssistantV2, revision: 2, why: RecordRefusal::LowerRevision { seen: 3, got: 2 } }, ..]), "{problems:?}");
     assert!(problems[0].to_string().contains("lower_revision"), "{}", problems[0]);
     assert!(restarted.assistant().is_none(), "nothing older than seen is taken");
     // A device with nothing seen takes it: the check is this device's memory.
@@ -192,6 +194,208 @@ fn as03_a_notebook_from_a_non_designated_device_and_a_lower_revision_are_refused
     let problems = theirs.refresh(&rq.as_device(p.device("host").id()), &reader(&q));
     assert!(!problems.iter().any(|p| matches!(p, Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
     assert_eq!(theirs.assistant().map(|o| o.revision), Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// TG04 (Telegram spec D14): a phone's rule counts on a machine while its
+/// approval key is pinned there, and stops counting at once when the pin
+/// is removed, though the record did not change.
+#[test]
+fn tg04_an_unpinned_key_stops_its_entries_counting_on_the_next_refresh() {
+    use gruntas_client::approval::{ApprovalKey, PINS_KEY};
+    use gruntas_client::assistant::attributed::{self, BrowserWrite};
+    let p = Person::with_browsers("person-1", &["laptop", "desktop", "host"], &["phone"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    let (key, phone) = (ApprovalKey::from_seed(&[7; 32]).unwrap(), p.device("phone"));
+    let rule = Rule { id: "rule-9".into(), project: "github.com/acme/app".into(), kind: "merge-order".into(), list: None, labels: vec!["merge".into(), "wait".into()], answer: "merge".into(), statement: "Merge when green.".into(), accepted_at: "2026-11-29T09:00:00Z".into() };
+    let at = p.reader(None);
+    let put = attributed::browser_put(r.row(RecordKind::AssistantV2).as_ref(), &at, &BrowserWrite::AcceptRule { rule }, &phone.id(), &phone.signing, Some(&key), 1_790_000_000_000).unwrap();
+    store(&p, &r, "phone").put(RecordKind::AssistantV2, &put.sealed, put.revision, put.replaces).unwrap();
+    let dir = home("tg04-pins");
+    let pin = |pinned: bool| {
+        let pins = if pinned { serde_json::json!([{ "device": phone.id().to_string(), "fingerprint": key.fingerprint() }]) } else { serde_json::json!([]) };
+        std::fs::write(dir.join(gruntas_api::home::CONFIG), serde_json::json!({ PINS_KEY: pins }).to_string()).unwrap();
+    };
+    pin(true);
+    let mut k = keeper(&p, "host", Some(dir.clone()));
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().record.rules.len(), 1, "pinned: counted");
+    pin(false);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert!(k.assistant().unwrap().record.rules.is_empty(), "unpinned: no longer counted");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// TG04 review: an older release wrote the old kind on past the
+/// attributed record's revision; a machine holding the old kind still
+/// takes the attributed record, and follows it from its own revision on,
+/// an `off` included.
+#[test]
+fn tg04_the_attributed_record_is_taken_below_an_old_kind_revision_and_followed() {
+    use gruntas_client::assistant::attributed;
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    let on = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
+    r.set_row(RecordKind::Assistant, Stored { revision: 10, device: None, sealed: p.seal("laptop", &on, 10).unwrap() });
+    let dir = home("tg04-race");
+    let mut k = keeper(&p, "host", Some(dir.clone()));
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().revision, 10);
+    let laptop = p.device("laptop");
+    let v2 = |record: &AssistantRecord, revision: u64| {
+        let body = attributed::attribute(None, &AssistantRecord::default(), record, &p.id, &laptop.id(), &laptop.signing).unwrap();
+        r.set_row(RecordKind::AssistantV2, Stored { revision, device: None, sealed: p.seal("laptop", &body, revision).unwrap() });
+    };
+    v2(&on, 9);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(k.assistant().unwrap().revision, 9, "taken below the old kind's revision");
+    let off = gruntas_client::assistant::designation::turn_off(&on).unwrap().0;
+    v2(&off, 10);
+    assert!(k.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!((k.assistant().unwrap().revision, k.assistant().unwrap().record.epoch), (10, 2), "and followed: the off is seen");
+    assert_eq!(gruntas_harness::sync::records::seen_assistant(&dir, &p.id, &p.device("host").id()), 10);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The phone with only its daily device key, no approval key: `change`
+/// applied to the attributed record as written, sealed by the phone one
+/// revision up and put over it, as any paired device can.
+fn daily_key_writes(p: &Person, r: &MemoryRegistry, change: impl FnOnce(&mut gruntas_client::assistant::attributed::AttributedRecord)) {
+    let f = gruntas_client::assistant::attributed::follow(&store(p, r, "phone"), &p.reader(None)).unwrap().unwrap();
+    let (mut written, revision) = (f.written.unwrap(), f.opened.revision);
+    change(&mut written);
+    store(p, r, "phone").put(RecordKind::AssistantV2, &p.seal("phone", &written, revision + 1).unwrap(), revision + 1, revision).unwrap();
+}
+
+/// The record as a terminal or a host command on `name` reads it: with the
+/// floors kept in `dir` (`records::seen_floors`), as `gruntas assistant`
+/// and the host's `followed` do.
+fn read_on(p: &Person, r: &MemoryRegistry, name: &str, dir: &std::path::Path) -> AssistantRecord {
+    let floors = gruntas_harness::sync::records::seen_floors(dir, &p.id, &p.device(name).id());
+    let at = gruntas_client::assistant::OpenRecord { floors: &floors, attributed: true, ..p.reader(None) };
+    gruntas_client::assistant::attributed::follow(&store(p, r, name), &at).unwrap().unwrap().opened.record
+}
+
+/// TG04 review (Major 1): a rule a machine deleted is never counted again
+/// on a machine that saw it deleted, when the phone's daily key alone puts
+/// the machine-signed entry back: not by the daemon, not after a restart,
+/// not by a terminal or a host command reading with the floors kept.
+#[test]
+fn tg04_a_deleted_rule_put_back_by_a_daily_key_never_counts_again() {
+    let p = Person::with_browsers("person-1", &["laptop", "desktop", "host"], &["phone"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| rec.rules = vec![rule("rule-1")]).unwrap();
+    let dir = home("tg04-tombstone");
+    let mut host = keeper(&p, "host", Some(dir.clone()));
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(host.assistant().unwrap().record.rules.len(), 1);
+    let entry = gruntas_client::assistant::attributed::follow(&store(&p, &r, "host"), &p.reader(None)).unwrap().unwrap().written.unwrap().rules[0].clone();
+    assert_eq!(entry.device, p.device("desktop").id().to_string(), "a machine signed it");
+
+    keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| rec.rules.clear()).unwrap();
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert!(host.assistant().unwrap().record.rules.is_empty(), "deleted");
+
+    // The attack: the old entry put back with nothing but the daily key.
+    daily_key_writes(&p, &r, |w| w.rules.push(entry.clone()));
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let held = host.assistant().unwrap();
+    assert_eq!(held.signer, p.device("phone").id(), "the phone's write was taken");
+    assert!(held.record.rules.is_empty(), "the deleted rule does not count again: {:?}", held.record.rules);
+    drop(host);
+    let mut restarted = keeper(&p, "host", Some(dir.clone()));
+    restarted.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert!(restarted.assistant().unwrap().record.rules.is_empty(), "nor after a restart");
+    assert!(read_on(&p, &r, "host", &dir).rules.is_empty(), "nor by a terminal or a host command");
+    // A machine that never saw it deleted has nothing to hold it to.
+    let unseen = home("tg04-tombstone-none");
+    assert_eq!(read_on(&p, &r, "laptop", &unseen).rules.len(), 1);
+    // A rule accepted again is a new entry, and counts.
+    keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| rec.rules.push(Rule { id: "rule-2".into(), accepted_at: "2026-11-30T08:00:00Z".into(), ..rule("rule-1") })).unwrap();
+    restarted.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert_eq!(restarted.assistant().unwrap().record.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["rule-2"]);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(unseen);
+}
+
+/// TG04 review (Major 2): a reach narrowed under the same epoch is never
+/// widened again by the phone's daily key putting the older machine-signed
+/// designation back: a machine that accepted the narrower one counts the
+/// older one as none, the assistant off. The narrowing is signed a second
+/// above the lease start before it, though its machine's clock is behind.
+#[test]
+fn tg04_a_narrowed_reach_put_back_by_a_daily_key_counts_as_off() {
+    let p = Person::with_browsers("person-1", &["laptop", "desktop", "host"], &["phone"]);
+    let r = MemoryRegistry::new();
+    turned_on(&p, &r, "desktop");
+    let dir = home("tg04-designation-floor");
+    let mut host = keeper(&p, "host", Some(dir.clone()));
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let host_id = p.device("host").id().to_string();
+    assert!(host.assistant().unwrap().record.current().unwrap().reach.contains(&host_id));
+    let wide = gruntas_client::assistant::attributed::follow(&store(&p, &r, "host"), &p.reader(None)).unwrap().unwrap().written.unwrap().designation.unwrap();
+
+    // Renewed from a terminal whose clock is an hour behind, the host left
+    // out of the reach.
+    keeper(&p, "desktop", None)
+        .update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| {
+            let d = rec.designation.as_mut().unwrap();
+            d.reach.retain(|x| *x != host_id);
+            d.lease_start = "2026-11-29T07:00:00Z".into();
+        })
+        .unwrap();
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let narrow = host.assistant().unwrap().record.current().unwrap().clone();
+    assert!(!narrow.reach.contains(&host_id));
+    assert_eq!(narrow.lease_start, "2026-11-29T08:00:01Z", "a second above the lease start before it");
+
+    // The attack: the wider designation put back with the daily key alone.
+    daily_key_writes(&p, &r, |w| w.designation = Some(wide.clone()));
+    assert!(host.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let held = host.assistant().unwrap();
+    assert_eq!(held.signer, p.device("phone").id(), "the phone's write was taken");
+    assert!(held.record.current().is_none(), "the older designation counts as none: {:?}", held.record.designation);
+    drop(host);
+    let mut restarted = keeper(&p, "host", Some(dir.clone()));
+    restarted.refresh(&store(&p, &r, "host"), &reader(&p));
+    assert!(restarted.assistant().unwrap().record.current().is_none(), "nor after a restart");
+    assert!(read_on(&p, &r, "host", &dir).current().is_none(), "nor by a terminal or a host command");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// TG04 review 3, the Keeper's half: a daemon holding the old kind asks for
+/// the attributed record from what it holds itself, not from the seen file
+/// it shares with the terminal: once a terminal on the same machine took
+/// the attributed record, the daemon still takes it, below the old kind's
+/// revision it holds.
+#[test]
+fn tg04_a_keeper_takes_the_attributed_record_another_process_accepted_first() {
+    use gruntas_client::assistant::attributed;
+    let p = Person::new("person-1", &["laptop", "desktop", "host"]);
+    let r = MemoryRegistry::new();
+    let on = p.designated("laptop", &["laptop", "desktop", "host"], LEASE);
+    r.set_row(RecordKind::Assistant, Stored { revision: 10, device: None, sealed: p.seal("laptop", &on, 10).unwrap() });
+    let dir = home("tg04-keeper-own");
+    let mut daemon = keeper(&p, "host", Some(dir.clone()));
+    assert!(daemon.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(daemon.assistant().unwrap().revision, 10, "the old kind");
+    let laptop = p.device("laptop");
+    let focused = AssistantRecord { focus: Some("billing".into()), ..on.clone() };
+    let body = attributed::attribute(None, &AssistantRecord::default(), &focused, &p.id, &laptop.id(), &laptop.signing).unwrap();
+    r.set_row(RecordKind::AssistantV2, Stored { revision: 9, device: None, sealed: p.seal("laptop", &body, 9).unwrap() });
+    // A terminal of the same machine (its own Keeper, the same home)
+    // takes it first: the shared seen file says an attributed record was
+    // accepted.
+    let mut terminal = keeper(&p, "host", Some(dir.clone()));
+    assert!(terminal.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    assert_eq!(terminal.assistant().unwrap().revision, 9);
+    assert!(gruntas_harness::sync::records::seen_attributed(&dir, &p.id, &p.device("host").id()));
+    // The daemon, still holding the old kind at 10, takes it too.
+    assert!(daemon.refresh(&store(&p, &r, "host"), &reader(&p)).is_empty());
+    let held = daemon.assistant().unwrap();
+    assert_eq!((held.revision, held.record.focus.as_deref()), (9, Some("billing")), "the attributed record, below the old kind's revision");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -817,6 +1021,62 @@ fn as05_after_30_hours_offline_the_brief_reports_the_gap() {
         assert!(triggers.gaps().is_empty(), "no gap at {now}");
     }
     assert!(runs.started.iter().all(|t| matches!(t, Trigger::Brief { gaps } if gaps.len() <= 1)));
+}
+
+/// TG07 (the Telegram spec, D13): the evening wrap starts at its time,
+/// local, once a day, and late after a daemon that was down at that time;
+/// it never starts while off, and turned on past its time it waits for
+/// the next day.
+#[test]
+fn tg07_the_wrap_starts_at_its_time_once_late_after_a_daemon_was_down_and_never_while_off() {
+    use as05::*;
+    use gruntas_harness::sync::triggers::{Trigger, Triggers};
+    // 18:30 in a zone two hours east: 16:30 UTC.
+    let tz = TimeZone::fixed(jiff::tz::offset(2));
+    let dir = scratch("wrap");
+    let mut runs = Runs::default();
+
+    // Off all day: nothing.
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    let mut now = at("2026-11-29T06:00:00Z");
+    while now < at("2026-11-29T23:00:00Z") {
+        triggers.wrap(now, None, &mut runs);
+        now += secs(60);
+    }
+    assert!(runs.started.is_empty(), "no wrap while off: {:?}", runs.started);
+
+    // On at 18:30 local the next day: once, at its time.
+    let mut now = at("2026-11-30T06:00:00Z");
+    while now < at("2026-11-30T21:00:00Z") {
+        triggers.wrap(now, Some("18:30"), &mut runs);
+        if runs.started.is_empty() {
+            assert!(now < at("2026-11-30T16:30:00Z"), "no wrap at 18:30 local");
+        } else {
+            assert!(now >= at("2026-11-30T16:30:00Z"), "a wrap before its time at {now}");
+        }
+        now += secs(30);
+    }
+    assert_eq!(runs.started, [Trigger::Wrap], "one wrap at 18:30 local");
+
+    // A restart doesn't wrap twice the same day. Down at the next day's
+    // time and back two hours later, it starts the wrap it missed.
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    triggers.wrap(at("2026-11-30T21:00:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 1);
+    let mut triggers = Triggers::load(&dir, tz.clone());
+    triggers.wrap(at("2026-12-01T18:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started, [Trigger::Wrap, Trigger::Wrap], "the missed wrap, late");
+    triggers.wrap(at("2026-12-01T19:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 2, "once");
+
+    // Off, then on again past its time: nothing until the next day's.
+    triggers.wrap(at("2026-12-02T10:00:00Z"), None, &mut runs);
+    let mut triggers = Triggers::load(&dir, tz);
+    triggers.wrap(at("2026-12-02T20:00:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 2, "turned on past its time, no wrap that day");
+    triggers.wrap(at("2026-12-03T16:30:00Z"), Some("18:30"), &mut runs);
+    assert_eq!(runs.started.len(), 3, "the next day's wrap");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// What AS05's tests share: machines that answer `changes` from a log, a
@@ -1743,10 +2003,10 @@ mod as08 {
         judge(p, desktop, "desktop", "desktop", 4, Setting::On, renewed_at).unwrap();
 
         // A hostile registry replaying the first revision is refused, the record held kept.
-        let first = registry.row(RecordKind::Assistant).unwrap();
+        let first = registry.row(RecordKind::AssistantV2).unwrap();
         let mut replay = first.clone();
         replay.revision = 99;
-        registry.set_row(RecordKind::Assistant, replay);
+        registry.set_row(RecordKind::AssistantV2, replay);
         assert!(desktop.refresh(p, registry).is_err(), "the replay is refused");
         assert_eq!(desktop.record().epoch, 4);
     }
@@ -1850,8 +2110,8 @@ mod as08 {
         write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 2, at(T0)));
         assert!(refresh(&p, &registry, &mut desktop));
         assert!(desktop.record().current().is_some());
-        let row = registry.row(RecordKind::Assistant).unwrap();
-        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { sealed: vec![0; 64], ..row.clone() });
+        let row = registry.row(RecordKind::AssistantV2).unwrap();
+        registry.set_row(RecordKind::AssistantV2, gruntas_client::assistant::Stored { sealed: vec![0; 64], ..row.clone() });
         let d = p.device("server");
         let store = registry.as_device(d.id());
         let at_ = p.reader(None);
@@ -1868,14 +2128,14 @@ mod as08 {
         let body = r#"{"epoch":"a newer shape"}"#;
         let laptop = p.device("laptop");
         let revision = written.revision + 1;
-        let message = gruntas_client::assistant::signed_message(RecordKind::Assistant, &p.id, revision, &laptop.id(), body.as_bytes());
-        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::Assistant, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
-        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecord, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
-        registry.set_row(RecordKind::Assistant, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
+        let message = gruntas_client::assistant::signed_message(RecordKind::AssistantV2, &p.id, revision, &laptop.id(), body.as_bytes());
+        let signed = gruntas_client::assistant::SignedRecord { kind: RecordKind::AssistantV2, person: p.id.clone(), revision, signer: laptop.id().to_string(), body: body.into(), signature: gruntas_client::e2e::hex(&laptop.signing.sign_record(&message).unwrap()) };
+        let sealed = gruntas_client::e2e::seal_to_person(&p.keys, p.chain.generation(), gruntas_client::e2e::Label::AssistantRecordV2, p.id.as_bytes(), &serde_json::to_vec(&signed).unwrap()).unwrap();
+        registry.set_row(RecordKind::AssistantV2, gruntas_client::assistant::Stored { revision, device: Some(laptop.id().to_string()), sealed });
         assert!(matches!(designation::update(&w, designation::turn_off), Err(designation::UpdateError::Record(_))));
         let kept = designation::overwrite_off(&w).unwrap_err();
         assert!(kept.to_string().contains("not overwritten") && kept.to_string().contains("upgrade"), "{kept}");
-        assert_eq!(registry.row(RecordKind::Assistant).unwrap().revision, revision, "nothing was written");
+        assert_eq!(registry.row(RecordKind::AssistantV2).unwrap().revision, revision, "nothing was written");
     }
 
     /// After a device's removal rotates the user key: a record its writer,
@@ -1900,12 +2160,12 @@ mod as08 {
         let registry = MemoryRegistry::new();
         write(&p, &registry, "laptop", |r| designation::turn_on(r, &want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let (off, turned) = designation::update(&w, designation::turn_off).unwrap();
         assert_eq!((turned, off.record.epoch, off.revision), (Turned::Off, 2, 2));
-        let row = registry.row(RecordKind::Assistant).unwrap();
+        let row = registry.row(RecordKind::AssistantV2).unwrap();
         assert_eq!(gruntas_client::e2e::person_generation(&row.sealed).unwrap(), chain.generation(), "sealed under the new generation");
 
         // The server wrote it and is removed: no device vouches for it, so `off` writes over it.
@@ -1913,14 +2173,14 @@ mod as08 {
         let server_want = designate(&p, "server", &["server", "desktop"]);
         write(&p, &registry, "server", |r| designation::turn_on(r, &server_want, 0, at(T0)));
         let (chain, keys) = rotate("server");
-        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None };
+        let at_ = gruntas_client::assistant::OpenRecord { person: &p.id, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
         let store = registry.as_device(d.id());
         let w = Writer { store: &store, at: &at_, me: &d.id(), signing: &d.signing };
         let refused = designation::update(&w, designation::turn_off).unwrap_err();
         assert!(refused.to_string().contains("not on your device list"), "{refused}");
         let (written, replaced) = designation::overwrite_off(&w).expect("no listed device vouches for it");
         assert_eq!((replaced, written.record.epoch, written.record.current()), (1, 2, None));
-        let opened = gruntas_client::assistant::open_stored(&registry.row(RecordKind::Assistant).unwrap(), &at_).unwrap();
+        let opened = gruntas_client::assistant::attributed::open_attributed(&registry.row(RecordKind::AssistantV2).unwrap(), &at_).unwrap().opened;
         assert_eq!((opened.revision, opened.record.epoch), (2, 2), "the new list opens the record that stops it");
     }
 
@@ -2481,10 +2741,10 @@ mod as10 {
         assert!(matches!(&problems[..], [Problem::Refused { kind: RecordKind::Notebook, .. }]), "{problems:?}");
         assert!(gruntas_harness::sync::assistant::unjudgeable(&problems).is_none());
         let stranger = Person::new("person-1", &["elsewhere"]);
-        let revision = r.row(RecordKind::Assistant).unwrap().revision + 1;
-        r.set_row(RecordKind::Assistant, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &AssistantRecord::default(), revision).unwrap() });
+        let revision = r.row(RecordKind::AssistantV2).unwrap().revision + 1;
+        r.set_row(RecordKind::AssistantV2, Stored { revision, device: None, sealed: stranger.seal("elsewhere", &gruntas_client::assistant::attributed::AttributedRecord::default(), revision).unwrap() });
         let problems = k.refresh(&store(&p, &r, "desktop"), &reader(&p));
-        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::Assistant, .. })), "{problems:?}");
+        assert!(matches!(gruntas_harness::sync::assistant::unjudgeable(&problems), Some(Problem::Refused { kind: RecordKind::AssistantV2, .. })), "{problems:?}");
 
         // This machine's `assistant` setting: none named is on; off, or a
         // value that does not read, refuses everything the assistant sends.
@@ -2546,7 +2806,7 @@ fn as11_a_persons_answer_replaces_a_rule_answer_until_applied_and_an_agent_cant_
     .unwrap();
     let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
     let agent = Origin { role: None, kind: OriginKind::Agent, session_id: Some(OTHER.into()), device: None, attendance: None, via: None };
-    let give = |d: &str, o: &str, origin: &Origin| gruntas_harness::sync::lists::answer(&dir, &sessions, "person-1", "desk", &DecideRequest { decision: d.into(), choice: Choice::Option(o.into()), origin: origin.clone() }, jiff::Timestamp::now()).unwrap();
+    let give = |d: &str, o: &str, origin: &Origin| gruntas_harness::sync::lists::answer(&dir, &sessions, "person-1", "desk", &DecideRequest { decision: d.into(), choice: Choice::Option(o.into()), origin: origin.clone(), approval: None }, jiff::Timestamp::now()).unwrap();
     let held = || Store::read(&dir, jiff::Timestamp::now()).unwrap();
 
     // The holder is handed the rule answer as Gruntas's, the person's standing answer.
@@ -3418,6 +3678,8 @@ mod as05b {
         steps: Mutex<Vec<(DeviceId, HostCommand)>>,
         /// Machines announced offline now.
         down: Mutex<Vec<DeviceId>>,
+        /// Plan steps refused rather than delivered.
+        refusing: Mutex<bool>,
     }
 
     impl Fleet for Machines {
@@ -3431,6 +3693,7 @@ mod as05b {
             Ok(match command {
                 HostCommand::Changes { since } => HostAnswer::Changes(since_in(dir, since)),
                 HostCommand::Lists(q) => HostAnswer::Lists(Box::new(read_page(dir, q, *self.now.lock().unwrap()).unwrap())),
+                HostCommand::PlanStep(_) if *self.refusing.lock().unwrap() => HostAnswer::refused("no_session", "no such session here"),
                 HostCommand::PlanStep(req) => {
                     self.steps.lock().unwrap().push((*to, command.clone()));
                     HostAnswer::Delivered { session: match &req.step { gruntas_client::assistant::Step::Message { session, .. } => session.clone(), _ => String::new() } }
@@ -3486,7 +3749,7 @@ mod as05b {
         let (laptop_dir, desktop_dir) = (dir("laptop"), dir("desktop"));
         let mut watch = Watch::default();
         desktop_lists(&desktop_dir, &mut watch, t0());
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
 
         let desktop = p.device("desktop").id().to_string();
         let script = ScriptedRun::new()
@@ -3632,7 +3895,7 @@ mod as05b {
         }
         let mut watch = Watch::default();
         desktop_lists(&desktop_dir, &mut watch, t0());
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
         let adapter = |d: &Designation| account_adapter(&home, &laptop_dir, d);
         let laptop_store = store(&p, &r, "laptop");
         let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
@@ -3683,7 +3946,7 @@ mod as05b {
         };
         terminal(&|rec| *rec = on.clone());
         let (laptop_dir, desktop_dir) = (dir("only-laptop"), dir("only-desktop"));
-        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default() };
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
         let never = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { panic!("nothing runs") };
         let (laptop_store, desktop_store) = (store(&p, &r, "laptop"), store(&p, &r, "desktop"));
         let laptop_w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &never };
@@ -3733,6 +3996,128 @@ mod as05b {
         let continued = Ledger::read(&desktop_dir).unwrap();
         assert!(continued.entries().is_empty());
         assert_eq!(continued.head(), head, "the new machine's ledger starts at the old one's last hash");
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// A recording stand-in for the registry's ring endpoint.
+    #[derive(Default)]
+    struct Rang(Mutex<Vec<gruntas_client::ring::RingRequest>>);
+
+    impl gruntas_harness::sync::rings::Ringer for Rang {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            self.0.lock().unwrap().push(r.clone());
+            Ok(())
+        }
+    }
+
+    /// TG06 (the Telegram spec, D7): the designated machine rings the brief
+    /// it kept, once, and a plan step its target refused, once; its nonce
+    /// opens the brief and the step.
+    #[test]
+    fn tg06_the_designated_machine_rings_the_brief_and_a_failed_plan_step_once() {
+        use gruntas_client::assistant::{plans, Plan};
+        use gruntas_client::ring::{Class, Item};
+        use gruntas_harness::sync::rings;
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.designation.as_mut().unwrap().brief = "10:01".into();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("tg06-laptop"), dir("tg06-desktop"));
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::new(true) };
+        let script = ScriptedRun::new().saying("Your brief.");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let rang = Rang::default();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(3) {
+            *fleet.now.lock().unwrap() = now;
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+            now += SignedDuration::from_secs(10);
+        }
+        assert_eq!(*runs.lock().unwrap(), [RunKind::Brief]);
+
+        // A plan the person approved, its one step refused by its target.
+        let desktop = p.device("desktop").id().to_string();
+        let step = serde_json::from_value(json!({"type": "message", "machine": desktop, "session": HOLDER, "text": "Use Postgres."})).unwrap();
+        let plan = Plan { id: "p-1".into(), steps: vec![step], proposed_at: now.to_string() };
+        keeper(&p, "laptop", None).update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| n.plans.push(plan.clone())).unwrap();
+        let mut phone = keeper(&p, "desktop", None);
+        assert!(phone.refresh(&store(&p, &r, "desktop"), &reader(&p)).is_empty());
+        let approved = plans::approve(&phone.assistant().unwrap().record, &plan, &p.device("desktop").id(), now).unwrap();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = approved.clone()).unwrap();
+        for _ in 0..3 {
+            now += SignedDuration::from_secs(10);
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+        }
+
+        let sent = rang.0.lock().unwrap().clone();
+        assert_eq!(sent.iter().map(|r| (r.class, r.count, r.machine.as_str(), r.fingerprint.clone())).collect::<Vec<_>>(), [(Class::Brief, 1, "laptop", p.device("laptop").id().to_string()), (Class::PlanFailed, 1, "laptop", p.device("laptop").id().to_string())]);
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+            HostAnswer::Ring(r) => r.item,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(item(&sent[0].nonce), Item::Brief { .. }));
+        assert_eq!(item(&sent[1].nonce), Item::PlanStep { plan: "p-1".into(), step: 0 });
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// TG07 (the Telegram spec, D7, D13): the brief at the record's own
+    /// time and the wrap at its time each run once and ring once with their
+    /// class; the wrap is kept beside the briefs, marked one, within
+    /// `MAX_BRIEFS`, and its nonce opens it.
+    #[test]
+    fn tg07_the_brief_and_the_wrap_ring_once_each_and_the_wrap_is_kept_with_the_briefs() {
+        use gruntas_client::assistant::{Brief, MAX_BRIEFS};
+        use gruntas_client::ring::{Class, Item};
+        use gruntas_harness::sync::rings;
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        // The record's own brief time wins over the designation's.
+        on.designation.as_mut().unwrap().brief = "23:00".into();
+        on.brief_at = Some("10:01".into());
+        on.wrap_at = Some("10:02".into());
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("tg07-laptop"), dir("tg07-desktop"));
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
+        let script = ScriptedRun::new().saying("Billing shipped; nothing runs overnight.");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        // A notebook already holding as many briefs as it keeps.
+        let old: Vec<Brief> = (0..MAX_BRIEFS).map(|i| Brief { id: format!("old-{i}"), at: t0().to_string(), text: "An old brief.".into(), ..Brief::default() }).collect();
+        keeper(&p, "laptop", None).update_notebook(&laptop_store, &reader(&p), &p.device("laptop").signing, |n| n.briefs = old.clone()).unwrap();
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let rang = Rang::default();
+        let mut now = t0();
+        while now < t0() + SignedDuration::from_mins(4) {
+            *fleet.now.lock().unwrap() = now;
+            daemon.look(&w, now);
+            rings::flush(&laptop_dir, &rang, "laptop", &p.device("laptop").id(), now).unwrap();
+            now += SignedDuration::from_secs(10);
+        }
+        assert_eq!(*runs.lock().unwrap(), [RunKind::Brief, RunKind::Wrap]);
+
+        let sent = rang.0.lock().unwrap().clone();
+        assert_eq!(sent.iter().map(|r| (r.class, r.count)).collect::<Vec<_>>(), [(Class::Brief, 1), (Class::Wrap, 1)], "each rings once with its class");
+        let briefs = daemon.keeper().notebook().unwrap().record.briefs.clone();
+        assert_eq!(briefs.len(), MAX_BRIEFS, "within the cap");
+        let [.., brief, wrap] = briefs.as_slice() else { panic!("{briefs:?}") };
+        assert!(!brief.wrap && wrap.wrap, "the wrap kept beside the brief, marked one: {briefs:?}");
+        assert_eq!(wrap.text, "Billing shipped; nothing runs overnight.");
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+            HostAnswer::Ring(r) => (r.class, r.item),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(item(&sent[0].nonce), (Class::Brief, Item::Brief { brief: brief.id.clone() }));
+        assert_eq!(item(&sent[1].nonce), (Class::Wrap, Item::Wrap { wrap: wrap.id.clone() }));
         let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
     }
 }

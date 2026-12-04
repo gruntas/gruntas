@@ -1633,6 +1633,11 @@ pub enum ServerFrame {
         /// block (the assistant's D10).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         renewed: bool,
+        /// For a `permissionRequest` this machine holds for the phone (the
+        /// Telegram spec, D12): the decision of kind `permission` its hook
+        /// waits on. None: the hook returns at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold: Option<String>,
     },
     /// The answer to `lists`: its reply, or why not, a refusal's code and
     /// words (`lists::Refusal`).
@@ -1671,14 +1676,27 @@ pub enum Activity {
     /// A command on the heavy list started, as tool call `toolCallId`.
     HeavyStart { session_id: String, tool_call_id: String },
     /// And ended.
-    HeavyEnd { session_id: String, tool_call_id: String },
+    HeavyEnd {
+        session_id: String,
+        tool_call_id: String,
+        /// The call's `permission::call_key`, from Claude Code's hook:
+        /// a prompt held for it was answered in the session's own dialog
+        /// (the Telegram spec, D12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     /// A turn of the session ended: the heavy commands it had not ended
     /// count no more. Answered with `reportDue` when it did work it has
     /// not reported.
     TurnEnd { session_id: String },
     /// A tool call of the session ended (`PostToolUse`): work its agent
     /// has not reported yet. Not sent for the report tool's own call.
-    ToolEnd { session_id: String },
+    ToolEnd {
+        session_id: String,
+        /// As `HeavyEnd`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     /// The session's agent reported its status (`gruntas_report`, D2):
     /// answered with the session's Task as it now stands, or
     /// `not_registered`. The daemon stamps it with its own clock.
@@ -1689,8 +1707,16 @@ pub enum Activity {
         report: crate::status::Report,
     },
     /// A permission prompt waits on the person: the session is
-    /// input-required until its next activity (D3).
-    PermissionRequest { session_id: String },
+    /// input-required until its next activity (D3). With the tool and its
+    /// input, the daemon may hold it for the phone (the Telegram spec, D12):
+    /// it answers with the decision to wait on (`hold`).
+    PermissionRequest {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_input: Option<serde_json::Value>,
+    },
     /// The session did something the daemon keeps nothing else of (a tool
     /// call off the heavy list, a refused permission): its last activity,
     /// and the end of a permission prompt.
