@@ -249,7 +249,7 @@ fn r_host_4_a_long_refusal_is_cut_to_fit_what_the_registry_carries() {
 fn r_hand_4_a_take_and_its_answer_open_on_the_other_side() {
     let w = world();
     let c = chain(&w);
-    let take = HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/home/someone/clone".into(), origin: None };
+    let take = HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/home/someone/clone".into(), origin: None, from_log: None };
     let sealed = host_command::seal_command(&take, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(take.clone()));
     let taken = HostAnswer::Taken { session_id: "0190f3c2-0000-7000-8000-000000000001".into() };
@@ -259,7 +259,7 @@ fn r_hand_4_a_take_and_its_answer_open_on_the_other_side() {
     let seal = |json: &[u8]| e2e::seal_to_person(&keys(1), 1, Label::HostCommand, &host_command::binding(ID, &w.phone.id(), &w.host.id()), json).unwrap();
     let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap();
     let extra = br#"{"type":"take","sessionId":"0190f3c2-0000-7000-8000-000000000001","cwd":"/w","permissionMode":"unhinged"}"#;
-    assert_eq!(open(&seal(extra)), Ok(HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/w".into(), origin: None }));
+    assert_eq!(open(&seal(extra)), Ok(HostCommand::Take { session_id: "0190f3c2-0000-7000-8000-000000000001".into(), cwd: "/w".into(), origin: None, from_log: None }));
     for bad in [br#"{"type":"take","sessionId":"--help","cwd":"/w"}"#.as_slice(), br#"{"type":"take","cwd":"/w"}"#] {
         let Err(HostAnswer::Refused { code, .. }) = open(&seal(bad)) else { panic!("opened") };
         assert_eq!(code, "bad_command");
@@ -725,7 +725,7 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
                     got.unwrap_or_else(|a| panic!("{name} from a browser at {}: {a:?}", level.name()));
                 }
                 Some(n) => assert_eq!(got, Err(HostAnswer::refused("remote_too_low", format!("studio doesn't take this from a phone. On studio, run gruntas remote {}.", n.name()))), "{name} at {}", level.name()),
-                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, message, interrupt, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
+                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, message, interrupt, continue, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
             }
         }
         // Never refused for being a browser's when it is not one.
@@ -737,11 +737,12 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
 
 /// TG02 (D10): the default is steer, which takes what a browser took
 /// before the setting: ping, lists, decide, message and interrupt, and
-/// `lower`, taken at every level.
+/// `lower`, taken at every level; and since the central store, `continue`
+/// (a take from the synced log, central state D18).
 #[test]
 fn tg02_the_default_is_steer_and_takes_what_a_browser_took_before() {
     assert_eq!(Remote::default(), Remote::Steer);
-    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt"]);
+    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt", "continue"]);
     assert_eq!(Remote::Off.commands(), ["ping", "lower"]);
 }
 
@@ -792,7 +793,8 @@ fn bc07_every_command_the_host_knows_is_classified() {
     // a nested enum's tags (a repository read's, a basis's) are not commands.
     let schema = serde_json::to_value(schemars::schema_for!(HostCommand)).unwrap();
     let known: std::collections::BTreeSet<&str> = schema["oneOf"].as_array().unwrap().iter().map(|v| v["properties"]["type"]["const"].as_str().expect("each variant is tagged")).collect();
-    let classified: std::collections::BTreeSet<&str> = classified.into_iter().filter(|t| *t != "someFutureCommand").collect();
+    // `continue` is a `take` from the synced log, classified on its own.
+    let classified: std::collections::BTreeSet<&str> = classified.into_iter().filter(|t| *t != "someFutureCommand" && *t != "continue").collect();
     if let Some(t) = classified.difference(&known).next() {
         panic!("{t} is no command the host knows");
     }
@@ -911,7 +913,7 @@ fn as01_the_assistants_commands_are_held_to_their_shapes() {
     bad.push(HostCommand::AssistantRequest(gruntas_core::host_command::AssistantAsk { text: "brief me".into(), origin: the_assistant() }));
     bad.push(HostCommand::Message { session: GOD_SESSION.into(), text: "go".into(), origin: gruntas_core::protocol::Origin { role: Some(gruntas_core::protocol::OriginRole::Assistant), ..agent() } });
     bad.push(HostCommand::Interrupt { session: GOD_SESSION.into(), origin: gruntas_core::protocol::Origin { role: Some(gruntas_core::protocol::OriginRole::Assistant), ..agent() } });
-    bad.push(HostCommand::Take { session_id: GOD_SESSION.into(), cwd: "/w".into(), origin: Some(gruntas_core::protocol::Origin { role: Some(gruntas_core::protocol::OriginRole::Assistant), ..agent() }) });
+    bad.push(HostCommand::Take { session_id: GOD_SESSION.into(), cwd: "/w".into(), origin: Some(gruntas_core::protocol::Origin { role: Some(gruntas_core::protocol::OriginRole::Assistant), ..agent() }), from_log: None });
     bad.push(HostCommand::Ledger(gruntas_core::host_command::LedgerQuery { page: Some(String::new()) }));
     for c in bad {
         assert!(matches!(open(&seal(&c)), Err(HostAnswer::Refused { ref code, .. }) if code == "bad_command"), "{c:?}");

@@ -686,9 +686,16 @@ fn log_id_for(ctx: &Ctx, id: &str) -> Option<String> {
 /// its repository. Nothing moves until this machine has shown it can run
 /// the session — its instance here by name, signed in, its model reachable,
 /// a backend's repository trusted — so a refusal leaves it on its host.
+///
+/// `--from-log` continues it here instead, for a session whose host is
+/// asleep (central state D18): with no host to bundle its uncommitted
+/// work, it goes on from its synced log and the repository's pushed
+/// commits, and its uncommitted work stays on the sleeping machine.
 pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use gruntas_harness::sync::{handoff, store};
-    let session = one(args, "take")?;
+    let from_log = args.iter().any(|a| a == "--from-log");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--from-log").cloned().collect();
+    let session = one(&args, "take")?;
     if !gruntas_harness::log::valid_id(&session) {
         return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
     }
@@ -705,8 +712,10 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     match api.show_sync_session(&session).ok().and_then(|s| s.lease) {
         Some(l) if l.device == me => return Err(fail("already_here", format!("this machine hosts session {session} already"))),
+        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sync take {session}` without --from-log"))),
         Some(_) => {}
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again"))),
+        None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again — or `gruntas sync take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -771,6 +780,49 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}); hosting it until interrupted", gruntas_harness::sync::commands::moved_line(&session), applied.cwd.display(), applied.worktree.branch());
     let _held = applied.held;
     host_loop(ctx, &session, &applied.cwd, Some(handed))
+}
+
+/// `gruntas sync take --from-log` (central state D18): the session, whose
+/// host is asleep, continued here from its synced log in a fresh worktree
+/// of this clone at its pushed commits (`origin/HEAD` once fetched, else
+/// `HEAD`), then hosted. Its uncommitted work stays on the sleeping
+/// machine. The session keeps its id, so a list it holds follows it
+/// (D16): this machine's daemon rules on it from now on.
+fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &Client, events: Vec<serde_json::Value>) -> Result<(), Error> {
+    use gruntas_harness::sync::handoff;
+    let home = ready_here(ctx, session, &events, cwd)?;
+    let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
+    handoff::check_local_log(&sessions, session, &events).map_err(|e| fail("handoff_refused", e))?;
+    let git = |args: &[&str]| gruntas_api::git::command(cwd).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let _ = git(&["fetch", "--quiet", "origin"]);
+    let base = git(&["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"]).or_else(|| git(&["rev-parse", "--verify", "HEAD^{commit}"])).ok_or_else(|| fail("handoff_failed", format!("{} is not a clone with a commit to continue session {session} from", cwd.display())))?;
+    // The machine it last ran on, as its index names it: what the moved
+    // line says it came from.
+    let k = keys(ctx)?;
+    let from = api
+        .show_sync_session(session)
+        .ok()
+        .and_then(|s| {
+            let key = gruntas_harness::sync::store::open_session_key(&s, session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).ok()?;
+            gruntas_harness::sync::store::open_index(&key, session, &s.sealed_index).ok()
+        })
+        .and_then(|i| i.host.map(|h| h.device))
+        .unwrap_or_default();
+    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() };
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
+    let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
+    let undo = |e: Error| {
+        let _ = gruntas_harness::worktree::discard(&applied.worktree);
+        e
+    };
+    if let Some(home) = &home {
+        handoff::place_transcript(&bundle, home, &applied.cwd).map_err(|e| undo(fail("handoff_failed", e)))?;
+    }
+    let me = k.device.to_string();
+    handoff::restore_log(&sessions, session, &events, &applied.cwd, &me, &from).map_err(|e| undo(fail("handoff_failed", e)))?;
+    let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}) from its synced log; uncommitted work on its last machine stays there; hosting it until interrupted", gruntas_harness::sync::commands::moved_line(session), applied.cwd.display(), applied.worktree.branch());
+    let _held = applied.held;
+    host_loop(ctx, session, &applied.cwd, None)
 }
 
 /// Whether the session can run here (R-INST-5, R-CRED-1): the instance its

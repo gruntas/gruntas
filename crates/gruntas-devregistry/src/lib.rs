@@ -290,7 +290,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -310,6 +310,8 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_status_layer"]) if get => status::seen(a),
         // The central state store as stored, every field (R-CST-2).
         (_, ["_state_store"]) if get => state::seen(a),
+        // The pushes a hint sent (central state D10, R-CST-20).
+        (_, ["_pushes"]) if get => state::pushes_seen(a),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         _ => no_such_endpoint(),

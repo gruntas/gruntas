@@ -119,6 +119,9 @@ pub struct State {
     approval: Vec<PersonKey>,
     /// Said of the last page applied: records refused, a fork kept out.
     problems: Vec<String>,
+    /// Each list's holder session and project, as the last view opened
+    /// them.
+    held: Vec<(String, String)>,
 }
 
 /// A machine as the store shows it.
@@ -278,6 +281,12 @@ impl State {
         Ok(())
     }
 
+    /// Whether a list this browser opened from the store, of `project`, is
+    /// held by `session`: what a continue may name.
+    pub fn holds(&self, session: &str, project: &str) -> bool {
+        self.held.iter().any(|(s, p)| s.eq_ignore_ascii_case(session) && p == project)
+    }
+
     /// The cursor the feed is asked from next.
     pub fn cursor(&self) -> u64 {
         self.cache.cursor
@@ -364,7 +373,7 @@ impl State {
     }
 
     /// What the inbox draws, at `now_ms`, for the browser `me`.
-    pub fn view(&self, me: &DeviceId, now_ms: i64, keys: &UserKeys, chain: &Chain, more: bool) -> StoreView {
+    pub fn view(&mut self, me: &DeviceId, now_ms: i64, keys: &UserKeys, chain: &Chain, more: bool) -> StoreView {
         let r = Reader { keys, chain };
         let mut problems = self.problems.clone();
         let Some(ids) = &self.ids else {
@@ -412,6 +421,7 @@ impl State {
                 list: record.list,
             });
         }
+        self.held = lists.iter().map(|l| (l.list.holder.session.clone(), l.list.project.clone())).collect();
         let refused = self.cache.records.iter().filter(|(_, c)| matches!(c.kind, Kind::List | Kind::Session)).count().saturating_sub(lists.len() + sessions.len());
         if refused > 0 {
             problems.push(format!("{refused} of your store's records did not open on this browser"));

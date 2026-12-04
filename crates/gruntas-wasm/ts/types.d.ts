@@ -73,7 +73,8 @@ export type CommandRequest =
   | { type: "ring"; nonce: string }
   | { type: "assistantRequest"; text: string }
   | { type: "ledger"; page?: string | null }
-  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string };
+  | { type: "lower"; setting: "remote" | "steer" | "decide" | "permissions"; value: string }
+  | { type: "continue"; session: string; project: string; via?: string | null };
 
 /** A signed request, for the dashboard to send as it is. */
 export interface SignedRequest {

@@ -233,6 +233,16 @@ pub enum CommandRequest {
     Ledger { page: Option<String> },
     /// A setting of the target narrowed (D10, D11): every level takes it.
     Lower { setting: gruntas_core::remote::Lowered, value: String },
+    /// The holder session of a list the store shows, its machine asleep,
+    /// continued on the target from its synced log and pushed commits, in
+    /// the target's clone of the list's project (central state D18): a
+    /// `take` with `fromLog`. Only for a list this browser opened.
+    Continue {
+        session: String,
+        project: String,
+        #[serde(default)]
+        via: Option<String>,
+    },
 }
 
 /// The ring preferences' route under the person (D8, the registry train's
@@ -663,6 +673,11 @@ impl Browser {
             }
             command_of(request, &l.name)?
         };
+        if let CommandRequest::Continue { session, project, .. } = request
+            && !self.store.as_ref().is_some_and(|st| st.holds(session, project))
+        {
+            return Err("that session holds no list of that project in the store this browser opened".into());
+        }
         let id = uuid();
         let l = self.ready()?;
         let sealed = host_command::seal_command(&command, &id, &l.device.id(), &to, &l.keys, l.chain.generation())?;
@@ -1079,6 +1094,12 @@ fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> 
                 return Err("a ring's nonce is 32 lowercase hex digits".into());
             }
             HostCommand::Ring(gruntas_core::ring::RingQuery { nonce: nonce.clone() })
+        }
+        CommandRequest::Continue { session: s, project, via } => {
+            if project.is_empty() || project.chars().count() > lists::MAX_NOTE || lists::clean(project) != *project {
+                return Err("that is not a repository a continue names".into());
+            }
+            HostCommand::Take { session_id: session(s)?, cwd: String::new(), origin: Some(person(browser, via)?), from_log: Some(project.clone()) }
         }
         CommandRequest::AssistantRequest { text } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
