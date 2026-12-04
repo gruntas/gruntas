@@ -2566,8 +2566,8 @@ mod cs10 {
     fn cs10_an_inbox_answer_reaches_accepted_by_the_holders_machine_with_no_decide_command() {
         use super::cs09;
         let (p, mut b) = cs09::person();
-        let desk_dir = std::env::temp_dir().join(format!("gruntas-cs10-e2e-{}-{}", std::process::id(), gruntas_store::new_id()));
-        std::fs::create_dir_all(desk_dir.join("home/sessions")).unwrap();
+        let desk_machine = Machine::new("e2e-desk");
+        let desk_dir = desk_machine.dir.clone();
         let desk = Shared::connect(Keys { api: Arc::new(p.desk.client(&p.url)), device: p.desk.device.id(), signing: SigningKey::from_secret(&p.desk.signing.secret_bytes()[..]).unwrap(), keys: UserKeys::new(p.keys.newest().clone(), []).unwrap(), chain: p.chain.clone() }).unwrap();
         // The desk pinned the browser's approval key, on a terminal.
         let browser = p.chain.devices().iter().find(|d| d.kind == DeviceKind::Browser).unwrap().id();
@@ -2607,7 +2607,8 @@ mod cs10 {
         let view = cs09::catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
         assert_eq!(cs09::mine(&view), [("queued".to_string(), None)]);
 
-        // The desk's daemon, woken by its feed, rules and applies.
+        // One pass of the desk's ruler (its feed wakes it in the daemon),
+        // which rules and applies.
         let sessions = desk_dir.join("home/sessions");
         let applied = answers::rule(&Holder { dir: &desk_dir, sessions: &sessions, here: &|s| s == HOLDER, hosted: &|s| s == HOLDER }, &desk, now()).unwrap();
         assert_eq!(applied, vec![decision.clone()]);
@@ -2618,6 +2619,5 @@ mod cs10 {
         assert_eq!(d.answer.map(|a| (a.choice, a.by.kind)), Some((Choice::Option("b".into()), OriginKind::Person)));
         let feed = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
         assert!(feed.commands.is_empty(), "no decide command: {:?}", feed.commands);
-        let _ = std::fs::remove_dir_all(&desk_dir);
     }
 }
