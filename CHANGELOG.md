@@ -19,16 +19,6 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-## [2026.12.2] - 2026-12-04
-
-**Every machine of yours is ready for work from boot, and idle machines take
-it.** `gruntas server install` makes this machine's daemon a server that
-starts at boot on Linux (at login on macOS) and keeps running, and
-`gruntas server status` says in one line whether it serves your other
-machines, with one command for each thing in the way. A laptop on battery
-takes no one else's work, so first run now offers the server on every
-machine; and a delegated task goes to a machine with clearly more room.
-
 ### Added
 
 - **The same inbox in your browser: keys.gruntas.com/inbox.** A browser
@@ -46,6 +36,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   the browser now carries the ring's item too. A browser that isn't paired
   is told so, with a link to pairing. The page talks to the registry's API
   alone and runs no Telegram code.
+
 - **Needs you and Sessions in the Telegram Mini App.** Once unlocked, the
   Mini App shows what needs you across your machines: open decisions with
   Gruntas's recommendation (from the assistant's notebook) and the asking
@@ -62,6 +53,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   only for a decision or session the Mini App itself opened from that
   machine, and everything an agent wrote is drawn as text, never as markup.
   Commands from the Mini App say `via: telegram`.
+
 - **Talk to Gruntas from your phone: the Mini App's Gruntas tab.** Type to
   Gruntas ("Tell Gruntas…") and its reply shows when the run ends; your
   words go sealed to the assistant's machine, which only it and your devices
@@ -77,6 +69,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   second Face ID at that moment, and a machine counts them only under the
   approval key it pinned at a terminal. A machine below `remote full` is
   named in the refusal with the command that raises it there.
+
 - **Pair your phone from Telegram: `gruntas telegram`.** It shows a QR
   that opens the Gruntas Mini App in Telegram, and an 8-character code you
   type there; then Telegram's Face ID Allow, one Face ID, and two questions
@@ -96,6 +89,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   key origin's own code with its own minimal Telegram bridge (Telegram's
   script is never loaded); it alone may talk to the registry's API, and
   every other key-origin page keeps `connect-src 'none'`.
+
 - **Your phone's approval key reaches every machine, not just the one you
   paired it at.** Once paired, the Mini App publishes its approval key,
   signed by the phone's own device key, where `gruntas remote full` on any
@@ -104,6 +98,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   paired all the same and says your other machines can't list it yet; the
   next time you open the Mini App it asks a second Face ID and tries again
   (up to three times).
+
 - **Each machine sets how much your phone may do there: `gruntas remote`.**
   A browser device (the dashboard's, and soon Telegram's) used to get a
   fixed set of commands everywhere. Now each machine has a `remote` setting:
@@ -118,6 +113,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   gruntas remote full."). Any device can lower `remote`, `steer`, `decide`
   or `permissions` at once, at every level, but never raise one. Machines
   are unaffected.
+
 - **Pin your phone's approval key: `gruntas remote full` asks which.** A
   browser device can now hold a second key, its approval key, which only an
   unlock of its own opens (a second Face ID on the phone, a second passkey
@@ -132,6 +128,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   epoch, and starts at most 20 delegated sessions a day from plans a phone
   approved. A re-paired phone has a new key, which you pin again. The phone
   side that uses it comes with Telegram pairing.
+
 - **The assistant record says who added each rule and approval, so your
   phone can write it.** The record that bounds what the assistant may do is
   now kept in a new format: every rule, plan approval, lease renewal and
@@ -177,6 +174,7 @@ machine; and a delegated task goes to a machine with clearly more room.
   browser device may send, answers what it opened on. A registry that is down
   delays rings for up to a day and loses none. Telegram delivery comes with
   the registry's side.
+
 - **An evening wrap.** `gruntas assistant on --wrap 18:30` has the assistant
   write a short wrap of the day at that time on its machine: what finished
   today, what still waits on you, and what runs overnight with the next
@@ -205,6 +203,18 @@ machine; and a delegated task goes to a machine with clearly more room.
   prompt, as before. The plugin's `PermissionRequest` hook now has a
   600-second timeout. Your phone lowers the setting with `lower`, as it does
   `remote`.
+
+## [2026.12.2] - 2026-12-04
+
+**Every machine of yours is ready for work from boot, and idle machines take
+it.** `gruntas server install` makes this machine's daemon a server that
+starts at boot on Linux (at login on macOS) and keeps running, and
+`gruntas server status` says in one line whether it serves your other
+machines, with one command for each thing in the way. A laptop on battery
+takes no one else's work, so first run now offers the server on every
+machine; and a delegated task goes to a machine with clearly more room.
+
+### Added
 
 - **`gruntas server` says whether this machine serves your other machines.**
   `gruntas server` (or `gruntas server status`) prints one line on whether this
