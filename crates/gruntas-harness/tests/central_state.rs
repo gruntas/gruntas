@@ -55,6 +55,7 @@ mod cs03 {
     struct Daemon {
         a: Announcer,
         publisher: Publisher,
+        signing: SigningKey,
         name: &'static str,
     }
 
@@ -81,6 +82,7 @@ mod cs03 {
         let daemon = |m: &Machine, name: &'static str| Daemon {
             a: Announcer { api: Arc::new(m.client(&url)), keys: UserKeys::new(added.newest.clone(), []).unwrap(), chain: chain.clone(), device: m.device.id() },
             publisher: Publisher::signed_by(&m.signing),
+            signing: SigningKey::from_secret(&m.signing.secret_bytes()[..]).unwrap(),
             name,
         };
         let cache = std::env::temp_dir().join(format!("gruntas-cs03-{test}-{}", std::process::id()));
@@ -291,6 +293,13 @@ mod cs03 {
         let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
         assert_eq!(states(b), [("moving".to_string(), TaskState::InputRequired)], "bravo's word stands");
         assert!(states(a).is_empty() && a.reports.is_empty() && b.reports.is_empty(), "{a:?} {b:?}");
+        // alpha restarts, its board unchanged: it reads who wrote the
+        // record from its signature, and leaves it to bravo.
+        p.alpha.publisher = Publisher::signed_by(&p.alpha.signing);
+        p.alpha.publisher.publish(&board, &p.alpha.a, Instant::now()).unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        assert_eq!(states(machine(&reading, &p.bravo)), [("moving".to_string(), TaskState::InputRequired)], "after a restart too");
+        assert!(machine(&reading, &p.alpha).reports.is_empty(), "{reading:?}");
     }
 }
 

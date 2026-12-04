@@ -12,7 +12,9 @@
 //! replaces and chains from its sealed bytes; the versions are learnt from
 //! the store's snapshot when the publisher starts and after a conflict.
 //! A session taken from another machine keeps its record (one id per
-//! session), so its new host writes the next version over the old host's.
+//! session), so its new host writes the next version over the old host's;
+//! the old host, finding the record verifiably signed by another device
+//! while its own Task for the session is over, leaves it to that machine.
 //!
 //! **Reading** (`read`) catches up on the feed from the cursor this device
 //! last read to, into a local cache of the sealed records and the pin of
@@ -91,10 +93,14 @@ struct Mine {
     /// The session records this daemon writes: the Task last written, and
     /// when (none: not since the publisher started).
     written: BTreeMap<RecordId, (Option<Task>, Option<Instant>)>,
-    /// Session records this daemon wrote that another machine wrote over
-    /// since: the session was taken there, so this one writes it no more
-    /// while it stays on this board (D3: written only by its host).
-    yielded: BTreeSet<RecordId>,
+    /// Session records another of the person's machines wrote last, by a
+    /// signature this daemon verified. While its Task here is over (a
+    /// terminal state, or its harness not serving) the session was taken
+    /// there, and this daemon leaves it to that machine (D3: written only
+    /// by its host); a live Task here is this machine's to write.
+    taken: BTreeSet<RecordId>,
+    /// A write this tick conflicted: the store is read again next tick.
+    conflicted: bool,
     /// The ids and versions the last head named.
     named: Option<Vec<HeadEntry>>,
 }
@@ -168,18 +174,17 @@ impl Publisher {
             mine.sync(a)?;
         }
         let owed = self.head_owed;
+        mine.conflicted = false;
         let sessions = mine.write_sessions(board, a, now);
         let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
         if head.is_ok() {
             self.head_owed = false;
         }
-        let result = sessions.and(head);
-        if let Err((code, _)) = &result
-            && code == wire::CONFLICT
-        {
+        // Any conflict, whatever else failed, reads the store again.
+        if mine.conflicted || matches!(&head, Err((code, _)) if code == wire::CONFLICT) {
             mine.synced = false;
         }
-        result
+        sessions.and(head)
     }
 
     fn setup(&self, a: &Announcer) -> Result<Mine, Failed> {
@@ -192,7 +197,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), yielded: BTreeSet::new(), named: None })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), taken: BTreeSet::new(), conflicted: false, named: None })
     }
 }
 
@@ -205,7 +210,8 @@ impl Mine {
         // A tombstone learnt from a conflict stays: the snapshot does not
         // carry it.
         self.stored.retain(|_, (_, bytes)| bytes.is_empty());
-        let mut others = BTreeSet::new();
+        let reader = store::Reader { keys: &a.keys, chain: &a.chain };
+        self.taken.clear();
         for r in feed.records {
             let Some(id) = RecordId::parse(&r.id) else { continue };
             if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head) {
@@ -215,18 +221,18 @@ impl Mine {
                 if r.device.eq_ignore_ascii_case(&me) {
                     self.written.entry(id).or_insert((None, None));
                 } else {
-                    others.insert(id);
+                    // Who wrote it is the record's verified signature, not
+                    // what the registry says beside it.
+                    let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
+                    if let Ok((_, o)) = open_session(&stored, None, &self.ids, &reader)
+                        && o.signer != self.device
+                    {
+                        self.written.remove(&id);
+                        self.taken.insert(id);
+                    }
                 }
             }
             self.stored.insert(id, (r.version, r.sealed));
-        }
-        // One this daemon wrote and another machine wrote over since (the
-        // session taken there) is that machine's now; one gone from the
-        // store is written afresh.
-        let taken: Vec<RecordId> = self.written.keys().filter(|id| others.contains(id)).copied().collect();
-        for id in taken {
-            self.written.remove(&id);
-            self.yielded.insert(id);
         }
         self.synced = true;
         Ok(())
@@ -255,7 +261,8 @@ impl Mine {
         for t in &board.tasks {
             let id = self.ids.session(&t.id);
             wanted.insert(id);
-            if self.yielded.contains(&id) {
+            let live = !t.status.state.is_terminal() && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value == Health::Serving);
+            if self.taken.contains(&id) && !live {
                 continue;
             }
             let (last, at) = self.written.get(&id).cloned().unwrap_or((None, None));
@@ -270,14 +277,15 @@ impl Mine {
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
+                    self.taken.remove(&id);
                     self.written.insert(id, (Some(t.clone()), Some(now)));
                 }
                 Err(e) => {
+                    self.conflicted |= e.0 == wire::CONFLICT;
                     first.get_or_insert(e);
                 }
             }
         }
-        self.yielded.retain(|id| wanted.contains(id));
         let gone: Vec<RecordId> = self.written.keys().filter(|id| !wanted.contains(id)).copied().collect();
         for id in gone {
             let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
@@ -443,6 +451,9 @@ struct KeptPin {
     version: u64,
     /// Hex.
     hash: String,
+    /// The device whose verified signature it carried, hex.
+    #[serde(default)]
+    signer: String,
 }
 
 /// The reader's cache (D20): the cursor it read the feed to, the records
@@ -522,7 +533,7 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
     let mut cache = Cache::load(r.cache);
     let person = match r.api.user_id() {
         Ok(p) => p,
-        Err(e) if !cache.person.is_empty() => {
+        Err(e) if !cache.person.is_empty() && (e.code() == "network_unreachable" || e.status >= 500) => {
             reading.notes.push(unreachable("your account", &e));
             cache.person.clone()
         }
@@ -569,10 +580,10 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         Some(ids) => open_all(&mut cache, &changed, ids, &reader, &mut reading.notes),
         None => BTreeMap::new(),
     };
-    // Every session record opened, any signer's, at its version: one a
-    // head names that another machine wrote over was taken there (moved),
-    // not withheld.
-    let everywhere: BTreeMap<RecordId, u64> = opened.values().flat_map(|o| o.sessions.iter().map(|(id, v, ..)| (*id, *v))).collect();
+    // Every record this device accepted, at its version, with its verified
+    // signer, those removed since included: one a head names that another
+    // machine wrote over was taken there (moved), not withheld.
+    let everywhere: BTreeMap<RecordId, (u64, String)> = cache.pins.iter().filter_map(|(id, p)| Some((RecordId::parse(id)?, (p.version, p.signer.clone())))).collect();
     let devices = super::boards::listed(presences.iter().map(|p| (p.device.as_str(), p.online)), r.chain.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.id().to_string()));
     for (device, online) in devices {
         let key = device.to_ascii_lowercase();
@@ -643,7 +654,13 @@ fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Res
         }
     }
     let mut changed = Changed::new();
-    if snapshot {
+    let whole = pages.last().is_some_and(|f| !f.more);
+    if snapshot && !whole {
+        // Cut short at `PAGES`: what it holds is applied, nothing is taken
+        // as gone, and the next read starts again from the snapshot.
+        since = 0;
+    }
+    if snapshot && whole {
         // The snapshot is every live record: what the cache held and it
         // does not name is gone (or withheld, which the head catches).
         let live: HashSet<&str> = pages.iter().flat_map(|f| f.records.iter().map(|r| r.id.as_str())).collect();
@@ -724,7 +741,7 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
             }
         };
         let ((body, o), at) = (opened, at);
-        cache.pins.insert(name.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash) });
+        cache.pins.insert(name.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash), signer: o.signer.to_string() });
         let of = by.entry(o.signer.to_string()).or_default();
         match body {
             Err(head) => of.head = Some((head, at)),
@@ -781,7 +798,7 @@ fn id_key_of(api: &gruntas_api::Client, person: &str, reader: &store::Reader<'_>
 /// version or later was taken there, not withheld); last known when its
 /// head is not fresh. Whether the head named a record not served, or one
 /// at an older version.
-fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<RecordId, u64>, now: jiff::Timestamp) -> (Read, bool) {
+fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<RecordId, (u64, String)>, now: jiff::Timestamp) -> (Read, bool) {
     let mut reports = of.reports.clone();
     let head_received_at = of.head.as_ref().map(|(_, at)| *at);
     let fresh = online && head_received_at.is_some_and(|at| now.duration_since(at) <= jiff::SignedDuration::try_from(LAPSE).unwrap_or_default());
@@ -797,7 +814,7 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
             for e in &named.records {
                 if let Some(id) = RecordId::parse(&e.id)
                     && !served.iter().any(|(s, _)| *s == id)
-                    && everywhere.get(&id).is_some_and(|v| *v >= e.version)
+                    && everywhere.get(&id).is_some_and(|(v, signer)| *v >= e.version && !signer.eq_ignore_ascii_case(&device))
                 {
                     served.push((id, e.version));
                 }
