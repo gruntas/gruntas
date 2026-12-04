@@ -107,7 +107,7 @@ fn r_cst_1_a_stale_version_is_refused_with_409() {
     let host = p.host.client(&p.url);
     let list = id(1);
     let first = host.put_state_record(&put(&list, Kind::List, 1, 0, b"v1")).unwrap();
-    assert_eq!((first.kind, first.version, first.device.as_str(), first.seq), (Kind::List, 1, p.host.id().as_str(), 1));
+    assert_eq!((first.kind, first.version, first.device.as_str(), first.seq), (Kind::List, 1, p.host.id().as_str(), 2));
     assert!(first.sealed.is_empty(), "a write's answer carries no bytes");
 
     // The phone read version 1 too, and loses the race to the host.
@@ -182,7 +182,7 @@ fn r_cst_5_the_feed_returns_the_snapshot_then_only_changes() {
     let ids: Vec<&str> = snapshot.records.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, [session.as_str(), list.as_str()], "live records in sequence order, no tombstone");
     assert!(snapshot.removed.is_empty() && !snapshot.more);
-    assert_eq!(snapshot.next, 4);
+    assert_eq!(snapshot.next, 5);
     let s = &snapshot.records[0];
     assert_eq!((s.kind, s.version, s.device.as_str(), s.hint, s.sealed.as_slice()), (Kind::Session, 1, p.host.id().as_str(), Hint::Finished, b"session".as_slice()));
 
@@ -191,12 +191,27 @@ fn r_cst_5_the_feed_returns_the_snapshot_then_only_changes() {
     let changes = phone.state_feed(snapshot.next, Duration::ZERO).unwrap();
     assert_eq!(changes.records.iter().map(|r| (r.id.as_str(), r.version, r.hint, r.sealed.as_slice())).collect::<Vec<_>>(), [(list.as_str(), 2, Hint::NeedsYou, b"list v2".as_slice())]);
     assert_eq!(changes.removed.iter().map(|r| (r.id.as_str(), r.kind, r.sealed.is_empty())).collect::<Vec<_>>(), [(session.as_str(), Kind::Session, true)]);
-    assert_eq!(changes.next, 6);
+    assert_eq!(changes.next, 7);
 
     let nothing = phone.state_feed(changes.next, Duration::ZERO).unwrap();
-    assert_eq!((nothing.records.len(), nothing.removed.len(), nothing.next), (0, 0, 6));
+    assert_eq!((nothing.records.len(), nothing.removed.len(), nothing.next), (0, 0, 7));
     let e = phone.state_feed(99, Duration::ZERO).unwrap_err();
     assert_eq!(e.status, 422, "a cursor past the feed starts again from 0: {e:?}");
+}
+
+/// R-CST-5: an empty store's snapshot gives a cursor whose poll is held,
+/// not another snapshot, and the first write wakes it.
+#[test]
+fn r_cst_5_an_empty_stores_next_poll_is_held() {
+    let p = person();
+    let empty = p.phone.client(&p.url).state_feed(0, Duration::ZERO).unwrap();
+    assert_eq!((empty.records.len(), empty.next), (0, 1));
+    let at = Instant::now();
+    assert_eq!(p.phone.client(&p.url).state_feed(empty.next, Duration::from_millis(600)).unwrap().next, 1);
+    assert!(at.elapsed() >= Duration::from_millis(950), "a wait under a second rounds up: {:?}", at.elapsed());
+    p.host.client(&p.url).put_state_record(&put(&id(60), Kind::Head, 1, 0, b"h")).unwrap();
+    let first = p.phone.client(&p.url).state_feed(empty.next, Duration::ZERO).unwrap();
+    assert_eq!((first.records.len(), first.next), (1, 2));
 }
 
 /// R-CST-5: a snapshot bigger than a page comes in pages, `more` set on
@@ -222,7 +237,7 @@ fn r_cst_5_a_large_snapshot_comes_in_pages() {
     }
     assert_eq!(seen, ids);
     assert!(pages > 1, "{pages}");
-    assert_eq!(since, 6);
+    assert_eq!(since, 7);
 }
 
 /// R-CST-5: with nothing after the cursor the poll is held for its wait,
@@ -316,16 +331,18 @@ fn r_cst_1_a_revoked_device_is_refused() {
     let p = person();
     let phone = p.phone.client(&p.url);
     phone.state_feed(0, Duration::ZERO).unwrap();
+    p.host.client(&p.url).put_state_record(&put(&id(50), Kind::List, 1, 0, b"x")).unwrap();
     revoke(&p, &p.phone.id());
     // Its own key is revoked with it; another key it signs with is refused
     // for the device.
     let other = Client::new(&p.url, &format!("{TOKEN}#spare")).signed_by(DeviceSigner::new(p.phone.device.id(), p.phone.signing()).shared());
     for c in [&phone, &other] {
-        assert!(c.put_state_record(&put(&id(50), Kind::List, 1, 0, b"x")).unwrap_err().status >= 401);
-        assert!(c.state_feed(0, Duration::ZERO).unwrap_err().status >= 401);
-        assert!(c.remove_state_record(&id(50), 1).unwrap_err().status >= 401);
+        assert!(matches!(c.put_state_record(&put(&id(51), Kind::List, 1, 0, b"x")).unwrap_err().status, 401 | 403));
+        assert!(matches!(c.state_feed(0, Duration::ZERO).unwrap_err().status, 401 | 403));
+        assert!(matches!(c.remove_state_record(&id(50), 1).unwrap_err().status, 401 | 403));
     }
-    assert_eq!(stored(p.addr)["records"], json!([]));
+    let held = stored(p.addr);
+    assert_eq!((held["records"].as_array().unwrap().len(), held["records"][0]["removed"].as_bool()), (1, Some(false)), "nothing written or removed");
 }
 
 /// A device the chain removed is refused every call, as for person records.
@@ -341,7 +358,9 @@ fn r_cst_1_a_removed_device_is_refused() {
     };
     p.host.client(&p.url).append_device_list(&post).unwrap();
     let phone = p.phone.client(&p.url);
-    assert!(phone.put_state_record(&put(&id(51), Kind::List, 1, 0, b"x")).unwrap_err().status >= 401);
-    assert!(phone.state_feed(0, Duration::ZERO).unwrap_err().status >= 401);
-    p.host.client(&p.url).state_feed(0, Duration::ZERO).unwrap();
+    p.host.client(&p.url).put_state_record(&put(&id(52), Kind::List, 1, 0, b"x")).unwrap();
+    assert!(matches!(phone.put_state_record(&put(&id(51), Kind::List, 1, 0, b"x")).unwrap_err().status, 401 | 403));
+    assert!(matches!(phone.state_feed(0, Duration::ZERO).unwrap_err().status, 401 | 403));
+    assert!(matches!(phone.remove_state_record(&id(52), 1).unwrap_err().status, 401 | 403));
+    assert_eq!(p.host.client(&p.url).state_feed(0, Duration::ZERO).unwrap().records.len(), 1);
 }

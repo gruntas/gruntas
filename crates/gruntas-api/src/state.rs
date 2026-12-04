@@ -13,7 +13,8 @@
 //! - **Write**: `PUT /v1/users/{user_id}/state/records/{id}`, signed,
 //!   `{"record": {"kind", "version", "replaces", "hint", "sealed"}}`:
 //!   `200 {"record": Envelope}` when the stored version is `replaces` (0:
-//!   none), `409 record_conflict` with the stored one in `details.version`
+//!   none; a tombstone's is the version it removed, so an id is written
+//!   again over that), `409 record_conflict` with the stored one in `details.version`
 //!   when it is not. An id keeps its kind (`409 kind_mismatch`); an answer
 //!   or retraction is written once, even after its tombstone (`409
 //!   record_written`). Over `MAX_SEALED` is `413 record_too_large`.
@@ -31,7 +32,8 @@
 //!   was cut at its size: ask again with `next` at once. A page holds at
 //!   least one record and stops before `PAGE_BYTES` of hex and envelopes,
 //!   so it is read whole under the client's 1 MiB answer. A cursor past the
-//!   feed's end is `422`: start again from 0.
+//!   feed's end is `422`: start again from 0. A snapshot's `next` is never
+//!   0, an empty store's included, so the poll after it is held.
 //!
 //! The id key itself (D6) is a person record (`sync::Client::
 //! put_person_record`) of kind `ID_KEY`, minted with a write that replaces
@@ -191,10 +193,11 @@ impl Client {
     }
 
     /// The feed after `since` (0: every live record), held up to `wait`
-    /// (whole seconds, at most `LONGEST_WAIT`) while there is nothing.
+    /// (whole seconds, rounded up, at most `LONGEST_WAIT`) while there is
+    /// nothing.
     /// Signed by this device.
     pub fn state_feed(&self, since: u64, wait: Duration) -> Result<Feed, Error> {
-        let wait = wait.min(LONGEST_WAIT).as_secs();
+        let wait = wait.min(LONGEST_WAIT).as_millis().div_ceil(1000);
         let path = format!("{}/state/feed?since={since}&wait={wait}", self.user_path()?);
         Ok(self.call_as_device("GET", &path, None, 3, None)?.0)
     }

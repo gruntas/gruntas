@@ -53,6 +53,21 @@ pub struct Store {
     pub records: HashMap<String, Record>,
 }
 
+impl Store {
+    /// The feed's last sequence: 1 for an empty store, so the cursor a
+    /// snapshot gives is never 0 and the next poll is held, not another
+    /// snapshot. The first record is at 2.
+    fn head(&self) -> u64 {
+        self.seq.max(1)
+    }
+
+    /// The sequence the next write or removal takes.
+    fn advance(&mut self) -> u64 {
+        self.seq = self.head() + 1;
+        self.seq
+    }
+}
+
 /// A record as the registry keeps it: D9's envelope and the bytes, opaque.
 /// A tombstone keeps its envelope, the version it removed, and no bytes.
 #[derive(Clone, Debug, PartialEq)]
@@ -169,8 +184,8 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         if stored != replaces {
             return Err(conflict(stored));
         }
-        store.seq += 1;
-        let record = Record { kind, version, device: device.to_owned(), seq: store.seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
+        let seq = store.advance();
+        let record = Record { kind, version, device: device.to_owned(), seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
         let answer = envelope(&id, &record, false);
         store.records.insert(id, record);
         drop(s);
@@ -193,14 +208,13 @@ pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
         let store = s.sync.state.entry(person(req)).or_default();
-        let next = store.seq + 1;
-        let r = store.records.get_mut(&id).filter(|r| !r.removed).ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
+        let r = store.records.get(&id).filter(|r| !r.removed).cloned().ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
         if r.version != version {
             return Err(conflict(r.version));
         }
-        *r = Record { device: device.to_owned(), seq: next, updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r.clone() };
-        let answer = envelope(&id, r, false);
-        store.seq = next;
+        let tombstone = Record { device: device.to_owned(), seq: store.advance(), updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r };
+        let answer = envelope(&id, &tombstone, false);
+        store.records.insert(id, tombstone);
         drop(s);
         app.woken.notify_all();
         Ok(Resp::json(200, &Json::map([("record", answer)])))
@@ -225,6 +239,7 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
 /// page was cut at its size and the rest is there at once. With nothing
 /// after the cursor the call is held until a write or `wait` seconds pass
 /// (25 at most, and by default), then answers empty with the same cursor.
+/// An empty store's snapshot gives cursor 1, so its next poll is held too.
 /// A cursor past the feed's last sequence is `422`: start again from 0.
 pub fn feed(app: &App, req: &Req) -> Resp {
     let run = || -> Result<Resp, Resp> {
@@ -238,8 +253,8 @@ pub fn feed(app: &App, req: &Req) -> Resp {
         loop {
             let empty = Store::default();
             let store = s.sync.state.get(&who).unwrap_or(&empty);
-            if since > store.seq {
-                return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.seq)));
+            if since > store.head() {
+                return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
             }
             let mut after: Vec<(&String, &Record)> = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed)).collect();
             let left = deadline.saturating_duration_since(Instant::now());
@@ -250,7 +265,7 @@ pub fn feed(app: &App, req: &Req) -> Resp {
             after.sort_by_key(|(_, r)| r.seq);
             // Not cut: the store's last sequence, past any tombstone a
             // snapshot leaves out. Cut: the last one given.
-            let (mut records, mut removed, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), 0, store.seq, false);
+            let (mut records, mut removed, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), 0, store.head(), false);
             for (i, (id, r)) in after.iter().enumerate() {
                 let cost = 2 * r.sealed.len() + PAGE_COST;
                 if i > 0 && bytes + cost > PAGE_BYTES {
