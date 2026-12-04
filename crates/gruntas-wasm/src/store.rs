@@ -256,16 +256,22 @@ impl State {
     pub fn keys(&mut self, id_key: Option<(&[u8], u64)>, approval: Option<(&[u8], u64)>, keys: &UserKeys, chain: &Chain) -> Result<(), String> {
         let r = Reader { keys, chain };
         let person = self.cache.person.clone();
+        // The approval keys are taken even when the id key does not open:
+        // its error is answered after.
+        let mut ids = Ok(());
         if let Some((sealed, revision)) = id_key {
-            let key = core::id_key::open(sealed, revision, &person, &r).map_err(|e| e.to_string())?;
-            self.cache.id_key = Some((revision, e2e::hex(sealed)));
-            self.ids = Some(key);
+            ids = core::id_key::open(sealed, revision, &person, &r).map_err(|e| e.to_string()).map(|key| {
+                self.cache.id_key = Some((revision, e2e::hex(sealed)));
+                self.ids = Some(key);
+            });
         } else if self.ids.is_none()
             && let Some((revision, sealed)) = &self.cache.id_key
         {
-            let sealed = e2e::unhex(sealed).ok_or("the cached id key is not hex")?;
-            self.ids = Some(core::id_key::open(&sealed, *revision, &person, &r).map_err(|e| e.to_string())?);
+            ids = e2e::unhex(sealed).ok_or_else(|| "the cached id key is not hex".to_string()).and_then(|sealed| core::id_key::open(&sealed, *revision, &person, &r).map_err(|e| e.to_string())).map(|key| self.ids = Some(key));
         }
+        // An approval keys record older than the one kept is not taken: a
+        // registry cannot bring back a key the person removed.
+        let approval = approval.filter(|(_, revision)| self.cache.approval.as_ref().is_none_or(|(kept, _)| revision >= kept));
         let cached;
         let approval = match approval {
             Some(a) => Some(a),
@@ -295,7 +301,7 @@ impl State {
                 .collect();
             self.cache.approval = Some((revision, e2e::hex(sealed)));
         }
-        Ok(())
+        ids
     }
 
     /// Whether a list this browser opened from the store, of `project`, is

@@ -76,6 +76,8 @@ export class Store {
   private stop = new AbortController();
   /** The registry holds a store this person's machines write to: their id key is there. */
   keyed = false;
+  /** This page opened the worker's store for this person already. */
+  private opened = false;
 
   constructor(deps: StoreDeps) {
     this.d = deps;
@@ -87,8 +89,9 @@ export class Store {
 
   /** What the cache draws, before any network answer; null when it holds nothing to draw. */
   async cached(): Promise<StoreView | null> {
-    // An open read again (the inbox refreshed) keeps what the worker holds: its newer pins and Sent answers are saved first.
-    await this.save();
+    // An open read again (the inbox refreshed) keeps what the worker holds for this person: its newer pins and Sent answers are saved first.
+    if (this.opened) await this.save();
+    this.opened = true;
     const bytes = await this.d.cache?.load(this.d.userId).catch(() => null);
     const view = await this.d.call<StoreView>("inboxStoreOpen", { userId: this.d.userId, cache: bytes ?? null });
     this.keyed = view.keyed;
