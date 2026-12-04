@@ -33,6 +33,14 @@ breaking changes may affect it without notice.
   `<machine> needs updating to show here live`. Machines keep publishing
   their boards for one more release.
 
+- **`gruntas_changes` and the assistant read your machines' change logs from
+  the same store.** Each machine publishes its last 24 hours of session
+  transitions, reports and list events as sealed segments its signed summary
+  names, so a session that went working → input-required → working between
+  two looks shows all three steps, and nothing is asked of any machine that
+  publishes there. A machine that is offline still lists its changes, up to
+  what it last published, marked `last known <age> ago`.
+
 ### Changed
 
 - **Steering a session on another machine takes effect within a second or
