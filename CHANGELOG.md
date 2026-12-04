@@ -19,6 +19,16 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.3] - 2026-12-04
+
+**Gruntas in Telegram: your agents reach you on your phone.** When an agent
+needs you, @GruntasBot rings your phone, and one Face ID later you answer,
+steer or approve, from a Telegram Mini App that is one of your paired
+devices, which neither gruntas.com nor the bot can impersonate. Pair it with
+`gruntas telegram`; `gruntas remote` sets how much a phone may do on each
+machine, and approving what widens your agents' reach asks a second Face ID.
+The same inbox opens in a browser at keys.gruntas.com/inbox.
+
 ### Added
 
 - **The same inbox in your browser: keys.gruntas.com/inbox.** A browser
