@@ -1,0 +1,292 @@
+//! The central state store (central state spec, D1, D9, D20; R-CST-1,
+//! R-CST-2, R-CST-5), standing in for the registry's (gruntas/cloud
+//! `registry/`): a person's sealed records — session, list, answer,
+//! retraction, head and change-log segment — keyed by HMAC id, their bytes
+//! never opened. Beside the bytes it keeps D9's envelope and nothing else:
+//! the id, the kind, the device that signed the write, the version, its own
+//! sequence and time, and a push hint. A write names the version it
+//! replaces and is stored only if that is the stored one (`409
+//! record_conflict`); an answer or a retraction is written once (`409
+//! record_written`). A removal leaves a tombstone, which the feed carries.
+//!
+//! One feed: `since=0` returns every live record, a cursor the records
+//! changed and removed after it and the next cursor, held up to 25 seconds
+//! while there are none and woken by a write. Every call is signed by a
+//! device of the person that is not revoked or removed (`sync::signed`).
+//! The wire contract is `gruntas_api::state`.
+
+use crate::encode::Json;
+use crate::errors::{error, invalid};
+use crate::http::{Req, Resp};
+use crate::json::{Member, Value};
+use crate::store::{App, hex, rfc3339_nano};
+use crate::sync::{blob, burst, caller};
+use jiff::Timestamp;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// The kinds there are (R-CST-1), and those written once (D11).
+const KINDS: [&str; 6] = ["session", "list", "answer", "retraction", "head", "changes"];
+const WRITE_ONCE: [&str; 2] = ["answer", "retraction"];
+/// The push hints (D9, D10).
+const HINTS: [&str; 3] = ["none", "needs_you", "finished"];
+/// The most sealed bytes a record takes (R-CST-4), as
+/// `gruntas_api::state::MAX_SEALED` (a dev-dependency here, so not named).
+const SEALED_BYTES: usize = 256 * 1024;
+/// An id is an HMAC-SHA256, hex (`gruntas_api::state::ID_BYTES`).
+const ID_BYTES: usize = 32;
+/// The highest version: whole numbers a JSON client reads back exactly.
+const MOST_VERSION: u64 = (1 << 53) - 1;
+/// The longest an empty poll is held (R-CST-5).
+pub const LONGEST_WAIT: Duration = Duration::from_secs(25);
+/// The sealed bytes one page of the feed carries, past its first record.
+const PAGE_BYTES: usize = 1 << 20;
+
+/// A person's store: their records by id, and the feed's sequence, the
+/// last one given.
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    pub seq: u64,
+    pub records: HashMap<String, Record>,
+}
+
+/// A record as the registry keeps it: D9's envelope and the bytes, opaque.
+/// A tombstone keeps its envelope, the version it removed, and no bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub kind: String,
+    pub version: u64,
+    pub device: String,
+    pub seq: u64,
+    pub updated_at: Timestamp,
+    pub hint: String,
+    pub sealed: Vec<u8>,
+    pub removed: bool,
+}
+
+fn person(req: &Req) -> String {
+    crate::store::person_for(&crate::auth::token(req).unwrap_or_default())
+}
+
+fn id_of(id: &str) -> Result<String, Resp> {
+    let id = id.to_ascii_lowercase();
+    if id.len() == 2 * ID_BYTES && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(invalid("id", &format!("must be {} hex characters", 2 * ID_BYTES))) }
+}
+
+fn text<'a>(given: &'a [Member], field: &str) -> Option<&'a str> {
+    match given.iter().find(|m| m.key == field).map(|m| &m.value) {
+        Some(Value::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// A JSON whole number from `least` to `MOST_VERSION`.
+fn number(given: &[Member], field: &str, least: u64) -> Result<u64, Resp> {
+    let n = match given.iter().find(|m| m.key == field).map(|m| &m.value) {
+        Some(Value::Num(n)) => n.parse::<u64>().ok().filter(|n| (least..=MOST_VERSION).contains(n)),
+        _ => None,
+    };
+    n.ok_or_else(|| invalid(field, &format!("must be a whole number from {least} to {MOST_VERSION}")))
+}
+
+/// The `record` object of a body.
+fn record_of(req: &mut Req) -> Result<Vec<Member>, Resp> {
+    let body = req.read_body(4 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+    let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
+    match v.get("record").map(|m| &m.value) {
+        Some(Value::Obj(m)) => Ok(m.clone()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn conflict(stored: u64) -> Resp {
+    let details = Json::map([("version", Json::Int(stored as i64))]);
+    error(409, "record_conflict", &format!("the record is at version {stored}, not the one this write replaces"), Some(details))
+}
+
+/// The envelope, as the feed and a write's answer show it; the bytes too
+/// when `sealed`.
+fn envelope(id: &str, r: &Record, sealed: bool) -> Json {
+    let mut pairs = vec![
+        ("id".to_owned(), Json::str(id)),
+        ("kind".to_owned(), Json::str(&r.kind)),
+        ("version".to_owned(), Json::Int(r.version as i64)),
+        ("device".to_owned(), Json::str(&r.device)),
+        ("seq".to_owned(), Json::Int(r.seq as i64)),
+        ("updated_at".to_owned(), Json::str(rfc3339_nano(r.updated_at))),
+        ("hint".to_owned(), Json::str(&r.hint)),
+    ];
+    if sealed {
+        pairs.push(("sealed".to_owned(), Json::str(hex(&r.sealed))));
+    }
+    Json::map_of(pairs)
+}
+
+/// PUT /v1/users/:user_id/state/records/:id, signed by `device`: `record:
+/// {kind, version, replaces, hint, sealed}`, stored only if the stored
+/// version is `replaces` (0: none), else `409 record_conflict` with the
+/// stored one in `details.version`. An id keeps its kind (`409
+/// kind_mismatch`); an answer or retraction id is written once, tombstone
+/// or not (`409 record_written`).
+pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let id = id_of(id)?;
+        let given = record_of(req)?;
+        let kind = text(&given, "kind").filter(|k| KINDS.contains(k)).ok_or_else(|| invalid("kind", &format!("must be one of {}", KINDS.join(", "))))?.to_owned();
+        let hint = text(&given, "hint").unwrap_or("none");
+        if !HINTS.contains(&hint) {
+            return Err(invalid("hint", &format!("must be one of {}", HINTS.join(", "))));
+        }
+        let sealed = match text(&given, "sealed") {
+            Some(h) if h.len() > 2 * SEALED_BYTES => return Err(error(413, "record_too_large", &format!("a record is at most {SEALED_BYTES} bytes sealed"), None)),
+            Some(h) => blob("sealed", h, None, None)?,
+            None => return Err(invalid("sealed", "must be hex")),
+        };
+        if sealed.is_empty() {
+            return Err(invalid("sealed", "must not be empty"));
+        }
+        let replaces = number(&given, "replaces", 0)?;
+        let version = number(&given, "version", 1)?;
+        if version <= replaces {
+            return Err(invalid("version", "must be above the version it replaces"));
+        }
+        let mut s = app.lock();
+        let now = s.now();
+        burst(&mut s.sync, &caller(req), "state_records", now)?;
+        let store = s.sync.state.entry(person(req)).or_default();
+        if let Some(stored) = store.records.get(&id) {
+            if stored.kind != kind {
+                return Err(error(409, "kind_mismatch", &format!("this id holds a {} record", stored.kind), None));
+            }
+            if WRITE_ONCE.contains(&kind.as_str()) {
+                return Err(error(409, "record_written", &format!("an {kind} is written once"), None));
+            }
+        }
+        let stored = store.records.get(&id).map_or(0, |r| r.version);
+        if stored != replaces {
+            return Err(conflict(stored));
+        }
+        store.seq += 1;
+        let record = Record { kind, version, device: device.to_owned(), seq: store.seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
+        let answer = envelope(&id, &record, false);
+        store.records.insert(id, record);
+        drop(s);
+        app.woken.notify_all();
+        Ok(Resp::json(200, &Json::map([("record", answer)])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// DELETE /v1/users/:user_id/state/records/:id, signed by `device`:
+/// `record: {version}`, the live version it removes, else `409
+/// record_conflict`. Leaves a tombstone at that version, which the feed
+/// carries; `404 no_record` for none, or one already removed.
+pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let id = id_of(id)?;
+        let given = record_of(req)?;
+        let version = number(&given, "version", 1)?;
+        let mut s = app.lock();
+        let now = s.now();
+        burst(&mut s.sync, &caller(req), "state_records", now)?;
+        let store = s.sync.state.entry(person(req)).or_default();
+        let next = store.seq + 1;
+        let r = store.records.get_mut(&id).filter(|r| !r.removed).ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
+        if r.version != version {
+            return Err(conflict(r.version));
+        }
+        *r = Record { device: device.to_owned(), seq: next, updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r.clone() };
+        let answer = envelope(&id, r, false);
+        store.seq = next;
+        drop(s);
+        app.woken.notify_all();
+        Ok(Resp::json(200, &Json::map([("record", answer)])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// How long a poll is held: `wait` seconds, at most `LONGEST_WAIT`, and
+/// that when not given.
+fn wait_of(req: &Req) -> Result<Duration, Resp> {
+    if !req.query.split('&').any(|p| p.starts_with("wait=")) {
+        return Ok(LONGEST_WAIT);
+    }
+    let n = req.query_get("wait").parse::<u64>().map_err(|_| invalid("wait", "must be a whole number of seconds"))?;
+    Ok(Duration::from_secs(n).min(LONGEST_WAIT))
+}
+
+/// GET /v1/users/:user_id/state/feed?since=N[&wait=S], signed: with
+/// `since` 0 (or none) every live record; with a cursor the records
+/// changed after it in `records` and those removed in `removed`, in
+/// sequence order. `next` is the cursor to ask with next; `more` says a
+/// page was cut at its size and the rest is there at once. With nothing
+/// after the cursor the call is held until a write or `wait` seconds pass
+/// (25 at most, and by default), then answers empty with the same cursor.
+/// A cursor past the feed's last sequence is `422`: start again from 0.
+pub fn feed(app: &App, req: &Req) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let since = match req.query_get("since") {
+            s if s.is_empty() => 0,
+            s => s.parse::<u64>().ok().filter(|n| *n <= MOST_VERSION).ok_or_else(|| invalid("since", "must be a whole number"))?,
+        };
+        let deadline = Instant::now() + wait_of(req)?;
+        let who = person(req);
+        let mut s = app.lock();
+        loop {
+            let empty = Store::default();
+            let store = s.sync.state.get(&who).unwrap_or(&empty);
+            if since > store.seq {
+                return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.seq)));
+            }
+            let mut after: Vec<(&String, &Record)> = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed)).collect();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if after.is_empty() && since > 0 && !left.is_zero() {
+                s = app.woken.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+                continue;
+            }
+            after.sort_by_key(|(_, r)| r.seq);
+            // Not cut: the store's last sequence, past any tombstone a
+            // snapshot leaves out. Cut: the last one given.
+            let (mut records, mut removed, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), 0, store.seq, false);
+            for (i, (id, r)) in after.iter().enumerate() {
+                if i > 0 && bytes + r.sealed.len() > PAGE_BYTES {
+                    (next, more) = (after[i - 1].1.seq, true);
+                    break;
+                }
+                bytes += r.sealed.len();
+                if r.removed { removed.push(envelope(id, r, false)) } else { records.push(envelope(id, r, true)) }
+            }
+            let page = [("records", Json::Arr(records)), ("removed", Json::Arr(removed)), ("next", Json::Int(next as i64)), ("more", Json::Raw(more.to_string()))];
+            return Ok(Resp::json(200, &Json::map(page)));
+        }
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// `GET /_state_store`: every record the stand-in holds, every field it
+/// keeps, for a test to see that nothing beyond D9's envelope and the
+/// bytes is stored (R-CST-2). Stand-in only.
+pub fn seen(app: &App) -> Resp {
+    let s = app.lock();
+    let mut rows: Vec<(&String, &String, &Record)> = s.sync.state.iter().flat_map(|(p, st)| st.records.iter().map(move |(id, r)| (p, id, r))).collect();
+    rows.sort_by_key(|(p, _, r)| ((*p).clone(), r.seq));
+    let rows = rows
+        .into_iter()
+        .map(|(_, id, r)| {
+            // Every field, by name: one added to `Record` must be shown here.
+            let Record { kind, version, device, seq, updated_at, hint, sealed, removed } = r;
+            Json::map([
+                ("id", Json::str(id)),
+                ("kind", Json::str(kind)),
+                ("version", Json::Int(*version as i64)),
+                ("device", Json::str(device)),
+                ("seq", Json::Int(*seq as i64)),
+                ("updated_at", Json::str(rfc3339_nano(*updated_at))),
+                ("hint", Json::str(hint)),
+                ("sealed", Json::str(hex(sealed))),
+                ("removed", Json::Raw(removed.to_string())),
+            ])
+        })
+        .collect();
+    Resp::json(200, &Json::map([("records", Json::Arr(rows))]))
+}

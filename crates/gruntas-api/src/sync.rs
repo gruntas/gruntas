@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 const ATTEMPTS: u32 = 3;
 
-fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -366,7 +366,7 @@ struct PresencesAnswer {
 /// Bytes from the hex the registry sends them as, either case. Hex that is
 /// not is a malformed answer; a `sealed` that is absent reads as no bytes,
 /// which nothing opens.
-fn hex_bytes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+pub(crate) fn hex_bytes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
     unhex(&nullable::<D, String>(d)?)
 }
 
