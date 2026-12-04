@@ -35,6 +35,7 @@ mod pairing_requests;
 mod pairings;
 mod records;
 mod runs;
+mod state;
 mod status;
 mod store;
 mod sync;
@@ -284,7 +285,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -302,6 +303,8 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_host_commands"]) if get => commands::commands_seen(a),
         // The status boards and counts as stored (R-STA-6).
         (_, ["_status_layer"]) if get => status::seen(a),
+        // The central state store as stored, every field (R-CST-2).
+        (_, ["_state_store"]) if get => state::seen(a),
         _ => no_such_endpoint(),
     }
 }
@@ -337,6 +340,11 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("PUT", ["records", kind]) => sync::signed(a, req, |a, req, by| records::put(a, req, kind, by)),
         (_, ["records", kind]) if get => sync::signed(a, req, |a, req, _| records::show(a, req, kind)),
         (_, ["statistics", id]) if get => status::show_statistics(a, req, id),
+        // The central state store's records and its one feed (R-CST-1,
+        // R-CST-5), signed by one of the person's devices.
+        ("PUT", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::put(a, req, id, by)),
+        ("DELETE", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::remove(a, req, id, by)),
+        (_, ["state", "feed"]) if get => sync::signed(a, req, |a, req, by| state::feed(a, req, by)),
         // A new machine's ask of the person's hosts to open a pairing, and its poll.
         ("POST", ["pairing_request"]) => pairing_requests::create(a, req),
         (_, ["pairing_request"]) if get => pairing_requests::show(a, req),

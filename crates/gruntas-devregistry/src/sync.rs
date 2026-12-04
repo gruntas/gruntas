@@ -228,6 +228,9 @@ pub struct SyncStore {
     /// (Person, kind) → the person's sealed record of that kind (the
     /// assistant's spec, D3), latest only.
     pub person_records: HashMap<(String, String), crate::records::PersonRecord>,
+    /// Person → their central state store (R-CST-1): sealed records by
+    /// HMAC id, and the feed's sequence (`state.rs`).
+    pub state: HashMap<String, crate::state::Store>,
     /// (Person, statistics id) → a machine's latest counts (R-STA-6).
     pub statistics: HashMap<(String, String), crate::status::Statistics>,
     /// Command id → the command one of a person's devices sent another
@@ -989,6 +992,9 @@ pub fn revoke(app: &App, req: &Req, id: &str) -> Resp {
     s.sync.presences.remove(&device);
     s.sync.status_boards.remove(&device);
     crate::commands::drop_device(&mut s.sync, |d| d == device);
+    drop(s);
+    // A state feed poll it holds is woken, to be refused (`state::feed`).
+    app.woken.notify_all();
     Resp::json(200, &Json::map([("device", Json::str(device))]))
 }
 
