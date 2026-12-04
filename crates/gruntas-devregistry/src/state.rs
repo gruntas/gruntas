@@ -55,6 +55,8 @@ pub struct Store {
     pub seq: u64,
     pub records: HashMap<String, Record>,
     pub pushes: Vec<Push>,
+    /// How it misbehaves, when a test asks it to (`hostile`).
+    pub hostile: Hostile,
 }
 
 /// A push for a record whose hint asks for one (D10, R-CST-20): fixed text
@@ -81,6 +83,29 @@ fn push_for(hint: &str, before: Option<&str>, id: &str) -> Option<Push> {
         _ => return None,
     };
     (before != Some(hint)).then(|| Push { text, link: format!("{PUSH_INBOX}{id}") })
+}
+
+/// The stand-in misbehaving on purpose, as the server side is assumed to
+/// (central state D1, D23; the CS10 tests): it keeps every write once
+/// asked to, so it can serve an older one again (a rollback, and with a
+/// write over it a fork) or copy one under another id (a replay); and it
+/// holds a device's records of a kind back from every feed until
+/// released (withheld, then late). A registry never does any of it on
+/// purpose; a client must survive one that does. The writes it keeps are
+/// test material, not what the store holds: `seen` (R-CST-2) shows the
+/// records as served.
+#[derive(Clone, Debug, Default)]
+pub struct Hostile {
+    /// Every write each id took since `record`, oldest first.
+    pub history: Option<HashMap<String, Vec<Record>>>,
+    /// (device, kind) whose live records no feed carries.
+    pub withheld: Vec<(String, String)>,
+}
+
+impl Hostile {
+    fn hides(&self, r: &Record) -> bool {
+        !r.removed && self.withheld.iter().any(|(d, k)| d.eq_ignore_ascii_case(&r.device) && *k == r.kind)
+    }
 }
 
 impl Store {
@@ -202,7 +227,11 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         let mut s = app.lock();
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
+        let recorded = s.sync.state_recorded;
         let store = s.sync.state.entry(person(req)).or_default();
+        if recorded && store.hostile.history.is_none() {
+            store.hostile.history = Some(HashMap::new());
+        }
         if let Some(stored) = store.records.get(&id) {
             if stored.kind != kind {
                 return Err(error(409, "kind_mismatch", &format!("this id holds a {} record", stored.kind), None));
@@ -221,6 +250,9 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         }
         let record = Record { kind, version, device: device.to_owned(), seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
         let answer = envelope(&id, &record, false);
+        if let Some(h) = &mut store.hostile.history {
+            h.entry(id.clone()).or_default().push(record.clone());
+        }
         store.records.insert(id, record);
         drop(s);
         app.woken.notify_all();
@@ -306,7 +338,7 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
                 return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
             }
             // Records and commands, one sequence: (seq, bytes, the JSON).
-            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
+            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
             let commands = crate::commands::after(&s.sync, device, since, now).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
             let mut after: Vec<(u64, usize, Item)> = records.chain(commands).collect();
             let left = deadline.saturating_duration_since(Instant::now());
@@ -381,6 +413,62 @@ pub fn pushes_seen(app: &App) -> Resp {
     people.sort_by_key(|(p, _)| (*p).clone());
     let rows = people.into_iter().flat_map(|(_, st)| st.pushes.iter()).map(|p| Json::map([("text", Json::str(p.text)), ("link", Json::str(&p.link))])).collect();
     Resp::json(200, &Json::map([("pushes", Json::Arr(rows))]))
+}
+
+/// `POST /_state_store/hostile?act=…`: makes every person's store
+/// misbehave (`Hostile`), for a test. Stand-in only.
+///
+/// - `record`: every store keeps every write from now on, one made later
+///   too.
+/// - `serve&id=I&index=N[&as=J]`: the `N`th write `I` took since `record`
+///   made live again under `I` (or `J`, a replay under another id), at a
+///   new sequence, so a feed from a cursor carries it; `404` when no store
+///   kept such a write.
+/// - `withhold&device=D&kind=K`: no feed carries `D`'s live `K` records.
+/// - `release`: every record withheld is carried again, at a new sequence.
+pub fn hostile(app: &App, req: &Req) -> Resp {
+    let act = req.query_get("act");
+    if !["record", "serve", "withhold", "release"].contains(&act.as_str()) {
+        return invalid("act", "must be record, serve, withhold or release");
+    }
+    let mut s = app.lock();
+    if act == "record" {
+        s.sync.state_recorded = true;
+    }
+    let mut served = false;
+    for store in s.sync.state.values_mut() {
+        match act.as_str() {
+            "record" => store.hostile.history = Some(HashMap::new()),
+            "serve" => {
+                let (id, index) = (req.query_get("id").to_ascii_lowercase(), req.query_get("index").parse::<usize>().unwrap_or(usize::MAX));
+                let Some(mut r) = store.hostile.history.as_ref().and_then(|h| h.get(&id)).and_then(|w| w.get(index)).cloned() else { continue };
+                let to = match req.query_get("as") {
+                    a if a.is_empty() => id,
+                    a => a.to_ascii_lowercase(),
+                };
+                r.seq = store.advance();
+                store.records.insert(to, r);
+                served = true;
+            }
+            "withhold" => store.hostile.withheld.push((req.query_get("device"), req.query_get("kind"))),
+            _ => {
+                let held: Vec<String> = store.records.iter().filter(|(_, r)| store.hostile.hides(r)).map(|(id, _)| id.clone()).collect();
+                store.hostile.withheld.clear();
+                for id in held {
+                    let seq = store.advance();
+                    if let Some(r) = store.records.get_mut(&id) {
+                        r.seq = seq;
+                    }
+                }
+            }
+        }
+    }
+    drop(s);
+    if act == "serve" && !served {
+        return error(404, "no_record", "no store kept that write", None);
+    }
+    app.woken.notify_all();
+    Resp::json(200, &Json::map([("act", Json::str(act))]))
 }
 
 #[cfg(test)]

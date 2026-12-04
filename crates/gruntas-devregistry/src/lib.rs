@@ -312,6 +312,8 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_state_store"]) if get => state::seen(a),
         // The pushes a hint sent (central state D10, R-CST-20).
         (_, ["_pushes"]) if get => state::pushes_seen(a),
+        // The store misbehaving on purpose (central state CS10).
+        ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         _ => no_such_endpoint(),

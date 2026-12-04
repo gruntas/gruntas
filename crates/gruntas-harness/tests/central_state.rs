@@ -1688,26 +1688,17 @@ mod cs07 {
     }
 }
 
-/// CS08 — Deliver host commands over the daemon's long-poll.
-mod cs08 {
-    #[test]
-    #[ignore = "pending CS08: deliver host commands over the daemon's long-poll"]
-    fn cs08_gruntas_message_to_an_idle_session_on_another_online_machine_arrives_within_2_s() {
-        unimplemented!("CS08");
-    }
-
-    #[test]
-    #[ignore = "pending CS08: deliver host commands over the daemon's long-poll"]
-    fn cs08_a_dropped_long_poll_reconnects_and_no_command_is_lost_or_run_twice() {
-        unimplemented!("CS08");
-    }
-}
+// CS08 — Deliver host commands over the daemon's long-poll: its two
+// criteria are tested where a daemon's feed thread runs whole, in
+// `tests/sync_attach.rs` — `r_cst_18_a_message_to_an_idle_session_arrives_within_2_seconds`
+// and `d20_a_dropped_poll_reconnects_and_its_command_runs_once` — so no
+// pending placeholder is kept here (CS10).
 
 /// CS09 — Run the inbox and push from the store. A browser device, paired
 /// as the key origin pairs one, drives the module the inbox runs
 /// (`gruntas_wasm::device::Browser`, natively) against the stand-in: its
 /// own signed requests, sent as the inbox sends them.
-mod cs09 {
+pub(crate) mod cs09 {
     use gruntas_api::state::{Hint, Kind as WireKind, Put};
     use gruntas_api::sync::ListPost;
     use gruntas_api::Client;
@@ -1734,11 +1725,11 @@ mod cs09 {
     const T0: u64 = 1_790_000_000;
     const PROJECT: &str = "github.com/acme/app";
     const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000bb";
-    const SEED: [u8; 32] = [7; 32];
+    pub(crate) const SEED: [u8; 32] = [7; 32];
 
-    struct Machine {
-        device: DeviceKey,
-        signing: SigningKey,
+    pub(crate) struct Machine {
+        pub(crate) device: DeviceKey,
+        pub(crate) signing: SigningKey,
         key: String,
     }
 
@@ -1749,20 +1740,20 @@ mod cs09 {
         fn subject(&self, name: &str) -> Subject {
             Subject { kind: DeviceKind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing.public() }
         }
-        fn client(&self, url: &str) -> Client {
+        pub(crate) fn client(&self, url: &str) -> Client {
             Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), SigningKey::from_secret(&self.signing.secret_bytes()[..]).unwrap()).shared())
         }
     }
 
     /// The stand-in, two machines, the person's keys, and a paired browser.
-    struct Person {
+    pub(crate) struct Person {
         registry: gruntas_devregistry::Running,
-        url: String,
-        user: String,
-        desk: Machine,
+        pub(crate) url: String,
+        pub(crate) user: String,
+        pub(crate) desk: Machine,
         laptop: Machine,
-        chain: Chain,
-        keys: UserKeys,
+        pub(crate) chain: Chain,
+        pub(crate) keys: UserKeys,
         ids: IdKey,
         /// The browser's slots as the key origin keeps them.
         slots: Vec<(String, Vec<u8>)>,
@@ -1772,7 +1763,7 @@ mod cs09 {
         b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect()
     }
 
-    fn person() -> (Person, Browser) {
+    pub(crate) fn person() -> (Person, Browser) {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let (desk, laptop) = (Machine::new("desk"), Machine::new("laptop"));
@@ -1868,7 +1859,7 @@ mod cs09 {
     }
 
     /// The browser's signed request, sent as the inbox's `fetch` sends it.
-    fn send(p: &Person, r: &SignedRequest) -> (u16, Value) {
+    pub(crate) fn send(p: &Person, r: &SignedRequest) -> (u16, Value) {
         let host = p.registry.url().trim_start_matches("http://").trim_end_matches('/').to_string();
         let mut s = std::net::TcpStream::connect(&host).unwrap();
         let body = r.body.clone().unwrap_or_default();
@@ -1891,11 +1882,11 @@ mod cs09 {
         (status, serde_json::from_str(json).unwrap_or(Value::Null))
     }
 
-    fn now_ms() -> i64 {
+    pub(crate) fn now_ms() -> i64 {
         jiff::Timestamp::now().as_millisecond()
     }
 
-    fn get(p: &Person, b: &mut Browser, target: &str) -> Value {
+    pub(crate) fn get(p: &Person, b: &mut Browser, target: &str) -> Value {
         let r = b.sign_request("GET", target, now_ms()).unwrap();
         let (status, body) = send(p, &r);
         assert_eq!(status, 200, "{target}: {body}");
@@ -1903,7 +1894,7 @@ mod cs09 {
     }
 
     /// The id key's record, read by the browser, and the view.
-    fn keyed(p: &Person, b: &mut Browser) {
+    pub(crate) fn keyed(p: &Person, b: &mut Browser) {
         let held = get(p, b, &format!("/v1/users/{}/records/id_key", p.user));
         let (sealed, revision) = (unhex(held["record"]["sealed"].as_str().unwrap()).unwrap(), held["record"]["revision"].as_u64().unwrap());
         b.store_keys(Some((&sealed, revision)), None, now_ms()).unwrap();
@@ -1911,7 +1902,7 @@ mod cs09 {
 
     /// The feed from the browser's cursor, applied, as the inbox's loop
     /// does: pages until none is cut.
-    fn catch_up(p: &Person, b: &mut Browser, from: u64) -> Value {
+    pub(crate) fn catch_up(p: &Person, b: &mut Browser, from: u64) -> Value {
         let mut since = from;
         loop {
             let r = b.sign_request("GET", &format!("/v1/users/{}/state/feed?since={since}&wait=0", p.user), now_ms()).unwrap();
@@ -1925,7 +1916,7 @@ mod cs09 {
         }
     }
 
-    fn mine(view: &Value) -> Vec<(String, Option<String>)> {
+    pub(crate) fn mine(view: &Value) -> Vec<(String, Option<String>)> {
         view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|a| a["mine"] == true).map(|a| (a["state"].as_str().unwrap().to_string(), a["reason"].as_str().map(String::from))).collect()
     }
 
@@ -2141,5 +2132,492 @@ mod cs09 {
         assert_eq!((l["holderName"].as_str(), l["holderOnline"].as_bool(), l["continueOffered"].as_bool()), (Some("laptop"), Some(true), Some(false)));
         let held = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
         assert_eq!(held.records.iter().find(|r| r.kind == WireKind::List).map(|r| r.version), Some(1), "the list follows without a write");
+    }
+}
+
+/// CS10 — Integrate against a hostile registry. The stand-in misbehaves
+/// on purpose (`POST /_state_store/hostile`): it serves a record's older
+/// write again (a rollback), lets two writers win one version (a fork),
+/// copies a record under another id or brings back a removed one (a
+/// replay), and holds a device's records of a kind back from every feed
+/// (withheld, then late). Each case is refused or shown for what it is,
+/// never applied wrong (central state D1, D7, D8, D11–D13, D23).
+///
+/// The two-daemon cases the testing decisions name are each ticket's own:
+/// a handoff without a list write and a stale holder (`cs04`), two creates
+/// racing (`cs04`), an offline outbox merging (`cs05`), a person's answer
+/// replacing an agent's (`cs06`).
+mod cs10 {
+    use super::cs03;
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::lists::{Choice, Decision, DecisionState, LocalCall, NewTask, Refusal};
+    use gruntas_client::protocol::{Activity, OriginKind};
+    use gruntas_client::status::TaskState;
+    use gruntas_client::store::fold::Progress;
+    use gruntas_client::store::head::{seal_head, Head, HeadEntry};
+    use gruntas_client::store::intent::IntentOrigin;
+    use gruntas_client::store::{Kind, Writer};
+    use gruntas_client::user_key::{UserKey, UserKeys};
+    use gruntas_harness::daemon::lists::{take, Asker, Caller};
+    use gruntas_harness::sync::answers::{self, Answering, Holder, Status};
+    use gruntas_harness::sync::shared_lists::{Keys, Shared};
+    use std::collections::HashSet;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const TOKEN: &str = "krowk_sk_cs10";
+    const T0: u64 = 1_790_000_000;
+    const PROJECT: &str = "github.com/Acme/App";
+    const KEY: &str = "integration/central-state";
+    /// The holder session on the desk, which asks the decisions.
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000a1";
+    /// An agent on the laptop, started by no one here.
+    const AGENT: &str = "0190f3c2-0000-7000-8000-0000000000b1";
+
+    /// One HTTP request to the stand-in at `base` (a client's `…/v1`),
+    /// its body as JSON.
+    fn raw(base: &str, line: &str) -> serde_json::Value {
+        let addr = base.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "{line} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// The stand-in at `base` told to misbehave: `act` and its query.
+    fn hostile(base: &str, act: &str) {
+        raw(base, &format!("POST /_state_store/hostile?act={act}"));
+    }
+
+    /// The id of the record of `kind` the stand-in holds, written (or
+    /// removed) last by `device` when named.
+    fn stored_id(base: &str, kind: &str, device: Option<&str>) -> String {
+        let all = raw(base, "GET /_state_store");
+        let rows: Vec<&serde_json::Value> = all["records"].as_array().unwrap().iter().filter(|r| r["kind"] == kind && device.is_none_or(|d| r["device"].as_str().unwrap().eq_ignore_ascii_case(d))).collect();
+        assert_eq!(rows.len(), 1, "one {kind} record of {device:?}: {all}");
+        rows[0]["id"].as_str().unwrap().to_string()
+    }
+
+    /// D7, D23: a session record the registry rolls back to a version
+    /// below the one this reader pinned is refused; the reader keeps
+    /// showing the last good one, and says so.
+    #[test]
+    fn cs10_a_rolled_back_session_record_keeps_the_last_good_one_and_says_so() {
+        let mut p = cs03::person("cs10-rollback");
+        let base = p.alpha.a.api.base_url.clone();
+        hostile(&base, "record");
+        p.bravo.announce(true);
+        for state in [TaskState::Working, TaskState::InputRequired] {
+            p.alpha.announce(true);
+            p.alpha.publisher.refreshed();
+            let board = p.alpha.board(vec![cs03::task("a-1", state)]);
+            // Past the session's 5 s coalescing each time.
+            p.alpha.publisher.publish(&board, &p.alpha.a, std::time::Instant::now() + std::time::Duration::from_secs(if state == TaskState::Working { 0 } else { 6 })).unwrap();
+        }
+        let state = |r: &gruntas_harness::sync::status_store::Reading| cs03::machine(r, &p.alpha).board.as_ref().unwrap().tasks.iter().map(|t| t.status.state).collect::<Vec<_>>();
+        assert_eq!(state(&p.bravo.read_from(&p.cache, None)), [TaskState::InputRequired], "bravo pinned version 2");
+
+        // The registry serves version 1 again, as the latest.
+        let id = stored_id(&base, "session", Some(&p.alpha.a.device.to_string()));
+        hostile(&base, &format!("serve&id={id}&index=0"));
+        let reading = p.bravo.read_from(&p.cache, None);
+        assert_eq!(state(&reading), [TaskState::InputRequired], "the last good version, never the rolled back one: {reading:?}");
+        let a = cs03::machine(&reading, &p.alpha);
+        assert!(a.reports.iter().any(|r| r.contains("refused") && r.contains("version 1 of a record this device has seen at version 2")), "said so: {:?}", a.reports);
+    }
+
+    struct Machine {
+        device: DeviceKey,
+        signing: [u8; 32],
+        key: String,
+        dir: PathBuf,
+        /// Its head's version and bytes, as its daemon keeps them.
+        head: std::sync::Mutex<(u64, Option<Vec<u8>>)>,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            let dir = std::env::temp_dir().join(format!("gruntas-cs10-{name}-{}-{}", std::process::id(), gruntas_store::new_id()));
+            std::fs::create_dir_all(dir.join("home/sessions")).unwrap();
+            Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}"), dir, head: Default::default() }
+        }
+
+        fn signing(&self) -> SigningKey {
+            SigningKey::from_secret(&self.signing).unwrap()
+        }
+
+        fn subject(&self, name: &str, kind: DeviceKind) -> Subject {
+            Subject { kind, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing().public() }
+        }
+
+        fn client(&self, url: &str) -> Client {
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        }
+    }
+
+    impl Drop for Machine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The person: the desk hosting the holder session, which asked a
+    /// decision on its list; the laptop, another machine of theirs; the
+    /// phone, a browser whose approval key the desk pinned. The stand-in
+    /// keeps every write, to misbehave with.
+    struct Person {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        desk: Machine,
+        laptop: Machine,
+        phone: Machine,
+        chain: Chain,
+        user: UserKey,
+        approval: SigningKey,
+        decision: String,
+    }
+
+    fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+
+    fn person() -> Person {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (desk, laptop, phone) = (Machine::new("desk"), Machine::new("laptop"), Machine::new("phone"));
+        let (chain, start) = Chain::start(desk.subject("desk", DeviceKind::Device), &desk.signing(), None, T0).unwrap();
+        let user = start.newest;
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.device.id().to_string(), hex(&user.wrap_to(&desk.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).init_device_list(&init).unwrap();
+        let added = vec![Change::Add(laptop.subject("laptop", DeviceKind::Device)), Change::Add(phone.subject("phone", DeviceKind::Browser))];
+        let (chain, added) = chain.batch(&user, added, desk.device.id(), &desk.signing(), T0 + 1).unwrap();
+        let wraps = [&laptop, &phone].iter().map(|m| (m.device.id().to_string(), hex(&user.wrap_to(&m.device.public()).unwrap()))).collect();
+        desk.client(&url).append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps, start_over: false }).unwrap();
+        laptop.client(&url).claim_key_device().unwrap();
+        phone.client(&url).claim_key_device().unwrap();
+        let mut p = Person { _registry: registry, url, desk, laptop, phone, chain, user: added.newest, approval: SigningKey::generate(), decision: String::new() };
+        p.config(&p.desk);
+        // Every write kept from the first, to serve again.
+        hostile(&p.url, "record");
+        let desk = p.shared(&p.desk);
+        p.head(&p.desk, &desk, &[HOLDER], now());
+        let list = Activity::List { session_id: HOLDER.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task("a")], state: None, pr: None };
+        take(&p.desk.dir, &list, &me(HOLDER), Some(&desk), now()).unwrap();
+        p.decision = p.ask(&desk, "Which store?");
+        p
+    }
+
+    fn task(id: &str) -> NewTask {
+        NewTask { id: id.into(), title: id.into(), ..NewTask::default() }
+    }
+
+    /// `session` asking on its own machine, which has it.
+    fn me(session: &str) -> Asker {
+        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), here: HashSet::from([session.to_string()]), hosted: HashSet::from([session.to_string()]) }
+    }
+
+    impl Person {
+        fn shared(&self, m: &Machine) -> Shared {
+            Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
+        }
+
+        /// `m`'s config: `decide` attended, the phone's approval key pinned.
+        fn config(&self, m: &Machine) {
+            let pin = serde_json::json!({ "device": self.phone.device.id().to_string(), "fingerprint": gruntas_client::approval::fingerprint(&self.approval.public().0) });
+            let config = serde_json::json!({ "decide": "attended", "steer": "attended", gruntas_client::approval::PINS_KEY: [pin] });
+            std::fs::write(m.dir.join("home").join(gruntas_api::home::CONFIG), config.to_string()).unwrap();
+        }
+
+        /// `m`'s daemon publishes its head at `at`, naming `sessions` (D8).
+        fn head(&self, m: &Machine, shared: &Shared, sessions: &[&str], at: jiff::Timestamp) {
+            let keys = UserKeys::new(self.user.clone(), []).unwrap();
+            let signing = m.signing();
+            let writer = Writer { device: m.device.id(), signing: &signing, keys: &keys, current_generation: self.chain.generation() };
+            let records = sessions.iter().map(|s| HeadEntry { id: shared.ids().session(s).to_string(), kind: Kind::Session, version: 1 }).collect();
+            let head = Head { device: m.device.id().to_string(), published_at: at.to_string(), records };
+            let mut held = m.head.lock().unwrap();
+            let replaces = held.0;
+            let (id, sealed) = seal_head(&head, replaces + 1, held.1.as_deref(), shared.ids(), &writer).unwrap();
+            m.client(&self.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Head, version: replaces + 1, replaces, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+            *held = (replaces + 1, Some(sealed.bytes));
+        }
+
+        /// The holder asks `question` on its list, options a and b; the
+        /// decision's id.
+        fn ask(&self, desk: &Shared, question: &str) -> String {
+            let ask = LocalCall::Ask { session: HOLDER.into(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": gruntas_store::new_id(), "question": question, "options": ["json", "sqlite"], "reversible": true })).unwrap()) };
+            let caller = Caller { session: HOLDER.into(), ..Caller::default() };
+            let reply = gruntas_harness::sync::shared_lists::update(&self.desk.dir, now(), Some(desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap();
+            reply.decision.unwrap().id
+        }
+
+        /// One pass of the desk's ruler, its daemon having the holder.
+        fn rule(&self) -> Vec<String> {
+            let sessions = self.desk.dir.join("home/sessions");
+            answers::rule(&Holder { dir: &self.desk.dir, sessions: &sessions, here: &|s| s == HOLDER, hosted: &|s| s == HOLDER }, &self.shared(&self.desk), now()).unwrap()
+        }
+
+        /// `decision` as the store holds it, read from the laptop.
+        fn read(&self, decision: &str) -> Decision {
+            answers::find(&self.shared(&self.laptop), decision).unwrap().unwrap().1
+        }
+
+        fn status(&self, answer: &str) -> Status {
+            answers::status(&self.shared(&self.laptop), answer, now()).unwrap().unwrap()
+        }
+
+        /// An agent's answer to `decision` from the laptop.
+        fn agent(&self, decision: &str, choice: Choice) -> Status {
+            let origin = IntentOrigin { kind: OriginKind::Agent, session: Some(AGENT.into()), attended: true, via: None, role: None, ancestry: Vec::new() };
+            answers::send(&self.shared(&self.laptop), &Answering { decision: decision.into(), choice, origin, verified: false }, None, now()).unwrap().unwrap()
+        }
+
+        /// The person's answer to `decision` from the phone, signed by its
+        /// approval key.
+        fn phone(&self, decision: &str, choice: Choice) -> Status {
+            let origin = IntentOrigin { kind: OriginKind::Person, session: None, attended: true, via: Some("inbox".into()), role: None, ancestry: Vec::new() };
+            answers::send(&self.shared(&self.phone), &Answering { decision: decision.into(), choice, origin, verified: false }, Some(&self.approval), now()).unwrap().unwrap()
+        }
+
+        /// The list's record id, as the stand-in holds it.
+        fn list_id(&self) -> String {
+            let desk = self.shared(&self.desk);
+            desk.ids().list(&desk.ids().canonical_project(PROJECT), KEY).to_string()
+        }
+
+        /// The list as the third reader `shared` reads it: its version and
+        /// tasks' ids, or the refusal.
+        fn list_on(&self, shared: &Shared) -> Result<Option<(u64, Vec<String>)>, String> {
+            shared.list(PROJECT, KEY).map(|h| h.map(|h| (h.version, h.record.list.tasks.iter().map(|t| t.id.clone()).collect())))
+        }
+    }
+
+    fn a() -> Choice {
+        Choice::Option("a".into())
+    }
+
+    fn b() -> Choice {
+        Choice::Option("b".into())
+    }
+
+    /// D7, D23: a list the registry rolls back below a version a device
+    /// pinned is refused there; the holder's daemon writes nothing over it
+    /// and keeps its own copy, so the list is stuck, never wrong; served
+    /// honestly again, it moves on from the last good version.
+    #[test]
+    fn cs10_a_rolled_back_list_is_refused_and_never_written_over() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let add = |t: &str| Activity::List { session_id: HOLDER.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task(t)], state: None, pr: None };
+        take(&p.desk.dir, &add("b"), &me(HOLDER), Some(&desk), now()).unwrap();
+        let (v, _) = p.list_on(&laptop).unwrap().unwrap();
+        assert_eq!(v, 3, "made, asked, b added");
+
+        // The registry serves the list as it was made (version 1).
+        let id = p.list_id();
+        hostile(&p.url, &format!("serve&id={id}&index=0"));
+        for reader in [&laptop, &desk] {
+            let e = p.list_on(reader).unwrap_err();
+            assert!(e.contains("version 1 of a record this device has seen at version 3"), "{e}");
+        }
+        // A fresh reader has no pin: shown an older, authentic version (D23).
+        assert_eq!(p.list_on(&p.shared(&p.laptop)).unwrap().map(|l| l.0), Some(1));
+        // The holder's next change is refused, said so; lists.json keeps
+        // the last good version.
+        let e = take(&p.desk.dir, &add("c"), &me(HOLDER), Some(&desk), now()).unwrap_err();
+        assert!(e.to_string().contains("is refused") && e.to_string().contains("version 1 of a record this device has seen at version 3"), "{e}");
+        let kept = gruntas_harness::daemon::lists::Store::read(&p.desk.dir, now()).unwrap();
+        assert!(kept.decision(&p.decision).is_some(), "lists.json still holds what the rollback hid");
+
+        // Served honestly again: the change lands on the last good version.
+        hostile(&p.url, &format!("serve&id={id}&index=2"));
+        take(&p.desk.dir, &add("c"), &me(HOLDER), Some(&desk), now()).unwrap();
+        assert_eq!(p.list_on(&laptop).unwrap().unwrap(), (4, vec!["a".to_string(), "b".into(), "c".into()]));
+        assert_eq!(p.read(&p.decision).state, DecisionState::Open, "the decision the rollback hid is still there");
+    }
+
+    /// D7, D23: a fork — the registry hides the holder's latest version
+    /// from another machine, which then writes its own at that version —
+    /// is refused by every reader that pinned the other side, the holder's
+    /// included; neither side is taken for the other.
+    #[test]
+    fn cs10_a_forked_list_is_refused_by_every_reader_that_pinned_the_other_side() {
+        let p = person();
+        let (desk, third) = (p.shared(&p.desk), p.shared(&p.phone));
+        assert_eq!(p.list_on(&third).unwrap().unwrap().0, 2);
+        assert_eq!(p.list_on(&desk).unwrap().unwrap().0, 2);
+        // Hidden: the laptop is shown the list as made, before the
+        // decision; a session continuing the holder takes it over there.
+        let id = p.list_id();
+        hostile(&p.url, &format!("serve&id={id}&index=0"));
+        let rolled = Asker { caller: Caller { session: AGENT.into(), started_by: None, continues: Some(HOLDER.into()) }, project: PROJECT.into(), here: HashSet::from([AGENT.to_string()]), hosted: HashSet::from([AGENT.to_string()]) };
+        let over = Activity::List { session_id: AGENT.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task("c")], state: None, pr: None };
+        take(&p.laptop.dir, &over, &rolled, Some(&p.shared(&p.laptop)), now()).unwrap();
+        for reader in [&third, &desk] {
+            let e = p.list_on(reader).unwrap_err();
+            assert!(e.contains("conflicting version 2"), "{e}");
+        }
+        // The holder's daemon writes nothing over it: its decision stays
+        // in its own copy, never lost to the fork.
+        let e = take(&p.desk.dir, &Activity::ListTask { session_id: HOLDER.into(), key: KEY.into(), task: "a".into(), state: Some(gruntas_client::lists::ListTaskState::Done), pr: None, note: None, evidence: None }, &me(HOLDER), Some(&desk), now()).unwrap_err();
+        assert!(e.to_string().contains("conflicting version 2"), "{e}");
+        assert!(gruntas_harness::daemon::lists::Store::read(&p.desk.dir, now()).unwrap().decision(&p.decision).is_some());
+        // And no answer is applied to either side.
+        assert!(p.rule().is_empty());
+    }
+
+    /// D12, D23: the registry holds the person's answer back until an
+    /// agent's was accepted and applied, then lets it through: late, it is
+    /// refused as already applied, and the agent's answer stands.
+    #[test]
+    fn cs10_a_persons_answer_held_back_past_an_agents_apply_is_refused_already_applied() {
+        let p = person();
+        hostile(&p.url, &format!("withhold&device={}&kind=answer", p.phone.device.id()));
+        let late = p.phone(&p.decision, a());
+        let agents = p.agent(&p.decision, b());
+        assert_eq!(p.rule(), vec![p.decision.clone()]);
+        assert_eq!(p.read(&p.decision).answer.map(|a| (a.choice, a.by.kind)), Some((b(), OriginKind::Agent)));
+
+        hostile(&p.url, "release");
+        assert!(p.rule().is_empty(), "nothing applied again");
+        let d = p.read(&p.decision);
+        assert_eq!((d.state, d.answer.map(|a| a.choice)), (DecisionState::Answered, Some(b())));
+        let st = p.status(&late.answer);
+        assert!(matches!(&st.progress, Progress::Refused { code, .. } if code == "already_applied"), "{st:?}");
+        assert!(matches!(p.status(&agents.answer).progress, Progress::Accepted { applied: true, .. }));
+    }
+
+    /// D11, D23: an intent the registry replays — brought back after its
+    /// decision closed and its record was removed, or copied under another
+    /// id — answers nothing again, nor the next decision asked.
+    #[test]
+    fn cs10_a_replayed_intent_answers_nothing_again_nor_another_decision() {
+        let p = person();
+        p.phone(&p.decision, a());
+        assert_eq!(p.rule(), vec![p.decision.clone()]);
+        // The holder session marks it applied; the next pass removes the
+        // intent of the decision now closed.
+        let desk = p.shared(&p.desk);
+        let resolve = LocalCall::Resolve { session: HOLDER.into(), decision: p.decision.clone(), outcome: gruntas_client::lists::Resolution::Applied, asked_again: None };
+        let caller = Caller { session: HOLDER.into(), ..Caller::default() };
+        gruntas_harness::sync::shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &resolve, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap();
+        let next = p.ask(&desk, "Which store?");
+        assert!(p.rule().is_empty());
+        let answer_id = stored_id(&p.url, "answer", None);
+        let gone = raw(&p.url, "GET /_state_store");
+        assert!(gone["records"].as_array().unwrap().iter().any(|r| r["id"] == answer_id.as_str() && r["removed"] == true), "removed once its decision closed: {gone}");
+
+        let copy = "ab".repeat(32);
+        hostile(&p.url, &format!("serve&id={answer_id}&index=0"));
+        hostile(&p.url, &format!("serve&id={answer_id}&index=0&as={copy}"));
+        let served = raw(&p.url, "GET /_state_store");
+        for id in [&answer_id, &copy] {
+            assert!(served["records"].as_array().unwrap().iter().any(|r| r["id"] == id.as_str() && r["kind"] == "answer" && r["removed"] == false), "{id} served live: {served}");
+        }
+        // The copy does not open under the id it is served as; the replay
+        // under its own still names the decision it answered.
+        let laptop = p.shared(&p.laptop);
+        let list = answers::find(&laptop, &next).unwrap().unwrap().0.id;
+        let opened: Vec<String> = laptop.answers(&list).unwrap().iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(opened, std::slice::from_ref(&answer_id), "the copy is refused");
+        assert!(p.rule().is_empty(), "nothing applied");
+        assert_eq!(p.read(&next).state, DecisionState::Open);
+        let d = p.read(&p.decision);
+        assert_eq!((d.state, d.answer.map(|a| a.choice)), (DecisionState::Applied, Some(a())));
+        assert!(p.read(&next).answer.is_none() && answers::find(&p.shared(&p.laptop), &next).unwrap().unwrap().0.record.rulings.iter().all(|r| r.decision != next), "no ruling on the next decision");
+    }
+
+    /// D8, D16, D23: a registry withholding a live holder's head makes its
+    /// list claimable by another machine's session (accepted); the
+    /// holder's next change then says it no longer holds the list, never
+    /// writing over the claim.
+    #[test]
+    fn cs10_a_withheld_head_makes_a_live_holders_list_claimable_and_the_holder_is_told() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let stranger = "0190f3c2-0000-7000-8000-0000000000c1";
+        let claim = Activity::List { session_id: stranger.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task("s")], state: None, pr: None };
+        p.head(&p.laptop, &laptop, &[stranger], now());
+        assert_eq!(take(&p.laptop.dir, &claim, &me(stranger), Some(&laptop), now()).unwrap_err(), Refusal::LiveHolder { holder: HOLDER.into() });
+
+        hostile(&p.url, &format!("withhold&device={}&kind=head", p.desk.device.id()));
+        let (l, _) = take(&p.laptop.dir, &claim, &me(stranger), Some(&p.shared(&p.laptop)), now()).unwrap();
+        assert_eq!(l.holder.session, stranger, "claimed: the accepted risk");
+        let e = take(&p.desk.dir, &Activity::ListTask { session_id: HOLDER.into(), key: KEY.into(), task: "a".into(), state: Some(gruntas_client::lists::ListTaskState::Done), pr: None, note: None, evidence: None }, &me(HOLDER), Some(&desk), now()).unwrap_err();
+        assert_eq!(e, Refusal::NotHolder { holder: stranger.into() }, "the holder is told");
+        assert_eq!(p.list_on(&p.shared(&p.phone)).unwrap().map(|l| l.1), Some(vec!["a".to_string(), "s".into()]));
+    }
+
+    /// D12, D19, D22 end to end: the person answers from the inbox (the
+    /// browser module, signing with its approval key); the desk's daemon,
+    /// hosting the holder, rules and applies it; the inbox then reads
+    /// `Accepted by desk`, and the desk was sent no `decide` command.
+    #[test]
+    fn cs10_an_inbox_answer_reaches_accepted_by_the_holders_machine_with_no_decide_command() {
+        use super::cs09;
+        let (p, mut b) = cs09::person();
+        let desk_machine = Machine::new("e2e-desk");
+        let desk_dir = desk_machine.dir.clone();
+        let desk = Shared::connect(Keys { api: Arc::new(p.desk.client(&p.url)), device: p.desk.device.id(), signing: SigningKey::from_secret(&p.desk.signing.secret_bytes()[..]).unwrap(), keys: UserKeys::new(p.keys.newest().clone(), []).unwrap(), chain: p.chain.clone() }).unwrap();
+        // The desk pinned the browser's approval key, on a terminal.
+        let browser = p.chain.devices().iter().find(|d| d.kind == DeviceKind::Browser).unwrap().id();
+        let approval = SigningKey::from_secret(&cs09::SEED).unwrap().public();
+        let pin = serde_json::json!({ "device": browser.to_string(), "fingerprint": gruntas_client::approval::fingerprint(&approval.0) });
+        std::fs::write(desk_dir.join("home").join(gruntas_api::home::CONFIG), serde_json::json!({ "decide": "attended", gruntas_client::approval::PINS_KEY: [pin] }).to_string()).unwrap();
+
+        // The holder's list and its question, as the desk's daemon writes them.
+        let list = Activity::List { session_id: HOLDER.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task("a")], state: None, pr: None };
+        take(&desk_dir, &list, &me(HOLDER), Some(&desk), now()).unwrap();
+        let ask = LocalCall::Ask { session: HOLDER.into(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "store", "question": "Which store?", "options": ["json", "sqlite"], "reversible": true })).unwrap()) };
+        let caller = Caller { session: HOLDER.into(), ..Caller::default() };
+        let decision = gruntas_harness::sync::shared_lists::update(&desk_dir, now(), Some(&desk), Some(PROJECT), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &caller, Some(PROJECT), now(), gruntas_store::new_id)).unwrap().unwrap().decision.unwrap().id;
+        let keys = UserKeys::new(p.keys.newest().clone(), []).unwrap();
+        let writer = Writer { device: p.desk.device.id(), signing: &p.desk.signing, keys: &keys, current_generation: p.chain.generation() };
+        // Its session record and head, as its publisher writes them.
+        let task = gruntas_client::status::Task { id: HOLDER.into(), status: gruntas_client::status::TaskStatus { state: TaskState::InputRequired, message: None, timestamp: now().to_string() }, history: Vec::new(), metadata: Default::default() };
+        let record = gruntas_client::store::session::SessionRecord { device: p.desk.device.id().to_string(), published_at: now().to_string(), task };
+        let (sid, sealed) = gruntas_client::store::session::seal_session(&record, 1, None, desk.ids(), &writer).unwrap();
+        p.desk.client(&p.url).put_state_record(&Put { id: &sid.to_string(), kind: WireKind::Session, version: 1, replaces: 0, hint: Hint::NeedsYou, sealed: &sealed.bytes }).unwrap();
+        let head = Head { device: p.desk.device.id().to_string(), published_at: now().to_string(), records: vec![HeadEntry { id: sid.to_string(), kind: Kind::Session, version: 1 }] };
+        let (hid, sealed) = seal_head(&head, 1, None, desk.ids(), &writer).unwrap();
+        p.desk.client(&p.url).put_state_record(&Put { id: &hid.to_string(), kind: WireKind::Head, version: 1, replaces: 0, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+
+        // The inbox: its keys, its approval key in the person's record, the
+        // store from the feed, and the person's answer.
+        b.store_open(&p.user, None, cs09::now_ms()).unwrap();
+        cs09::keyed(&p, &mut b);
+        let view = cs09::catch_up(&p, &mut b, 0);
+        let put = b.approval_key_put(&p.user, &cs09::SEED, None, cs09::now_ms()).unwrap();
+        assert_eq!(cs09::send(&p, &put.request).0, 200);
+        let held = cs09::get(&p, &mut b, &format!("/v1/users/{}/records/approvalKeys", p.user));
+        b.store_keys(None, Some((&gruntas_client::e2e::unhex(held["record"]["sealed"].as_str().unwrap()).unwrap(), held["record"]["revision"].as_u64().unwrap())), cs09::now_ms()).unwrap();
+        let list_id = desk.ids().list(&desk.ids().canonical_project(PROJECT), KEY).to_string();
+        let answer = b.store_answer(&p.user, &list_id, &decision, &Choice::Option("b".into()), Some(&cs09::SEED), Some("inbox".into()), cs09::now_ms()).unwrap();
+        assert_eq!(cs09::send(&p, &answer.request).0, 200);
+        let view = cs09::catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        assert_eq!(cs09::mine(&view), [("queued".to_string(), None)]);
+
+        // One pass of the desk's ruler (its feed wakes it in the daemon),
+        // which rules and applies.
+        let sessions = desk_dir.join("home/sessions");
+        let applied = answers::rule(&Holder { dir: &desk_dir, sessions: &sessions, here: &|s| s == HOLDER, hosted: &|s| s == HOLDER }, &desk, now()).unwrap();
+        assert_eq!(applied, vec![decision.clone()]);
+        let view = cs09::catch_up(&p, &mut b, view["cursor"].as_u64().unwrap());
+        assert_eq!(cs09::mine(&view), [("accepted".to_string(), None)], "{view}");
+        assert_eq!((view["lists"][0]["holderName"].as_str(), view["lists"][0]["holderOnline"].as_bool()), (Some("desk"), Some(true)), "Accepted by desk: {view}");
+        let d = answers::find(&desk, &decision).unwrap().unwrap().1;
+        assert_eq!(d.answer.map(|a| (a.choice, a.by.kind)), Some((Choice::Option("b".into()), OriginKind::Person)));
+        let feed = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
+        assert!(feed.commands.is_empty(), "no decide command: {:?}", feed.commands);
     }
 }
