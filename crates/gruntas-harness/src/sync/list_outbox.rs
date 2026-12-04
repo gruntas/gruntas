@@ -1,0 +1,289 @@
+//! The outbox of list changes (central state D17, D22; R-CST-16):
+//! `lists.json` is the daemon's cache of the store's lists, and a change
+//! that did not reach the store — the registry unreachable, or the store
+//! not connected — is kept here, beside it, in `OUTBOX` (0600), so it
+//! outlives a restart. Each entry is one (project, key): the list as this
+//! machine last changed it, and the copy that change started from.
+//!
+//! **Replay** (`flush`): before every change through the store, and from
+//! the daemon's own thread (`keep_flushing`), each entry goes through the
+//! same compare-and-swap rounds as any change (`shared_lists::rounds`),
+//! merged into the store's copy (`merged`): tasks and decisions by id, a
+//! side's change to one the other left as it was winning, and where both
+//! changed it the copy changed later by its signed time. A list the store
+//! does not hold is written as kept; one created here while another
+//! machine created it there joins it (D4), its holder and title staying.
+//! A list whose holder changed since this machine's copy — claimed
+//! elsewhere — is not this session's any more: the change is dropped, and
+//! the session told at its next list call (`told`).
+//!
+//! **Upload** (D22): on the first start with the store, every list in
+//! `lists.json` goes to the store once (`upload`): one (project, key) on
+//! several machines becomes one list, tasks merged by id, every decision
+//! kept, the most recently updated copy's holder and title winning.
+//! `UPLOADED` marks it done.
+
+use super::shared_lists::{self, Round, Shared};
+use crate::daemon::lists::Store;
+use gruntas_client::lists::{Decision, DecisionState, ListTask, Refusal};
+use gruntas_client::permission;
+use gruntas_client::store::fold::ListRecord;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::Duration;
+
+/// The outbox, beside `lists.json`.
+pub const OUTBOX: &str = "lists-outbox.json";
+/// Held while the outbox is read and written.
+const LOCK: &str = "lists-outbox.lock";
+/// Present once this machine's `lists.json` went to the store (D22).
+pub const UPLOADED: &str = "lists-uploaded";
+/// The most notices kept for sessions not yet told.
+const TOLD_KEPT: usize = 64;
+/// How often the daemon's thread looks for something to send.
+pub const EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Outbox {
+    #[serde(default)]
+    queued: Vec<Queued>,
+    #[serde(default)]
+    told: Vec<Told>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Queued {
+    project: String,
+    key: String,
+    /// The copy the first unsent change started from: none for a list
+    /// made here.
+    #[serde(default)]
+    before: Option<ListRecord>,
+    /// The list as this machine last changed it.
+    record: ListRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Told {
+    session: String,
+    key: String,
+    why: String,
+}
+
+/// `f` on the outbox kept in `dir`, under its lock; saved when `f` says so.
+fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Result<T> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
+    lock.lock()?;
+    let mut o: Outbox = match std::fs::read(dir.join(OUTBOX)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{OUTBOX} does not read: {e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outbox::default(),
+        Err(e) => return Err(e),
+    };
+    let (t, save) = f(&mut o);
+    if save {
+        let json = serde_json::to_vec(&o).map_err(std::io::Error::other)?;
+        crate::daemon::registry::write_private_synced(dir, OUTBOX, &json)?;
+    }
+    Ok(t)
+}
+
+/// `record`, the list `key` of `project` as a change left it, kept to send
+/// later; `before`, the copy the change started from, counts only for the
+/// first unsent change.
+pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRecord>, record: &ListRecord) -> std::io::Result<()> {
+    with(dir, |o| {
+        match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
+            Some(q) => q.record = record.clone(),
+            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone() }),
+        }
+        ((), true)
+    })
+}
+
+/// What the store wants of this machine now: an unsent change, or
+/// `lists.json` not uploaded yet.
+pub fn pending(dir: &Path) -> bool {
+    let queued = with(dir, |o| (!o.queued.is_empty(), false)).unwrap_or(false);
+    queued || (!dir.join(UPLOADED).exists() && Store::read(dir, jiff::Timestamp::now()).is_ok_and(|s| s.lists().iter().any(|l| !l.key.starts_with(permission::LIST_PREFIX))))
+}
+
+/// What the session `session` is to be told at its list call: the
+/// changes it made while the registry was not reached that were dropped,
+/// each said once.
+pub fn told(dir: &Path, session: &str) -> Vec<String> {
+    with(dir, |o| {
+        let (mine, rest): (Vec<Told>, Vec<Told>) = std::mem::take(&mut o.told).into_iter().partition(|t| t.session == session);
+        o.told = rest;
+        let said = !mine.is_empty();
+        (mine.into_iter().map(|t| format!("Your changes to list {:?} made while this machine could not reach the registry were dropped: {}.", t.key, t.why)).collect(), said)
+    })
+    .unwrap_or_default()
+}
+
+/// The order a decision's states come in: a later one has gone further.
+fn rank(s: DecisionState) -> u8 {
+    match s {
+        DecisionState::Open => 0,
+        DecisionState::Answered => 1,
+        DecisionState::Applied | DecisionState::Withdrawn => 2,
+    }
+}
+
+fn at(s: &str) -> Option<jiff::Timestamp> {
+    s.parse().ok()
+}
+
+/// One item kept on both sides: the side's that changed it when only one
+/// did (against `base`), else `later`'s.
+fn pick<'a, T: PartialEq>(theirs: &'a T, ours: &'a T, base: Option<&T>, later: bool) -> &'a T {
+    if theirs == ours || base == Some(ours) {
+        theirs
+    } else if base == Some(theirs) || later {
+        ours
+    } else {
+        theirs
+    }
+}
+
+/// `ours` merged into `theirs`, the store's copy (D17, D22): tasks and
+/// decisions by id, kept from both; one both hold the side's that changed
+/// it since `base` when only one did, else the copy changed later by its
+/// signed time (a decision the further along first). The list's own
+/// fields — holder, title, state — are the later copy's, or, when
+/// `joins` (a create here meeting one made there, D4), the store's.
+pub fn merged(theirs: &ListRecord, ours: &ListRecord, base: Option<&ListRecord>, joins: bool) -> ListRecord {
+    let later = at(&ours.list.updated_at) > at(&theirs.list.updated_at);
+    let lead = if later && !joins { ours } else { theirs };
+    let base_task = |id: &str| base.and_then(|b| b.list.tasks.iter().find(|t| t.id == id));
+    let mut tasks: Vec<ListTask> = theirs.list.tasks.iter().map(|t| match ours.list.tasks.iter().find(|o| o.id == t.id) {
+        Some(o) => pick(t, o, base_task(&t.id), later).clone(),
+        None => t.clone(),
+    }).collect();
+    tasks.extend(ours.list.tasks.iter().filter(|o| !theirs.list.tasks.iter().any(|t| t.id == o.id)).cloned());
+    let base_decision = |id: &str| base.and_then(|b| b.decisions.iter().find(|d| d.id == id));
+    let mut decisions: Vec<Decision> = theirs.decisions.iter().map(|t| match ours.decisions.iter().find(|o| o.id == t.id) {
+        Some(o) if t != o && base_decision(&t.id) != Some(t) && base_decision(&t.id) != Some(o) && rank(o.state) != rank(t.state) => if rank(o.state) > rank(t.state) { o.clone() } else { t.clone() },
+        Some(o) => pick(t, o, base_decision(&t.id), later).clone(),
+        None => t.clone(),
+    }).collect();
+    decisions.extend(ours.decisions.iter().filter(|o| !theirs.decisions.iter().any(|t| t.id == o.id)).cloned());
+    let updated_at = if later { ours.list.updated_at.clone() } else { theirs.list.updated_at.clone() };
+    let list = gruntas_client::lists::List { tasks, updated_at, ..lead.list.clone() };
+    ListRecord { list, decisions, rulings: theirs.rulings.clone() }
+}
+
+/// What one entry's replay came to.
+enum Replay {
+    Sent,
+    /// The list is held by another session than this machine's copy said.
+    Dropped { holder: String },
+}
+
+/// `q` put into `s`, the store's copies adopted there, as a change.
+fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) -> Replay {
+    let ours = &q.record;
+    let Some(theirs) = round.stored(&q.key) else {
+        s.adopt([ours], now);
+        return Replay::Sent;
+    };
+    let base = q.before.as_ref();
+    let (holder, was) = (&theirs.list.holder.session, base.map(|b| &b.list.holder.session));
+    let merged = if *holder == ours.list.holder.session || was == Some(holder) {
+        merged(theirs, ours, base, false)
+    } else if base.is_none() {
+        merged(theirs, ours, None, true)
+    } else {
+        return Replay::Dropped { holder: holder.clone() };
+    };
+    s.adopt([&merged], now);
+    Replay::Sent
+}
+
+/// Every change this machine kept while the store was not reached, sent
+/// (after the one-time `upload`), each through the store's rounds. Stops
+/// at the first the store is not read for, leaving it and the rest for
+/// later. Blocking.
+pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) {
+    if !upload(dir, now, sh) {
+        return;
+    }
+    let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else { return };
+    for q in queued {
+        let done = shared_lists::rounds(dir, now, sh, &q.project, &mut |s, round| Ok(replay(s, round, &q, now)));
+        let why = match done {
+            Ok(None) | Err(_) => return,
+            Ok(Some(Ok(Replay::Sent))) => None,
+            Ok(Some(Ok(Replay::Dropped { holder }))) => Some(format!("the list is now held by session {holder}")),
+            Ok(Some(Err(r))) => Some(format!("the store refused them ({r})")),
+        };
+        let _ = with(dir, |o| {
+            // Only the entry as it was sent: a change kept since stays.
+            let Some(i) = o.queued.iter().position(|e| *e == q) else { return ((), false) };
+            o.queued.remove(i);
+            if let Some(why) = why {
+                eprintln!("gruntas: the changes to list {:?} made while the registry was not reached were dropped: {why}", q.key);
+                o.told.push(Told { session: q.record.list.holder.session.clone(), key: q.key.clone(), why });
+                let over = o.told.len().saturating_sub(TOLD_KEPT);
+                o.told.drain(..over);
+            }
+            ((), true)
+        });
+    }
+}
+
+/// This machine's `lists.json` sent to the store once (D22), every
+/// project's lists merged into the store's copies (`merged`: the later
+/// copy's holder and title). Whether it is done: false while the store is
+/// not read. Blocking.
+pub fn upload(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
+    let marker = dir.join(UPLOADED);
+    if marker.exists() {
+        return true;
+    }
+    let Ok(local) = Store::read(dir, now) else { return false };
+    let mut projects: Vec<&str> = local.lists().iter().filter(|l| !l.key.starts_with(permission::LIST_PREFIX)).map(|l| l.project.as_str()).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    for project in projects {
+        let ours = local.records(project);
+        let done = shared_lists::rounds(dir, now, sh, project, &mut |s, round| {
+            for o in ours.values() {
+                match round.stored(&o.list.key) {
+                    Some(t) => s.adopt([&merged(t, o, None, false)], now),
+                    None => s.adopt([o], now),
+                }
+            }
+            Ok(())
+        });
+        match done {
+            Ok(None) | Err(_) => return false,
+            Ok(Some(Err(r))) => eprintln!("gruntas: this machine's lists of a project could not go to the store: {r}"),
+            Ok(Some(Ok(()))) => {}
+        }
+    }
+    let _ = crate::daemon::registry::write_private_synced(dir, UPLOADED, b"");
+    true
+}
+
+/// The daemon's thread: every `EVERY`, while the store wants something of
+/// this machine (`pending`), connects and sends it (`flush`), so a change
+/// kept while the registry was down goes when it is back, with no other
+/// change to carry it.
+pub fn keep_flushing(dir: std::path::PathBuf) {
+    std::thread::Builder::new()
+        .name("gruntas-list-outbox".into())
+        .spawn(move || loop {
+            if pending(&dir)
+                && let Some(sh) = shared_lists::installed()
+            {
+                flush(&dir, jiff::Timestamp::now(), &sh);
+            }
+            std::thread::sleep(EVERY);
+        })
+        .map(|_| ())
+        .unwrap_or_else(|e| eprintln!("gruntas: the list outbox's thread did not start: {e}"));
+}

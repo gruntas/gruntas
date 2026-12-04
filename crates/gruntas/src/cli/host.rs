@@ -121,6 +121,12 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
     super::synced::install_store_lists(ctx);
+    // Its list changes kept while the registry was not reached, and its
+    // lists.json's one-time upload, sent from a thread of their own
+    // (central state D17, D22).
+    if let Some(dir) = socket.parent() {
+        gruntas_harness::sync::list_outbox::keep_flushing(dir.to_path_buf());
+    }
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
     let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
     // The accounts and ladder an attended launched session moves on by (D5),
