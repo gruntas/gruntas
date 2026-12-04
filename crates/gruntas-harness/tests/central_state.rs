@@ -266,6 +266,32 @@ mod cs03 {
         let a = machine(&reading, &p.alpha);
         assert!(a.live.is_some() && !a.needs_update, "{a:?}");
     }
+
+    /// Review round 1 (D3): a session taken to another machine keeps its
+    /// record, now written by its new host only; the old host, still
+    /// listing it, stops writing it, and its head naming the session is
+    /// not read as the registry withholding it.
+    #[test]
+    fn cs03_a_session_taken_to_another_machine_is_written_by_its_new_host_only() {
+        let mut p = person("taken");
+        p.alpha.publish(vec![task("moving", TaskState::Working)]);
+        p.bravo.publish(vec![task("moving", TaskState::InputRequired)]);
+        let reading = p.bravo.read_from(&p.cache, None);
+        let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
+        assert_eq!(states(b), [("moving".to_string(), TaskState::InputRequired)]);
+        assert!(states(a).is_empty() && a.reports.is_empty(), "moved, not withheld: {a:?}");
+        // alpha's board still lists it, changed, past its coalescing: its
+        // write conflicts, and from then on it leaves the session alone.
+        let later = Instant::now() + Duration::from_secs(6);
+        let board = p.alpha.board(vec![task("moving", TaskState::Completed)]);
+        let first = p.alpha.publisher.publish(&board, &p.alpha.a, later);
+        assert_eq!(first.as_ref().map_err(|(code, _)| code.as_str()), Err(gruntas_api::state::CONFLICT), "{first:?}");
+        p.alpha.publisher.publish(&board, &p.alpha.a, later + Duration::from_secs(6)).unwrap();
+        let reading = p.bravo.read_from(&p.cache, None);
+        let (a, b) = (machine(&reading, &p.alpha), machine(&reading, &p.bravo));
+        assert_eq!(states(b), [("moving".to_string(), TaskState::InputRequired)], "bravo's word stands");
+        assert!(states(a).is_empty() && a.reports.is_empty() && b.reports.is_empty(), "{a:?} {b:?}");
+    }
 }
 
 /// CS04 — Keep one list across machines.
