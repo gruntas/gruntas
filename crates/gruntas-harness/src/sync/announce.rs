@@ -574,7 +574,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id) };
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: super::status_store::Publisher::new(c.gruntas_home.clone()) };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -588,6 +588,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
+                board.store.refreshed();
                 if let Some(a) = &last {
                     records.refresh(c, a);
                 }
@@ -745,13 +746,16 @@ struct Boards {
     /// The error codes said since the last publish.
     said: HashSet<String>,
     statistics_id: String,
+    /// The sessions' records and the head in the central store (central
+    /// state D3, D8), published beside the board for one release (D22).
+    store: super::status_store::Publisher,
 }
 
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {

@@ -145,12 +145,18 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
 }
 
 /// One check of the board, `c` deciding: published when due, with its
-/// counts under `statistics_id`. An error is `(code, message)`.
-pub fn tick(c: &mut Coalescer, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample]) -> Result<(), (String, String)> {
+/// counts under `statistics_id`; and its sessions' records in the central
+/// store, `store` deciding. An error is `(code, message)`.
+pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher>, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample]) -> Result<(), (String, String)> {
     let mut b = board(dir, &a.device);
     b.load_history = load.to_vec();
     c.changes.observe(dir, &b.tasks, jiff::Timestamp::now());
     let now = Instant::now();
+    // Each session's record, on its own pace (central state D3); its
+    // failures are the publisher's to say.
+    if let Some(store) = store {
+        store.tick(&b, a, now);
+    }
     if !c.due(&b.tasks, now) {
         return Ok(());
     }
@@ -213,7 +219,7 @@ pub fn read(api: &gruntas_api::Client, keys: &UserKeys, chain: &Chain) -> Result
 
 /// The devices to read, each once, with whether its presence is live: the
 /// presences, then each device on the verified list with none, offline.
-fn listed<'a>(presences: impl Iterator<Item = (&'a str, bool)>, verified: impl Iterator<Item = String>) -> Vec<(String, bool)> {
+pub(super) fn listed<'a>(presences: impl Iterator<Item = (&'a str, bool)>, verified: impl Iterator<Item = String>) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
     for (device, online) in presences {
         if !out.iter().any(|(d, _)| d.eq_ignore_ascii_case(device)) {
