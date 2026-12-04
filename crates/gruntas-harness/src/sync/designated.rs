@@ -99,7 +99,7 @@ pub trait Fleet: Sync {
     /// store, when its state is read there (central state D21, D22: it
     /// announces the `state` capability, or the store holds its records),
     /// online or not; none: it is asked.
-    fn stored_changes(&self, _machine: &str, _since: &str) -> Option<ChangesSince> {
+    fn stored_changes(&self, _machine: &str, _since: &str) -> Option<Result<ChangesSince, String>> {
         None
     }
 }
@@ -623,7 +623,7 @@ impl Machines for Reach<'_> {
 
     fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
         if let Some(c) = self.fleet.stored_changes(machine, since) {
-            return Ok(c);
+            return c;
         }
         match self.ask(machine, &HostCommand::Changes { since: since.into() })? {
             HostAnswer::Changes(c) => Ok(c),
@@ -765,7 +765,7 @@ impl Reads<'_> {
             }
             tool::CHANGES => {
                 let since = s("since").ok_or_else(|| format!("{} takes since, an RFC 3339 time", tool::CHANGES))?;
-                let stored = |m: &str| self.reach.fleet.stored_changes(m, &since).map(HostAnswer::Changes);
+                let stored = |m: &str| self.reach.fleet.stored_changes(m, &since).map(|c| c.map(HostAnswer::Changes));
                 Ok(Value::Array(self.each_or(s("machine").as_deref(), &stored, &HostCommand::Changes { since: since.clone() })?))
             }
             tool::TRANSCRIPT => {
@@ -794,12 +794,12 @@ impl Reads<'_> {
     }
 
     /// `each`, a machine `stored` answers for from the store left unasked.
-    fn each_or(&self, machine: Option<&str>, stored: &dyn Fn(&str) -> Option<HostAnswer>, command: &HostCommand) -> Result<Vec<Value>, String> {
+    fn each_or(&self, machine: Option<&str>, stored: &dyn Fn(&str) -> Option<Result<HostAnswer, String>>, command: &HostCommand) -> Result<Vec<Value>, String> {
         Ok(self
             .reach
             .named(machine)?
             .iter()
-            .map(|m| match stored(m).map_or_else(|| self.reach.ask(m, command), Ok).and_then(|a| answered(Ok(a))) {
+            .map(|m| match stored(m).unwrap_or_else(|| self.reach.ask(m, command)).and_then(|a| answered(Ok(a))) {
                 Ok(v) => json!({ "machine": m, "answer": v }),
                 Err(e) => json!({ "machine": m, "error": e }),
             })
@@ -859,11 +859,14 @@ impl Fleet for FromStore<'_> {
         self.fleet.ask(to, command)
     }
 
-    fn stored_changes(&self, machine: &str, since: &str) -> Option<ChangesSince> {
+    fn stored_changes(&self, machine: &str, since: &str) -> Option<Result<ChangesSince, String>> {
         let reading = self.reading()?;
-        let m = reading.machines.iter().find(|r| r.device.eq_ignore_ascii_case(machine));
-        let log = m.and_then(|r| r.changes.clone()).or_else(|| reading.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)).then(Vec::new))?;
-        Some(super::god::changes::after(log, since))
+        match reading.machines.iter().find(|r| r.device.eq_ignore_ascii_case(machine)).and_then(|r| r.changes.clone()) {
+            Some(log) => Some(Ok(super::god::changes::after(log, since))),
+            // It publishes to the store, which was read whole, and holds
+            // none of it: not asked, and said.
+            None => reading.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)).then(|| Err(format!("machine {} publishes to the store, but the store served none of its records", clean(machine)))),
+        }
     }
 }
 

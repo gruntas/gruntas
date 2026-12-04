@@ -102,7 +102,7 @@ struct Mine {
     written: BTreeMap<RecordId, (Option<Task>, Option<Instant>)>,
     /// The change-log segments this daemon writes, by number: their id,
     /// the changes last written, and when (D21).
-    segments: BTreeMap<u64, (RecordId, Option<Vec<Change>>, Option<Instant>)>,
+    segments: BTreeMap<u64, Written>,
     /// Session records another of the person's machines wrote last, by a
     /// signature this daemon verified, with that record's publish time.
     /// While its Task here is over (a terminal state, or its harness not
@@ -116,6 +116,10 @@ struct Mine {
     /// The ids and versions the last head named.
     named: Option<Vec<HeadEntry>>,
 }
+
+/// A segment this daemon writes: its id, the changes last written, and
+/// when.
+type Written = (RecordId, Option<Vec<Change>>, Option<Instant>);
 
 /// An error: `(code, message)`.
 type Failed = (String, String);
@@ -237,6 +241,11 @@ impl Mine {
         self.stored.retain(|_, (_, bytes)| bytes.is_empty());
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         self.taken.clear();
+        // Rebuilt from a whole snapshot: a segment it does not hold is
+        // written again, not left out of the head.
+        if whole {
+            self.segments.clear();
+        }
         for r in feed.records {
             let Some(id) = RecordId::parse(&r.id) else { continue };
             if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes) {
@@ -244,11 +253,12 @@ impl Mine {
             }
             if r.kind == wire::Kind::Changes {
                 let stored = Stored { id, kind: Kind::Changes, version: r.version, sealed: r.sealed.clone() };
-                match open_segment(&stored, None, &self.ids, &reader) {
-                    Ok((s, o)) if o.signer == self.device => {
-                        self.segments.insert(s.segment, (id, Some(s.changes), None));
-                    }
-                    _ => continue,
+                // One that does not open (sealed under an older generation)
+                // is kept, so its rewrite chains from it.
+                if let Ok((s, o)) = open_segment(&stored, None, &self.ids, &reader)
+                    && o.signer == self.device
+                {
+                    self.segments.insert(s.segment, (id, Some(s.changes), None));
                 }
             }
             if r.kind == wire::Kind::Session {
@@ -358,16 +368,22 @@ impl Mine {
     }
 
     /// The change log's segments `log` written as they changed, at most
-    /// once every `boards::COALESCE` each, and those past it (older than
-    /// the log keeps) removed: each on its own, the first failure returned.
+    /// once every `boards::COALESCE` each, oldest first: one held back (by
+    /// its coalescing, or a failure) holds back every later one, so no
+    /// reader is served a later change while an earlier one is unwritten
+    /// and reads past it. Those past the log (older than it keeps) are
+    /// removed. The first failure is returned.
     fn write_log(&mut self, log: &[(u64, Vec<Change>)], a: &Announcer, now: Instant) -> Result<(), Failed> {
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let mut first: Option<Failed> = None;
         for (n, changes) in log {
             let id = self.ids.changes(&self.device, *n);
             let (last, at) = self.segments.get(n).map(|(_, l, at)| (l.as_ref(), *at)).unwrap_or((None, None));
-            if last == Some(changes) || at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
+            if last == Some(changes) {
                 continue;
+            }
+            if at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
+                break;
             }
             let segment = Segment { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), segment: *n, changes: changes.clone() };
             let ids = &self.ids;
@@ -378,6 +394,7 @@ impl Mine {
                 Err(e) => {
                     self.conflicted |= e.0 == wire::CONFLICT;
                     first.get_or_insert(e);
+                    break;
                 }
             }
         }
@@ -509,6 +526,7 @@ pub struct Reading {
     /// The machines, in lowercase hex, whose announcement names the `state`
     /// capability: their state is read from the store, never asked of them
     /// (D22), whether or not it holds any of theirs yet.
+    /// Empty when the store could not be read.
     pub capable: Vec<String>,
     /// The registry could not be reached, so the cache was read as it was;
     /// or the store's id key could not be read.
@@ -664,8 +682,12 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         .collect();
     let now = jiff::Timestamp::now();
     let used = !cache.pins.is_empty();
+    let mut caught_up = false;
     let changed = match catch_up(&mut cache, source, now) {
-        Ok(changed) => changed,
+        Ok(changed) => {
+            caught_up = true;
+            changed
+        }
         Err(e) if e.status == 404 => {
             // A registry without the store: every machine by its board.
             if used {
@@ -721,7 +743,10 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         let board = record.and_then(|rec| DeviceId::parse(&device).ok_or_else(|| "not a device id".to_string()).and_then(|d| status::open_board(&rec.sealed, &d, r.keys, r.chain)));
         reading.machines.push(Read { needs_update: !capable.contains(&key), device, online, received_at, board, live: None, reports, changes: None });
     }
-    reading.capable = capable.into_iter().collect();
+    // Only a store read whole speaks for a machine with nothing in it.
+    if caught_up && ids.is_some() {
+        reading.capable = capable.into_iter().collect();
+    }
     reading.capable.sort();
     if let Some(path) = r.cache
         && let Err(e) = cache.save(path)
@@ -808,7 +833,7 @@ struct Opened {
 
 /// A record's body, as opened.
 enum Body {
-    Session(SessionRecord),
+    Session(Box<SessionRecord>),
     Head(Head),
     Segment(Segment),
 }
@@ -818,7 +843,7 @@ fn open_one(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, reader: &store::Rea
     match stored.kind {
         Kind::Head => open_head(stored, pin, ids, reader).map(|(h, o)| (Body::Head(h), o)),
         Kind::Changes => open_segment(stored, pin, ids, reader).map(|(s, o)| (Body::Segment(s), o)),
-        _ => open_session(stored, pin, ids, reader).map(|(s, o)| (Body::Session(s), o)),
+        _ => open_session(stored, pin, ids, reader).map(|(s, o)| (Body::Session(Box::new(s)), o)),
     }
 }
 
@@ -867,7 +892,7 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         let of = by.entry(o.signer.to_string()).or_default();
         match body {
             Body::Head(head) => of.head = Some((head, at)),
-            Body::Session(s) => of.sessions.push((id, o.version, s, at)),
+            Body::Session(s) => of.sessions.push((id, o.version, *s, at)),
             Body::Segment(s) => of.segments.push((id, o.version, s)),
         }
     }
@@ -975,6 +1000,8 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
     // order logged (each later than the one before).
     let mut changes: Vec<Change> = of.segments.iter().filter(|(id, ..)| !resurrected.contains(id)).flat_map(|(_, _, s)| s.changes.iter().cloned()).collect();
     changes.sort_by_key(|c| c.at.parse::<jiff::Timestamp>().unwrap_or(jiff::Timestamp::UNIX_EPOCH));
+    // A change moved between two parts as the log was cut, served in both.
+    changes.dedup_by(|a, b| a.at == b.at && a.session == b.session);
     let published_at = of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, _)| h.published_at.clone());
     let board = Board { device: device.clone(), published_at, sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
     (Read { device, online, received_at: head_received_at.unwrap_or(now), board: Ok(board), live: Some(Live { fresh, head_received_at, sessions }), needs_update: false, reports, changes: Some(changes) }, short)

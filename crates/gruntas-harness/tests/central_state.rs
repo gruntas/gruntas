@@ -849,6 +849,33 @@ mod cs07 {
         assert!(states(&told.changes, "a-0").is_empty(), "nothing before the since: {told:?}");
     }
 
+    /// The stand-in, misbehaving: every feed it answers leaves out alpha's
+    /// change-log segments.
+    struct NoSegments<'a>(&'a gruntas_api::Client);
+
+    impl gruntas_harness::sync::status_store::Source for NoSegments<'_> {
+        fn feed(&self, since: u64) -> Result<gruntas_api::state::Feed, gruntas_api::Error> {
+            let mut feed = self.0.state_feed(since, Duration::ZERO)?;
+            feed.records.retain(|r| r.kind != gruntas_api::state::Kind::Changes);
+            Ok(feed)
+        }
+    }
+
+    /// D8: a segment the head names and the registry withholds is caught
+    /// and reported, as a session record is.
+    #[test]
+    fn cs07_a_withheld_segment_is_caught_by_the_head() {
+        let mut p = person("cs07-withheld");
+        let dir = daemon_dir(&p, "alpha");
+        let mut watch = Watch::default();
+        tick(&mut p.alpha, &dir, &mut watch, vec![task("a-1", TaskState::Working)], Instant::now());
+        let hostile = NoSegments(&p.bravo.a.api);
+        let reading = p.bravo.read_from(&p.cache, Some(&hostile));
+        let a = machine(&reading, &p.alpha);
+        assert!(a.reports.iter().any(|r| r.contains("withheld 1 of its records")), "{:?}", a.reports);
+        assert!(a.changes.as_ref().unwrap().is_empty());
+    }
+
     #[test]
     #[ignore = "pending CS04: the designated daemon reads lists from the store once CS04's list records land"]
     fn cs07_the_designated_daemon_sends_no_lists_or_changes_command_to_a_capable_machine() {

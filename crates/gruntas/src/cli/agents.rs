@@ -34,6 +34,8 @@ use std::collections::BTreeMap;
 /// 10 s presence refresh.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const ANSWER_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+/// Why a machine that announces the store has no change log there.
+const NONE_YET: &str = "it publishes to your store, but the store served none of its records: it may have just started, or the registry withheld them";
 /// The project a session with none is listed under.
 const NO_PROJECT: &str = "(no project)";
 
@@ -53,9 +55,9 @@ pub(crate) struct Machine {
     /// What its head caught, and its records refused.
     pub(crate) reports: Vec<String>,
     /// Its change log, read from the store (central state D21): the
-    /// segments its head names, or none yet for a machine that announces
-    /// the store. None: it is asked for its changes.
-    pub(crate) changes: Option<Vec<host_command::Change>>,
+    /// segments its head names, or why a machine that announces the store
+    /// has none there. None: it is asked for its changes.
+    pub(crate) changes: Option<Result<Vec<host_command::Change>, String>>,
 }
 
 /// A device whose board did not open: its id, its name and why.
@@ -83,7 +85,7 @@ fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
         };
         match r.board {
             Ok(board) => {
-                let changes = r.changes.or_else(|| reading.capable.contains(&r.device.to_ascii_lowercase()).then(Vec::new));
+                let changes = r.changes.map(Ok).or_else(|| reading.capable.contains(&r.device.to_ascii_lowercase()).then(|| Err(NONE_YET.to_string())));
                 machines.push(Machine { health, device: r.device, name, board, received_at: r.received_at, live: r.live, needs_update: r.needs_update, reports: r.reports, changes });
             }
             Err(e) => unopened.push((r.device, name, e)),
@@ -533,8 +535,10 @@ pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Ve
     let (_, asked, machines) = ask_where(
         |_, _| true,
         |m| {
-            let log = m.changes.clone()?;
-            Some(Ok(HostAnswer::Changes(gruntas_harness::sync::god::changes::after(log, &since(&m.device)))))
+            Some(match m.changes.clone()? {
+                Ok(log) => Ok(HostAnswer::Changes(gruntas_harness::sync::god::changes::after(log, &since(&m.device)))),
+                Err(why) => Err(("machine_unknown".to_string(), format!("{}: {why}", m.name))),
+            })
         },
         |device| HostCommand::Changes { since: since(device) },
     )?;
