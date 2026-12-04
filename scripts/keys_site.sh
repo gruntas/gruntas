@@ -26,7 +26,7 @@ name="gruntas-keys_${version}.tar.gz"
 rm -rf "$out" && mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp web/keys/dist/* "$stage/"
+cp -R web/keys/dist/. "$stage/"
 cp web/keys/_headers web/keys/_headers.development "$stage/"
 
 epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
