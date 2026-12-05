@@ -155,7 +155,7 @@ mod tg08 {
         assert!(text.contains("A page that asks you to pair again without your doing anything may be fake."), "{text}");
         assert!(text.find("has been paired since").unwrap() < text.find("Code: ").unwrap(), "the warning comes before the code");
         assert!(text.contains('▀') || text.contains('▄'), "a QR: {text}");
-        let session = text.split("https://t.me/GruntasBot?startapp=").nth(1).unwrap()[..32].to_string();
+        let session = text.split("https://t.me/gruntas_bot?startapp=").nth(1).unwrap()[..32].to_string();
         assert!(session.bytes().all(|b| b.is_ascii_hexdigit()), "{session}");
         let code = text.split("Code: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
         let link_line = text.lines().find(|l| l.contains("startapp=")).unwrap();

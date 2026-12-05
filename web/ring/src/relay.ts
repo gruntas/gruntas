@@ -1,4 +1,4 @@
-// D3, R-TG-1: the ring relay, the only holder of @GruntasBot's token. A
+// D3, R-TG-1: the ring relay, the only holder of @gruntas_bot's token. A
 // Cloudflare Worker with two routes and no dependencies:
 //
 //   POST /ring      the registry asks for a ring, under the shared secret;

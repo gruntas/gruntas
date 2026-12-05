@@ -213,7 +213,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// a link.
 pub(super) struct Telegram {
     pub session: String,
-    /// The link the QR carries: `https://t.me/GruntasBot?startapp=<session>`.
+    /// The link the QR carries: `https://t.me/gruntas_bot?startapp=<session>`.
     pub link: String,
     /// The QR, drawn for the terminal.
     pub qr: String,
