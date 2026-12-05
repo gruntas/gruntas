@@ -7,7 +7,7 @@
 #   dist-site/gruntas-ring_VERSION.tar.gz.sha256   (sha256sum's format)
 #
 # The hash is what gruntas/cloud deploys the relay at and nothing else (D3,
-# R-TG-1): the relay holds @GruntasBot's token, so whoever deploys it deploys
+# R-TG-1): the relay holds @gruntas_bot's token, so whoever deploys it deploys
 # these bytes or none. The archive is deterministic as scripts/keys_site.sh's
 # is. RING_OUT names another directory (the bundle's test uses one); the
 # directory is not emptied, so the key site's archive beside it stays.

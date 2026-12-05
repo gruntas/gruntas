@@ -1,7 +1,7 @@
 //! `gruntas telegram` (the Telegram spec, D6, R-TG-4): `gruntas devices
 //! add` for a phone's Telegram, with a QR.
 //!
-//! The QR is `https://t.me/GruntasBot?startapp=<session>`: the pairing
+//! The QR is `https://t.me/gruntas_bot?startapp=<session>`: the pairing
 //! session's id, 128 random bits, which opens the Gruntas Mini App and routes
 //! its pairing messages to the registry under that id (no session cookie
 //! exists inside Telegram). It routes; it is not the secret. Telegram and
@@ -34,7 +34,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 /// The shared bot's Mini App link (D2, D3): the release's, never the registry's.
-pub const BOT_LINK: &str = "https://t.me/GruntasBot?startapp=";
+pub const BOT_LINK: &str = "https://t.me/gruntas_bot?startapp=";
 
 /// How long the phone has, after its acknowledgement, to put its approval
 /// key into the pairing: it does so at once.

@@ -70,7 +70,7 @@ let outcome: string | null = null;
 let stepping: Promise<void> = Promise.resolve();
 
 async function start(): Promise<void> {
-  if (!bridge.present) return say("Gruntas", "Open this page from @GruntasBot in Telegram.");
+  if (!bridge.present) return say("Gruntas", "Open this page from @gruntas_bot in Telegram.");
   bridge.post("web_app_ready");
   bridge.post("web_app_expand");
   biometry = await info(bridge).catch(() => null);

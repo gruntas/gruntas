@@ -2,7 +2,7 @@
   "name": "@gruntas/ring",
   "private": true,
   "license": "MIT",
-  "description": "The ring relay: the Worker that holds @GruntasBot's token and sends content-free rings",
+  "description": "The ring relay: the Worker that holds @gruntas_bot's token and sends content-free rings",
   "type": "module",
   "engines": {
     "node": ">=22.18"

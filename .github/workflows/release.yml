@@ -515,7 +515,7 @@ jobs:
           is what its deploy is held to.
 
           \`gruntas-ring_${VERSION}.tar.gz\` is the ring relay, the Worker
-          that holds @GruntasBot's token (worker.js and its wrangler.toml);
+          that holds @gruntas_bot's token (worker.js and its wrangler.toml);
           its SHA-256 is in \`gruntas-ring_${VERSION}.tar.gz.sha256\`, signed
           the same way, and it is deployed at that hash only.
 

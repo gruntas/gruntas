@@ -1,6 +1,6 @@
 # The ring relay
 
-The Cloudflare Worker that holds @GruntasBot's token, and the only thing
+The Cloudflare Worker that holds @gruntas_bot's token, and the only thing
 that does (D3, R-TG-1). The registry asks it to ring; it sends one
 fixed-template message with one Open button and never anything an agent
 wrote. Whoever holds a bot's token can change what its Mini App button opens
@@ -60,7 +60,7 @@ credentials separate from the registry's. `make ring-test` runs the tests;
 Done once, by the holder of the release's credentials, never by the registry.
 
 1. **Create the bot.** In Telegram, message @BotFather: `/newbot`, name it
-   Gruntas, username `GruntasBot`. Keep the token it gives you off disk and
+   Gruntas, username `gruntas_bot`. Keep the token it gives you off disk and
    out of shell history; it goes only into step 3.
 2. **Deploy the relay at the release's hash.** Download
    `gruntas-ring_<version>.tar.gz` and its `.sha256`, verify the `.sha256`'s
@@ -94,7 +94,7 @@ Done once, by the holder of the release's credentials, never by the registry.
      --data-urlencode "drop_pending_updates=true"
    shred -u webhook-secret; unset TOKEN
    ```
-5. **Set the Main Mini App URL.** In @BotFather: `/mybots` → GruntasBot →
+5. **Set the Main Mini App URL.** In @BotFather: `/mybots` → gruntas_bot →
    Bot Settings → Configure Mini App → Enable Mini App, URL
    `https://keys.gruntas.com/tg/`. Set the menu button to the same URL. Nothing
    else in BotFather points anywhere.

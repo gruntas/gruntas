@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-05
+
+**`gruntas telegram` opens the real bot.** Pairing a phone now opens
+@gruntas_bot, Gruntas's bot in Telegram.
+
+### Fixed
+
+- **`gruntas telegram`'s QR opens @gruntas_bot.** In 2026.12.3 it opened
+  t.me/GruntasBot, which isn't Gruntas's bot. If you scanned it, the pairing
+  went nowhere: run `gruntas telegram` again after upgrading. The Mini App
+  opened outside Telegram now names @gruntas_bot too.
+
 ## [2026.12.3] - 2026-12-04
 
 **Gruntas in Telegram: your agents reach you on your phone.** When an agent
