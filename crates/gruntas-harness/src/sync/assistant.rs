@@ -420,7 +420,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Lane::Chat(_, message) => {
             let sessions = known_sessions(a);
             let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
-            let acts = crate::assistant::chat::Acts { message, epoch: d.record.epoch, sessions: sessions.clone(), decisions: inputs.decisions.clone(), names, ask: &ask };
+            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions.clone(), inputs.decisions.clone(), names, &ask);
             Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status: machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions), read: &read, acts })
         }
         Lane::Person => None,
@@ -516,7 +516,7 @@ pub(crate) fn me(chain: &gruntas_client::device_chain::Chain, device: &DeviceId)
 /// The machines' status a chat run is told (`assistant_status`): each
 /// machine in the designation's `reach`, by name, and whether it is
 /// online; and the sessions on the person's machines (`known_sessions`),
-/// each with its label, to name in an act.
+/// each with its label but no id, to name in an act in the person's words.
 fn machines_status(api: &gruntas_api::Client, chain: &gruntas_client::device_chain::Chain, device: &DeviceId, reach: &[String], sessions: &[crate::assistant::chat::Known]) -> serde_json::Value {
     let online: Vec<String> = api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
     let me = device.to_string();
@@ -527,7 +527,7 @@ fn machines_status(api: &gruntas_api::Client, chain: &gruntas_client::device_cha
             serde_json::json!({ "machine": m, "name": name, "online": online.contains(&m.to_ascii_lowercase()), "designated": m.eq_ignore_ascii_case(&me) })
         })
         .collect();
-    let sessions: Vec<serde_json::Value> = sessions.iter().map(|k| serde_json::json!({ "label": k.label(), "session": k, })).collect();
+    let sessions: Vec<serde_json::Value> = sessions.iter().map(crate::assistant::chat::Known::shown).collect();
     serde_json::json!({ "machines": machines, "sessions": sessions })
 }
 
@@ -540,12 +540,14 @@ fn known_sessions(a: &super::announce::Announcer) -> Vec<crate::assistant::chat:
     for r in boards {
         let Ok(board) = r.board else { continue };
         let name = shown_name(&a.chain, &r.device);
+        let online = r.online;
         for t in board.tasks {
             let g = t.metadata.gruntas;
             let summary = t.status.message.as_ref().map(|m| gruntas_client::lists::clean(&m.summary())).filter(|s| !s.is_empty());
             out.push(crate::assistant::chat::Known {
                 machine: r.device.clone(),
                 name: name.clone(),
+                online,
                 session: t.id,
                 project: g.project.map(|f| gruntas_client::lists::clean(&f.value)),
                 branch: g.branch.map(|f| gruntas_client::lists::clean(&f.value)),

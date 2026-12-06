@@ -226,20 +226,18 @@ impl Tools for Gated<'_> {
 }
 
 /// One session a chat run may name: its machine, and what tells it apart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Known {
     /// Its machine's device id.
     pub machine: String,
     /// Its machine's name, as the chat shows it.
     pub name: String,
+    /// Whether its machine is online now.
+    pub online: bool,
     pub session: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// Its status line, the agent's words.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Its status line, the agent's words: shown to the run, never matched.
     pub summary: Option<String>,
 }
 
@@ -249,8 +247,16 @@ impl Known {
         Label { machine: self.name.clone(), project: self.project.as_deref().map(short), session: Some(self.branch.clone().unwrap_or_else(|| self.session.chars().take(8).collect())), kind: "Session".into() }.line()
     }
 
+    /// What the run is told of it (`assistant_status`): no id, so a
+    /// session is named in the person's words (`Acts`).
+    pub fn shown(&self) -> Value {
+        json!({ "label": self.label(), "online": self.online, "summary": self.summary })
+    }
+
+    /// The words it is named by: its machine, project and branch, which
+    /// gruntas says of it, never the agent's own words.
     fn words(&self) -> String {
-        [Some(&self.name), Some(&self.session), self.project.as_ref(), self.branch.as_ref(), self.summary.as_ref()].into_iter().flatten().map(|s| s.to_lowercase()).collect::<Vec<_>>().join(" ")
+        [Some(self.name.as_str()), self.project.as_deref(), self.branch.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -268,16 +274,18 @@ pub type Ask<'a> = dyn Fn(&str, &HostCommand) -> Result<HostAnswer, (String, Str
 pub struct Acts<'a> {
     /// The chat message the run carries out, by Telegram's id: what the
     /// desk took the request from, never what the run says.
-    pub message: i64,
+    message: i64,
     /// The assistant record's epoch the run was judged under.
-    pub epoch: u64,
-    /// The sessions on the person's machines.
-    pub sessions: Vec<Known>,
-    /// The open decisions on the person's machines.
-    pub decisions: Vec<OpenDecision>,
+    epoch: u64,
+    sessions: Vec<Known>,
+    /// The open decisions on the machines the assistant reaches.
+    decisions: Vec<OpenDecision>,
     /// Each machine's name by its device id.
-    pub names: Vec<(String, String)>,
-    pub ask: &'a Ask<'a>,
+    names: Vec<(String, String)>,
+    ask: &'a Ask<'a>,
+    /// The ids a tool listed to this run, two or more matching the words:
+    /// the only ids it names a target by (D9).
+    offered: std::sync::Mutex<Vec<String>>,
 }
 
 /// Words that name no session or decision by themselves.
@@ -289,30 +297,48 @@ fn tokens(words: &str) -> Vec<String> {
     words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3 && !FILLER.contains(w)).map(String::from).collect()
 }
 
-/// The one of `all` that `words` names: by its id, or every token found
-/// in its words. None or several: said, with what there is, and nothing
-/// is done (D9).
-fn one<'k, T>(all: &'k [T], words: &str, what: &str, id: impl Fn(&T) -> &str, text: impl Fn(&T) -> String, label: impl Fn(&T) -> String) -> Result<&'k T, String> {
-    if let Some(t) = all.iter().find(|t| id(t).eq_ignore_ascii_case(words.trim())) {
-        return Ok(t);
-    }
-    let want = tokens(words);
-    if want.is_empty() {
-        return Err(format!("{words:?} names no {what}: give its id, or the person's words for it"));
-    }
-    let found: Vec<&T> = all.iter().filter(|t| {
-        let have = text(t);
-        want.iter().all(|w| have.contains(w.as_str()))
-    }).collect();
-    let listed = |ts: &[&T]| ts.iter().take(10).map(|t| format!("{} ({})", label(t), id(t))).collect::<Vec<_>>().join("; ");
-    match found.as_slice() {
-        [t] => Ok(*t),
-        [] => Err(format!("No {what} matches {:?}; nothing was done. There are: {}", clean(words), if all.is_empty() { "none".into() } else { listed(&all.iter().collect::<Vec<_>>()) })),
-        many => Err(format!("{} {what}s match {:?}: {}. Ask the person which one they mean; nothing was done.", many.len(), clean(words), listed(many))),
-    }
+/// Whether every one of `want` starts a word of `have`.
+fn named(want: &[String], have: &str) -> bool {
+    let have: Vec<String> = have.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(String::from).collect();
+    want.iter().all(|w| have.iter().any(|h| h.starts_with(w.as_str())))
 }
 
-impl Acts<'_> {
+impl<'a> Acts<'a> {
+    pub fn new(message: i64, epoch: u64, sessions: Vec<Known>, decisions: Vec<OpenDecision>, names: Vec<(String, String)>, ask: &'a Ask<'a>) -> Acts<'a> {
+        Acts { message, epoch, sessions, decisions, names, ask, offered: std::sync::Mutex::default() }
+    }
+
+    /// The one of `all` that `words` names: every one of its words starts
+    /// a word of the target's (`text`), or it is an id this run was given
+    /// to choose between. None or several: said, with what there is, and
+    /// nothing is done (D9).
+    fn one<'k, T>(&self, all: &'k [T], words: &str, what: &str, id: impl Fn(&T) -> &str, text: impl Fn(&T) -> String, label: impl Fn(&T) -> String) -> Result<&'k T, String> {
+        let mut offered = self.offered.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(t) = all.iter().find(|t| id(t).eq_ignore_ascii_case(words.trim())) {
+            if offered.iter().any(|o| o.eq_ignore_ascii_case(words.trim())) {
+                return Ok(t);
+            }
+            return Err(format!("Name the {what} in the person's words, not by an id: they are what says which one they meant"));
+        }
+        let want = tokens(words);
+        if want.is_empty() {
+            return Err(format!("{:?} names no {what}: use the person's words for it", clean(words)));
+        }
+        let found: Vec<&T> = all.iter().filter(|t| named(&want, &text(t))).collect();
+        match found.as_slice() {
+            [t] => Ok(*t),
+            [] => {
+                let there: Vec<String> = all.iter().take(10).map(&label).collect();
+                Err(format!("No {what} matches {:?}; nothing was done. There are: {}", clean(words), if there.is_empty() { "none".into() } else { there.join("; ") }))
+            }
+            many => {
+                offered.extend(many.iter().map(|t| id(t).to_string()));
+                let listed = many.iter().take(10).map(|t| format!("{} (id {})", label(t), id(t))).collect::<Vec<_>>().join("; ");
+                Err(format!("{} {what}s match {:?}: {listed}. Ask the person which one they mean; nothing was done.", many.len(), clean(words)))
+            }
+        }
+    }
+
     fn basis(&self) -> Basis {
         Basis { epoch: self.epoch, cites: Cites::Chat { message: self.message } }
     }
@@ -323,15 +349,24 @@ impl Acts<'_> {
 
     /// `command` asked of `machine`: its answer, or its refusal in words.
     fn asked(&self, machine: &str, command: &HostCommand) -> Result<HostAnswer, String> {
+        let name = self.name(machine);
         match (self.ask)(machine, command) {
-            Ok(HostAnswer::Refused { message, .. }) => Err(format!("{} refused: {}", self.name(machine), clean(&message))),
+            // A machine before this build knows no act on the chat's word (D22).
+            Ok(HostAnswer::Refused { code, .. }) if code == "bad_command" => Err(format!("{name} runs an older gruntas. Run `gruntas upgrade` there to act on it from the chat.")),
+            Ok(HostAnswer::Refused { message, .. }) => Err(format!("{name} refused: {}", clean(&message))),
             Ok(a) => Ok(a),
+            Err((code, message)) if code == "host_silent" => Err(format!("{name} didn't answer in time: it may still do it once it reads the request, and won't do it twice for this chat message. ({})", clean(&message))),
             Err((_, message)) => Err(clean(&message)),
         }
     }
 
+    /// The session `words` name, on a machine online now.
     fn session(&self, words: &str) -> Result<&Known, String> {
-        one(&self.sessions, words, "session", |k| &k.session, Known::words, Known::label)
+        let k = self.one(&self.sessions, words, "session", |k| &k.session, Known::words, Known::label)?;
+        if !k.online {
+            return Err(format!("{} is offline, so nothing was sent to {}.", k.name, k.label()));
+        }
+        Ok(k)
     }
 
     fn call(&self, name: &str, arguments: &Value) -> Result<Value, String> {
@@ -359,12 +394,17 @@ impl Acts<'_> {
             tool::DECIDE => {
                 let (Some(words), Some(option)) = (s("decision"), s("option")) else { return Err(format!("{} takes decision and option", tool::DECIDE)) };
                 let label = |o: &OpenDecision| Label { machine: self.name(&o.machine), project: Some(short(&o.decision.project)), session: None, kind: "Decision".into() }.line();
-                let text = |o: &OpenDecision| format!("{} {} {} {}", self.name(&o.machine), o.decision.project, o.decision.list, o.decision.question).to_lowercase();
-                let o = one(&self.decisions, words, "decision", |o| &o.decision.id, text, label)?;
+                let text = |o: &OpenDecision| format!("{} {} {} {}", self.name(&o.machine), o.decision.project, o.decision.list, o.decision.question);
+                let o = self.one(&self.decisions, words, "decision", |o| &o.decision.id, text, label).map_err(|e| format!("{e} (Gruntas sees the open decisions on the machines it reaches, online now.)"))?;
                 let d = &o.decision;
-                let Some(chosen) = d.options.iter().find(|x| x.id.eq_ignore_ascii_case(option) || clean(&x.label).eq_ignore_ascii_case(option)) else {
-                    let options = d.options.iter().map(|x| format!("{} ({})", x.id, clean(&x.label))).collect::<Vec<_>>().join(", ");
-                    return Err(format!("The decision {:?} has no option {:?}; its options: {options}. Nothing was done.", clean(&d.question), clean(option)));
+                // An option's id first, then its label: an agent's label never stands for another option's id.
+                let by_label: Vec<_> = d.options.iter().filter(|x| clean(&x.label).to_lowercase() == option.to_lowercase()).collect();
+                let chosen = match (d.options.iter().find(|x| x.id.eq_ignore_ascii_case(option)), by_label.as_slice()) {
+                    (Some(x), _) | (None, &[x]) => x,
+                    _ => {
+                        let options = d.options.iter().map(|x| format!("{} ({})", x.id, clean(&x.label))).collect::<Vec<_>>().join(", ");
+                        return Err(format!("The decision {:?} has no one option {:?}; its options: {options}. Nothing was done.", clean(&d.question), clean(option)));
+                    }
                 };
                 let command = HostCommand::RuleAnswer(RuleAnswerRequest { decision: d.id.clone(), choice: Choice::Option(chosen.id.clone()), origin, basis: self.basis() });
                 self.asked(&o.machine, &command)?;
@@ -428,7 +468,7 @@ mod tests {
     }
 
     fn gated<'a>(remote: Remote, read: &'a ReadPage<'a>) -> Gated<'a> {
-        let acts = Acts { message: 1, epoch: 1, sessions: Vec::new(), decisions: Vec::new(), names: Vec::new(), ask: &|_, _| Err(("none".into(), "no machine".into())) };
+        let acts = Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &|_, _| Err(("none".into(), "no machine".into())));
         Gated { inner: &Inner, remote, me: vec!["abcd".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }] }), read, acts }
     }
 

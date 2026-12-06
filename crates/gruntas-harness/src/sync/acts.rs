@@ -18,6 +18,11 @@
 //!    button (the ring's own, as `rings` sends it) and refused
 //!    `needs_face_id`, saying so.
 //!
+//! Each act is claimed once (`plans::once`, its key the sender, the chat
+//! message and the act), recorded and synced before it is carried out, so
+//! a second delivery of it, or the same act asked again for the same chat
+//! message, never acts twice; a step's machine must be this one.
+//!
 //! Then carried out as the person's act, `via: telegram`
 //! (`ChatAct::origin`): a message or an interrupt by the path a steer of
 //! its session takes (the `steer` setting does not apply to it, D6); an
@@ -63,15 +68,22 @@ pub struct Here<'a> {
     pub dir: &'a Path,
     /// The person, as the registry names them.
     pub user: &'a str,
+    /// Where the acts done here are kept (`plans::dir`), each claimed once.
+    pub used: &'a Path,
 }
+
+/// The code an act done here before is refused with.
+pub const USED: &str = "chat_act_used";
 
 /// The act `command` asks, from the device `from` (as the command opened),
 /// judged and carried out on `h`; `id` is the command's, which a steer is
 /// delivered under. `deliver` gives a session its steer (`god::deliver`).
 pub fn act(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, deliver: &dyn Fn(&str, &Steer) -> HostAnswer) -> HostAnswer {
     use gruntas_client::assistant::Step;
+    let me = h.target.machine.to_string();
     let (act, origin, basis): (Act, Origin, Basis) = match command {
         HostCommand::PlanStep(p) => match p.step {
+            Step::Message { machine, .. } | Step::Interrupt { machine, .. } if !machine.eq_ignore_ascii_case(&me) => return HostAnswer::refused("step_not_here", format!("{} took nothing: the act names another machine", h.name)),
             Step::Message { session, text, .. } => (Act::Message { session, text }, p.origin, p.basis),
             Step::Interrupt { session, .. } => (Act::Interrupt { session }, p.origin, p.basis),
             Step::Delegate { .. } => return HostAnswer::refused("bad_command", "new work is delegated only by a plan the person approved"),
@@ -84,33 +96,56 @@ pub fn act(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, delive
         Err(r) => return HostAnswer::refused(r.code(), format!("{} took nothing: {r}", h.name)),
     };
     let chat = ChatAct { message, act };
+    let answer = judged(h, from, id, &chat, deliver);
+    // Every act here and every refusal names its chat message (D25).
+    let outcome = match &answer {
+        HostAnswer::Refused { code, .. } => format!("refused {code}"),
+        _ => "done".into(),
+    };
+    eprintln!("gruntas: chat message {message}: Gruntas's {} on this machine, via {VIA}, sent by {from}: {outcome}", what(&chat.act));
+    answer
+}
+
+/// What `act` is, for host.log: its kind and target, never its text.
+fn what(act: &Act) -> String {
+    match act {
+        Act::Message { session, .. } => format!("message to session {session}"),
+        Act::Interrupt { session } => format!("interrupt of session {session}"),
+        Act::Answer { decision, choice } => format!("answer {choice:?} to decision {}", lists::clean(decision)),
+        Act::Deny { .. } | Act::Ask { .. } => "act".into(),
+    }
+}
+
+/// The key an act is claimed once by: the sender, the chat message and
+/// the act itself.
+fn key(from: &DeviceId, chat: &ChatAct) -> String {
+    use sha2::Digest;
+    let act = serde_json::to_vec(&chat.act).unwrap_or_default();
+    let h = sha2::Sha256::new().chain_update(from.to_string().as_bytes()).chain_update([0]).chain_update(chat.message.to_be_bytes()).chain_update(&act).finalize();
+    format!("chat:{}", gruntas_client::e2e::hex(&h))
+}
+
+/// `key` claimed in `h.used`: `None` when new, else the refusal.
+fn claimed(h: &Here<'_>, key: &str) -> Option<HostAnswer> {
+    match super::plans::once(h.used, key, h.target.now) {
+        Ok(true) => None,
+        Ok(false) => Some(HostAnswer::refused(USED, format!("{} did this for that chat message already, so it did nothing more", h.name))),
+        Err(why) => Some(HostAnswer::refused(super::plans::NOT_RECORDED, format!("{} could not record the act, so it did not do it: {why}", h.name))),
+    }
+}
+
+/// `chat`, its basis passed, judged on `h`'s `remote` level and carried out.
+fn judged(h: &Here<'_>, from: &DeviceId, id: &str, chat: &ChatAct, deliver: &dyn Fn(&str, &Steer) -> HostAnswer) -> HostAnswer {
     // The level first, whatever the decision says: refused above it.
     if let Err(r) = chat.admit(h.remote, h.name, true) {
         return HostAnswer::refused(r.code(), r.to_string());
     }
-    let person = ChatAct::origin();
-    let at = h.target.now.to_string();
-    let said = |what: String| eprintln!("gruntas: chat message {message}: Gruntas {what} on this machine, via {VIA}, sent by {from}");
-    match chat.act {
-        Act::Message { session, text } => {
-            let a = deliver(&session, &Steer::Message { id: id.to_string(), text, origin: person, at });
-            if matches!(a, HostAnswer::Delivered { .. }) {
-                said(format!("messaged session {session}"));
-            }
-            a
-        }
-        Act::Interrupt { session } => {
-            let a = deliver(&session, &Steer::Interrupt { id: id.to_string(), origin: person, at });
-            if matches!(a, HostAnswer::Delivered { .. }) {
-                said(format!("interrupted session {session}"));
-            }
-            a
-        }
-        Act::Answer { decision, choice } => match decide(h, from, message, &decision, &choice) {
-            Ok(d) => {
-                said(format!("answered decision {}", d.id));
-                HostAnswer::Decided(Box::new(d))
-            }
+    let (person, at, key) = (ChatAct::origin(), h.target.now.to_string(), key(from, chat));
+    match &chat.act {
+        Act::Message { session, text } => claimed(h, &key).unwrap_or_else(|| deliver(session, &Steer::Message { id: id.to_string(), text: text.clone(), origin: person, at })),
+        Act::Interrupt { session } => claimed(h, &key).unwrap_or_else(|| deliver(session, &Steer::Interrupt { id: id.to_string(), origin: person, at })),
+        Act::Answer { decision, choice } => match decide(h, from, chat.message, decision, choice, &key) {
+            Ok(d) => HostAnswer::Decided(Box::new(d)),
             Err(refused) => refused,
         },
         Act::Deny { .. } | Act::Ask { .. } => HostAnswer::refused("bad_command", "not an act on the chat's word"),
@@ -120,18 +155,28 @@ pub fn act(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, delive
 /// `choice` given to `decision` as the person's answer via telegram, when
 /// it is reversible; one that is not is rung again with its Face ID button
 /// and refused `needs_face_id`.
-fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &Choice) -> Result<lists::Decision, HostAnswer> {
+fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &Choice, key: &str) -> Result<lists::Decision, HostAnswer> {
     let by = Answerer { user: h.user.into(), device: from.to_string(), kind: OriginKind::Person, session: None, via: Some(VIA.into()), role: None };
     let mut face_id: Option<lists::Decision> = None;
+    let mut other: Option<HostAnswer> = None;
     let done = Store::update(h.dir, h.target.now, |s| {
         let d = s.decision(decision).ok_or_else(|| Refusal::UnknownDecision(lists::clean(decision)))?;
         // A permission prompt is the person's own: Deny from its message, Allow with Face ID (D4).
         if d.permission.is_some() {
             return Err(Refusal::PersonOnly);
         }
-        if !d.reversible {
+        // One no longer open is answered as closed, never rung again.
+        if !d.reversible && d.state == lists::DecisionState::Open {
             face_id = Some(d.clone());
             return Err(Refusal::NotPermitted { why: ChatRefusal::NeedsFaceId.to_string() });
+        }
+        if !d.reversible {
+            return Err(Refusal::NotPermitted { why: ChatRefusal::NeedsFaceId.to_string() });
+        }
+        // Claimed inside the lists' lock, judged on the decision as it is now.
+        if let Some(refused) = claimed(h, key) {
+            other = Some(refused);
+            return Err(Refusal::NotPermitted { why: String::new() });
         }
         s.answer(decision, choice, by, h.target.now).cloned()
     });
@@ -140,6 +185,9 @@ fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &
         Err(e) => return Err(HostAnswer::refused("host_failed", format!("{}'s lists could not be read or written: {e}", h.name))),
         Ok(Err(r)) => r,
     };
+    if let Some(refused) = other {
+        return Err(refused);
+    }
     if let Some(d) = face_id {
         // Its ring again, a fresh one for this chat message: the decision with its Face ID button (D4).
         let open = Store::read(h.dir, h.target.now).map_or(1, |s| s.decisions().iter().filter(|x| x.state == lists::DecisionState::Open).count() as u32);
@@ -165,6 +213,7 @@ pub(crate) fn answer(c: &super::auto::Config, host: &str, id: &str, from: &Devic
     };
     let t = super::assistant::target(Some(&record), me, super::assistant::setting(&c.sessions), jiff::Timestamp::now());
     let name = gruntas_client::ring::machine_name(host);
-    let h = Here { target: &t, remote: super::remote::level(&c.sessions), name: &name, dir, user: &user };
+    let used = super::plans::dir(&c.sessions);
+    let h = Here { target: &t, remote: super::remote::level(&c.sessions), name: &name, dir, user: &user, used: &used };
     act(&h, from, id, command, &|session, s| super::god::deliver(c, session, s))
 }
