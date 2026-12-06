@@ -19,6 +19,12 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.5] - 2026-12-06
+
+**Steer pi sessions too.** A message or an interrupt from your phone, the
+dashboard or another agent now reaches a pi session, as it does a Claude Code
+session. Restart pi after updating so it loads the new extension.
+
 ### Added
 
 - **Steer pi sessions from your phone, the dashboard or the god agent.** A
