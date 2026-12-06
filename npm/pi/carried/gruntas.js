@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:4387b53a7b7169ba56914bb48dba59a0a21de4ae3ddff76f55fc22db464afc50 body sha256:d356d0971ca6fb63baeade73c38e277c3d9cc114dbc4a9ca795fcc37aa9fb8e3. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:7ab9f9551bd93a12bad2ae81f376dc6809a5644fce4e883ab0cabb00a19fdfba body sha256:91b6ac7755f333388001b6c7867d5cb6c1186ead503ecaebe15537620a95b200. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26051,6 +26051,116 @@ function systemHost() {
   return { platform: process.platform, onPath: (name = "gruntas") => onPath(name, process.env.PATH), run };
 }
 
+// src/inbox.ts
+import { readFile, writeFile } from "node:fs/promises";
+var POLL_MS = 2e3;
+var STALE_MS = 8e3;
+var ACKS_KEPT = 64;
+function due(inbox, done, now) {
+  const out = [];
+  for (const line2 of inbox.split("\n")) {
+    let s;
+    try {
+      s = JSON.parse(line2);
+    } catch {
+      continue;
+    }
+    if (typeof s?.id !== "string" || typeof s.at !== "string" || done.has(s.id)) continue;
+    const age = now - Date.parse(s.at);
+    if (!(age >= -STALE_MS && age < STALE_MS)) continue;
+    if ((s.type === "message" || s.type === "notice") && typeof s.text === "string") out.push(s);
+    else if (s.type === "interrupt") out.push(s);
+  }
+  return out;
+}
+function acked(acks) {
+  const ids = /* @__PURE__ */ new Set();
+  for (const line2 of acks.split("\n")) {
+    try {
+      const a = JSON.parse(line2);
+      if (typeof a?.id === "string") ids.add(a.id);
+    } catch {
+    }
+  }
+  return ids;
+}
+function quietly(f) {
+  const r = f();
+  if (r instanceof Promise) r.catch(() => void 0);
+}
+function act(t, s) {
+  try {
+    if (s.type === "interrupt") {
+      if (t.isIdle()) return { id: s.id, outcome: "nothingRunning" };
+      t.abort();
+      return { id: s.id, outcome: "delivered" };
+    }
+    if (s.type === "notice") {
+      t.notify(s.text);
+      return { id: s.id, outcome: "delivered" };
+    }
+    if (!s.text.startsWith("<steer from ")) return { id: s.id, outcome: "refused", message: "the message came without its origin" };
+    if (t.isIdle()) {
+      try {
+        quietly(() => t.sendUserMessage(s.text));
+        return { id: s.id, outcome: "delivered" };
+      } catch {
+      }
+    }
+    quietly(() => t.sendUserMessage(s.text, { deliverAs: "steer" }));
+    return { id: s.id, outcome: "delivered" };
+  } catch (e) {
+    return { id: s.id, outcome: "refused", message: `pi would not take it: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+var files = {
+  read: (path) => readFile(path, "utf8"),
+  // Private, as the daemon keeps the inbox.
+  write: (path, text) => writeFile(path, text, { mode: 384 })
+};
+function reader(dir, session2, t, fs = files, now = Date.now) {
+  const inboxPath = `${dir}/${session2}.jsonl`;
+  const acksPath = `${dir}/${session2}.acks.jsonl`;
+  const done = /* @__PURE__ */ new Set();
+  let polling = false;
+  let timer;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      const inbox = await fs.read(inboxPath).catch(() => "");
+      if (inbox === "") return;
+      let steers = due(inbox, done, now());
+      if (steers.length === 0) return;
+      const acks = await fs.read(acksPath).catch(() => "");
+      const before = acked(acks);
+      steers = steers.filter((s) => !before.has(s.id));
+      if (steers.length === 0) return;
+      let lines = acks.split("\n").filter((l) => l.trim() !== "");
+      for (const s of steers) {
+        done.add(s.id);
+        lines = [...lines, JSON.stringify(act(t, s))].slice(-ACKS_KEPT);
+        await fs.write(acksPath, lines.join("\n") + "\n");
+      }
+    } catch {
+    } finally {
+      polling = false;
+    }
+  }
+  return {
+    poll,
+    /** Reads every POLL_MS until `stop`; the timer never keeps pi up. */
+    start() {
+      timer ??= setInterval(() => void poll(), POLL_MS);
+      timer.unref?.();
+    },
+    stop() {
+      if (timer !== void 0) clearInterval(timer);
+      timer = void 0;
+    }
+  };
+}
+
 // src/gruntas.ts
 var INSTALL_HINT = "gruntas is not on the PATH, so this session is not registered with it. Install it: curl -fsSL https://gruntas.com/install | bash";
 function session(ctx) {
@@ -26083,8 +26193,33 @@ function install(pi, host) {
   }
   if (host.onPath("gruntas-mcp")) pi.registerMcpServer("gruntas", MCP_SERVER2);
   const fire = (event, payload) => void host.run(argv(event), payload, LIMIT_MS);
-  on("session_start", (e, ctx) => fire("SessionStart", sessionStart(session(ctx), e.reason)));
+  let inboxDir;
+  let inbox;
+  let started = 0;
+  on("session_start", (e, ctx) => {
+    const s = session(ctx);
+    fire("SessionStart", sessionStart(s, e.reason));
+    const start = ++started;
+    inboxDir ??= host.run(argv("inbox"), "", LIMIT_MS).then((out) => {
+      const dir = out?.trim();
+      return dir?.startsWith("/") ? dir : void 0;
+    });
+    void inboxDir.then((dir) => {
+      if (dir === void 0 || start !== started) return;
+      inbox?.stop();
+      inbox = reader(dir, s.id, {
+        sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
+        isIdle: () => ctx.isIdle(),
+        abort: () => ctx.abort(),
+        notify: (text) => ctx.ui.notify(text, "info")
+      });
+      inbox.start();
+    });
+  });
   on("session_shutdown", (e, ctx) => {
+    started++;
+    inbox?.stop();
+    inbox = void 0;
     if (e.reason !== "reload") fire("SessionEnd", sessionEnd(session(ctx), e.reason));
   });
   const inputs = /* @__PURE__ */ new Map();
