@@ -284,6 +284,51 @@ impl Label {
     }
 }
 
+/// What a message says once its item is answered (D8): "Answered: Stripe.",
+/// the option's label or the person's words, held to `MAX_TEXT`.
+pub fn answered(what: &str) -> String {
+    let what = clean(what);
+    let room = MAX_TEXT - "Answered: .".len();
+    let what: String = if what.chars().count() > room { what.chars().take(room - 1).chain(std::iter::once('…')).collect() } else { what };
+    format!("Answered: {what}.")
+}
+
+/// How many characters of text a ring's content has room for beside its
+/// label line, which the relay writes first and then cuts the whole at
+/// `MAX_TEXT`: a label's four parts and their separators fit in what is
+/// left.
+pub const MAX_BODY: usize = MAX_TEXT - 4 * (MAX_SHORT + LABEL_SEPARATOR.len()) - 1;
+
+/// `text` split into messages' worth, each at most `MAX_BODY` characters
+/// and cut at a line break or a space where one is near (D8: the brief and
+/// the wrap in full, across messages). Never an empty part.
+pub fn split(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        if rest.chars().count() <= MAX_BODY {
+            parts.push(rest.to_string());
+            break;
+        }
+        let cut = rest.char_indices().nth(MAX_BODY).map_or(rest.len(), |(i, _)| i);
+        let head = &rest[..cut];
+        let at = head.rfind('\n').or_else(|| head.rfind(' ')).filter(|i| *i > cut / 2).unwrap_or(cut);
+        parts.push(rest[..at].trim_end().to_string());
+        rest = rest[at..].trim_start();
+    }
+    parts
+}
+
+/// One line of a digest (D18) for a folded ring: its label's line, then
+/// the first line of its text, cut to `MAX_SHORT`. The registry composes
+/// the digest from the rings it folded, and sends each in full, from the
+/// message it kept, when its button is pressed.
+pub fn digest_line(label: Option<&Label>, text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let first: String = if first.chars().count() > MAX_SHORT { first.chars().take(MAX_SHORT - 1).chain(std::iter::once('…')).collect() } else { first.to_string() };
+    label.map_or(first.clone(), |l| format!("{} — {first}", l.line()))
+}
+
 /// The text the relay sends for a message: its label's line, a line
 /// break, then the text, before Telegram's limit cuts it.
 pub fn telegram_text(label: Option<&Label>, text: &str) -> String {
