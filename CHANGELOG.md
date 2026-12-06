@@ -19,6 +19,19 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Steer pi sessions from your phone, the dashboard or the god agent.** A
+  message to a pi session now reaches it: a running turn takes it as a
+  steer, and an idle session starts a turn with it. An interrupt stops the
+  running turn, or says nothing is running. A message sent while you run
+  `/compact` or move in pi's session tree is refused with a reason, since
+  pi takes none then. Before, gruntas refused both
+  ("gruntas delivers nothing to pi yet"). The gruntas extension in pi reads
+  the session's steer inbox, as the Claude Code plugin does; restart pi
+  after updating gruntas so it loads the new extension. A pi still on the
+  old one is refused with a reason that says so.
+
 ## [2026.12.4] - 2026-12-05
 
 **`gruntas telegram` opens the real bot.** Pairing a phone now opens

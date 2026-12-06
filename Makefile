@@ -92,7 +92,7 @@ signoff: ## Run `make check` here and sign off on the commit
 # The bundle check fails when npm/pi/carried/gruntas.js, which the full build
 # embeds, is stale against the source; `make pi-bundle` rebuilds it.
 pi-test: ## The @gruntas/pi extension's tests, and its carried bundle current
-	node --test npm/pi/src/gruntas.test.ts npm/pi/src/loader.test.ts npm/pi/src/claude/claude.test.ts npm/pi/src/claude/rollover.test.ts npm/pi/src/claude/picker.test.ts
+	node --test npm/pi/src/gruntas.test.ts npm/pi/src/inbox.test.ts npm/pi/src/loader.test.ts npm/pi/src/claude/claude.test.ts npm/pi/src/claude/rollover.test.ts npm/pi/src/claude/picker.test.ts
 	node npm/pi/bundle.mjs --check
 
 # The carried pi extension: npm/pi bundled into one file (npm/pi/bundle.mjs),
