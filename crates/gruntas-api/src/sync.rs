@@ -1058,14 +1058,32 @@ impl Client {
         self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
     }
 
-    /// Asks the registry to send the person a chat message (the chat-first
+    /// Asks the registry to send `send` to the person's chat (the chat-first
     /// Telegram spec, R-TC-1): `send` is `gruntas_client::chat::ChatSend`.
-    /// The API key's alone, as a ring is; tried once, the caller's outbox
-    /// tries again (`gruntas_harness::sync::follow::flush`).
+    /// The API key's alone, unsigned. Tried once: the caller's outbox tries
+    /// again. A registry that doesn't know the route answers 404.
     pub fn chat_send<T: Serialize>(&self, send: &T) -> Result<(), Error> {
         let body = json!({ "send": send });
         let path = format!("{}/chat/send", self.user_path()?);
         self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
+    /// What the person did in the chat for this machine, as the registry
+    /// holds it (D6): each a `gruntas_client::chat::ChatUpdate`, oldest
+    /// first, until the machine takes it with `chat_ack`.
+    pub fn chat_updates(&self) -> Result<Vec<Value>, Error> {
+        let mut answer: Value = self.get(&format!("{}/chat/updates", self.user_path()?))?;
+        Ok(match answer.get_mut("updates").map(Value::take) {
+            Some(Value::Array(a)) => a,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Takes the chat update `id`: the registry drops it, and delivers it
+    /// to no one again.
+    pub fn chat_ack(&self, id: &str) -> Result<(), Error> {
+        let path = format!("{}/chat/updates/{}", self.user_path()?, slug_path(id));
+        self.call::<Value>("DELETE", &path, None, ATTEMPTS, None).map(|_| ())
     }
 
     /// The counts last sent under `statistics_id`, as the registry holds

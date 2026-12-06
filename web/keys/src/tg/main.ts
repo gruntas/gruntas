@@ -1,75 +1,94 @@
 // The Gruntas Mini App, `keys.gruntas.com/tg/` (the Telegram spec, D2, D4,
 // D5, D6): the key origin's own page, top-level in Telegram's webview, and
 // a paired browser device named "Telegram on iPhone" or "Telegram on
-// Android". This is its shell and its pairing; Needs you and Sessions
-// (TG09) and the Gruntas tab (TG11, `assistant/mount.ts`) build on
-// `Vault`, `Bridge` and `biometry.ts`.
+// Android". Since the chat became the interface (the chat-first Telegram
+// spec, D1, D10), it has three screens, built from the approved design
+// (D19): Confirm, opened from a chat button on one item (`confirm.ts`);
+// Settings, opened from the bot's menu (`settings.ts`); and Pairing, here.
+// Light and dark follow Telegram's colour scheme.
 //
 // On open: Telegram is told the page is ready, and asked for its biometric
 // store. Telegram Desktop and Web, which have none, are told they can't
 // hold keys, and nothing pairs. A paired phone unlocks with one Face ID, no
 // tap. An unpaired one, opened from `gruntas telegram`'s QR (the start
-// parameter is the pairing session's id), asks for the code; the code goes
-// to the worker alone, never into a URL. Agent-written text is drawn with
-// textContent only.
+// parameter is the pairing session's id), asks for the code, and pairs as
+// its eighth character is typed; opened otherwise, Telegram's scanner reads
+// the QR for the session. The code goes to the worker alone, never into a
+// URL. Agent-written text is drawn with textContent only.
 //
 // Paired, it puts its approval key into the person's `approvalKeys` record
 // (D1, D10), as the desktop inbox does (TG10), so `gruntas remote full` on
 // any machine lists it to pin; the pairing terminal gets it through the
 // pairing too. A put that fails leaves the pairing paired: the next unlock
 // asks a second Face ID and tries again (once the registry answers, three
-// times at most), until one lands.
-//
-// Unlocked, it opens the inbox (TG09, `inbox/inbox.ts`): Needs you and
-// Sessions, on a ring's item when it was opened from one (`?m=&r=`), and
-// the Gruntas tab. The person's user id, which the registry's paths name,
-// is kept in this origin's localStorage at pairing (`assistant/person.ts`):
-// not a secret, and a wrong one opens nothing, since every record and
-// answer is checked against the person.
+// times at most), until one lands. The person's user id, which the
+// registry's paths name, is kept in this origin's localStorage at pairing
+// (`assistant/person.ts`): not a secret, and a wrong one opens nothing,
+// since every record and answer is checked against the person.
 
 import { Bridge, type BiometryInfo } from "./bridge.ts";
 import { approvalSeed, info, newSecret } from "./biometry.ts";
-import { deviceFor, launchParams, nameApart, normalizeCode, NOT_A_DEVICE } from "./launch.ts";
+import { deviceFor, launchParams, nameApart, NOT_A_DEVICE } from "./launch.ts";
 import { Relay, RelayError } from "./relay.ts";
 import { lockWhenHidden, Vault } from "./vault.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
-import { Inbox } from "../inbox/inbox.ts";
 import { ringOf } from "../inbox/model.ts";
-import { mountGruntas, unmountGruntas } from "../assistant/mount.ts";
+import type { Link } from "../inbox/inbox.ts";
 import { remember, remembered } from "../assistant/person.ts";
-import { Registry, RegistryError, unhex } from "../assistant/gruntas.ts";
+import { Gruntas, Registry, RegistryError, unhex } from "../assistant/gruntas.ts";
 import type { ApprovalRecordPut, SignedRequest } from "gruntas-wasm";
+import { openConfirm } from "./confirm.ts";
+import { openSettings } from "./settings.ts";
+import { button, closeApp, el, head, lockIcon, mono, qrIcon, screen } from "./ui.ts";
+import { CODE_LEN, codeOf, schemeOf, sessionFromScan } from "./words.ts";
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const title = $("title");
-const message = $("message");
-const form = $<HTMLFormElement>("form");
-const code = $<HTMLInputElement>("code");
-const pair = $<HTMLButtonElement>("pair");
-const unlockButton = $<HTMLButtonElement>("unlock");
-const inboxRoot = $("inbox");
-const gruntasRoot = $("gruntas");
-
+const root = document.getElementById("app") as HTMLElement;
 const bridge = new Bridge(window as never);
 const vault = new Vault();
 const launch = launchParams(location.hash);
 const device = deviceFor(launch.platform);
+const ring = ringOf(location.search);
 
-function say(heading: string, text: string): void {
-  title.textContent = heading;
-  message.textContent = text;
+/** A screen in place of whatever showed. */
+function show(s: HTMLElement): void {
+  root.replaceChildren(s);
 }
 
+/** A screen of words: a headline and a line, and an action when there is one. */
+function say(heading: string, text: string, actions: HTMLElement[] = []): void {
+  show(screen("message", [...head(null, heading), el("p", { cls: "body", id: "message" }, text)], actions));
+}
+
+// ------------------------------------------------------------------ theme
+
+/** Light or dark, as Telegram's theme is, and its chrome in the screens' paper. */
+function scheme(theme: unknown): void {
+  const s = schemeOf(theme) ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.scheme = s;
+  const paper = s === "dark" ? "#171717" : "#fbfbfa";
+  try {
+    bridge.post("web_app_set_header_color", { color: paper });
+    bridge.post("web_app_set_background_color", { color: paper });
+  } catch {
+    // Outside Telegram.
+  }
+}
+bridge.on("theme_changed", (d) => scheme(d.theme_params));
+
 let biometry: BiometryInfo | null = null;
-let inbox: Inbox | null = null;
 let paired = false;
-/** A pairing's outcome, said again after an unlock if a lock covered it. */
+/** A pairing's trouble (its approval key not delivered), said again after an unlock if a lock covered it. */
 let outcome: string | null = null;
+/** Whether the paired screen says such trouble. */
+let troubled = false;
 /** The step-up Face ID asked last, which the next waits for. */
 let stepping: Promise<void> = Promise.resolve();
+/** Counts unlocks and locks: a screen a lock overtook draws nothing. */
+let generation = 0;
 
 async function start(): Promise<void> {
+  scheme(launch.theme);
   if (!bridge.present) return say("Gruntas", "Open this page from @gruntas_bot in Telegram.");
   bridge.post("web_app_ready");
   bridge.post("web_app_expand");
@@ -80,69 +99,73 @@ async function start(): Promise<void> {
   // A new QR from `gruntas telegram` pairs again even over keys this phone
   // still holds (its token lost, or the device removed): the person ran it.
   if (paired && !launch.session) return unlock();
-  if (!launch.session) return say("Pair this phone", "Run gruntas telegram on a machine you're signed into, and scan the QR it shows.");
-  say("Pair this phone", paired ? "This phone holds keys already: pairing it again replaces them." : "");
+  const again = paired;
   paired = false;
-  form.hidden = false;
-  code.focus();
+  pairingScreen(launch.session, again);
+}
+
+/** One step-up at a time: each Face ID answers its own act's reason, never two at once. */
+function stepUp(reason: string): Promise<Uint8Array> {
+  const next = stepping.then(() => approvalSeed(bridge, reason));
+  stepping = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
 }
 
 async function unlock(): Promise<void> {
-  unlockButton.hidden = true;
+  const mine = ++generation;
   say("Gruntas", "Unlocking with Face ID…");
   try {
     await vault.unlock(bridge);
-    if (outcome) say("This phone is paired", outcome);
-    else say("Gruntas", "One of your devices. Unlocked.");
-    outcome = null;
   } catch (e) {
     vault.lock();
-    say("Locked", `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
-    unlockButton.hidden = false;
-    return;
+    return locked(`It didn't unlock: ${e instanceof Error ? e.message : String(e)}`);
   }
+  if (mine !== generation) return;
   const person = remembered();
   if (!person) return say("Gruntas", "Unlocked, but this phone doesn't know your account yet: pair it again with gruntas telegram.");
-  title.hidden = message.hidden = true;
-  inboxRoot.hidden = false;
-  inbox?.close();
-  // One Face ID at a time: each answers its own act's reason, never two at once.
-  const stepUp = (reason: string) => {
-    const next = stepping.then(() => approvalSeed(bridge, reason));
-    stepping = next.then(() => {}, () => {});
-    return next;
-  };
-  inbox = new Inbox({ root: inboxRoot, call: (op, fields, transfer) => vault.call(op, fields, transfer), stepUp, api: registryOrigin(), userId: person.userId, gruntas: gruntasRoot });
-  const gruntas = mountGruntas({ worker: vault, stepUp, person });
   republish(person.userId, stepUp);
-  try {
-    await inbox.open(ringOf(location.search));
-  } catch (e) {
-    title.hidden = message.hidden = false;
-    say("Gruntas", `The inbox didn't open: ${e instanceof Error ? e.message : String(e)}`);
+  if (outcome) {
+    // A pairing's trouble a lock covered, said once.
+    const said = outcome;
+    outcome = null;
+    return say("This phone is paired", said, [button("secondary", "Continue", () => route(person.userId, person.fingerprint, person.pairedAt ?? null), { id: "continue" })]);
   }
-  await gruntas;
+  await route(person.userId, person.fingerprint, person.pairedAt ?? null);
+}
+
+/** The screen the launch asks for: Confirm on a ring's item, else Settings. */
+async function route(userId: string, fingerprint: string | null, pairedAt: string | null): Promise<void> {
+  const mine = generation;
+  const alive = () => mine === generation;
+  const link: Link = { call: (op, fields, transfer) => vault.call(op, fields, transfer), api: registryOrigin(), userId };
+  const gruntas = new Gruntas(vault, new Registry(registryOrigin()), userId, stepUp);
+  try {
+    if (ring) await openConfirm({ root, bridge, link, gruntas, stepUp, alive }, ring);
+    else await openSettings({ root, bridge, link, gruntas, alive, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
+  } catch (e) {
+    if (alive()) say("Gruntas", `It didn't open: ${e instanceof Error ? e.message : String(e)}`, [button("secondary", "Back to the chat", () => closeApp(bridge), { id: "back", arm: false })]);
+  }
+}
+
+function locked(why: string): void {
+  show(screen("locked", [...head(null, "Locked"), el("p", { cls: "body", id: "message" }, why)], [button("primary", "Unlock with Face ID", () => unlock(), { id: "unlock", faceId: true, arm: false })]));
 }
 
 vault.onLock = () => {
-  unmountGruntas();
+  generation++;
   if (!paired) return;
-  inbox?.close();
-  inbox = null;
-  inboxRoot.hidden = true;
-  inboxRoot.replaceChildren();
-  title.hidden = message.hidden = false;
-  say("Locked", "Gruntas locked while it was hidden.");
-  unlockButton.hidden = false;
+  locked("Gruntas locked while it was hidden.");
 };
-unlockButton.addEventListener("click", () => void unlock());
 // No lock while a pairing runs: the person is at the terminal, and the
 // pairing ends on its own ten minutes, or on a failure, which ends it at the
 // registry too.
 let pairing = false;
 lockWhenHidden(document, { lock: () => void (pairing || vault.lock()) });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && paired && !unlockButton.hidden) void unlock();
+  if (!document.hidden && paired && root.querySelector('[data-screen="locked"]')) void unlock();
 });
 
 // ------------------------------------------------------- the approval key
@@ -219,17 +242,17 @@ function publication(run: () => Promise<void>): Promise<void> {
 }
 
 /** A pairing's approval key into the record; the page says so if it didn't land. */
-function publishToRecord(userId: string, until: number): Promise<void> {
+function publishToRecord(userId: string, until: number, pairedAt: string): Promise<void> {
   markUnpublished(userId, 0);
   return publication(async () => {
     try {
       const fingerprint = await putApprovalKey(userId, until);
       localStorage.removeItem(UNPUBLISHED);
-      remember({ userId, fingerprint });
+      remember({ userId, fingerprint, pairedAt });
     } catch {
       // Said on the paired screen, and again after an unlock if a lock covered it.
       const add = (t: string) => (t.includes(NOT_LISTED) ? t : `${t} ${NOT_LISTED}`);
-      if (title.textContent === "This phone is paired") message.textContent = add(message.textContent ?? "");
+      sayAgain(add(document.getElementById("message")?.textContent ?? ""));
       if (outcome !== null) outcome = add(outcome);
     }
   });
@@ -251,7 +274,7 @@ function republish(userId: string, stepUp: (reason: string) => Promise<Uint8Arra
         await vault.call("approvalSeedHold", { seed }, [seed.buffer as ArrayBuffer]);
       });
       if (unpublished(userId) !== null) localStorage.removeItem(UNPUBLISHED);
-      remember({ userId, fingerprint });
+      remember({ userId, fingerprint, pairedAt: remembered()?.pairedAt ?? null });
     } catch {
       // Kept for the next unlock.
     }
@@ -260,28 +283,100 @@ function republish(userId: string, stepUp: (reason: string) => Promise<Uint8Arra
 
 // ---------------------------------------------------------------- pairing
 
-function failed(why: string, relay: Relay): void {
-  void relay.put("end", "end", new Uint8Array([0])).catch(() => {});
-  vault.lock();
-  say("Pair this phone", `It didn't pair: ${why}. Its code is used up: run gruntas telegram again for a new one.`);
-  form.hidden = true;
+/**
+ * The pairing screen: eight boxes over one real input (upper case, a paste
+ * fills all eight), which pairs by itself on the eighth character, a small
+ * spinner in place of the scan row while it runs. "Scan the code instead"
+ * opens Telegram's own scanner, for the session `gruntas telegram`'s QR
+ * names when the launch carried none.
+ */
+function pairingScreen(session: string | null, again: boolean): void {
+  let current = session;
+  const input = el("input", { id: "code" });
+  input.setAttribute("inputmode", "text");
+  input.setAttribute("autocapitalize", "characters");
+  input.setAttribute("autocomplete", "one-time-code");
+  input.setAttribute("aria-label", "The code your terminal shows");
+  input.spellcheck = false;
+  const boxes = Array.from({ length: CODE_LEN }, () => el("span", { cls: "box" }));
+  const code = el("div", { cls: "code" }, el("span", { cls: "half" }, ...boxes.slice(0, 4)), el("span", { cls: "dash" }, "–"), el("span", { cls: "half" }, ...boxes.slice(4)), input);
+  const draw = () => {
+    const v = input.value;
+    boxes.forEach((b, i) => {
+      b.textContent = v[i] ?? "";
+      b.classList.toggle("current", document.activeElement === input && !input.disabled && i === Math.min(v.length, CODE_LEN - 1));
+    });
+  };
+  const scan = button("plain", [qrIcon(), "Scan the code instead"], () => scanQr(), { id: "scan", arm: false });
+  scan.classList.add("scan");
+  const statusRow = el("div", { cls: "status", id: "status" }, scan);
+  const working = (text: string) => statusRow.replaceChildren(el("span", { cls: "spinner", data: { spinner: "" } }), el("span", { id: "status-text" }, text));
+  const said = (text: string) => statusRow.replaceChildren(el("span", { id: "status-text", cls: "said" }, text));
+
+  const scanQr = () => {
+    try {
+      bridge.post("web_app_open_scan_qr_popup", { text: "Scan the QR code gruntas telegram shows" });
+    } catch {
+      said("This Telegram can't scan: open the QR's link from the camera instead.");
+    }
+  };
+  bridge.on("qr_text_received", (d) => {
+    const s = sessionFromScan(d.data);
+    if (!s) return;
+    current = s;
+    try {
+      bridge.post("web_app_close_scan_qr_popup");
+    } catch {
+      // Closed already.
+    }
+    if (input.value.length === CODE_LEN) void submit();
+    else input.focus();
+  });
+
+  const submit = async () => {
+    if (input.disabled || input.value.length !== CODE_LEN) return;
+    // Opened without a session: the QR names it.
+    if (!current) return scanQr();
+    const typed = input.value;
+    input.disabled = true;
+    input.blur();
+    draw();
+    await pairWith(current, typed, working, said);
+  };
+  input.addEventListener("input", () => {
+    const v = codeOf(input.value);
+    if (input.value !== v) input.value = v;
+    draw();
+    if (v.length === CODE_LEN) void submit();
+  });
+  input.addEventListener("focus", draw);
+  input.addEventListener("blur", draw);
+
+  show(
+    screen("pairing", [
+      ...head(null, "Pair this phone"),
+      el("p", { cls: "body lead" }, "Type the code your terminal shows after ", mono("gruntas telegram"), "."),
+      again ? el("p", { cls: "meta", id: "message" }, "This phone holds keys already: pairing it again replaces them.") : null,
+      code,
+      statusRow,
+      el("div", { cls: "notice" }, lockIcon(), el("p", {}, "Only pair if you just ran ", mono("gruntas telegram"), " yourself. If not, close this.")),
+    ].filter((x): x is HTMLElement => x !== null)),
+  );
+  draw();
+  input.focus();
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (pair.disabled || !launch.session || !device || !biometry) return;
-  const typed = normalizeCode(code.value);
-  code.value = "";
-  if (typed === "") return;
-  pair.disabled = code.disabled = true;
-  const relay = new Relay(registryOrigin(), launch.session);
+async function pairWith(session: string, typed: string, working: (text: string) => void, said: (text: string) => void): Promise<void> {
+  if (!device || !biometry) return;
+  const relay = new Relay(registryOrigin(), session);
   pairing = true;
   let acknowledged = false;
   let published: Promise<void> = Promise.resolve();
+  working("Checking the code…");
   try {
     const served = await relay.read();
     const name = nameApart(device.name, served.names_taken);
-    say("Pair this phone", "Allow Face ID for Gruntas, then look at your phone…");
+    working("Allow Face ID for Gruntas, then look at your phone…");
     const made = await newSecret(bridge, biometry);
     // The approval seed goes to the worker at once (connect-src 'none'), and
     // the page keeps no copy: the transfer empties it here.
@@ -290,36 +385,49 @@ form.addEventListener("submit", async (event) => {
     const done = carry(relay, deadline);
     done.catch(() => {});
     await vault.call("pairBegin", { name, os: device.os, userId: served.user_id, aDevice: served.initiator_device.id, code: typed });
-    say("Pair this phone", "Waiting for your terminal to confirm this phone…");
+    working("Waiting for your terminal to confirm this phone…");
     await done;
     acknowledged = true;
-    // Whose phone it is, for the inbox (its fingerprint once published).
-    remember({ userId: served.user_id, fingerprint: null });
+    const pairedAt = new Date().toISOString();
+    // Whose phone it is (its fingerprint once published).
+    remember({ userId: served.user_id, fingerprint: null, pairedAt });
     paired = true;
-    say("This phone is paired", `${name} · one of your devices`);
-    form.hidden = true;
+    say("This phone is paired", `${name} · one of your devices`, [button("secondary", "Back to the chat", () => closeApp(bridge), { id: "back", arm: false })]);
     // The approval key, signed by the new device key, for the terminal's second yes to pin.
     try {
-      const published = await vault.call<{ published: unknown; fingerprint: string }>("publishApprovalKey", { userId: served.user_id });
-      remember({ userId: served.user_id, fingerprint: published.fingerprint });
-      await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(published.published)));
+      const out = await vault.call<{ published: unknown; fingerprint: string }>("publishApprovalKey", { userId: served.user_id });
+      remember({ userId: served.user_id, fingerprint: out.fingerprint, pairedAt });
+      await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(out.published)));
     } catch {
-      message.textContent = `${name} · one of your devices. Its approval key didn't reach your terminal: run gruntas remote full there to pin it.`;
+      sayAgain(`${name} · one of your devices. Its approval key didn't reach your terminal: run gruntas remote full there to pin it.`);
     }
     // And into the person's record, for every other machine's gruntas remote full.
-    published = publishToRecord(served.user_id, deadline);
+    published = publishToRecord(served.user_id, deadline, pairedAt);
   } catch (e) {
-    if (!acknowledged) failed(e instanceof Error ? e.message : String(e), relay);
+    if (!acknowledged) {
+      void relay.put("end", "end", new Uint8Array([0])).catch(() => {});
+      vault.lock();
+      said(`It didn't pair: ${e instanceof Error ? e.message : String(e)}. Its code is used up: run gruntas telegram again for a new one.`);
+    }
   }
   // Nor while its approval key goes into the record, which waits on the
   // terminal's yes, until the pairing's ten minutes at most.
   await published;
-  if (paired) outcome = message.textContent;
+  if (paired && troubled) outcome = document.getElementById("message")?.textContent ?? null;
   pairing = false;
   // A lock skipped while the pairing ran is not re-armed by any event:
   // hidden still, it locks now.
   if (document.hidden) vault.lock();
-});
+}
+
+/** The paired screen's line, said anew. */
+function sayAgain(text: string): void {
+  const m = document.getElementById("message");
+  if (m && document.getElementById("title")?.textContent === "This phone is paired") {
+    m.textContent = text;
+    troubled = true;
+  }
+}
 
 /**
  * Carries the worker's pairing messages to the registry and A's back,

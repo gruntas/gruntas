@@ -90,6 +90,6 @@ mod tests {
         let e = at(HostAnswer::refused(refusal::STEER_REFUSED, "session x may not steer it\nfor sure")).unwrap_err();
         assert_eq!((e.code(), e.fix()), (refusal::STEER_REFUSED.to_string(), "desk: session x may not steer itfor sure".to_string()));
         assert_eq!(at(HostAnswer::refused("not a code!", "no")).unwrap_err().code(), "refused");
-        assert_eq!(at(HostAnswer::Pong { session: None }).unwrap_err().code(), "bad_answer");
+        assert_eq!(at(HostAnswer::Pong { session: None, remote: None }).unwrap_err().code(), "bad_answer");
     }
 }

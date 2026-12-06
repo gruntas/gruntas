@@ -471,6 +471,12 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
                 failed = Some(e);
                 break;
             }
+            // A registry without the chat yet: kept, and tried again until
+            // it has one or the message is a day old.
+            Err(Unsent::Unsupported) => {
+                failed = Some("the registry has no chat yet".into());
+                break;
+            }
         }
     }
     if gone > 0 {

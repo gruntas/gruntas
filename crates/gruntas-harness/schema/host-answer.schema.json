@@ -72,6 +72,13 @@
             }
           ]
         },
+        "remote": {
+          "description": "The machine's `remote` level (`Remote::name`), which the Mini\nApp's Settings shows and lowers from (the chat-first Telegram\nspec, D10). None from an older machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "type": {
           "type": "string",
           "const": "pong"
@@ -1393,6 +1400,57 @@
             "plan",
             "step"
           ]
+        },
+        {
+          "description": "A plan Gruntas proposed, by its id, for the person to approve with\nFace ID (the chat-first Telegram spec, D4): its \"Approve with Face\nID\" button opens the Mini App's Confirm on it.",
+          "type": "object",
+          "properties": {
+            "plan": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "plan"
+            }
+          },
+          "required": [
+            "what",
+            "plan"
+          ]
+        },
+        {
+          "description": "A rule Gruntas proposed, by the proposal's id, to accept with Face ID (D4).",
+          "type": "object",
+          "properties": {
+            "proposal": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "ruleProposal"
+            }
+          },
+          "required": [
+            "what",
+            "proposal"
+          ]
+        },
+        {
+          "description": "One of the person's rules, by its id, to delete with Face ID (D4).",
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "rule"
+            }
+          },
+          "required": [
+            "what",
+            "rule"
+          ]
         }
       ]
     },
@@ -1408,6 +1466,13 @@
         },
         "at": {
           "type": "string"
+        },
+        "remote": {
+          "description": "The machine's `remote` level as it answers (`Remote::name`), so the\nMini App's Confirm says before any Face ID that the act needs more\n(the chat-first Telegram spec, R-TC-8). None from a machine older\nthan the chat, which takes no chat acts: Confirm says to upgrade it (D22).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

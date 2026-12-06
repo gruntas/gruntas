@@ -15,34 +15,478 @@ mod scratch;
 
 // TC03 — Ring with the question and its options, answer by a tap or a reply.
 
+mod tc03_support {
+    use gruntas_client::chat::{ChatInput, ChatItem, ChatSend, ChatUpdate};
+    use gruntas_client::e2e::DeviceId;
+    use gruntas_client::lists::NewDecision;
+    use gruntas_client::ring::Class;
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::chat::Machine;
+    use gruntas_harness::sync::rings::{self, Item, Ringer, Unsent};
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    pub const PROJECT: &str = "github.com/acme/storefront";
+    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
+    pub const D1: &str = "0190f3c2-0000-4000-8000-0000000000d1";
+    pub const D2: &str = "0190f3c2-0000-4000-8000-0000000000d2";
+    const UPDATE: &str = "0190f3c2-0000-4000-8000-0000000000e1";
+
+    /// The registry as a test sees it: every message the machine asked it to send.
+    #[derive(Default)]
+    pub struct Registry(pub RefCell<Vec<ChatSend>>);
+
+    impl Ringer for Registry {
+        fn ring(&self, _: &gruntas_client::ring::RingRequest) -> Result<(), Unsent> {
+            Ok(())
+        }
+        fn chat(&self, m: &ChatSend) -> Result<(), Unsent> {
+            self.0.borrow_mut().push(m.clone());
+            Ok(())
+        }
+    }
+
+    /// A home whose daemon owns the list `train`, held by `HOLDER`, with
+    /// decision D1 (reversible) and D2 (not marked), both asking which store.
+    /// `remote` is the machine's setting.
+    pub fn home(name: &str, remote: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("gruntas-tc03-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (sessions, dir) = (home.join("sessions"), home.join("daemon"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            format!(r#"{{"remote":"{remote}"}}"#),
+        )
+        .unwrap();
+        let now = jiff::Timestamp::now();
+        let ask = |key: &str, reversible: bool| NewDecision {
+            key: key.into(),
+            question: "Which payment provider?".into(),
+            options: vec!["Stripe".into(), "Adyen".into()],
+            reversible,
+            ..NewDecision::default()
+        };
+        Store::update(&dir, now, |s| {
+            s.put(
+                PROJECT,
+                "train",
+                Claim {
+                    title: "Train".into(),
+                    holder: HOLDER.into(),
+                    ..Claim::default()
+                },
+                now,
+            )?;
+            s.ask(PROJECT, "train", ask("one", true), HOLDER, now, || {
+                D1.into()
+            })?;
+            s.ask(PROJECT, "train", ask("two", false), HOLDER, now, || {
+                D2.into()
+            })
+            .map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+        (home, sessions, dir)
+    }
+
+    pub fn decision(dir: &Path, id: &str) -> gruntas_client::lists::Decision {
+        Store::read(dir, jiff::Timestamp::now())
+            .unwrap()
+            .decision(id)
+            .unwrap()
+            .clone()
+    }
+
+    pub fn update(input: ChatInput) -> ChatUpdate {
+        ChatUpdate {
+            id: UPDATE.into(),
+            at: "2026-12-06T10:00:00Z".into(),
+            input,
+        }
+    }
+
+    /// The ring for decision `id` queued and sent: its messages.
+    pub fn rung(dir: &Path, registry: &Registry, id: &str) -> Vec<ChatSend> {
+        let now = jiff::Timestamp::now();
+        let d = decision(dir, id);
+        rings::ring_saying(
+            dir,
+            Class::Decision,
+            1,
+            Item::Decision {
+                decision: id.into(),
+                project: PROJECT.into(),
+                list: "train".into(),
+            },
+            &format!("decision:{id}"),
+            now,
+            Some(gruntas_harness::sync::chat::decision(&d)),
+        )
+        .unwrap();
+        rings::flush(dir, registry, "studio", &DeviceId([7; 16]), now).unwrap();
+        registry.0.borrow_mut().drain(..).collect()
+    }
+
+    pub fn machine<'a>(dir: &'a Path, sessions: &'a Path, device: &'a DeviceId) -> Machine<'a> {
+        Machine {
+            dir,
+            sessions,
+            name: "studio",
+            user: "usr_person",
+            device,
+        }
+    }
+
+    pub fn press(to: i64, option: &str, id: &str) -> ChatUpdate {
+        update(ChatInput::Button {
+            to,
+            reference: format!("option:{option}"),
+            item: ChatItem::Decision {
+                decision: id.into(),
+            },
+        })
+    }
+}
+
+use gruntas_client::chat::{self, Button, ChatInput, ChatItem, ChatSend};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::lists::{Choice, DecisionState};
+use gruntas_client::ring::Class;
+use gruntas_harness::sync::chat::{Handled, handle};
+use tc03_support::*;
+
 #[test]
-#[ignore = "TC03: tapping an option on a reversible decision's ring answers it on its machine, via telegram, and the message becomes \"Answered: <option>.\" with no buttons"]
 fn tc03_a_tapped_option_answers_a_reversible_decision_and_the_ring_shows_the_answer() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("tap", "steer");
+    let registry = Registry::default();
+    let sent = rung(&dir, &registry, D1);
+    let [
+        ChatSend::Message {
+            id,
+            label,
+            text,
+            buttons,
+            item,
+            ring,
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        label.as_ref().unwrap().line(),
+        "studio · storefront · Decision"
+    );
+    assert_eq!(text, "Which payment provider?");
+    assert_eq!(
+        buttons
+            .iter()
+            .map(|b| matches!(b, Button::Press { .. }))
+            .collect::<Vec<_>>(),
+        [true, true]
+    );
+    assert_eq!(
+        (item, ring),
+        (
+            &Some(ChatItem::Decision {
+                decision: D1.into()
+            }),
+            &Some(Class::Decision)
+        )
+    );
+
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "a", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let d = decision(&dir, D1);
+    assert_eq!(d.state, DecisionState::Answered);
+    let answer = d.answer.unwrap();
+    assert_eq!(
+        (answer.choice, answer.by.via.as_deref()),
+        (Choice::Option("a".into()), Some("telegram"))
+    );
+    let edits = registry.0.borrow();
+    let [
+        ChatSend::Edit {
+            of, text, buttons, ..
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(
+        (of.as_str(), text.as_str(), buttons.len()),
+        (id.as_str(), "Answered: Stripe.", 0)
+    );
+    drop(edits);
+
+    // A second tap on the same ring is said in words, and changes nothing.
+    registry.0.borrow_mut().clear();
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "b", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    assert!(
+        matches!(registry.0.borrow().as_slice(), [ChatSend::Message { text, .. }] if text == "This was already answered.")
+    );
+    assert_eq!(
+        decision(&dir, D1).answer.unwrap().choice,
+        Choice::Option("a".into())
+    );
+}
+
+/// A ring still waiting (the registry hasn't taken it yet) when its
+/// decision is answered by a tap in the chat never goes out with live
+/// buttons: the tap's edit says the answer, and the next flush sends nothing
+/// for it. That holds for a rule's answer's ring the tap overrides too,
+/// which only `handle` withdraws.
+#[test]
+fn tc03_a_ring_still_waiting_when_a_tap_answers_its_decision_never_goes_out_with_buttons() {
+    use gruntas_client::lists::Answerer;
+    use gruntas_client::protocol::{OriginKind, OriginRole};
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_harness::sync::chat::{message_id, rule_answer};
+    use gruntas_harness::sync::rings::{self, Item};
+    let me = DeviceId([7; 16]);
+    let item = Item::Decision {
+        decision: D1.into(),
+        project: PROJECT.into(),
+        list: "train".into(),
+    };
+    for (name, class) in [("waiting", Class::Decision), ("override", Class::RuleAnswer)] {
+        let (_home, sessions, dir) = home(name, "steer");
+        let now = jiff::Timestamp::now();
+        let spoken = if class == Class::RuleAnswer {
+            // D1 answered Stripe by a rule first.
+            let rule = Answerer {
+                user: "usr_person".into(),
+                device: "d".into(),
+                kind: OriginKind::Agent,
+                session: None,
+                via: None,
+                role: Some(OriginRole::Assistant),
+            };
+            Store::update(&dir, now, |s| {
+                s.answer(D1, &Choice::Option("a".into()), rule, now)
+                    .map(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+            rule_answer(&decision(&dir, D1))
+        } else {
+            gruntas_harness::sync::chat::decision(&decision(&dir, D1))
+        };
+        // Queued, and not yet taken by the registry.
+        assert!(
+            rings::ring_saying(&dir, class, 1, item.clone(), &format!("{name}:{D1}"), now, Some(spoken))
+                .unwrap()
+        );
+        let nonce = rings::rung_for(&dir, D1).remove(0).nonce;
+
+        let registry = Registry::default();
+        assert_eq!(
+            handle(
+                &machine(&dir, &sessions, &me),
+                &press(41, "b", D1),
+                &registry,
+                now
+            ),
+            Handled::Done,
+            "{name}"
+        );
+        assert_eq!(
+            decision(&dir, D1).answer.unwrap().choice,
+            Choice::Option("b".into()),
+            "{name}"
+        );
+        rings::flush(&dir, &registry, "studio", &me, now).unwrap();
+        let sent = registry.0.borrow();
+        assert!(
+            matches!(sent.as_slice(), [ChatSend::Edit { of, text, buttons, .. }] if *of == message_id(&nonce, 0) && text == "Answered: Adyen." && buttons.is_empty()),
+            "{name}: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|m| matches!(m, ChatSend::Message { id, .. } if *id == message_id(&nonce, 0))),
+            "{name}: the ring never went out"
+        );
+    }
 }
 
 #[test]
-#[ignore = "TC03: replying to a reversible decision's ring in own words answers it with those words"]
 fn tc03_a_reply_in_own_words_answers_a_reversible_decision() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("reply", "steer");
+    let registry = Registry::default();
+    rung(&dir, &registry, D1);
+    let reply = update(ChatInput::Reply {
+        message: 52,
+        to: 41,
+        text: "Mollie, it's cheaper".into(),
+        item: Some(ChatItem::Decision {
+            decision: D1.into(),
+        }),
+        quoted: None,
+    });
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &reply,
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let answer = decision(&dir, D1).answer.unwrap();
+    assert_eq!(
+        (answer.choice, answer.by.via.as_deref()),
+        (
+            Choice::Text("Mollie, it's cheaper".into()),
+            Some("telegram")
+        )
+    );
+    assert!(
+        matches!(registry.0.borrow().as_slice(), [ChatSend::Edit { text, buttons, .. }] if text == "Answered: Mollie, it's cheaper." && buttons.is_empty())
+    );
 }
 
 #[test]
-#[ignore = "TC03: a decision not marked reversible rings with only \"Approve with Face ID\""]
 fn tc03_a_decision_not_marked_reversible_shows_only_approve_with_face_id() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("faceid", "steer");
+    let registry = Registry::default();
+    let sent = rung(&dir, &registry, D2);
+    let [ChatSend::Message { buttons, .. }] = sent.as_slice() else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"),
+        "{buttons:?}"
+    );
+
+    // A reply to it is refused in words that point at Face ID, with its button; nothing is answered.
+    registry.0.borrow_mut().clear();
+    let reply = update(ChatInput::Reply {
+        message: 52,
+        to: 41,
+        text: "Adyen".into(),
+        item: Some(ChatItem::Decision {
+            decision: D2.into(),
+        }),
+        quoted: None,
+    });
+    let me = DeviceId([7; 16]);
+    handle(
+        &machine(&dir, &sessions, &me),
+        &reply,
+        &registry,
+        jiff::Timestamp::now(),
+    );
+    let said = registry.0.borrow();
+    let [ChatSend::Message { text, buttons, .. }] = said.as_slice() else {
+        panic!("{said:?}")
+    };
+    assert!(
+        text.contains("Face ID") && matches!(buttons.as_slice(), [Button::FaceId { .. }]),
+        "{text} {buttons:?}"
+    );
+    assert_eq!(decision(&dir, D2).state, DecisionState::Open);
 }
 
 #[test]
-#[ignore = "TC03: a machine at remote off refuses the tap in words naming the command that raises it"]
 fn tc03_a_machine_at_remote_off_refuses_the_tap_naming_the_command() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("off", "off");
+    let registry = Registry::default();
+    rung(&dir, &registry, D1);
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "a", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let said = registry.0.borrow();
+    let [ChatSend::Message { text, .. }] = said.as_slice() else {
+        panic!("{said:?}")
+    };
+    assert_eq!(
+        text,
+        "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."
+    );
+    assert_eq!(decision(&dir, D1).state, DecisionState::Open);
 }
 
 #[test]
-#[ignore = "TC03: a digest has one labelled line and button per folded item, and each sends that item in full"]
 fn tc03_a_digest_has_one_button_per_folded_item_that_sends_it_in_full() {
-    unimplemented!("TC03")
+    // The registry folds rings past the budget and composes the digest
+    // from them (D18); what the machine owes it is each ring whole, with
+    // a label to line up by. A brief longer than a message goes in full
+    // across messages, in order.
+    let (_home, _sessions, dir) = home("digest", "steer");
+    let registry = Registry::default();
+    let one = rung(&dir, &registry, D1);
+    let two = rung(&dir, &registry, D2);
+    let line = |m: &ChatSend| match m {
+        ChatSend::Message { label, text, .. } => chat::digest_line(label.as_ref(), text),
+        _ => panic!(),
+    };
+    let (a, b) = (line(&one[0]), line(&two[0]));
+    assert_eq!(
+        a,
+        "studio · storefront · Decision — Which payment provider?"
+    );
+    assert!(
+        b.starts_with("studio · storefront · Decision — Which payment provider?"),
+        "{b}"
+    );
+    let ChatSend::Message { text, .. } = &one[0] else {
+        panic!()
+    };
+    assert_eq!(text, "Which payment provider?", "the ring in full");
+
+    let long: String = (0..1200).map(|i| format!("line {i}\n")).collect();
+    let spoken = gruntas_harness::sync::chat::plain(None, "Brief", &long);
+    let parts =
+        gruntas_harness::sync::chat::messages("studio", Class::Brief, &"ab".repeat(16), &spoken);
+    assert!(parts.len() > 1);
+    let joined: Vec<String> = parts
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { text, .. } => text.clone(),
+            _ => panic!(),
+        })
+        .collect();
+    assert!(joined.iter().all(|t| t.chars().count() <= chat::MAX_BODY));
+    assert_eq!(
+        joined.join("\n").split_whitespace().collect::<Vec<_>>(),
+        long.split_whitespace().collect::<Vec<_>>()
+    );
+    let ids: std::collections::BTreeSet<_> = parts
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { id, .. } => id.clone(),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(ids.len(), parts.len(), "each message has its own id");
+    assert!(parts.iter().all(|m| m.check().is_ok()));
 }
 
 // TC04 — Message a session by replying, and report back what it did.
@@ -353,7 +797,7 @@ mod tc04 {
         // The machine's first look, so what follows is news.
         let mut watch = gruntas_harness::sync::god::changes::Watch::default();
         watch.observe(&daemon, &[], t0);
-        rings::observe(&daemon, &[], None, &me, t0).unwrap();
+        rings::observe(&daemon, &[], None, &me, false, t0).unwrap();
         let acker = mod_acks(daemon.clone(), SESSION);
         follow::reply(
             &daemon,
@@ -416,7 +860,7 @@ mod tc04 {
 
         let store = Store::read(&daemon, t3).ok();
         watch.observe(&daemon, &[], t3);
-        rings::observe(&daemon, &[], None, &me, t3).unwrap();
+        rings::observe(&daemon, &[], None, &me, false, t3).unwrap();
         follow::observe(&daemon, "studio", &[], store.as_ref(), t3).unwrap();
         let chat = Chat::default();
         follow::flush(&daemon, &chat, t3).unwrap();
@@ -527,12 +971,12 @@ mod tc04 {
         let me = gruntas_client::e2e::DeviceId([7; 16]);
         let mut watch = gruntas_harness::sync::god::changes::Watch::default();
         watch.observe(&daemon, &[], t0);
-        rings::observe(&daemon, &[], None, &me, t0).unwrap();
+        rings::observe(&daemon, &[], None, &me, false, t0).unwrap();
         message_at(&daemon, "0190f3c2-0000-4000-8000-0000000000c3", 814, t1);
         opens(&daemon, "cart", true, "0190f3c2-0000-4000-8000-0000000000d1", t2);
         // The rings see it first, and keep it from ringing: it is the follow-up's.
         watch.observe(&daemon, &[], t3);
-        rings::observe(&daemon, &[], None, &me, t3).unwrap();
+        rings::observe(&daemon, &[], None, &me, false, t3).unwrap();
         // The person writes again before the follow-up looks.
         message_at(&daemon, "0190f3c2-0000-4000-8000-0000000000c4", 820, t4);
         let store = Store::read(&daemon, t5).ok();
@@ -694,34 +1138,291 @@ mod tc04 {
 
 // TC05 — Have Gruntas answer what the person writes in the chat.
 
-#[test]
-#[ignore = "TC05: free text gets typing and a reply within about 10 seconds on an idle machine, or \"Working on it…\" first"]
-fn tc05_free_text_gets_typing_then_a_reply_or_working_on_it() {
-    unimplemented!("TC05")
-}
+#[cfg(unix)]
+mod tc05 {
+    use gruntas_client::chat::{AssistantFlag, ChatInput, ChatSend, ChatUpdate};
+    use gruntas_client::host_command::{AssistantReply, HostAnswer};
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::assistant::chat::{CHAT_REQUESTS, Gated};
+    use gruntas_harness::assistant::Tools;
+    use gruntas_harness::sync::chat::{Desk, Host, Link};
+    use jiff::Timestamp;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-#[test]
-#[ignore = "TC05: a question about status is answered from the machines' status; a transcript is read only from machines at remote full"]
-fn tc05_status_is_answered_and_transcripts_read_only_at_remote_full() {
-    unimplemented!("TC05")
-}
+    const NOW: &str = "2026-12-06T12:00:00Z";
 
-#[test]
-#[ignore = "TC05: a second question can refer to the first (\"and the other one?\") within 24 hours"]
-fn tc05_a_follow_up_question_has_the_last_24_hours_as_context() {
-    unimplemented!("TC05")
-}
+    /// The registry's side: updates held, and everything a machine sent.
+    #[derive(Default)]
+    struct Registry {
+        held: Mutex<Vec<ChatUpdate>>,
+        acked: Mutex<Vec<String>>,
+        sent: Mutex<Vec<ChatSend>>,
+        flags: Mutex<Vec<AssistantFlag>>,
+    }
 
-#[test]
-#[ignore = "TC05: the designation flag is announced on gruntas assistant on, withdrawn on off, and moved on move"]
-fn tc05_the_designation_flag_follows_on_off_and_move() {
-    unimplemented!("TC05")
-}
+    impl Link for Registry {
+        fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+            let acked = self.acked.lock().unwrap().clone();
+            Ok(self.held.lock().unwrap().iter().filter(|u| !acked.contains(&u.id)).cloned().collect())
+        }
+        fn ack(&self, id: &str) -> Result<(), String> {
+            self.acked.lock().unwrap().push(id.into());
+            Ok(())
+        }
+        fn send(&self, s: &ChatSend) -> Result<(), String> {
+            self.sent.lock().unwrap().push(s.clone());
+            Ok(())
+        }
+        fn flag(&self, f: &AssistantFlag) -> Result<(), String> {
+            self.flags.lock().unwrap().push(f.clone());
+            Ok(())
+        }
+    }
 
-#[test]
-#[ignore = "TC05: the 201st chat request in a day is answered with one line saying the cap and when it resets"]
-fn tc05_the_201st_request_in_a_day_says_the_cap_and_when_it_resets() {
-    unimplemented!("TC05")
+    impl Registry {
+        fn text(&self, n: u8, message: i64, text: &str) {
+            let id = format!("00000000-0000-4000-8000-0000000000{n:02x}");
+            self.held.lock().unwrap().push(ChatUpdate { id, at: NOW.into(), input: ChatInput::Text { message, text: text.into() } });
+        }
+        /// What the person saw, in order: "typing", or the message's text.
+        fn seen(&self) -> Vec<String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| match s {
+                    ChatSend::Typing => "typing".to_string(),
+                    ChatSend::Message { text, label, .. } => format!("{}: {text}", label.as_ref().map_or(String::new(), |l| l.kind.clone())),
+                    ChatSend::Edit { text, .. } => format!("edit: {text}"),
+                })
+                .collect()
+        }
+    }
+
+    struct Machine {
+        designated: Mutex<bool>,
+        remote: Remote,
+        takes: Duration,
+        asked: Mutex<Vec<String>>,
+        replies: Mutex<Vec<String>>,
+        /// The run is refused before it starts (busy, paused): not counted.
+        refuses: Mutex<bool>,
+        /// The run panics.
+        panics: Mutex<bool>,
+    }
+
+    impl Machine {
+        fn new() -> Machine {
+            Machine { designated: Mutex::new(true), remote: Remote::Steer, takes: Duration::ZERO, asked: Mutex::default(), replies: Mutex::default(), refuses: Mutex::new(false), panics: Mutex::new(false) }
+        }
+    }
+
+    impl Host for Machine {
+        fn designated(&self) -> bool {
+            *self.designated.lock().unwrap()
+        }
+        fn name(&self) -> String {
+            "studio".into()
+        }
+        fn account(&self) -> Option<String> {
+            Some("acct_1".into())
+        }
+        fn remote(&self) -> Remote {
+            self.remote
+        }
+        fn ask(&self, text: &str, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+            if *self.refuses.lock().unwrap() {
+                return HostAnswer::refused("busy", "too little of this request's time is left to run it (this one was not counted)");
+            }
+            assert!(!*self.panics.lock().unwrap(), "the run panicked");
+            // Sure to start: counted, as the daemon's run counts it.
+            if let Err(used) = take() {
+                return HostAnswer::refused("chat_requests_used", used);
+            }
+            std::thread::sleep(self.takes);
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(text.into());
+            let reply = self.replies.lock().unwrap().get(asked.len() - 1).cloned().unwrap_or_else(|| "ok".into());
+            HostAnswer::Reply(Box::new(AssistantReply { text: reply, plan: None, brief: None }))
+        }
+    }
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-tc05-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn desk(d: &std::path::Path, typing: u64, working: u64) -> Desk {
+        Desk::new(d.to_path_buf()).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(typing), Duration::from_millis(working))
+    }
+
+    fn now() -> Timestamp {
+        NOW.parse().unwrap()
+    }
+
+    #[test]
+    fn tc05_free_text_gets_typing_then_a_reply_or_working_on_it() {
+        let (r, m, d) = (Registry::default(), Machine::new(), dir("typing"));
+        m.replies.lock().unwrap().push("studio's checkout list is stuck".into());
+        r.text(1, 10, "what's stuck?");
+        desk(&d, 20, 10_000).pass(&r, &m, now());
+        assert_eq!(r.seen(), ["typing", "Gruntas: studio's checkout list is stuck"], "an idle machine: typing, then the reply, labelled as Gruntas");
+        assert_eq!(r.acked.lock().unwrap().len(), 1);
+        // A second delivery of the same update is the same update.
+        r.acked.lock().unwrap().clear();
+        desk(&d, 20, 10_000).pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), 2, "a desk of its own has no memory of it");
+        // A run that takes longer: "Working on it…" first, typing kept up, then the answer.
+        let (r, mut m, d) = (Registry::default(), Machine::new(), dir("working"));
+        m.takes = Duration::from_millis(400);
+        r.text(2, 11, "summarise everything");
+        desk(&d, 50, 120).pass(&r, &m, now());
+        let seen = r.seen();
+        assert!(seen.iter().filter(|s| *s == "typing").count() >= 3, "{seen:?}");
+        let working = seen.iter().position(|s| s == "Gruntas: Working on it…").expect("Working on it…");
+        assert_eq!(seen.iter().filter(|s| s.contains("Working on it")).count(), 1, "said once");
+        assert_eq!(seen.last().unwrap(), "Gruntas: ok");
+        assert!(working < seen.len() - 1);
+        // Not at `steer`: refused in words naming the command, nothing run.
+        let (r, mut m, d) = (Registry::default(), Machine::new(), dir("refused"));
+        m.remote = Remote::Answer;
+        r.text(3, 12, "hello");
+        desk(&d, 20, 1000).pass(&r, &m, now());
+        assert!(m.asked.lock().unwrap().is_empty());
+        assert_eq!(r.seen(), ["Gruntas: studio doesn't take this from your phone. On studio, run `gruntas remote steer`."]);
+    }
+
+    /// In a build that unwinds (tests, dev builds), a run that panics is a
+    /// refusal and the desk goes on; a release build aborts (`panic = "abort"`).
+    #[test]
+    fn tc05_a_run_that_panics_is_refused_and_the_desk_goes_on() {
+        let (r, m, d) = (Registry::default(), Machine::new(), dir("panics"));
+        let mut desk = desk(&d, 20, 10_000);
+        *m.panics.lock().unwrap() = true;
+        r.text(1, 10, "what's stuck?");
+        desk.pass(&r, &m, now());
+        assert_eq!(r.seen().last().unwrap(), "Gruntas: Gruntas's run failed");
+        assert_eq!(r.acked.lock().unwrap().len(), 1, "answered, so taken");
+        *m.panics.lock().unwrap() = false;
+        r.text(2, 11, "and now?");
+        desk.pass(&r, &m, now());
+        assert_eq!(r.seen().last().unwrap(), "Gruntas: ok");
+    }
+
+    struct Inner;
+    impl Tools for Inner {
+        fn call<'a>(&'a self, name: &'a str, _: &'a serde_json::Value) -> gruntas_harness::engine::BoxFuture<'a, Result<serde_json::Value, String>> {
+            Box::pin(async move { Ok(json!({ "inner": name })) })
+        }
+    }
+
+    #[tokio::test]
+    async fn tc05_status_is_answered_and_transcripts_read_only_at_remote_full() {
+        use gruntas_client::assistant::tool;
+        let read = |s: &str, _: Option<&str>| Ok(json!({ "session": s, "text": "[you] hi" }));
+        let t = json!({ "machine": "studio", "session": "01a0ec7b-0000-7000-8000-0000000000b2" });
+        let gated = |remote| Gated { inner: &Inner, remote, me: vec!["ab".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }, { "name": "laptop", "online": false }] }), read: &read };
+        for remote in [Remote::Answer, Remote::Steer] {
+            let g = gated(remote);
+            assert_eq!(g.call(tool::STATUS, &json!({})).await.unwrap()["machines"].as_array().unwrap().len(), 2, "status needs no more than steer");
+            assert!(g.call(tool::TRANSCRIPT, &t).await.unwrap_err().contains("gruntas remote full"));
+            assert!(g.call(tool::LEDGER, &json!({})).await.unwrap_err().contains("gruntas remote full"));
+        }
+        let g = gated(Remote::Full);
+        assert_eq!(g.call(tool::TRANSCRIPT, &t).await.unwrap()["text"], "[you] hi");
+        assert_eq!(g.call(tool::LEDGER, &json!({})).await.unwrap()["inner"], tool::LEDGER);
+        let elsewhere = json!({ "machine": "laptop", "session": "01a0ec7b-0000-7000-8000-0000000000b2" });
+        assert!(g.call(tool::TRANSCRIPT, &elsewhere).await.is_err(), "a machine whose level is not known here is never read");
+    }
+
+    #[test]
+    fn tc05_a_follow_up_question_has_the_last_24_hours_as_context() {
+        let (r, m, d) = (Registry::default(), Machine::new(), dir("context"));
+        m.replies.lock().unwrap().push("The checkout list and the billing list.".into());
+        r.text(1, 10, "which lists are stuck?");
+        let mut desk = desk(&d, 20, 10_000);
+        desk.pass(&r, &m, now());
+        r.text(2, 11, "and the other one?");
+        desk.pass(&r, &m, now() + jiff::SignedDuration::from_mins(3));
+        let asked = m.asked.lock().unwrap();
+        assert!(!asked[0].contains("The chat so far"), "{}", asked[0]);
+        assert!(asked[1].contains("[person] which lists are stuck?") && asked[1].contains("[gruntas] The checkout list and the billing list.") && asked[1].ends_with("and the other one?"), "{}", asked[1]);
+        // A day later it is forgotten.
+        drop(asked);
+        r.text(3, 12, "and the other one?");
+        desk.pass(&r, &m, now() + jiff::SignedDuration::from_hours(25));
+        assert!(!m.asked.lock().unwrap()[2].contains("which lists are stuck?"));
+    }
+
+    #[test]
+    fn tc05_the_designation_flag_follows_on_off_and_move() {
+        let (r, studio, laptop) = (Registry::default(), Machine::new(), Machine::new());
+        *laptop.designated.lock().unwrap() = false;
+        let (ds, dl) = (dir("flag-studio"), dir("flag-laptop"));
+        let (mut s, mut l) = (desk(&ds, 20, 1000), desk(&dl, 20, 1000));
+        // `gruntas assistant on` on studio: announced once, not on every pass.
+        s.pass(&r, &studio, now());
+        s.pass(&r, &studio, now());
+        l.pass(&r, &laptop, now());
+        assert_eq!(*r.flags.lock().unwrap(), [AssistantFlag { account: "acct_1".into(), runs: true }]);
+        // `move` to laptop: studio withdraws, laptop announces. A fresh desk (a restart) withdraws too.
+        *studio.designated.lock().unwrap() = false;
+        *laptop.designated.lock().unwrap() = true;
+        desk(&ds, 20, 1000).pass(&r, &studio, now());
+        l.pass(&r, &laptop, now());
+        let flags = r.flags.lock().unwrap().iter().map(|f| f.runs).collect::<Vec<_>>();
+        assert_eq!(flags, [true, false, true]);
+        // `gruntas assistant off`: withdrawn; and a machine never designated sends nothing.
+        *laptop.designated.lock().unwrap() = false;
+        l.pass(&r, &laptop, now());
+        assert!(!r.flags.lock().unwrap().last().unwrap().runs);
+        let before = r.flags.lock().unwrap().len();
+        desk(&dir("flag-never"), 20, 1000).pass(&r, &studio, now());
+        assert_eq!(r.flags.lock().unwrap().len(), before);
+        // Not designated: free text is left where it is, for the machine that is.
+        r.text(9, 1, "hello");
+        l.pass(&r, &laptop, now());
+        assert!(r.acked.lock().unwrap().is_empty() && laptop.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tc05_the_201st_request_in_a_day_says_the_cap_and_when_it_resets() {
+        let (r, m, d) = (Registry::default(), Machine::new(), dir("cap"));
+        let mut desk = desk(&d, 20, 10_000);
+        // A request refused before its run starts (busy, paused, the
+        // designation) is not counted: all 200 still run after it.
+        *m.refuses.lock().unwrap() = true;
+        r.text(251, 1, "busy?");
+        r.held.lock().unwrap().last_mut().unwrap().id = "eeeeeeee-0000-4000-8000-000000000000".into();
+        desk.pass(&r, &m, now());
+        assert!(r.seen().last().unwrap().contains("not counted"));
+        *m.refuses.lock().unwrap() = false;
+        for n in 0..CHAT_REQUESTS {
+            r.text((n % 250) as u8, i64::from(n), "hi");
+            // Distinct ids: the id's last byte repeats, so each is told apart by its first.
+            let mut held = r.held.lock().unwrap();
+            let last = held.last_mut().unwrap();
+            last.id = format!("{n:08x}-0000-4000-8000-000000000000");
+        }
+        desk.pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), CHAT_REQUESTS as usize);
+        let before = r.sent.lock().unwrap().len();
+        r.held.lock().unwrap().push(ChatUpdate { id: "ffffffff-0000-4000-8000-000000000000".into(), at: NOW.into(), input: ChatInput::Text { message: 999, text: "one more".into() } });
+        desk.pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), CHAT_REQUESTS as usize, "the 201st never ran");
+        let sent = r.seen();
+        let line = &sent[before..];
+        assert_eq!(line.len(), 1, "{line:?}");
+        assert!(line[0].contains("200 requests") && line[0].contains("2026-12-07 00:00 UTC"), "{line:?}");
+        // The next day counts again.
+        r.held.lock().unwrap().push(ChatUpdate { id: "ffffffff-0000-4000-8000-000000000001".into(), at: NOW.into(), input: ChatInput::Text { message: 1000, text: "again".into() } });
+        desk.pass(&r, &m, now() + jiff::SignedDuration::from_hours(13));
+        assert_eq!(m.asked.lock().unwrap().len(), CHAT_REQUESTS as usize + 1);
+    }
 }
 
 // TC06 — Let Gruntas act on what the person writes: message, interrupt, answer.
