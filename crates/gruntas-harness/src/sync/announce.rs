@@ -487,6 +487,7 @@ impl Publisher {
             run.done = Some(done);
             // The assistant, on the machine it designates (the assistant's
             // D2): its own thread, ending with this publisher.
+            super::chat::spawn(c2.clone(), run.stopping.clone());
             super::designated::spawn(c2, run.stopping.clone());
         }
     }
