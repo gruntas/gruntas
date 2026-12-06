@@ -1,0 +1,497 @@
+//! A session the person messages from the chat, and what it reports back
+//! (the chat-first Telegram spec, D12, D21, R-TC-4, R-TC-7).
+//!
+//! **A reply to a session's message** (`reply`) reaches that session as a
+//! message from the person, `via: telegram` (`ChatAct::origin`), by the path
+//! its kind takes (`god::deliver`: an inbox for Claude Code and pi, the
+//! daemon for a gruntas-run session). It is held to this machine's `remote`
+//! level (`ChatAct::admit`), not to the agents' `steer` setting (D6). A
+//! session gruntas can't steer (Codex, headless, a subagent) gets one line
+//! with the machine's reason, and earns no follow-up.
+//!
+//! **The follow-up** (`observe`): each message delivered is remembered with
+//! the chat message's id (`Pending`, D25). The session's first outcome after
+//! it posts one message in the chat, labelled with the machine and project:
+//! it finished (with its status summary), it asked (a decision, with the
+//! decision's buttons, or input-required), or it failed. A later outcome
+//! posts nothing unless the person messaged the session again. A decision it
+//! asks is posted as this follow-up and rings no more (`claims`).
+//!
+//! **Sending.** What is to be said waits in `FILE`'s outbox until the
+//! registry takes it (`flush`, through `Chatter`), for `KEPT`; one it refuses
+//! as malformed goes. Nothing here learns who reads the chat (D5): the
+//! texts are what the machine would show the person anyway.
+
+use super::rings::Unsent;
+use crate::daemon::lists::Store;
+use crate::daemon::registry::write_private_synced;
+use crate::protocol::Origin;
+use gruntas_client::chat::{
+    Act, Button, ChatAct, ChatItem, ChatSend, ChatUpdate, Label, MAX_SHORT, Press,
+};
+use gruntas_client::host_command::HostAnswer;
+use gruntas_client::lists::{Decision, DecisionState, clean};
+use gruntas_client::remote::Remote;
+use gruntas_client::ring::{self, Class};
+use gruntas_client::status::{Task, TaskState};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+
+use super::god::inbox::Steer;
+
+/// What the follow-ups keep, beside the daemon's other state.
+pub const FILE: &str = "chat-follow.json";
+/// How long a message waits for its session's outcome.
+pub const PENDING_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// How long what is to be said waits for the registry to take it (D5: chat
+/// text is held at most 24 hours).
+pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
+/// The most decisions remembered as followed.
+const MOST_ASKED: usize = 200;
+/// The most messages waiting to be sent; past it the oldest go.
+const MOST_WAITING: usize = 200;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// Where the chat's messages go: the registry (`gruntas_api::Client`), or a
+/// test's stand-in.
+pub trait Chatter {
+    fn send(&self, m: &ChatSend) -> Result<(), Unsent>;
+}
+
+impl Chatter for gruntas_api::Client {
+    fn send(&self, m: &ChatSend) -> Result<(), Unsent> {
+        self.chat_send(m).map_err(|e| {
+            let words = format!("{} ({})", super::announce::words(&e), e.code());
+            if matches!(e.status, 400 | 413 | 422) {
+                Unsent::Final(words)
+            } else {
+                Unsent::Later(words)
+            }
+        })
+    }
+}
+
+/// A message the person sent a session, awaiting its first outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pending {
+    session: String,
+    /// The chat message it came from (D25).
+    message: i64,
+    at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiting {
+    send: ChatSend,
+    queued: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    #[serde(default)]
+    pending: Vec<Pending>,
+    /// The decisions a follow-up asked, which ring no more.
+    #[serde(default)]
+    asked: Vec<String>,
+    #[serde(default)]
+    waiting: Vec<Waiting>,
+}
+
+fn load(dir: &Path) -> std::io::Result<State> {
+    match std::fs::read(dir.join(FILE)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{FILE} does not read: {e}"),
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The state, loaded under `LOCK`, changed by `f` and saved when it changed.
+fn with<T>(dir: &Path, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
+    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut s = load(dir)?;
+    let before = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
+    let out = f(&mut s);
+    let after = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
+    if after != before {
+        write_private_synced(dir, FILE, &after)?;
+    }
+    Ok(out)
+}
+
+fn at(s: &str) -> Option<Timestamp> {
+    s.parse().ok()
+}
+
+/// A project as a label names it: the last part of its origin
+/// (`github.com/acme/storefront` → `storefront`).
+fn project_label(project: &str) -> Option<String> {
+    let name: String = clean(project.rsplit('/').next().unwrap_or(project))
+        .chars()
+        .take(MAX_SHORT)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn label(machine: &str, project: Option<&str>, kind: &str) -> Label {
+    Label {
+        machine: ring::machine_name(machine),
+        project: project.and_then(project_label),
+        session: None,
+        kind: kind.into(),
+    }
+}
+
+/// `text` as a message to the chat: cut to what a message holds, with a
+/// visible "…".
+fn said(label: Label, text: &str, buttons: Vec<Button>, item: Option<ChatItem>) -> ChatSend {
+    let max = gruntas_client::chat::MAX_TEXT - label.line().chars().count() - 1;
+    let text = if text.chars().count() > max {
+        format!("{}…", text.chars().take(max - 1).collect::<String>())
+    } else {
+        text.to_string()
+    };
+    let text = if text.trim().is_empty() {
+        "—".to_string()
+    } else {
+        text
+    };
+    ChatSend::Message {
+        id: gruntas_store::new_id(),
+        label: Some(label),
+        text,
+        buttons,
+        item,
+        ring: None,
+    }
+}
+
+fn queue(s: &mut State, send: ChatSend, now: Timestamp) {
+    s.waiting.push(Waiting {
+        send,
+        queued: now.to_string(),
+    });
+    let over = s.waiting.len().saturating_sub(MOST_WAITING);
+    s.waiting.drain(..over);
+}
+
+/// The project a session's Task names.
+fn task_project(tasks: &[Task], session: &str) -> Option<String> {
+    tasks
+        .iter()
+        .find(|t| t.id == session)
+        .and_then(|t| t.metadata.gruntas.project.as_ref())
+        .map(|f| f.value.clone())
+}
+
+/// What `reply` needs of the machine it runs on.
+pub struct Machine<'a> {
+    /// Its name, as the person knows it.
+    pub name: &'a str,
+    /// Its `remote` setting (`super::remote::level`).
+    pub remote: Remote,
+    /// Its board's Tasks, for a session's project.
+    pub tasks: &'a [Task],
+}
+
+/// `update`, if it is a reply to one of this machine's sessions: its text
+/// given to the session as a message from the person (`deliver`, which
+/// takes the path the session's kind takes), and the follow-up it earns
+/// remembered. A refusal (`remote` below `steer`, a session that can't be
+/// steered) is one line to the chat. Whether `update` was one: anything
+/// else is not this slice's.
+pub fn reply(
+    dir: &Path,
+    m: &Machine,
+    update: &ChatUpdate,
+    deliver: &dyn Fn(&Steer) -> HostAnswer,
+    now: Timestamp,
+) -> std::io::Result<bool> {
+    let Ok(act) = update.act() else {
+        return Ok(false);
+    };
+    let Act::Message { session, text } = &act.act else {
+        return Ok(false);
+    };
+    let project = task_project(m.tasks, session);
+    let line = |kind: &str, text: &str| {
+        said(
+            label(m.name, project.as_deref(), kind),
+            text,
+            Vec::new(),
+            None,
+        )
+    };
+    if let Err(refusal) = act.admit(m.remote, &ring::machine_name(m.name), false) {
+        with(dir, |s| {
+            queue(
+                s,
+                said(
+                    Label {
+                        machine: ring::machine_name(m.name),
+                        project: None,
+                        session: None,
+                        kind: "Not delivered".into(),
+                    },
+                    &refusal.to_string(),
+                    Vec::new(),
+                    None,
+                ),
+                now,
+            )
+        })?;
+        return Ok(true);
+    }
+    let origin = Origin {
+        device: Some(m.name.to_string()),
+        ..ChatAct::origin()
+    };
+    let steer = Steer::Message {
+        id: update.id.clone(),
+        text: text.clone(),
+        origin,
+        at: now.to_string(),
+    };
+    match deliver(&steer) {
+        HostAnswer::Delivered { .. } => with(dir, |s| remember(s, session, &act, now))?,
+        HostAnswer::Refused { message, .. } => {
+            with(dir, |s| queue(s, line("Not delivered", &message), now))?
+        }
+        other => with(dir, |s| {
+            queue(s, line("Not delivered", &format!("{other:?}")), now)
+        })?,
+    }
+    Ok(true)
+}
+
+/// A message delivered to `session`: it earns a follow-up, one per session
+/// (a second message before an outcome moves it).
+fn remember(s: &mut State, session: &str, act: &ChatAct, now: Timestamp) {
+    s.pending.retain(|p| p.session != session);
+    s.pending.push(Pending {
+        session: session.to_string(),
+        message: act.message,
+        at: now.to_string(),
+    });
+}
+
+/// Whether a follow-up has `d`, a decision a messaged session opened, and
+/// so rings no more (D21): the session is awaiting its outcome, or the
+/// follow-up asked it already. A permission prompt rings as it always did.
+pub fn claims(dir: &Path, d: &Decision) -> bool {
+    if d.permission.is_some() {
+        return false;
+    }
+    load(dir).is_ok_and(|s| s.asked.contains(&d.id) || s.pending.iter().any(|p| follows(p, d)))
+}
+
+/// Whether `d` was opened by `p`'s session after the message.
+fn follows(p: &Pending, d: &Decision) -> bool {
+    d.opened_by == p.session
+        && d.state == DecisionState::Open
+        && d.permission.is_none()
+        && matches!((at(&d.opened_at), at(&p.at)), (Some(o), Some(m)) if o >= m)
+}
+
+/// Each messaged session's first outcome since, said in the chat (queued
+/// for `flush`). `machine` is this machine's name. Sessions the board does
+/// not show wait; a message older than `PENDING_KEPT` is forgotten.
+pub fn observe(
+    dir: &Path,
+    machine: &str,
+    tasks: &[Task],
+    store: Option<&Store>,
+    now: Timestamp,
+) -> std::io::Result<()> {
+    let mut pending_decisions: Vec<(String, Decision)> = Vec::new();
+    let held = |s: &str| {
+        store.is_some_and(|st| {
+            st.decisions().iter().any(|d| {
+                d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()
+            })
+        })
+    };
+    // The nonce a Face ID button opens is kept beside the ring nonces.
+    let mut faces: Vec<(String, String)> = Vec::new();
+    let wanted: Vec<Pending> = load(dir)?.pending;
+    for p in &wanted {
+        if let Some(d) = store.and_then(|st| st.decisions().iter().find(|d| follows(p, d))) {
+            let face = if d.reversible {
+                None
+            } else {
+                Some(super::rings::nonce_for(
+                    dir,
+                    Class::Decision,
+                    super::rings::Item::Decision {
+                        decision: d.id.clone(),
+                        project: d.project.clone(),
+                        list: d.list.clone(),
+                    },
+                    &format!("follow-up:{}", d.id),
+                    now,
+                )?)
+            };
+            if let Some(n) = face {
+                faces.push((d.id.clone(), n));
+            }
+            pending_decisions.push((p.session.clone(), d.clone()));
+        }
+    }
+    with(dir, |s| {
+        s.pending
+            .retain(|p| at(&p.at).is_some_and(|t| now < t + PENDING_KEPT));
+        for p in s.pending.clone() {
+            let done = if let Some((_, d)) = pending_decisions
+                .iter()
+                .find(|(sess, _)| *sess == p.session)
+            {
+                let buttons = if d.reversible {
+                    d.options
+                        .iter()
+                        .map(|o| Button::Press {
+                            text: clean(&o.label).chars().take(MAX_SHORT).collect(),
+                            reference: Press::Option(o.id.clone()).reference(),
+                        })
+                        .collect()
+                } else {
+                    faces
+                        .iter()
+                        .find(|(id, _)| *id == d.id)
+                        .map(|(_, n)| {
+                            vec![Button::FaceId {
+                                text: "Approve with Face ID".into(),
+                                nonce: n.clone(),
+                            }]
+                        })
+                        .unwrap_or_default()
+                };
+                s.asked.push(d.id.clone());
+                let over = s.asked.len().saturating_sub(MOST_ASKED);
+                s.asked.drain(..over);
+                Some(said(
+                    label(machine, Some(&d.project), "Asks"),
+                    &d.question,
+                    buttons,
+                    Some(ChatItem::Decision {
+                        decision: d.id.clone(),
+                    }),
+                ))
+            } else {
+                outcome(machine, tasks, &p, held(&p.session))
+            };
+            if let Some(send) = done {
+                s.pending.retain(|q| q.session != p.session);
+                queue(s, send, now);
+            }
+        }
+        s.waiting
+            .retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
+    })
+}
+
+/// What `p`'s session did since the message, if it did: its Task's state
+/// set after it. `held` is a permission prompt it waits on, which rings as
+/// itself.
+fn outcome(machine: &str, tasks: &[Task], p: &Pending, held: bool) -> Option<ChatSend> {
+    let t = tasks.iter().find(|t| t.id == p.session)?;
+    if !matches!((at(&t.status.timestamp), at(&p.at)), (Some(s), Some(m)) if s >= m) {
+        return None;
+    }
+    let project = t
+        .metadata
+        .gruntas
+        .project
+        .as_ref()
+        .map(|f| f.value.as_str());
+    let summary = t
+        .status
+        .message
+        .as_ref()
+        .map(|m| m.summary())
+        .unwrap_or_default();
+    let item = Some(ChatItem::Session {
+        session: p.session.clone(),
+    });
+    let kind_text = match t.status.state {
+        TaskState::Completed => (
+            "Finished",
+            if summary.trim().is_empty() {
+                "Done.".to_string()
+            } else {
+                summary
+            },
+        ),
+        TaskState::Failed | TaskState::Rejected => (
+            "Failed",
+            if summary.trim().is_empty() {
+                "It gave no reason.".to_string()
+            } else {
+                summary
+            },
+        ),
+        TaskState::InputRequired if !held => (
+            "Asks",
+            if summary.trim().is_empty() {
+                "It needs your input.".to_string()
+            } else {
+                summary
+            },
+        ),
+        _ => return None,
+    };
+    Some(said(
+        label(machine, project, kind_text.0),
+        &kind_text.1,
+        Vec::new(),
+        item,
+    ))
+}
+
+/// What waits, sent as `to` takes it, in order: one `Later` stops the rest
+/// for this time; one refused as malformed goes (said in host.log). The
+/// failure, if any.
+pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String> {
+    let due: Vec<Waiting> = {
+        let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        load(dir).map_err(|e| e.to_string())?.waiting
+    };
+    let mut gone = 0;
+    let mut failed = None;
+    for w in &due {
+        if !at(&w.queued).is_some_and(|t| now < t + KEPT) {
+            gone += 1;
+            continue;
+        }
+        match to.send(&w.send) {
+            Ok(()) => gone += 1,
+            Err(Unsent::Final(e)) => {
+                gone += 1;
+                eprintln!(
+                    "gruntas: the registry refused one of this machine's chat messages, which is dropped: {e}"
+                );
+            }
+            Err(Unsent::Later(e)) => {
+                failed = Some(e);
+                break;
+            }
+        }
+    }
+    if gone > 0 {
+        with(dir, |s| {
+            let sent: Vec<&Waiting> = due.iter().take(gone).collect();
+            s.waiting.retain(|w| !sent.contains(&w));
+        })
+        .map_err(|e| format!("{FILE} could not be written: {e}"))?;
+    }
+    failed.map_or(Ok(()), Err)
+}

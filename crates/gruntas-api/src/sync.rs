@@ -1058,6 +1058,16 @@ impl Client {
         self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
     }
 
+    /// Asks the registry to send the person a chat message (the chat-first
+    /// Telegram spec, R-TC-1): `send` is `gruntas_client::chat::ChatSend`.
+    /// The API key's alone, as a ring is; tried once, the caller's outbox
+    /// tries again (`gruntas_harness::sync::follow::flush`).
+    pub fn chat_send<T: Serialize>(&self, send: &T) -> Result<(), Error> {
+        let body = json!({ "send": send });
+        let path = format!("{}/chat/send", self.user_path()?);
+        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
     /// The counts last sent under `statistics_id`, as the registry holds
     /// them: the counts' fields, and `updated_at` by the registry's clock.
     /// `no_statistics` when none were sent.

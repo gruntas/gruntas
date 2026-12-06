@@ -86,7 +86,7 @@ pub fn steer_framed(text: &str, origin: &crate::protocol::Origin) -> String {
     use crate::protocol::OriginKind;
     let on = origin.device.as_deref().map(|d| format!(" on {}", name(d))).unwrap_or_default();
     let head = match (origin.kind, origin.session_id.as_deref()) {
-        (OriginKind::Person, _) => format!("steer from a person{on}"),
+        (OriginKind::Person, _) => format!("steer from a person{on}{}", origin.via.as_deref().map(|v| format!(" via {}", name(v))).unwrap_or_default()),
         // The assistant's plan steps (the assistant's D11): the person's
         // approval is the step's basis, the text is still the model's.
         (OriginKind::Agent, _) if origin.role == Some(crate::protocol::OriginRole::Assistant) => format!("steer from Gruntas{on}, a step of a plan the person approved"),
@@ -113,6 +113,8 @@ mod tests {
         let o = |kind, session: Option<&str>, device: Option<&str>| Origin { role: None, kind, session_id: session.map(Into::into), device: device.map(Into::into), attendance: None, via: None };
         assert_eq!(steer_framed("go", &o(OriginKind::Agent, Some("s1"), Some("laptop"))), "<steer from s1 on laptop, by an agent>\ngo\n</steer>");
         assert_eq!(steer_framed("go", &o(OriginKind::Person, None, Some("desk"))), "<steer from a person on desk>\ngo\n</steer>");
+        let chat = Origin { via: Some("telegram".into()), ..o(OriginKind::Person, None, Some("desk")) };
+        assert_eq!(steer_framed("go", &chat), "<steer from a person on desk via telegram>\ngo\n</steer>");
         assert_eq!(steer_framed("go", &o(OriginKind::Agent, Some("s1"), None)), "<steer from s1, by an agent>\ngo\n</steer>");
         let assistant = Origin { role: Some(crate::protocol::OriginRole::Assistant), ..o(OriginKind::Agent, None, None) };
         assert_eq!(steer_framed("go", &assistant), "<steer from Gruntas, a step of a plan the person approved>\ngo\n</steer>");

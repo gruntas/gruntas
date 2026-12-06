@@ -19,6 +19,16 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Reply to a session's message in the chat and hear back what it did.** A
+  reply to a bot message about a session reaches that session as a message
+  from you, marked as sent from Telegram, and the session's first outcome
+  after it (finished with its status summary, asking, or failed) comes back
+  in the chat, labelled with its machine and project. A question it asks
+  arrives with its option buttons instead of a separate ring. A session
+  gruntas can't steer (a Codex session) answers in one line why.
+
 ### Changed
 
 - **Asking Gruntas from your phone works at `remote steer`, the default.**
