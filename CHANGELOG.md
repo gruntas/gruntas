@@ -30,6 +30,10 @@ with one fix.
   its keys from the chat.** The chat's threads now wait for the machine's
   first announcement, as the assistant's does, so a removed machine stops
   asking at once.
+- **A question a session asks right after your reply comes back as its
+  follow-up.** A session that opened a decision the moment it read your
+  message could ring it as a plain decision instead of answering your reply
+  with it; your message is now remembered before it is delivered.
 
 ## [2026.12.6] - 2026-12-07
 
