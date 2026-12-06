@@ -327,3 +327,15 @@ test("the relay calls no Bot API method but sendMessage", async () => {
   assert.deepEqual([...src.matchAll(/\/bot\$\{env\.BOT_TOKEN\}\/(\w+)/g)].map((m) => m[1]), ["sendMessage"]);
   assert.equal([...src.matchAll(/fetch\(`/g)].length, 1);
 });
+
+// TC02's acceptance tests (the chat-first Telegram spec, R-TC-1), landed
+// pending by TC01 for TC02 to fill in. The shapes the relay carries both
+// ways are crates/gruntas-core/tests/fixtures/chat_wire.json's: a message
+// is sent as its label's line, a line break and the text.
+test.todo("TC02: each forward (a message, a reply, a button press, not text) reaches the registry's chat endpoint under the shared secret; an edited message is dropped");
+test.todo("TC02: each send kind (a message with its label and buttons, an edit, typing, a button press's acknowledgement) calls its Bot API method against the fake, and a sent message's id comes back");
+test.todo("TC02: the webhook secret and the shared secret are each checked; without either nothing is forwarded or sent");
+test.todo("TC02: agent text goes as plain text with no link previews, cut to Telegram's limit with a visible \"…\"");
+test.todo("TC02: a button's data carries only the registry's opaque reference, never agent text");
+test.todo("TC02: a 31st ring in an hour is held, not dropped; messages that answer the person are not counted against it");
+test.todo("TC02: the relay logs no message bodies");

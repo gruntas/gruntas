@@ -302,7 +302,7 @@ fn tg02_config_set_remote_asks_on_a_terminal_and_refuses_off_one() {
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "remote", "full"]), 120, 40);
     assert!(t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
-    assert!(t.text().contains("read, changes, ledger, assistantRequest"), "it says what the level lets a browser send: {:?}", t.text());
+    assert!(t.text().contains("assistantRequest, read, changes, ledger"), "it says what the level lets a browser send: {:?}", t.text());
     t.write(b"n\r");
     assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
     assert!(!b.global().exists(), "a no changes nothing");

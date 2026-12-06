@@ -32,7 +32,7 @@ pub struct Basis {
     pub cites: Cites,
 }
 
-/// The rule or the approved plan step a basis cites.
+/// The rule, the approved plan step or the chat message a basis cites.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cites {
@@ -40,6 +40,14 @@ pub enum Cites {
     Rule { rule: String },
     /// Step `index`, from 0, of the approved plan `plan`.
     Step { plan: String, index: u32 },
+    /// The chat message, by its Telegram id, whose words the act carries
+    /// out (the chat-first Telegram spec, D14): a message, an interrupt or
+    /// an answer to a reversible decision, as far as the message asks.
+    /// Judged on designation, epoch, reach and the `assistant` setting
+    /// with no lease, rule or plan, and on the target's `remote` as the
+    /// person's act (`chat::ChatAct::admit`). No check here passes it yet:
+    /// `rule_answer` and `plan_step` refuse it as the wrong basis.
+    Chat { message: i64 },
 }
 
 /// The machine's `assistant` setting (D12, R-AST-11), set on a terminal

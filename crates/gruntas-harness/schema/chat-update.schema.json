@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChatUpdate",
+  "description": "Something the person did in the chat, as the registry hands it to a\nmachine (D2, D6). Only the bound account's (D7); not text, an edited\nmessage, `/start` and a stale press the registry answers itself (D24,\nR-TC-2), so they never reach a machine.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "The registry's id for it, a UUID: the machine acknowledges it by\nthis, and a second delivery under the same id is the same update.",
+      "type": "string"
+    },
+    "at": {
+      "description": "When the person sent it, RFC 3339, Telegram's clock as the registry\nread it.",
+      "type": "string"
+    },
+    "input": {
+      "$ref": "#/$defs/ChatInput"
+    }
+  },
+  "required": [
+    "id",
+    "at",
+    "input"
+  ],
+  "$defs": {
+    "ChatInput": {
+      "description": "What the person sent: a message ids are Telegram's, in the one chat.",
+      "oneOf": [
+        {
+          "description": "Free text, no reply: for Gruntas on the designated machine (D2).",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "text": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "kind",
+            "message",
+            "text"
+          ]
+        },
+        {
+          "description": "A reply to the bot's message `to`. `item` is that message's item,\nwhich the reply goes to uninterpreted; none when it had none, or\nits item is gone, and the reply goes to Gruntas with `quoted`, the\nreplied-to message's text as Telegram gave it, as context (D8).",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "to": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "text": {
+              "type": "string"
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatItem"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "quoted": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "reply"
+            }
+          },
+          "required": [
+            "kind",
+            "message",
+            "to",
+            "text"
+          ]
+        },
+        {
+          "description": "A press of a button on the bot's message `to`: `reference` is the\none the machine put on it (`Button::Press`), `item` the message's.",
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "item": {
+              "$ref": "#/$defs/ChatItem"
+            },
+            "kind": {
+              "type": "string",
+              "const": "button"
+            }
+          },
+          "required": [
+            "kind",
+            "to",
+            "reference",
+            "item"
+          ]
+        }
+      ]
+    },
+    "ChatItem": {
+      "description": "What a bot message is about, which a reply to it or a press of its\nbuttons goes to (D2): the registry keeps it beside the message's id\nuntil the item is answered or withdrawn (R-TC-2), and learns nothing\nelse of it.",
+      "oneOf": [
+        {
+          "description": "One of the sending machine's decisions, by its id.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "decision"
+            }
+          },
+          "required": [
+            "what",
+            "decision"
+          ]
+        },
+        {
+          "description": "One of the sending machine's sessions, by its id.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "what",
+            "session"
+          ]
+        }
+      ]
+    }
+  }
+}

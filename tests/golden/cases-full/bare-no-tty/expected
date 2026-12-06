@@ -1688,7 +1688,7 @@ stdout:
       "args": [
         {
           "name": "level",
-          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt, talking to Gruntas; the default) or full (+ read, changes, ledger); none prints it",
           "required": false
         }
       ],
@@ -4271,7 +4271,7 @@ tty:
       "args": [
         {
           "name": "level",
-          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt; the default) or full (+ read, changes, ledger, talking to Gruntas); none prints it",
+          "summary": "off (ping), answer (+ lists, decide), steer (+ message, interrupt, talking to Gruntas; the default) or full (+ read, changes, ledger); none prints it",
           "required": false
         }
       ],
