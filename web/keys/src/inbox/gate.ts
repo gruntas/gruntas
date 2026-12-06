@@ -143,6 +143,10 @@ export class InboxGate {
         case "lists":
           request = { type: "lists", page: text(c.page) ? c.page : null };
           break;
+        case "ping":
+          // What the Mini App's Settings reads a machine's remote level from (the chat-first Telegram spec, D10).
+          request = { type: "ping", session: null };
+          break;
         case "ring":
           if (!text(c.nonce)) bad("a ring names its nonce");
           request = { type: "ring", nonce: c.nonce as string };
@@ -173,7 +177,7 @@ export class InboxGate {
           break;
         }
         default:
-          return refuse("the inbox sends only lists, ring, decide, message, interrupt and read");
+          return refuse("the inbox sends only ping, lists, ring, decide, message, interrupt and read");
       }
       if (allow && !bytes(seed)) refuse("Allow is a step-up: it needs a fresh Face ID");
       return await this.keys.use((d: BrowserDevice) => {

@@ -6,7 +6,10 @@
 //   web_app_ready, web_app_expand, web_app_close,
 //   web_app_biometry_get_info, web_app_biometry_request_access,
 //   web_app_biometry_request_auth, web_app_biometry_update_token,
-//   web_app_open_scan_qr_popup, web_app_close_scan_qr_popup
+//   web_app_open_scan_qr_popup, web_app_close_scan_qr_popup,
+//   web_app_trigger_haptic_feedback (Confirm's done), and
+//   web_app_set_header_color, web_app_set_background_color (Telegram's
+//   chrome in the screens' paper, the chat-first spec's design)
 //
 // Out, over `window.TelegramWebviewProxy.postEvent(name, JSON)`, which the
 // iOS and Android clients both inject. In, through the receivers those
@@ -30,6 +33,9 @@ export const OUTGOING = [
   "web_app_biometry_update_token",
   "web_app_open_scan_qr_popup",
   "web_app_close_scan_qr_popup",
+  "web_app_trigger_haptic_feedback",
+  "web_app_set_header_color",
+  "web_app_set_background_color",
 ] as const;
 
 export type Outgoing = (typeof OUTGOING)[number];
