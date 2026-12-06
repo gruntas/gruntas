@@ -139,11 +139,15 @@ mod tc05 {
         takes: Duration,
         asked: Mutex<Vec<String>>,
         replies: Mutex<Vec<String>>,
+        /// The run is refused before it starts (busy, paused): not counted.
+        refuses: Mutex<bool>,
+        /// The run panics.
+        panics: Mutex<bool>,
     }
 
     impl Machine {
         fn new() -> Machine {
-            Machine { designated: Mutex::new(true), remote: Remote::Steer, takes: Duration::ZERO, asked: Mutex::default(), replies: Mutex::default() }
+            Machine { designated: Mutex::new(true), remote: Remote::Steer, takes: Duration::ZERO, asked: Mutex::default(), replies: Mutex::default(), refuses: Mutex::new(false), panics: Mutex::new(false) }
         }
     }
 
@@ -160,7 +164,15 @@ mod tc05 {
         fn remote(&self) -> Remote {
             self.remote
         }
-        fn ask(&self, text: &str) -> HostAnswer {
+        fn ask(&self, text: &str, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+            if *self.refuses.lock().unwrap() {
+                return HostAnswer::refused("busy", "too little of this request's time is left to run it (this one was not counted)");
+            }
+            assert!(!*self.panics.lock().unwrap(), "the run panicked");
+            // Sure to start: counted, as the daemon's run counts it.
+            if let Err(used) = take() {
+                return HostAnswer::refused("chat_requests_used", used);
+            }
             std::thread::sleep(self.takes);
             let mut asked = self.asked.lock().unwrap();
             asked.push(text.into());
@@ -214,6 +226,23 @@ mod tc05 {
         desk(&d, 20, 1000).pass(&r, &m, now());
         assert!(m.asked.lock().unwrap().is_empty());
         assert_eq!(r.seen(), ["Gruntas: studio doesn't take this from your phone. On studio, run `gruntas remote steer`."]);
+    }
+
+    /// In a build that unwinds (tests, dev builds), a run that panics is a
+    /// refusal and the desk goes on; a release build aborts (`panic = "abort"`).
+    #[test]
+    fn tc05_a_run_that_panics_is_refused_and_the_desk_goes_on() {
+        let (r, m, d) = (Registry::default(), Machine::new(), dir("panics"));
+        let mut desk = desk(&d, 20, 10_000);
+        *m.panics.lock().unwrap() = true;
+        r.text(1, 10, "what's stuck?");
+        desk.pass(&r, &m, now());
+        assert_eq!(r.seen().last().unwrap(), "Gruntas: Gruntas's run failed");
+        assert_eq!(r.acked.lock().unwrap().len(), 1, "answered, so taken");
+        *m.panics.lock().unwrap() = false;
+        r.text(2, 11, "and now?");
+        desk.pass(&r, &m, now());
+        assert_eq!(r.seen().last().unwrap(), "Gruntas: ok");
     }
 
     struct Inner;
@@ -296,6 +325,14 @@ mod tc05 {
     fn tc05_the_201st_request_in_a_day_says_the_cap_and_when_it_resets() {
         let (r, m, d) = (Registry::default(), Machine::new(), dir("cap"));
         let mut desk = desk(&d, 20, 10_000);
+        // A request refused before its run starts (busy, paused, the
+        // designation) is not counted: all 200 still run after it.
+        *m.refuses.lock().unwrap() = true;
+        r.text(251, 1, "busy?");
+        r.held.lock().unwrap().last_mut().unwrap().id = "eeeeeeee-0000-4000-8000-000000000000".into();
+        desk.pass(&r, &m, now());
+        assert!(r.seen().last().unwrap().contains("not counted"));
+        *m.refuses.lock().unwrap() = false;
         for n in 0..CHAT_REQUESTS {
             r.text((n % 250) as u8, i64::from(n), "hi");
             // Distinct ids: the id's last byte repeats, so each is told apart by its first.

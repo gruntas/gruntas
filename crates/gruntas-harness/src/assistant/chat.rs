@@ -50,10 +50,26 @@ impl std::fmt::Display for CapReached {
     }
 }
 
+/// Whether one more chat request may run at `now` on the day `tz` tells,
+/// not counting it: the desk's look before it starts one (`take` counts it
+/// once its run is sure to start).
+pub fn left(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<(), CapReached> {
+    counter(dir, now, tz).map(|_| ())
+}
+
 /// Whether one more chat request may run at `now` on the day `tz` tells:
 /// counted when it may. The count is kept in `dir`, from local midnight to
 /// local midnight; a clock set back keeps the day's count.
 pub fn take(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<(), CapReached> {
+    let mut c = counter(dir, now, tz)?;
+    c.count += 1;
+    // A counter that cannot be written is a request not counted, never one refused.
+    let _ = serde_json::to_vec(&c).map(|b| crate::daemon::registry::write_private(dir, COUNTER, &b));
+    Ok(())
+}
+
+/// The day's count in `dir`, or the cap reached at `now`.
+fn counter(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<Counter, CapReached> {
     let today = super::caps::day(now, tz);
     let mut c: Counter = std::fs::read(dir.join(COUNTER)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     if today > c.day {
@@ -64,10 +80,7 @@ pub fn take(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<(), CapReached>
         let next = zoned.date().tomorrow().ok().and_then(|d| d.to_zoned(tz.clone()).ok()).map_or_else(|| "tomorrow".to_string(), |z| z.strftime("%Y-%m-%d %H:%M %Z").to_string());
         return Err(CapReached { resets: next });
     }
-    c.count += 1;
-    // A counter that cannot be written is a request not counted, never one refused.
-    let _ = serde_json::to_vec(&c).map(|b| crate::daemon::registry::write_private(dir, COUNTER, &b));
-    Ok(())
+    Ok(c)
 }
 
 /// Who wrote a line of the chat.

@@ -70,7 +70,10 @@ pub trait Host: Sync {
     fn account(&self) -> Option<String>;
     fn remote(&self) -> Remote;
     /// A request to Gruntas run at once with `text`, answered when it ends.
-    fn ask(&self, text: &str) -> HostAnswer;
+    /// `take` counts it against the day's chat requests once its run is
+    /// sure to start (`assistant::chat::take`): a request refused before
+    /// that (busy, paused, not designated) is not counted.
+    fn ask(&self, text: &str, take: &super::assistant::Take<'_>) -> HostAnswer;
 }
 
 /// What a pass remembers.
@@ -148,19 +151,25 @@ impl Desk {
             say(&refusal.to_string());
             return;
         }
-        if let Err(used) = crate::assistant::chat::take(&self.dir, now, &self.tz) {
+        // The cap reached is said at once, with nothing started; counted
+        // only once the run is sure to start (`Host::ask`'s `take`).
+        if let Err(used) = crate::assistant::chat::left(&self.dir, now, &self.tz) {
             say(&used.to_string());
             return;
         }
         let ctx = Context::open(&self.dir);
         let request = ctx.request(now, text, quoted);
         let _ = link.send(&ChatSend::Typing);
+        let take = || crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string());
         let started = Instant::now();
         let reply = std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             s.spawn(move || {
-                // A run that panics is a refusal, never the end of the chat's thread.
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request)));
+                // A run that panics is a refusal, not the end of the chat's
+                // thread, in a build that unwinds (tests, dev builds). A
+                // release build aborts on a panic (`panic = "abort"`): the
+                // daemon ends, and its supervisor starts it again.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, &take)));
                 let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
             });
             let mut working = false;
@@ -231,7 +240,7 @@ impl<'a> Live<'a> {
     fn new(c: &'a Config) -> Option<Live<'a>> {
         let (record, me, person) = super::assistant::followed(c).ok()?;
         let designated = super::assistant::designated(&record, &me, Timestamp::now()).is_ok();
-        let name = (c.announce.as_ref()?.keys)(false).ok()?.chain.devices().iter().find(|d| d.id() == me).map(|d| gruntas_client::ring::machine_name(&d.name)).unwrap_or_else(|| "machine".into());
+        let name = super::assistant::shown_name(&(c.announce.as_ref()?.keys)(false).ok()?.chain, &me.to_string());
         Some(Live { c, designated, name, account: person })
     }
 }
@@ -249,7 +258,7 @@ impl Host for Live<'_> {
     fn remote(&self) -> Remote {
         super::remote::level(&self.c.sessions)
     }
-    fn ask(&self, text: &str) -> HostAnswer {
-        super::assistant::chat_request(self.c, text)
+    fn ask(&self, text: &str, take: &super::assistant::Take<'_>) -> HostAnswer {
+        super::assistant::chat_request(self.c, text, take)
     }
 }
