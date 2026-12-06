@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-07
+
+2026.12.6's release stopped before it was published; this is that release,
+with one fix.
+
+### Fixed
+
+- **A machine removed from your device list no longer asks the registry for
+  its keys from the chat.** The chat's threads now wait for the machine's
+  first announcement, as the assistant's does, so a removed machine stops
+  asking at once.
+
 ## [2026.12.6] - 2026-12-07
 
 **Write to @gruntas_bot as you would to a person.** It answers, steers your

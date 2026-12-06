@@ -710,6 +710,10 @@ impl Link for Registry {
     }
 }
 
+/// How long the chat's threads wait, as they start, for the publisher's
+/// first refresh: short, so the chat answers within seconds of a start.
+const FIRST: Duration = Duration::from_secs(2);
+
 /// The chat's two threads, beside the assistant's, ending when `stop` is
 /// set: one desk for the items, one for Gruntas (`Takes`), each one pass,
 /// then the pass's `wait`.
@@ -720,6 +724,14 @@ pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::a
         let Some(link) = link(&c) else { return };
         let (c, stop, dir) = (c.clone(), stop.clone(), dir.clone());
         let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            // The publisher's first refresh first, as the assistant's thread
+            // waits for it: it decides whether this host announces itself at
+            // all, and a removed device ends it, and these with it, before
+            // either asks for its keys (R-HOST-3).
+            let until = Instant::now() + FIRST;
+            while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let mut desk = Desk::taking(dir, takes);
             let mut person = None;
             while !stop.load(Ordering::SeqCst) {
