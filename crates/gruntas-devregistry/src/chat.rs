@@ -18,7 +18,8 @@
 //! ChatUpdate}` holds one for that device; `GET /_chat` shows the sends,
 //! the updates still held and the flags; `PUT /_chat/outage` with
 //! `{"down": true}` answers every chat route 503 until `false`, as a
-//! registry that can't queue does.
+//! registry that can't queue does, and with `{"gone": true}` 404, as a
+//! registry from before the chat does.
 
 use crate::devices::{caller_of, key_device, signed_device};
 use crate::encode::Json;
@@ -37,14 +38,23 @@ pub struct Chat {
     /// device → its flag, the latest.
     pub flags: Vec<(String, AssistantFlag)>,
     pub down: bool,
+    /// A registry from before the chat: its routes answer 404.
+    pub gone: bool,
 }
 
 fn body(req: &mut Req) -> Result<Vec<u8>, Resp> {
     req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
-fn unqueued() -> Resp {
-    error(503, "chat_unqueued", "the registry could not queue this message — try again", None)
+/// The chat's routes refused as the stand-in is set (`/_chat/outage`).
+fn refused(c: &Chat) -> Result<(), Resp> {
+    if c.gone {
+        return Err(error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None));
+    }
+    if c.down {
+        return Err(error(503, "chat_unqueued", "the registry could not queue this message — try again", None));
+    }
+    Ok(())
 }
 
 fn raw<T: serde::Serialize>(v: &T) -> Json {
@@ -58,9 +68,7 @@ pub fn send(app: &App, req: &mut Req) -> Resp {
         let mut s = app.lock();
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
-        if s.sync.chat.down {
-            return Err(unqueued());
-        }
+        refused(&s.sync.chat)?;
         let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
         let given: ChatSend = v.get("send").cloned().and_then(|s| serde_json::from_value(s).ok()).ok_or_else(|| invalid("send", "must be a ChatSend"))?;
         given.check().map_err(|e| invalid("send", &e))?;
@@ -83,9 +91,7 @@ pub fn updates(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
-        if s.sync.chat.down {
-            return Err(unqueued());
-        }
+        refused(&s.sync.chat)?;
         let held = s.sync.chat.held.iter().filter(|(d, _)| d.eq_ignore_ascii_case(&device)).map(|(_, u)| raw(u)).collect();
         Ok(Resp::json(200, &Json::map([("updates", Json::Arr(held))])))
     };
@@ -98,9 +104,7 @@ pub fn ack(app: &App, req: &Req, id: &str) -> Resp {
         let mut s = app.lock();
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
-        if s.sync.chat.down {
-            return Err(unqueued());
-        }
+        refused(&s.sync.chat)?;
         s.sync.chat.held.retain(|(d, u)| !(d.eq_ignore_ascii_case(&device) && u.id == id));
         Ok(Resp::json(200, &Json::map_of(Vec::new())))
     };
@@ -148,8 +152,14 @@ pub fn outage(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let bytes = body(req)?;
         let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
-        let down = v.get("down").and_then(|d| d.as_bool()).ok_or_else(|| invalid("down", "must be true or false"))?;
-        app.lock().sync.chat.down = down;
+        let flag = |k: &str| v.get(k).and_then(|d| d.as_bool());
+        let (down, gone) = (flag("down"), flag("gone"));
+        if down.is_none() && gone.is_none() {
+            return Err(invalid("down", "must be true or false"));
+        }
+        let mut s = app.lock();
+        s.sync.chat.down = down.unwrap_or(s.sync.chat.down);
+        s.sync.chat.gone = gone.unwrap_or(s.sync.chat.gone);
         Ok(Resp::empty(204))
     };
     run().unwrap_or_else(|r| r)

@@ -321,6 +321,8 @@ pub const TAKEN: &str = "chat-taken.json";
 const TAKEN_KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(48);
 /// The most taken updates remembered; past it the oldest go.
 const MOST_TAKEN: usize = 2000;
+/// Held while `TAKEN` is read and written again.
+static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The registry's side of the chat, as a machine reads and writes it on
 /// its own API key (D6).
@@ -361,9 +363,23 @@ pub trait Host: Sync {
     }
 }
 
+/// Which updates a desk takes: the daemon runs one desk for the items and
+/// one for Gruntas, so a Gruntas run, minutes at most, never holds up a tap,
+/// a reply or a Stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// Every update (a test's desk).
+    All,
+    /// Taps, replies and Stops on this machine's items.
+    Items,
+    /// Free text for Gruntas, and the designation flag.
+    Gruntas,
+}
+
 /// What a pass remembers.
 pub struct Desk {
     dir: PathBuf,
+    takes: Takes,
     tz: jiff::tz::TimeZone,
     typing_every: Duration,
     working_after: Duration,
@@ -377,7 +393,12 @@ pub struct Desk {
 impl Desk {
     /// For the daemon whose directory is `dir`.
     pub fn new(dir: PathBuf) -> Desk {
-        Desk { dir, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None }
+        Desk::taking(dir, Takes::All)
+    }
+
+    /// For the daemon whose directory is `dir`, taking only what `takes` says.
+    pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
+        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
@@ -389,19 +410,27 @@ impl Desk {
     /// One pass at `now`: the flag, then each update held for this machine,
     /// in order, given to the part that owns it: free text to Gruntas when
     /// this machine is designated (left for the one that is when it is
-    /// not), anything on an item to `Host::item`. One taken is remembered
-    /// (`TAKEN`) before it is acknowledged, so a second delivery, after a
-    /// restart too, is only acknowledged. Then what waits to be said is
-    /// sent. A registry that can't be read loses nothing: the updates wait
-    /// there, and the next look comes later (`wait`).
+    /// not), anything on an item to `Host::item`, each at the time it is
+    /// taken. One taken is remembered (`TAKEN`) before it is acknowledged,
+    /// so a second delivery, after a restart too, is only acknowledged; free
+    /// text is remembered before its run starts, so a restart never runs it
+    /// twice. Then what waits to be said is sent. A registry that can't be
+    /// read loses nothing: the updates wait there, and the next look comes
+    /// later (`wait`).
     pub fn pass(&mut self, link: &dyn Link, host: &dyn Host, now: Timestamp) {
-        let on = host.designated();
-        self.flag(link, host, on);
+        let started = Instant::now();
+        let at = |now: Timestamp| now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default();
+        let on = self.takes != Takes::Items && host.designated();
+        if self.takes != Takes::Items {
+            self.flag(link, host, on);
+        }
         let updates = match link.updates() {
             Ok(u) => u,
             Err(e) => {
                 self.failures = self.failures.saturating_add(1);
-                if self.said.replace(e.clone()).as_ref() != Some(&e) {
+                // A registry without the chat's routes is not worth a line.
+                let routeless = matches!(e.as_str(), "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501");
+                if self.said.replace(e.clone()).as_ref() != Some(&e) && !routeless {
                     eprintln!("gruntas: this machine could not read your chat: {e}; it tries again shortly");
                 }
                 let _ = self.flush(link, now);
@@ -414,20 +443,31 @@ impl Desk {
         }
         let mut taken = Taken::load(&self.dir, now);
         for u in updates {
+            // The registry names an update by a UUID: one it doesn't is
+            // never acted on, acknowledged or kept.
+            if !gruntas_client::host_command::session_id_shaped(&u.id) {
+                continue;
+            }
             if taken.has(&u.id) {
                 let _ = link.ack(&u.id);
                 continue;
             }
+            let now = at(now);
             let handled = match u.check().and_then(|()| u.act()) {
                 // Not shaped as the contract says, or a press that acts on
                 // nothing: never acted on, and dropped.
                 Err(_) => Handled::Done,
                 Ok(chat) => match &chat.act {
-                    Act::Ask { .. } if !on => Handled::Later,
+                    Act::Ask { .. } if self.takes == Takes::Items || !on => Handled::Later,
                     Act::Ask { text, quoted } => {
+                        // At most once: a run a restart cut short is not
+                        // started again; the person can ask again.
+                        taken.add(&self.dir, &u.id, now);
+                        let _ = link.ack(&u.id);
                         self.answer(link, host, now, text, quoted.as_deref(), &chat);
-                        Handled::Done
+                        continue;
                     }
+                    _ if self.takes == Takes::Gruntas => Handled::Later,
                     _ => host.item(&u, now),
                 },
             };
@@ -561,8 +601,11 @@ impl Taken {
         self.taken.iter().any(|(t, _)| t == id)
     }
 
-    /// `id` taken at `now`, kept on disk before the registry is told.
+    /// `id` taken at `now`, kept on disk before the registry is told; read
+    /// again under `TAKING`, so the daemon's two desks keep each other's.
     fn add(&mut self, dir: &Path, id: &str, now: Timestamp) {
+        let _held = TAKING.lock().unwrap_or_else(|p| p.into_inner());
+        *self = Taken::load(dir, now);
         self.taken.push((id.to_string(), now.to_string()));
         let over = self.taken.len().saturating_sub(MOST_TAKEN);
         self.taken.drain(..over);
@@ -584,33 +627,56 @@ fn uuid() -> String {
 /// without sync.
 pub(crate) fn link(c: &std::sync::Arc<Config>) -> Option<Box<dyn Link + Send>> {
     c.announce.as_ref()?;
-    Some(Box::new(Registry { c: c.clone() }))
+    Some(Box::new(Registry { c: c.clone(), api: std::sync::Mutex::new(None) }))
 }
 
-/// The registry, through the client this daemon's keys build.
+/// The registry, through the client this daemon's keys build: built once
+/// and kept for `CLIENT_KEPT` (it asks who the key's person is once), and
+/// built again after a failure.
 struct Registry {
     c: std::sync::Arc<Config>,
+    api: std::sync::Mutex<Option<(Instant, std::sync::Arc<gruntas_api::Client>)>>,
 }
 
+/// How long the chat's registry client is kept before it is built again.
+const CLIENT_KEPT: Duration = Duration::from_secs(5 * 60);
+
 impl Registry {
-    fn announcer(&self) -> Result<super::announce::Announcer, String> {
+    fn api(&self) -> Result<std::sync::Arc<gruntas_api::Client>, String> {
+        let mut held = self.api.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, api)) = held.as_ref()
+            && at.elapsed() < CLIENT_KEPT
+        {
+            return Ok(api.clone());
+        }
         let o = self.c.announce.as_ref().ok_or("sync is not set up on this machine")?;
-        (o.keys)(false).map_err(|(code, _)| code)
+        let a = (o.keys)(false).map_err(|(code, _)| code)?;
+        *held = Some((Instant::now(), a.api.clone()));
+        Ok(a.api)
+    }
+
+    /// `r`, the client dropped when it failed.
+    fn kept<T, E>(&self, r: Result<T, E>) -> Result<T, E> {
+        if r.is_err() {
+            *self.api.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        r
     }
 }
 
 impl Link for Registry {
     fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
-        let a = self.announcer()?;
-        let held = a.api.chat_updates().map_err(|e| e.code())?;
+        let api = self.api()?;
+        let held = self.kept(api.chat_updates().map_err(|e| e.code()))?;
         Ok(held
             .into_iter()
             .filter_map(|v| match serde_json::from_value::<ChatUpdate>(v.clone()) {
                 Ok(u) => Some(u),
-                // One that doesn't read as an update is never acted on: dropped.
+                // One that doesn't read as an update is never acted on:
+                // dropped, when its id is one the registry names one by.
                 Err(_) => {
-                    if let Some(id) = v.get("id").and_then(|i| i.as_str()) {
-                        let _ = a.api.chat_ack(id);
+                    if let Some(id) = v.get("id").and_then(|i| i.as_str()).filter(|id| gruntas_client::host_command::session_id_shaped(id)) {
+                        let _ = api.chat_ack(id);
                     }
                     None
                 }
@@ -619,38 +685,45 @@ impl Link for Registry {
     }
 
     fn ack(&self, update: &str) -> Result<(), String> {
-        self.announcer()?.api.chat_ack(update).map_err(|e| e.code())
+        let api = self.api()?;
+        self.kept(api.chat_ack(update).map_err(|e| e.code()))
     }
 
     fn send(&self, send: &ChatSend) -> Result<(), Unsent> {
-        let a = self.announcer().map_err(Unsent::Later)?;
-        super::follow::Chatter::send(a.api.as_ref(), send)
+        let api = self.api().map_err(Unsent::Later)?;
+        self.kept(super::follow::Chatter::send(api.as_ref(), send))
     }
 
     fn flag(&self, flag: &AssistantFlag) -> Result<(), String> {
-        self.announcer()?.api.put_assistant_flag(flag).map_err(|e| e.code())
+        let api = self.api()?;
+        self.kept(api.put_assistant_flag(flag).map_err(|e| e.code()))
     }
 }
 
-/// The chat thread, beside the assistant's, ending when `stop` is set:
-/// one pass, then the pass's `wait`.
+/// The chat's two threads, beside the assistant's, ending when `stop` is
+/// set: one desk for the items, one for Gruntas (`Takes`), each one pass,
+/// then the pass's `wait`.
 pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
-    let Some(link) = link(&c) else { return };
     let Some(dir) = c.socket.parent().map(PathBuf::from) else { return };
-    let _ = std::thread::Builder::new().name("gruntas-chat".into()).spawn(move || {
-        let mut desk = Desk::new(dir);
-        let mut person = None;
-        while !stop.load(Ordering::SeqCst) {
-            if let Some(host) = Live::new(&c, &mut person) {
-                desk.pass(link.as_ref(), &host, Timestamp::now());
+    for (takes, name) in [(Takes::Items, "gruntas-chat"), (Takes::Gruntas, "gruntas-chat-gruntas")] {
+        let Some(link) = link(&c) else { return };
+        let (c, stop, dir) = (c.clone(), stop.clone(), dir.clone());
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let mut desk = Desk::taking(dir, takes);
+            let (mut person, mut designated) = (None, None);
+            while !stop.load(Ordering::SeqCst) {
+                let designation = (takes == Takes::Gruntas).then_some(&mut designated);
+                if let Some(host) = Live::new(&c, &mut person, designation) {
+                    desk.pass(link.as_ref(), &host, Timestamp::now());
+                }
+                let until = Instant::now() + desk.wait();
+                while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
             }
-            let until = Instant::now() + desk.wait();
-            while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-    });
+        });
+    }
 }
 
 /// This daemon as the chat's host: the designation read again from the
@@ -665,8 +738,11 @@ struct Live<'a> {
 
 impl<'a> Live<'a> {
     /// `person` keeps the account id the registry names this device's
-    /// person by, asked once per device.
-    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>) -> Option<Live<'a>> {
+    /// person by, asked once per device. `designated`, for the desk that
+    /// needs it, keeps the designation last read: a record that can't be
+    /// read now leaves it as it was, so one failed read never withdraws the
+    /// flag.
+    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, designated: Option<&mut Option<bool>>) -> Option<Live<'a>> {
         let a = (c.announce.as_ref()?.keys)(false).ok()?;
         let account = match person {
             Some((d, p)) if *d == a.device => p.clone(),
@@ -676,7 +752,15 @@ impl<'a> Live<'a> {
                 p
             }
         };
-        let designated = super::assistant::followed(c).is_ok_and(|(record, me, _)| super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
+        let designated = match designated {
+            None => false,
+            Some(last) => {
+                if let Ok((record, me, _)) = super::assistant::followed(c) {
+                    *last = Some(super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
+                }
+                last.unwrap_or(false)
+            }
+        };
         let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
         Some(Live { c, designated, name, account, device: a.device })
     }
@@ -718,22 +802,24 @@ impl Host for Live<'_> {
                     Err(_) => Handled::Later,
                 }
             }
-            Act::Interrupt { session } => interrupt(self.c, dir, &self.name, self.remote(), &act, session, &update.id, now),
+            Act::Interrupt { .. } => interrupt(dir, &self.name, self.remote(), update, &|session, s| super::god::deliver(self.c, session, s), now),
             Act::Ask { .. } => Handled::Later,
         }
     }
 }
 
-/// A Stop on a session's message (D3): its running turn stopped as the
-/// person's act, `via: telegram`, held to this machine's `remote`; a
-/// refusal said in one line.
-#[allow(clippy::too_many_arguments)]
-fn interrupt(c: &Config, dir: &Path, name: &str, remote: Remote, act: &chat::ChatAct, session: &str, id: &str, now: Timestamp) -> Handled {
+/// A Stop on a session's message (D3), `update`, on the machine `name` at
+/// `remote`: the session's running turn stopped as the person's act, `via:
+/// telegram`, by `deliver` (`god::deliver`); a refusal said in one line,
+/// through the chat's outbox in `dir`. Anything but a Stop is not this.
+pub fn interrupt(dir: &Path, name: &str, remote: Remote, update: &ChatUpdate, deliver: &dyn Fn(&str, &super::god::inbox::Steer) -> HostAnswer, now: Timestamp) -> Handled {
+    let Ok(act) = update.act() else { return Handled::Done };
+    let Act::Interrupt { session } = &act.act else { return Handled::Later };
     let refused = match act.admit(remote, name, false) {
         Err(r) => Some(r.to_string()),
         Ok(()) => {
             let origin = crate::protocol::Origin { device: Some(name.to_string()), ..chat::ChatAct::origin() };
-            match super::god::deliver(c, session, &super::god::inbox::Steer::Interrupt { id: id.to_string(), origin, at: now.to_string() }) {
+            match deliver(session, &super::god::inbox::Steer::Interrupt { id: update.id.clone(), origin, at: now.to_string() }) {
                 HostAnswer::Delivered { .. } => None,
                 HostAnswer::Refused { message, .. } => Some(message),
                 _ => Some(format!("{name} could not stop that session.")),

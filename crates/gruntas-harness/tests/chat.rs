@@ -1874,7 +1874,7 @@ mod tc08 {
         assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"], "free text to Gruntas");
         assert_eq!(m.items.lock().unwrap().len(), 2, "the session's reply and the decision's tap to their items");
         let left: Vec<String> = r.held.lock().unwrap().iter().map(|u| u.id.clone()).collect();
-        assert_eq!(left, ["00000000-0000-4000-8000-000000000803"], "taken ones acknowledged; one not taken waits with the registry");
+        assert_eq!(left, ["00000000-0000-4000-8000-000000000803", "not-a-uuid"], "taken ones acknowledged; one not taken waits with the registry, and one not named by a UUID is never acted on or acknowledged");
         assert_eq!(r.said(), ["re: what's stuck?"]);
 
         // The registry delivers the taken ones again (an acknowledgement
@@ -1884,7 +1884,7 @@ mod tc08 {
         desk(&d).pass(&r, &m, now());
         assert_eq!(m.asked.lock().unwrap().len(), 1);
         assert_eq!(m.items.lock().unwrap().iter().filter(|i| i.ends_with("802")).count(), 1, "the session's reply delivered once");
-        assert_eq!(r.held.lock().unwrap().len(), 1);
+        assert_eq!(r.held.lock().unwrap().len(), 2);
         assert_eq!(r.said().len(), 1);
     }
 
@@ -1916,6 +1916,35 @@ mod tc08 {
         assert_eq!(r.said(), ["re: first", "re: second"]);
         assert_eq!(desk.wait(), gruntas_harness::sync::chat::TICK, "the chat is in use");
     }
+}
+
+/// A Stop on a session's message stops its running turn as the person's
+/// act, via telegram, at `remote steer`; at `remote off` nothing is
+/// delivered and the refusal names the command that raises it.
+#[cfg(unix)]
+#[test]
+fn tc08_a_stop_interrupts_the_session_or_is_refused_in_words() {
+    use gruntas_client::host_command::HostAnswer;
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::sync::chat::interrupt;
+    use gruntas_harness::sync::god::inbox::Steer;
+    use std::cell::RefCell;
+    const SESSION: &str = "01a0ec7b-0000-7000-8000-0000000000b2";
+    let (_home, _sessions, dir) = home("stop", "steer");
+    let stop = update(ChatInput::Button { to: 41, reference: chat::Press::Stop.reference(), item: ChatItem::Session { session: SESSION.into() } });
+    let delivered: RefCell<Vec<(String, Steer)>> = RefCell::default();
+    let deliver = |session: &str, s: &Steer| {
+        delivered.borrow_mut().push((session.into(), s.clone()));
+        HostAnswer::Delivered { session: session.into() }
+    };
+    let outbox = |dir: &std::path::Path| std::fs::read_to_string(dir.join(gruntas_harness::sync::follow::FILE)).unwrap_or_default();
+    assert_eq!(interrupt(&dir, "studio", Remote::Off, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
+    assert!(delivered.borrow().is_empty(), "nothing delivered at remote off");
+    assert!(outbox(&dir).contains("On studio, run `gruntas remote steer`."), "{}", outbox(&dir));
+    assert_eq!(interrupt(&dir, "studio", Remote::Steer, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
+    let delivered = delivered.borrow();
+    let [(session, Steer::Interrupt { origin, .. })] = delivered.as_slice() else { panic!("{delivered:?}") };
+    assert_eq!((session.as_str(), origin.via.as_deref()), (SESSION, Some("telegram")));
 }
 
 /// One tap on a permission prompt's Deny denies it, at `remote answer`,

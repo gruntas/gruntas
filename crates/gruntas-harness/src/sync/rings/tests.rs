@@ -111,6 +111,17 @@ fn stand_in() -> (gruntas_devregistry::Running, gruntas_api::Client, DeviceId) {
     (registry, client, device.id())
 }
 
+/// The stand-in as a registry from before the chat: its chat routes answer 404.
+fn without_the_chat(registry: &gruntas_devregistry::Running) {
+    use std::io::{Read, Write};
+    let body = r#"{"gone":true}"#;
+    let mut conn = std::net::TcpStream::connect(registry.addr()).unwrap();
+    write!(conn, "PUT /_chat/outage HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    conn.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+}
+
 fn kept_rings(registry: &gruntas_devregistry::Running) -> serde_json::Value {
     use std::io::{Read, Write};
     let mut conn = std::net::TcpStream::connect(registry.addr()).unwrap();
@@ -157,7 +168,9 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     look_at(d, &mut w, &[], None, t3);
     look_at(d, &mut w, &[], None, plus(t3, 10));
 
+    // A registry without the chat: each ring goes content-free, as before it.
     let (registry, client, device) = stand_in();
+    without_the_chat(&registry);
     flush(d, &client, "Ada’s laptop", &device, plus(t3, 20)).unwrap();
     flush(d, &client, "Ada’s laptop", &device, plus(t3, 30)).unwrap();
     let kept = kept_rings(&registry);
