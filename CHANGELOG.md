@@ -57,6 +57,18 @@ breaking changes may affect it without notice.
   machine; reading a session's transcript or the assistant's ledger still does.
   This is the first step towards writing to @gruntas_bot as you would to a
   person.
+- **The Gruntas Mini App is now three screens: Confirm, Settings and Pairing.**
+  The Needs you, Sessions and Gruntas tabs are gone: everyday answers move to
+  the chat. Confirm opens from an "Approve with Face ID" button in the chat on
+  one item (a plan, a rule, a permission's Allow, or a decision that can't be
+  undone), and one Face ID does it. If the machine's `remote` level is too low,
+  Confirm says which `gruntas remote` command to run there before asking for
+  Face ID; on a machine that's not up to date, it says to run `gruntas upgrade`.
+  Settings, from the bot's menu, holds what rings you, quiet hours, the sound
+  limit, and what your phone may do on each machine, which it can only lower.
+  Pairing completes as you type the code's last character, or you can scan the
+  QR code with Telegram instead. Light and dark follow Telegram's theme. The
+  desktop inbox at keys.gruntas.com/inbox is unchanged.
 
 ## [2026.12.5] - 2026-12-06
 

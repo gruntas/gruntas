@@ -290,7 +290,9 @@ fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, e
 
 /// The answer to `ring { nonce }` at `now`: what it names, or
 /// `unknown_ring` for one this machine does not hold or held too long.
-pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
+/// The answer carries this machine's `remote` level, which also says it
+/// takes chat acts (the chat-first Telegram spec, D22).
+pub fn resolve(dir: &Path, nonce: &str, now: Timestamp, remote: gruntas_client::remote::Remote) -> HostAnswer {
     let refused = || HostAnswer::refused(ring::UNKNOWN_RING, "this machine rang nothing with that nonce in the last 7 days — open Needs you");
     if !ring::nonce_shaped(nonce) {
         return refused();
@@ -301,7 +303,7 @@ pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
         return HostAnswer::refused("unreadable", format!("this machine's {NONCES} could not be read"));
     };
     match nonces.rung.into_iter().find(|k| k.nonce == nonce) {
-        Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at })),
+        Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at, remote: Some(remote.name().into()) })),
         _ => refused(),
     }
 }

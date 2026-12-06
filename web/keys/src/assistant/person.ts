@@ -12,6 +12,8 @@ export const BROWSER_KEY = "gruntas-browser-person";
 export interface Person {
   userId: string;
   fingerprint: string | null;
+  /** When this phone paired (RFC 3339), which the Mini App's Settings says (the chat-first Telegram spec, D10); absent from an older pairing. */
+  pairedAt?: string | null;
 }
 
 export function remember(p: Person, storage: Storage = localStorage, key: string = PHONE_KEY): void {
@@ -22,7 +24,7 @@ export function remembered(storage: Storage = localStorage, key: string = PHONE_
   try {
     const p = JSON.parse(storage.getItem(key) ?? "null") as Partial<Person> | null;
     if (typeof p?.userId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.userId)) return null;
-    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null };
+    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null };
   } catch {
     return null;
   }

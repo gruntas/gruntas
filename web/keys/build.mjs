@@ -2,7 +2,8 @@
 // SharedWorker (`/worker.js`, an ES module carrying the WebAssembly module
 // it runs, src/worker/module.ts), with the pages' HTML and CSS beside them:
 // /frame (the key frame), /confirm (the confirmation popup), /unlock, /pair (the pairing page),
-// /inbox (the desktop inbox) and /tg/ (the Telegram Mini App, with its dedicated worker `/tg-worker.js`). The
+// /inbox (the desktop inbox) and /tg/ (the Telegram Mini App, with its dedicated worker `/tg-worker.js`
+// and its fonts under /fonts/). The
 // module and its glue come from `make wasm-pkg` (target/wasm-pkg, or
 // GRUNTAS_WASM_PKG). `--test` also builds the browser tests' harness into
 // dist-test/, which never ships.
@@ -42,9 +43,10 @@ const common = {
 
 function pages(from, to) {
   for (const dir of readdirSync(from, { recursive: true, withFileTypes: true })) {
-    if (!dir.isFile() || !/\.(html|css)$/.test(dir.name)) continue;
+    if (!dir.isFile() || !/\.(html|css|woff2)$/.test(dir.name)) continue;
     // The Mini App is a directory's page, /tg/, which Pages serves from tg/index.html.
-    const out = dir.name === "tg.html" ? join(to, "tg", "index.html") : join(to, basename(dir.name));
+    // Its fonts (Inter, Paper Mono, the chat-first spec's design) are served from /fonts/.
+    const out = dir.name === "tg.html" ? join(to, "tg", "index.html") : dir.name.endsWith(".woff2") ? join(to, "fonts", dir.name) : join(to, basename(dir.name));
     mkdirSync(dirname(out), { recursive: true });
     cpSync(join(dir.parentPath, dir.name), out);
   }
