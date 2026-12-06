@@ -21,6 +21,16 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The Telegram chat now reaches your machines.** Each machine's daemon
+  reads what you did in the chat from the registry, a few seconds apart while
+  you are using it and less often when it is quiet. It hands each tap and
+  reply to the decision or session it is about, and free text to Gruntas on
+  the machine that runs it. Everything a machine says in the chat (rings,
+  "Answered: …", follow-ups, Gruntas's replies) goes out in order. If the
+  registry is down, nothing you wrote and nothing a machine said is lost: it
+  arrives once the registry is back. A message is never acted on twice, even
+  across a restart, and the daemon logs none of the chat's text. Before this,
+  the slices below worked only in tests.
 - **A ring in @gruntas_bot now says what it is about, and you can answer it
   right there.** A decision arrives with its question and one button per
   option; tap one, or reply in your own words, and the decision is answered

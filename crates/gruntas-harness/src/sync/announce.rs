@@ -782,8 +782,6 @@ struct Rings {
     said: Option<String>,
     /// The failure to keep rings said since the last look that kept them.
     unkept: Option<String>,
-    /// The failure to read the chat said since the last read that went.
-    chat_said: Option<String>,
     /// The failure to tell the chat what a messaged session did, said
     /// since the last time it went.
     follow_said: Option<String>,
@@ -829,39 +827,6 @@ impl Rings {
                 if self.said.replace(e.clone()).is_none() {
                     eprintln!("gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day");
                 }
-            }
-        }
-        self.chat(dir, sessions, a, &name, now);
-    }
-}
-
-impl Rings {
-    /// What the person did in the chat for this machine, taken as it
-    /// takes a chat act (`super::chat::handle`): each update the registry
-    /// holds is read, answered, and dropped from the registry once it is.
-    /// A registry without the chat has none; a failure is said once.
-    fn chat(&mut self, dir: &Path, sessions: &Path, a: &Announcer, name: &str, now: jiff::Timestamp) {
-        let updates = match a.api.chat_updates() {
-            Ok(u) => u,
-            Err(e) => {
-                if !matches!(e.status, 404 | 405 | 501) && self.chat_said.replace(e.code()).is_none() {
-                    eprintln!("gruntas: this machine could not read your chat: {}", super::announce::words(&e));
-                }
-                return;
-            }
-        };
-        self.chat_said = None;
-        let Ok(user) = a.api.user_id() else { return };
-        let machine = super::chat::Machine { dir, sessions, name, user: &user, device: &a.device };
-        for raw in updates {
-            let Ok(update) = serde_json::from_value::<gruntas_client::chat::ChatUpdate>(raw.clone()) else {
-                if let Some(id) = raw.get("id").and_then(|v| v.as_str()) {
-                    let _ = a.api.chat_ack(id);
-                }
-                continue;
-            };
-            if super::chat::handle(&machine, &update, a.api.as_ref(), now) == super::chat::Handled::Done {
-                let _ = a.api.chat_ack(&update.id);
             }
         }
     }

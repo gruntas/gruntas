@@ -905,10 +905,10 @@ test("TC07: a decision not marked reversible is answered from Confirm at remote 
   }
 });
 
-// The machine's side of a permission prompt's one-tap Deny in the chat (the
-// ring's Deny button, answered at remote answer with no Face ID) lands with
-// TC03's chat path (#757); the Mini App has no part in it.
-test.todo("TC07: \"Deny\" on a permission prompt denies it in one tap (after TC03's chat path, #757)");
+// "Deny" on a permission prompt denies it in one tap: the ring's Deny button,
+// answered on the machine at remote answer with no Face ID. The Mini App has
+// no part in it, so it is tested on the machine:
+// crates/gruntas-harness/tests/chat.rs, tc08_deny_on_a_permission_prompt_denies_it_in_one_tap.
 
 test("TC07: the tabs are gone: Confirm, Settings and Pairing are the three screens, and an older machine's ring opens Confirm naming the machine and `gruntas upgrade`", async () => {
   const info = await startWorld();

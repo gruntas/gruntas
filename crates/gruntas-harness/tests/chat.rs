@@ -1171,7 +1171,7 @@ mod tc05 {
             self.acked.lock().unwrap().push(id.into());
             Ok(())
         }
-        fn send(&self, s: &ChatSend) -> Result<(), String> {
+        fn send(&self, s: &ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
             self.sent.lock().unwrap().push(s.clone());
             Ok(())
         }
@@ -1272,10 +1272,12 @@ mod tc05 {
         desk(&d, 20, 10_000).pass(&r, &m, now());
         assert_eq!(r.seen(), ["typing", "Gruntas: studio's checkout list is stuck"], "an idle machine: typing, then the reply, labelled as Gruntas");
         assert_eq!(r.acked.lock().unwrap().len(), 1);
-        // A second delivery of the same update is the same update.
+        // A second delivery of the same update is the same update, to a
+        // desk started afresh (a restart) too: acknowledged, not asked again (TC08).
         r.acked.lock().unwrap().clear();
         desk(&d, 20, 10_000).pass(&r, &m, now());
-        assert_eq!(m.asked.lock().unwrap().len(), 2, "a desk of its own has no memory of it");
+        assert_eq!(m.asked.lock().unwrap().len(), 1, "taken once, across a restart");
+        assert_eq!(r.acked.lock().unwrap().len(), 1, "and acknowledged again");
         // A run that takes longer: "Working on it…" first, typing kept up, then the answer.
         let (r, mut m, d) = (Registry::default(), Machine::new(), dir("working"));
         m.takes = Duration::from_millis(400);
@@ -1736,4 +1738,267 @@ mod tc06 {
         let w = World { machines: vec![Machine { unsteerable: false, ..w.machines.into_iter().next().unwrap() }], ..w };
         assert!(matches!(w.ask(&laptop, &step(laptop.clone(), MESSAGE)), Ok(HostAnswer::Delivered { .. })));
     }
+}
+
+// TC08 — The daemon on the registry's chat: each update to the slice that
+// owns it, taken once across a restart, nothing lost while the registry is
+// down, everything said in order.
+
+#[cfg(unix)]
+mod tc08 {
+    use gruntas_client::chat::{AssistantFlag, ChatInput, ChatItem, ChatSend, ChatUpdate};
+    use gruntas_client::host_command::{AssistantReply, HostAnswer};
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::sync::chat::{Desk, Handled, Host, Link, Takes};
+    use gruntas_harness::sync::rings::Unsent;
+    use jiff::Timestamp;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const NOW: &str = "2026-12-06T12:00:00Z";
+
+    /// The registry: updates held until acknowledged, what was sent, and
+    /// whether reading or sending fails as a registry that is down does.
+    #[derive(Default)]
+    struct Registry {
+        held: Mutex<Vec<ChatUpdate>>,
+        sent: Mutex<Vec<ChatSend>>,
+        reads_down: Mutex<bool>,
+        sends_down: Mutex<bool>,
+        flags: Mutex<usize>,
+    }
+
+    impl Link for Registry {
+        fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+            if *self.reads_down.lock().unwrap() {
+                return Err("http_503".into());
+            }
+            Ok(self.held.lock().unwrap().clone())
+        }
+        fn ack(&self, id: &str) -> Result<(), String> {
+            self.held.lock().unwrap().retain(|u| u.id != id);
+            Ok(())
+        }
+        fn send(&self, s: &ChatSend) -> Result<(), Unsent> {
+            if *self.sends_down.lock().unwrap() {
+                return Err(Unsent::Later("the registry could not queue this message (chat_unqueued)".into()));
+            }
+            self.sent.lock().unwrap().push(s.clone());
+            Ok(())
+        }
+        fn flag(&self, _: &AssistantFlag) -> Result<(), String> {
+            *self.flags.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    impl Registry {
+        fn hold(&self, n: u8, input: ChatInput) {
+            let id = format!("00000000-0000-4000-8000-0000000008{n:02x}");
+            self.held.lock().unwrap().push(ChatUpdate { id, at: NOW.into(), input });
+        }
+        /// Gruntas's messages, as the person saw them.
+        fn said(&self) -> Vec<String> {
+            self.sent.lock().unwrap().iter().filter_map(|s| if let ChatSend::Message { text, .. } = s { Some(text.clone()) } else { None }).collect()
+        }
+    }
+
+    /// A designated machine: Gruntas echoes what it was asked; an item's
+    /// act is recorded, a session's taken, a decision's left (its store
+    /// can't be read now).
+    #[derive(Default)]
+    struct Machine {
+        asked: Mutex<Vec<String>>,
+        items: Mutex<Vec<String>>,
+    }
+
+    impl Host for Machine {
+        fn designated(&self) -> bool {
+            true
+        }
+        fn name(&self) -> String {
+            "studio".into()
+        }
+        fn account(&self) -> Option<String> {
+            Some("acct_1".into())
+        }
+        fn remote(&self) -> Remote {
+            Remote::Steer
+        }
+        fn ask(&self, text: &str, _: i64, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+            take().unwrap();
+            // The person's words, past the request's framing.
+            let words = text.rsplit("writes in the chat: ").next().unwrap_or(text).to_string();
+            self.asked.lock().unwrap().push(words.clone());
+            HostAnswer::Reply(Box::new(AssistantReply { text: format!("re: {words}"), plan: None, brief: None }))
+        }
+        fn item(&self, u: &ChatUpdate, _: Timestamp) -> Handled {
+            self.items.lock().unwrap().push(u.id.clone());
+            match &u.input {
+                ChatInput::Reply { item: Some(ChatItem::Session { .. }), .. } => Handled::Done,
+                _ => Handled::Later,
+            }
+        }
+    }
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-tc08-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn desk(d: &std::path::Path) -> Desk {
+        Desk::new(d.to_path_buf()).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10))
+    }
+
+    fn now() -> Timestamp {
+        NOW.parse().unwrap()
+    }
+
+    fn text(t: &str) -> ChatInput {
+        ChatInput::Text { message: 10, text: t.into() }
+    }
+
+    const SESSION: &str = "01a0ec7b-0000-7000-8000-0000000000b2";
+    const DECISION: &str = "0190f3c2-0000-4000-8000-0000000000d1";
+
+    #[test]
+    fn tc08_each_update_goes_to_the_slice_that_owns_it_and_is_taken_once_across_a_restart() {
+        let (r, m, d) = (Registry::default(), Machine::default(), dir("dispatch"));
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, ChatInput::Reply { message: 11, to: 801, text: "use Stripe".into(), item: Some(ChatItem::Session { session: SESSION.into() }), quoted: None });
+        r.hold(3, ChatInput::Button { to: 802, reference: "option:a".into(), item: ChatItem::Decision { decision: DECISION.into() } });
+        // A press that acts on nothing, and one not shaped as the contract says: dropped, never acted on.
+        r.hold(4, ChatInput::Button { to: 803, reference: "stop".into(), item: ChatItem::Decision { decision: DECISION.into() } });
+        r.held.lock().unwrap().push(ChatUpdate { id: "not-a-uuid".into(), at: NOW.into(), input: text("x") });
+        desk(&d).pass(&r, &m, now());
+        assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"], "free text to Gruntas");
+        assert_eq!(m.items.lock().unwrap().len(), 2, "the session's reply and the decision's tap to their items");
+        let left: Vec<String> = r.held.lock().unwrap().iter().map(|u| u.id.clone()).collect();
+        assert_eq!(left, ["00000000-0000-4000-8000-000000000803", "not-a-uuid"], "taken ones acknowledged; one not taken waits with the registry, and one not named by a UUID is never acted on or acknowledged");
+        assert_eq!(r.said(), ["re: what's stuck?"]);
+
+        // The registry delivers the taken ones again (an acknowledgement
+        // lost), to a desk started afresh (a restart): acknowledged, not taken again.
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, ChatInput::Reply { message: 11, to: 801, text: "use Stripe".into(), item: Some(ChatItem::Session { session: SESSION.into() }), quoted: None });
+        desk(&d).pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), 1);
+        assert_eq!(m.items.lock().unwrap().iter().filter(|i| i.ends_with("802")).count(), 1, "the session's reply delivered once");
+        assert_eq!(r.held.lock().unwrap().len(), 2);
+        assert_eq!(r.said().len(), 1);
+    }
+
+    /// The daemon's two desks on one machine, each passing with the other's
+    /// kind waiting: Gruntas's takes the free text and the flag and never
+    /// an item, the items' takes the session's reply and never free text,
+    /// and never touches the flag Gruntas's desk announced. What each took
+    /// is in `TAKEN` for both (one after the other here), so a restart
+    /// takes neither again.
+    #[test]
+    fn tc08_the_items_desk_and_gruntas_desk_each_take_their_own_and_keep_each_others() {
+        let (r, m, d) = (Registry::default(), Machine::default(), dir("split"));
+        let reply = || ChatInput::Reply { message: 11, to: 801, text: "use Stripe".into(), item: Some(ChatItem::Session { session: SESSION.into() }), quoted: None };
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, reply());
+        let paced = |takes| Desk::taking(d.clone(), takes).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
+        let (mut items, mut gruntas) = (paced(Takes::Items), paced(Takes::Gruntas));
+        gruntas.pass(&r, &m, now());
+        assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"]);
+        assert!(m.items.lock().unwrap().is_empty(), "the session's reply is the items' desk's");
+        assert_eq!(*r.flags.lock().unwrap(), 1, "the flag announced");
+        assert_eq!(r.held.lock().unwrap().len(), 1, "the reply left for the other desk");
+        items.pass(&r, &m, now());
+        items.pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), 1);
+        assert_eq!(m.items.lock().unwrap().len(), 1, "the reply taken once");
+        assert_eq!(*r.flags.lock().unwrap(), 1, "the items' desk never withdraws the flag");
+        assert!(r.held.lock().unwrap().is_empty());
+        // Both delivered again, to a desk started afresh: neither taken again.
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, reply());
+        desk(&d).pass(&r, &m, now());
+        assert_eq!((m.asked.lock().unwrap().len(), m.items.lock().unwrap().len()), (1, 1));
+        assert!(r.held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tc08_a_registry_that_is_down_loses_no_update_and_no_message_and_sends_them_in_order() {
+        let (r, m, d) = (Registry::default(), Machine::default(), dir("down"));
+        let mut desk = desk(&d);
+        let idle = desk.wait();
+        // Reads fail: nothing is taken, nothing lost, and the desk looks less often.
+        *r.reads_down.lock().unwrap() = true;
+        r.hold(1, text("first"));
+        desk.pass(&r, &m, now());
+        desk.pass(&r, &m, now());
+        assert!(m.asked.lock().unwrap().is_empty());
+        assert!(desk.wait() > idle, "backs off while the registry can't be read: {:?}", desk.wait());
+        // Reads back, sends still failing: answered, the reply kept.
+        *r.reads_down.lock().unwrap() = false;
+        *r.sends_down.lock().unwrap() = true;
+        desk.pass(&r, &m, now());
+        r.hold(2, text("second"));
+        desk.pass(&r, &m, now());
+        assert_eq!(*m.asked.lock().unwrap(), ["first", "second"]);
+        assert!(r.said().is_empty());
+        assert!(r.held.lock().unwrap().is_empty(), "taken, so acknowledged");
+        // Sends back: both replies, in order, once.
+        *r.sends_down.lock().unwrap() = false;
+        desk.pass(&r, &m, now());
+        desk.pass(&r, &m, now());
+        assert_eq!(r.said(), ["re: first", "re: second"]);
+        assert_eq!(desk.wait(), gruntas_harness::sync::chat::TICK, "the chat is in use");
+    }
+}
+
+/// A Stop on a session's message stops its running turn as the person's
+/// act, via telegram, at `remote steer`; at `remote off` nothing is
+/// delivered and the refusal names the command that raises it.
+#[cfg(unix)]
+#[test]
+fn tc08_a_stop_interrupts_the_session_or_is_refused_in_words() {
+    use gruntas_client::host_command::HostAnswer;
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::sync::chat::interrupt;
+    use gruntas_harness::sync::god::inbox::Steer;
+    use std::cell::RefCell;
+    const SESSION: &str = "01a0ec7b-0000-7000-8000-0000000000b2";
+    let (_home, _sessions, dir) = home("stop", "steer");
+    let stop = update(ChatInput::Button { to: 41, reference: chat::Press::Stop.reference(), item: ChatItem::Session { session: SESSION.into() } });
+    let delivered: RefCell<Vec<(String, Steer)>> = RefCell::default();
+    let deliver = |session: &str, s: &Steer| {
+        delivered.borrow_mut().push((session.into(), s.clone()));
+        HostAnswer::Delivered { session: session.into() }
+    };
+    let outbox = |dir: &std::path::Path| std::fs::read_to_string(dir.join(gruntas_harness::sync::follow::FILE)).unwrap_or_default();
+    assert_eq!(interrupt(&dir, "studio", Remote::Off, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
+    assert!(delivered.borrow().is_empty(), "nothing delivered at remote off");
+    assert!(outbox(&dir).contains("On studio, run `gruntas remote steer`."), "{}", outbox(&dir));
+    assert_eq!(interrupt(&dir, "studio", Remote::Steer, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
+    let delivered = delivered.borrow();
+    let [(session, Steer::Interrupt { origin, .. })] = delivered.as_slice() else { panic!("{delivered:?}") };
+    assert_eq!((session.as_str(), origin.via.as_deref()), (SESSION, Some("telegram")));
+}
+
+/// One tap on a permission prompt's Deny denies it, at `remote answer`,
+/// with no Face ID (D4, R-TC-8): the keys e2e's pending "Deny" case, which
+/// has no Mini App part.
+#[test]
+fn tc08_deny_on_a_permission_prompt_denies_it_in_one_tap() {
+    use gruntas_client::permission::{self, Prompt};
+    use gruntas_harness::daemon::lists::Store;
+    let (_home, sessions, dir) = home("deny", "answer");
+    const PROMPT: &str = "0190f3c2-0000-4000-8000-0000000000f1";
+    let now = jiff::Timestamp::now();
+    let prompt = Prompt { tool: "Bash".into(), input: Some(serde_json::json!({ "command": "npm test" })), deny_only: false, attended: false, call: "c1".into() };
+    Store::update(&dir, now, |s| s.hold("01a0ec7b-0000-7000-8000-0000000000a1", PROJECT, prompt, now, || PROMPT.into()).map(|_| ())).unwrap().unwrap();
+    let registry = Registry::default();
+    let me = DeviceId([7; 16]);
+    let deny = update(ChatInput::Button { to: 41, reference: chat::Press::Deny.reference(), item: ChatItem::Decision { decision: PROMPT.into() } });
+    assert_eq!(handle(&machine(&dir, &sessions, &me), &deny, &registry, now), Handled::Done);
+    let d = decision(&dir, PROMPT);
+    let answer = d.answer.expect("denied");
+    assert_eq!((answer.choice, answer.by.via.as_deref()), (Choice::Option(permission::DENY.into()), Some("telegram")));
 }

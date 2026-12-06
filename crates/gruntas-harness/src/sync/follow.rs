@@ -54,6 +54,9 @@ const MOST_ASKED: usize = 200;
 const MOST_WAITING: usize = 200;
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// Held through a whole `flush`, so the chat's thread and the announce
+/// loop never send the same waiting message twice.
+static FLUSHING: Mutex<()> = Mutex::new(());
 
 /// Where the chat's messages go: the registry (`gruntas_api::Client`), or a
 /// test's stand-in.
@@ -186,6 +189,14 @@ fn said(label: Label, text: &str, buttons: Vec<Button>, item: Option<ChatItem>) 
         item,
         ring: None,
     }
+}
+
+/// `send` kept to be said in the chat, after what waits already: the chat's
+/// one outbox for what answers the person (a refusal, "Answered: …",
+/// Gruntas's reply), sent in order by `flush` and kept through a registry
+/// that is down, for `KEPT`.
+pub fn say(dir: &Path, send: ChatSend, now: Timestamp) -> std::io::Result<()> {
+    with(dir, |s| queue(s, send, now))
 }
 
 fn queue(s: &mut State, send: ChatSend, now: Timestamp) {
@@ -448,6 +459,7 @@ fn outcome(machine: &str, tasks: &[Task], p: &Pending, held: bool) -> Option<Cha
 /// for this time; one refused as malformed goes (said in host.log). The
 /// failure, if any.
 pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String> {
+    let _flushing = FLUSHING.lock().unwrap_or_else(|p| p.into_inner());
     let due: Vec<Waiting> = {
         let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
         load(dir).map_err(|e| e.to_string())?.waiting
