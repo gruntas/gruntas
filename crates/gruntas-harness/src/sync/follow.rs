@@ -285,14 +285,25 @@ pub fn reply(
         origin,
         at: now.to_string(),
     };
-    match deliver(&steer) {
-        HostAnswer::Delivered { .. } => with(dir, |s| remember(s, session, &act, now))?,
-        HostAnswer::Refused { message, .. } => {
-            with(dir, |s| queue(s, line("Not delivered", &message), now))?
-        }
-        other => with(dir, |s| {
-            queue(s, line("Not delivered", &format!("{other:?}")), now)
-        })?,
+    // Remembered before it is delivered: a decision the session opens the
+    // moment it reads the message is then the follow-up's (`claims`), never
+    // a ring of its own. Taken back when the message didn't go.
+    let before = with(dir, |s| {
+        let before = s.pending.iter().find(|p| p.session == *session).cloned();
+        remember(s, session, &act, now);
+        before
+    })?;
+    let undelivered = match deliver(&steer) {
+        HostAnswer::Delivered { .. } => None,
+        HostAnswer::Refused { message, .. } => Some(message),
+        other => Some(format!("{other:?}")),
+    };
+    if let Some(why) = undelivered {
+        with(dir, |s| {
+            s.pending.retain(|p| p.session != *session);
+            s.pending.extend(before);
+            queue(s, line("Not delivered", &why), now);
+        })?;
     }
     Ok(true)
 }

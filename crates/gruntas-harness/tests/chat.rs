@@ -957,6 +957,52 @@ mod tc04 {
         let _ = std::fs::remove_file(inbox::acks_path(daemon, SESSION));
     }
 
+    /// A session that opens a decision the moment it reads the message (as
+    /// the message is being delivered) still has it as the follow-up's, never
+    /// a ring: the message is remembered before it goes.
+    #[test]
+    fn tc04_a_decision_opened_as_the_message_arrives_is_the_follow_ups() {
+        let (daemon, _) = dirs("asks-at-once");
+        let (t0, t1, t2) = (t("2026-12-06T10:00:00Z"), t("2026-12-06T10:01:00Z"), t("2026-12-06T10:02:00Z"));
+        let me = gruntas_client::e2e::DeviceId([7; 16]);
+        let mut watch = gruntas_harness::sync::god::changes::Watch::default();
+        watch.observe(&daemon, &[], t0);
+        rings::observe(&daemon, &[], None, &me, false, t0).unwrap();
+        let list = Claim { title: "Storefront".into(), holder: SESSION.into(), ..Default::default() };
+        Store::update(&daemon, t0, |s| s.put(PROJECT, "shop", list, t0).map(|_| ())).unwrap().unwrap();
+        // The session reads the message and asks at once, while it is
+        // being delivered; and, looking in that instant, the rings see the
+        // decision.
+        let opened = |_: &Steer| {
+            Store::update(&daemon, t1, |s| {
+                let ask = NewDecision { key: "cart".into(), question: "Use Postgres for cart?".into(), options: vec!["Postgres".into(), "SQLite".into()], reversible: true, ..NewDecision::default() };
+                s.ask(PROJECT, "shop", ask, SESSION, t1, || "0190f3c2-0000-4000-8000-0000000000e1".into()).map(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+            watch_and_ring(&daemon, &me, t1);
+            HostAnswer::Delivered { session: SESSION.into() }
+        };
+        follow::reply(&daemon, &steer_machine(&[]), &reply("0190f3c2-0000-4000-8000-0000000000e2", 815, "which database?", SESSION), &opened, t1).unwrap();
+        let store = Store::read(&daemon, t2).ok();
+        rings::observe(&daemon, &[], None, &me, false, t2).unwrap();
+        follow::observe(&daemon, "studio", &[], store.as_ref(), t2).unwrap();
+        let ring = Rang::default();
+        rings::flush(&daemon, &ring, "studio", &me, t2).unwrap();
+        assert!(ring.0.borrow().is_empty(), "no ring of its own: {:?}", ring.0.borrow().iter().map(|r| r.class).collect::<Vec<_>>());
+        let chat = Chat::default();
+        follow::flush(&daemon, &chat, t2).unwrap();
+        let sent = chat.0.borrow();
+        assert!(matches!(&sent[..], [ChatSend::Message { label: Some(l), text, .. }] if l.kind == "Asks" && text == "Use Postgres for cart?"), "{sent:?}");
+    }
+
+    /// The rings' look as the announce loop takes it, in the middle of a delivery.
+    fn watch_and_ring(daemon: &Path, me: &gruntas_client::e2e::DeviceId, now: jiff::Timestamp) {
+        let mut watch = gruntas_harness::sync::god::changes::Watch::default();
+        watch.observe(daemon, &[], now);
+        rings::observe(daemon, &[], None, me, false, now).unwrap();
+    }
+
     #[test]
     fn tc04_a_decision_kept_from_ringing_is_still_said_when_a_second_message_comes_first() {
         let (daemon, _) = dirs("second");
