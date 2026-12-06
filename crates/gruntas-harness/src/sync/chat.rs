@@ -159,11 +159,15 @@ impl Desk {
         let reply = std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             s.spawn(move || {
-                let _ = tx.send(host.ask(&request));
+                // A run that panics is a refusal, never the end of the chat's thread.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request)));
+                let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
             });
             let mut working = false;
             loop {
-                match rx.recv_timeout(self.typing_every) {
+                // Wake for "Working on it…" on time, not at the next typing tick.
+                let wait = if working { self.typing_every } else { self.typing_every.min(self.working_after.saturating_sub(started.elapsed()).max(Duration::from_millis(1))) };
+                match rx.recv_timeout(wait) {
                     Ok(r) => break r,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if !working && started.elapsed() >= self.working_after {

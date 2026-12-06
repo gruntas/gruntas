@@ -396,7 +396,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         HostAnswer::Refused { message, .. } => Err(message),
         _ => Err("the transcript could not be read".to_string()),
     };
-    let gated = (lane == Lane::Chat).then(|| crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: vec![d.a.device.to_string(), machine_name(d)], status: machines_status(d), read: &read });
+    let gated = (lane == Lane::Chat).then(|| crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: std::iter::once(d.a.device.to_string()).chain(Some(machine_name(d)).filter(|n| !n.is_empty())).collect(), status: machines_status(d), read: &read });
     let inner: &dyn crate::assistant::Tools = match &gated {
         Some(g) => g,
         None => &tools,

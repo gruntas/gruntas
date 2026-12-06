@@ -136,6 +136,9 @@ impl Context {
     }
 }
 
+/// Reads a page of one of this machine's session transcripts: `(session, page)`.
+pub type ReadPage<'a> = dyn Fn(&str, Option<&str>) -> Result<Value, String> + Sync + 'a;
+
 /// A chat run's tools: the request's own (`inner`), the machines' status
 /// (`status`, from what the daemon read as the run began), and a
 /// transcript or the ledger only where this machine's `remote` is `full`
@@ -150,7 +153,7 @@ pub struct Gated<'a> {
     /// The machines' status, answered to `assistant_status`.
     pub status: Value,
     /// A page of one of this machine's session transcripts: `(session, page)`.
-    pub read: &'a (dyn Fn(&str, Option<&str>) -> Result<Value, String> + Sync),
+    pub read: &'a ReadPage<'a>,
 }
 
 impl Gated<'_> {
@@ -240,7 +243,7 @@ mod tests {
         }
     }
 
-    fn gated<'a>(remote: Remote, read: &'a (dyn Fn(&str, Option<&str>) -> Result<Value, String> + Sync)) -> Gated<'a> {
+    fn gated<'a>(remote: Remote, read: &'a ReadPage<'a>) -> Gated<'a> {
         Gated { inner: &Inner, remote, me: vec!["abcd".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }] }), read }
     }
 
