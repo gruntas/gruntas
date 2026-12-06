@@ -59,7 +59,7 @@ fn task(id: &str, state: TaskState) -> Task {
 /// publisher does.
 fn look_at(dir: &Path, watch: &mut changes::Watch, tasks: &[Task], record: Option<&AssistantRecord>, now: Timestamp) {
     watch.observe(dir, tasks, now);
-    observe(dir, tasks, record, &me(), now).unwrap();
+    observe(dir, tasks, record, &me(), false, now).unwrap();
 }
 
 /// A recording stand-in for the registry that can be down.
@@ -347,7 +347,7 @@ fn tg06_an_unreadable_file_is_not_saved_over() {
     let (outbox, nonces) = (std::fs::read(d.join(FILE)).unwrap(), std::fs::read(d.join(NONCES)).unwrap());
     std::fs::write(d.join(FILE), b"{not json").unwrap();
     assert!(ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "m".into() }, "f", t0).is_err());
-    assert!(observe(d, &[], None, &me(), t0).is_err());
+    assert!(observe(d, &[], None, &me(), false, t0).is_err());
     assert!(flush(d, &Rang::default(), "laptop", &me(), t0).is_err());
     assert_eq!(std::fs::read(d.join(NONCES)).unwrap(), nonces, "the nonces kept");
     std::fs::write(d.join(FILE), &outbox).unwrap();
@@ -397,4 +397,76 @@ fn tg05_a_held_prompt_rings_unattended_at_once_attended_after_2_minutes_once() {
     let items: Vec<Item> = rung.rung.iter().map(|k| k.item.clone()).collect();
     assert!(items.iter().all(|i| matches!(i, Item::Decision { decision, .. } if decision.starts_with("perm-"))), "{items:?}");
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// A stand-in registry that takes chat messages.
+#[derive(Default)]
+struct Chats(RefCell<Vec<gruntas_client::chat::ChatSend>>);
+
+impl Ringer for Chats {
+    fn ring(&self, _: &RingRequest) -> Result<(), Unsent> {
+        panic!("a ring that has content goes through the chat")
+    }
+    fn chat(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), Unsent> {
+        self.0.borrow_mut().push(m.clone());
+        Ok(())
+    }
+}
+
+/// TC03: a ring queued by the watch carries what its event is about: a
+/// reversible decision its question and an option button each, one not
+/// marked reversible one Face ID button, a failed list its title and the
+/// failed task's note; each labelled with machine, project and kind, in the
+/// ring's class. A registry without the chat gets the content-free ring
+/// (the tests above).
+#[test]
+fn tc03_a_ring_carries_its_content_and_buttons() {
+    use gruntas_client::chat::{Button, ChatSend};
+    let dir = scratch("content");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let t1 = plus(t0, 10);
+    lists(d, t1, |s| s.put(PROJECT, "train", claim("Train"), t1).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, t1, || "dec-1".into()).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("cache", false), HOLDER, t1, || "dec-2".into()).map(|_| ()));
+    lists(d, t1, |s| s.put(PROJECT, "broken", claim("Broken"), t1).map(|_| ()));
+    look_at(d, &mut w, &[], None, t1);
+    let t2 = plus(t1, 10);
+    lists(d, t2, |s| s.set_state(PROJECT, "broken", ListState::Failed, t2).map(|_| ()));
+    look_at(d, &mut w, &[], None, t2);
+
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), plus(t2, 5)).unwrap();
+    let sent = chats.0.borrow();
+    let line = |m: &ChatSend| match m {
+        ChatSend::Message { label, .. } => label.as_ref().unwrap().line(),
+        _ => panic!(),
+    };
+    let by_kind = |k: &str| sent.iter().find(|m| line(m).ends_with(k)).unwrap_or_else(|| panic!("no {k}: {sent:?}"));
+    let reversible = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.first(), Some(Button::Press { .. })))).expect("a decision with option buttons");
+    let faceid = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"))).expect("a decision with one Face ID button");
+    assert_eq!(line(reversible), "studio · app · Decision");
+    assert!(matches!(reversible, ChatSend::Message { text, buttons, ring: Some(Class::Decision), .. } if text == LURE && buttons.len() == 2));
+    assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(LURE)));
+    assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
+}
+
+/// TC03: a ring still waiting when its decision is answered never goes out
+/// with buttons for a closed question.
+#[test]
+fn tc03_a_waiting_ring_is_withdrawn_when_its_decision_is_answered() {
+    let dir = scratch("withdraw");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    let item = Item::Decision { decision: "dec-1".into(), project: PROJECT.into(), list: "train".into() };
+    ring_saying(d, Class::Decision, 1, item, "decision:dec-1", t0, Some(chat::plain(None, "Decision", "Which?"))).unwrap();
+    let nonces: Vec<String> = rung_for(d, "dec-1").into_iter().map(|r| r.nonce).collect();
+    assert_eq!(nonces.len(), 1);
+    withdraw(d, &nonces).unwrap();
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), t0).unwrap();
+    assert!(chats.0.borrow().is_empty());
 }

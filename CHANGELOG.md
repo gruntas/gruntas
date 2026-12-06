@@ -19,6 +19,20 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A ring in @gruntas_bot now says what it is about, and you can answer it
+  right there.** A decision arrives with its question and one button per
+  option; tap one, or reply in your own words, and the decision is answered
+  on its machine and the message becomes "Answered: Stripe." A decision its
+  agent didn't mark reversible shows only "Approve with Face ID", so it still
+  takes your phone's biometrics. Failed lists and plan steps give their
+  reason, a finished list its title, a waiting session its last status, and the
+  brief and the evening wrap arrive whole. A machine set to `gruntas remote
+  off` tells you in the chat which command to run to take answers again. Needs
+  a registry that carries the chat; machines on a registry without it ring as
+  before.
+
 ### Changed
 
 - **Asking Gruntas from your phone works at `remote steer`, the default.**
