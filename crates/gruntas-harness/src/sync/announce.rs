@@ -781,6 +781,8 @@ struct Rings {
     said: Option<String>,
     /// The failure to keep rings said since the last look that kept them.
     unkept: Option<String>,
+    /// The failure to tell the chat said since the last time it went.
+    chat_said: Option<String>,
 }
 
 impl Rings {
@@ -805,6 +807,18 @@ impl Rings {
             }
         }
         let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        // What the sessions the person messaged from the chat did since
+        // (D12), said in the chat; a failure said once, as a ring's is.
+        let lists = crate::daemon::lists::Store::read(dir, now).ok();
+        let said = super::follow::observe(dir, &name, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
+        match said {
+            Ok(()) => self.chat_said = None,
+            Err(e) => {
+                if self.chat_said.replace(e.clone()).is_none() {
+                    eprintln!("gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day");
+                }
+            }
+        }
         match super::rings::flush(dir, a.api.as_ref(), &name, &a.device, now) {
             Ok(()) => self.said = None,
             Err(e) => {

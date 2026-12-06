@@ -129,7 +129,7 @@ pub(crate) fn deliver(c: &Config, session: &str, s: &Steer, unread: &str) -> Hos
 }
 
 /// `deliver` in the daemon dir `daemon`, waiting `wait` for the ack.
-pub(crate) fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration, unread: &str) -> HostAnswer {
+pub fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration, unread: &str) -> HostAnswer {
     if !host_command::session_id_shaped(session) {
         return HostAnswer::refused(refusal::NO_SESSION, format!("{:?} is not a session id", session.escape_debug().to_string()));
     }

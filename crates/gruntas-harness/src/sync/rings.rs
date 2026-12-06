@@ -220,6 +220,20 @@ fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, e
     true
 }
 
+/// A nonce kept for `item` without a ring (a chat message's Face ID button
+/// opens the Mini App by it, D4): one per `event`, as a ring's is.
+pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timestamp) -> std::io::Result<String> {
+    with(dir, |n, _| {
+        let digest = ring::digest(&n.key(), event);
+        if let Some(k) = n.rung.iter().find(|k| k.digest == digest) {
+            return k.nonce.clone();
+        }
+        let nonce = ring::nonce();
+        n.rung.push(Kept { nonce: nonce.clone(), class, item, at: now.to_string(), digest });
+        nonce
+    })
+}
+
 /// The answer to `ring { nonce }` at `now`: what it names, or
 /// `unknown_ring` for one this machine does not hold or held too long.
 pub fn resolve(dir: &Path, nonce: &str, now: Timestamp) -> HostAnswer {
@@ -359,6 +373,8 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
                 ListEvent::DecisionOpened => match find(&l.decision) {
                     // A held permission prompt rings as one, below.
                     Some(d) if d.permission.is_some() => {}
+                    // A messaged session's decision is its follow-up's.
+                    Some(d) if super::follow::claims(dir, d) => {}
                     Some(d) if d.state == DecisionState::Open && ruled(record, me, d) => {
                         o.checking.push(Checking { decision: d.id.clone(), until: (now + RULE_CHECK).to_string() });
                     }
@@ -388,6 +404,9 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         let checking = std::mem::take(&mut o.checking);
         for c in checking {
             let Some(d) = store.decisions().iter().find(|d| d.id == c.decision && d.state == DecisionState::Open) else { continue };
+            if super::follow::claims(dir, d) {
+                continue;
+            }
             if at(&c.until).is_some_and(|t| now < t) {
                 o.checking.push(c);
             } else {
