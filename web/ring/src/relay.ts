@@ -1,17 +1,27 @@
-// D3, R-TG-1: the ring relay, the only holder of @gruntas_bot's token. A
-// Cloudflare Worker with two routes and no dependencies:
+// D3, R-TG-1, R-TC-1: the ring relay, the only holder of @gruntas_bot's
+// token. A Cloudflare Worker with three routes and no dependencies:
 //
-//   POST /ring      the registry asks for a ring, under the shared secret;
-//                   one fixed-template message with one Open button.
+//   POST /ring      a machine's content-free ring, under the shared secret:
+//                   one fixed-template message with one Open button (what a
+//                   CLI before the chat sends, D22).
+//   POST /send      the registry's chat send, under the shared secret: a
+//                   message with its label and buttons, an edit of one, the
+//                   typing action, or the acknowledgement of a button press.
 //   POST /telegram  the Bot API's webhook, under Telegram's secret-token
-//                   header; any message gets the one fixed "Open Gruntas".
+//                   header: each update from a private chat (a message, a
+//                   reply, a button press) is forwarded to the registry's
+//                   chat endpoint under the shared secret.
 //
-// Nothing a caller sends reaches a message but the machine's name, held to
-// letters, digits, `.`, `_` and `-`; the fingerprint and the nonce reach the
-// button's URL only as hex and base64url. It calls no Bot API method but
-// sendMessage. Each chat gets at most one message a second and 30 an hour,
-// counted by a Durable Object of its own (ChatLimiter), rings and replies
-// together, since Telegram counts them together too.
+// What reaches a message is only what the registry's request holds, each
+// field shaped: agent text goes as plain text with no link preview and is cut
+// to Telegram's limit with a visible "…"; a button's data is only an opaque
+// reference. It calls only the Bot API methods those need, and logs nothing:
+// no message body is ever written anywhere, and an error is dropped, never
+// thrown or logged, since the URL it was raised over holds the token. Rings
+// (the old /ring and a /send message that is a ring) get at most one a second
+// and 30 an hour per chat, counted by a Durable Object of its own
+// (ChatLimiter); a message that answers the person is limited only by
+// Telegram.
 
 /** The Worker's bindings: three secrets and the limiter's namespace. */
 export interface Env {
@@ -21,6 +31,8 @@ export interface Env {
   RING_SECRET: string;
   /** setWebhook's secret_token, which Telegram sends back on every update. */
   WEBHOOK_SECRET: string;
+  /** The registry's chat endpoint (https), where updates are forwarded. Not a secret. */
+  CHAT_URL: string;
   LIMITER: LimiterNamespace;
 }
 
@@ -38,12 +50,15 @@ export interface LimiterState {
 const API = "https://api.telegram.org";
 const MINI_APP = "https://keys.gruntas.com/tg/";
 const INBOX = "https://keys.gruntas.com/inbox";
-export const REPLY = "Open Gruntas to see what needs you.";
 
 /** A ring's body is small; anything bigger is refused before it is parsed. */
 const RING_MAX_BYTES = 1024;
 /** A Bot API update carries a message of up to 4096 characters and its entities. */
 const UPDATE_MAX_BYTES = 64 * 1024;
+/** A /send request carries agent text, which is cut, not refused, at Telegram's limit. */
+const SEND_MAX_BYTES = 64 * 1024;
+/** Telegram's limit on a message's text, in UTF-16 units. */
+export const TEXT_MAX = 4096;
 /** A secret shorter than this is a deployment mistake: the relay refuses to run on it. */
 const SECRET_MIN = 32;
 
@@ -137,55 +152,327 @@ export function ringMessage(r: Ring): Record<string, unknown> {
   };
 }
 
-/** The one reply to anything typed: fixed text and the Mini App's button. */
-export function replyMessage(chat: number): Record<string, unknown> {
-  return {
-    chat_id: chat,
-    text: REPLY,
-    reply_markup: { inline_keyboard: [[{ text: "Open Gruntas", web_app: { url: MINI_APP } }]] },
-  };
-}
-
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const path = new URL(req.url).pathname;
-    if (path !== "/ring" && path !== "/telegram") return status(404);
+    const route = path === "/ring" ? ring : path === "/send" ? chatSend : path === "/telegram" ? telegram : null;
+    if (!route) return status(404);
     if (req.method !== "POST") return status(405);
-    return path === "/ring" ? ring(req, env) : telegram(req, env);
+    return route(req, env);
   },
 };
 
-async function ring(req: Request, env: Env): Promise<Response> {
+/** The registry's bearer, checked: null when it is right, else the answer to give. */
+async function registry(req: Request, env: Env): Promise<Response | null> {
   if (!configured(env.RING_SECRET) || !configured(env.BOT_TOKEN)) return status(503);
   const auth = req.headers.get("authorization") ?? "";
-  if (!auth.startsWith("Bearer ") || !(await same(auth.slice(7), env.RING_SECRET))) return status(401);
+  return auth.startsWith("Bearer ") && (await same(auth.slice(7), env.RING_SECRET)) ? null : status(401);
+}
+
+/** A ring held back: the chat's budget is spent, and `retry` seconds is when to ask again. */
+const held = (retry: number) => new Response(null, { status: 429, headers: { "retry-after": String(retry) } });
+
+async function ring(req: Request, env: Env): Promise<Response> {
+  const refused = await registry(req, env);
+  if (refused) return refused;
   const body = await read(req, RING_MAX_BYTES);
   const r = body === null ? null : parseRing(body);
   if (!r) return status(400);
   const retry = await take(env, r.chat);
-  if (retry > 0) return new Response(null, { status: 429, headers: { "retry-after": String(retry) } });
-  const sent = await send(env, ringMessage(r));
-  return sent === 200 ? status(200) : Response.json({ error: "bot_api", status: sent }, { status: 502 });
+  if (retry > 0) return held(retry);
+  const sent = await call(env, "sendMessage", ringMessage(r));
+  if (sent.status !== 200) await giveBack(env, r.chat);
+  return sent.status === 200 ? status(200) : botError(sent.status, sent.retry);
+}
+
+/**
+ * What the Bot API refused: its HTTP status, never its body. Telegram's own
+ * flood limit is a 429 with its wait, as the ring budget's is, so the
+ * registry holds the message rather than losing it.
+ */
+function botError(code: number, retry?: number): Response {
+  if (code === 429 && retry) return held(retry);
+  return Response.json({ error: "bot_api", status: code }, { status: 502 });
+}
+
+// --- /send: what the registry asks the relay to put in the chat (R-TC-1) ---
+
+/** A message's label: the project, machine, session and kind a line names it by (D8). */
+export interface Label {
+  machine: string;
+  project?: string;
+  session?: string;
+  kind: string;
+}
+
+export type Button = { kind: "press"; text: string; reference: string } | { kind: "faceId"; text: string; nonce: string };
+
+/** The requests /send takes: these fields per kind, all that are listed and no other. */
+export type Send =
+  | { kind: "message"; chat: number; label?: Label; text: string; buttons: Button[]; fingerprint?: string; ring?: RingClass; silent: boolean }
+  | { kind: "edit"; chat: number; message: number; label?: Label; text: string }
+  | { kind: "typing"; chat: number }
+  | { kind: "ack"; callback: string; text?: string };
+
+/**
+ * A button's text or a label's part: one line of visible characters, 1 to 64
+ * code points. Line separators and every format, control, private-use and
+ * unassigned character are refused (a right-to-left override could make a
+ * label or a button read as another), except the joiners and variation
+ * selectors a ZWJ emoji is made of.
+ */
+const SHORT = /^(?:[^\p{C}\u2028\u2029]|[\u200C\u200D\uFE0E\uFE0F])+$/u;
+const short = (v: unknown): v is string => typeof v === "string" && SHORT.test(v) && [...v].length <= 64;
+/** A button's reference: the machine's own, 1 to 32 of `A–Z a–z 0–9 : _ -`, opaque to the relay. */
+const REFERENCE = /^[A-Za-z0-9:_-]{1,32}$/;
+/** Telegram's callback query ids are digits. */
+const CALLBACK = /^[0-9]{1,32}$/;
+const MAX_BUTTONS = 8;
+const ACK_MAX = 200;
+
+const only = (o: Record<string, unknown>, ...keys: string[]) => Object.keys(o).every((k) => keys.includes(k));
+const isMessageId = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
+function parseLabel(v: unknown): Label | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (!only(o, "machine", "project", "session", "kind")) return null;
+  for (const k of ["machine", "kind"]) if (!short(o[k])) return null;
+  for (const k of ["project", "session"]) if (k in o && !short(o[k])) return null;
+  return { machine: o.machine as string, kind: o.kind as string, ...("project" in o ? { project: o.project as string } : {}), ...("session" in o ? { session: o.session as string } : {}) };
+}
+
+function parseButton(v: unknown): Button | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (!short(o.text)) return null;
+  if (o.kind === "press" && only(o, "kind", "text", "reference") && typeof o.reference === "string" && REFERENCE.test(o.reference)) {
+    return { kind: "press", text: o.text, reference: o.reference };
+  }
+  if (o.kind === "faceId" && only(o, "kind", "text", "nonce") && typeof o.nonce === "string" && NONCE.test(o.nonce)) {
+    return { kind: "faceId", text: o.text, nonce: o.nonce };
+  }
+  return null;
+}
+
+/** A send request from untrusted JSON, or null when anything about it is off. */
+export function parseSend(body: string): Send | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (o.kind === "ack") {
+    if (!only(o, "kind", "callback", "text") || typeof o.callback !== "string" || !CALLBACK.test(o.callback)) return null;
+    if ("text" in o && typeof o.text !== "string") return null;
+    return { kind: "ack", callback: o.callback, ...(typeof o.text === "string" ? { text: cut(o.text, ACK_MAX) } : {}) };
+  }
+  if (!isChat(o.chat)) return null;
+  if (o.kind === "typing") return only(o, "kind", "chat") ? { kind: "typing", chat: o.chat } : null;
+  if (typeof o.text !== "string" || o.text.trim() === "") return null;
+  let label: Label | undefined;
+  if ("label" in o) {
+    const l = parseLabel(o.label);
+    if (!l) return null;
+    label = l;
+  }
+  if (o.kind === "edit") {
+    if (!only(o, "kind", "chat", "message", "label", "text") || !isMessageId(o.message)) return null;
+    return { kind: "edit", chat: o.chat, message: o.message, text: o.text, ...(label ? { label } : {}) };
+  }
+  if (o.kind !== "message" || !only(o, "kind", "chat", "label", "text", "buttons", "fingerprint", "ring", "silent")) return null;
+  const raw = o.buttons ?? [];
+  if (!Array.isArray(raw) || raw.length > MAX_BUTTONS) return null;
+  const buttons = raw.map(parseButton);
+  if (buttons.some((b) => b === null)) return null;
+  const bs = buttons as Button[];
+  // A Face ID button opens the Mini App on a ring's item, which `m` and `r` name.
+  const needsMachine = bs.some((b) => b.kind === "faceId");
+  if (needsMachine !== ("fingerprint" in o)) return null;
+  if ("fingerprint" in o && (typeof o.fingerprint !== "string" || !FINGERPRINT.test(o.fingerprint))) return null;
+  if ("ring" in o && (typeof o.ring !== "string" || !Object.hasOwn(TEMPLATES, o.ring))) return null;
+  if ("silent" in o && typeof o.silent !== "boolean") return null;
+  return {
+    kind: "message",
+    chat: o.chat,
+    text: o.text,
+    buttons: bs,
+    silent: o.silent === true,
+    ...(label ? { label } : {}),
+    ...(typeof o.fingerprint === "string" ? { fingerprint: o.fingerprint } : {}),
+    ...(typeof o.ring === "string" ? { ring: o.ring as RingClass } : {}),
+  };
+}
+
+/**
+ * `s` within `max` UTF-16 units: whole when it fits, else cut with a visible
+ * "…" as the last unit, never in the middle of a surrogate pair.
+ */
+export function cut(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let end = max - 1;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${s.slice(0, end)}…`;
+}
+
+/** A message's text as the relay sends it: its label's line, a line break, the text; cut. */
+function chatText(label: Label | undefined, text: string): string {
+  const line = label ? [label.machine, label.project, label.session, label.kind].filter((p) => p !== undefined).join(" · ") : null;
+  return cut(line === null ? text : `${line}\n${text}`, TEXT_MAX);
+}
+
+/** The inline keyboard: a pair of buttons side by side, more one to a row. */
+function keyboard(buttons: Button[], fingerprint: string | undefined): unknown[][] {
+  const rows = buttons.map((b) =>
+    b.kind === "press"
+      ? { text: b.text, callback_data: b.reference }
+      : { text: b.text, web_app: { url: `${MINI_APP}?m=${fingerprint}&r=${b.nonce}` } },
+  );
+  return rows.length <= 2 ? (rows.length ? [rows] : []) : rows.map((r) => [r]);
+}
+
+async function chatSend(req: Request, env: Env): Promise<Response> {
+  const refused = await registry(req, env);
+  if (refused) return refused;
+  const body = await read(req, SEND_MAX_BYTES);
+  const r = body === null ? null : parseSend(body);
+  if (!r) return status(400);
+  let sent: Called;
+  switch (r.kind) {
+    case "message": {
+      // Only a ring spends the chat's budget; what answers the person is
+      // limited only by Telegram.
+      if (r.ring) {
+        const retry = await take(env, r.chat);
+        if (retry > 0) return held(retry);
+      }
+      sent = await call(env, "sendMessage", {
+        chat_id: r.chat,
+        text: chatText(r.label, r.text),
+        link_preview_options: { is_disabled: true },
+        disable_notification: r.silent,
+        ...(r.buttons.length ? { reply_markup: { inline_keyboard: keyboard(r.buttons, r.fingerprint) } } : {}),
+      });
+      if (r.ring && sent.status !== 200) await giveBack(env, r.chat);
+      break;
+    }
+    case "edit":
+      // An edit with an empty keyboard drops the message's buttons.
+      sent = await call(env, "editMessageText", {
+        chat_id: r.chat,
+        message_id: r.message,
+        text: chatText(r.label, r.text),
+        link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: [] },
+      });
+      break;
+    case "typing":
+      sent = await call(env, "sendChatAction", { chat_id: r.chat, action: "typing" });
+      break;
+    case "ack":
+      sent = await call(env, "answerCallbackQuery", { callback_query_id: r.callback, ...(r.text ? { text: r.text } : {}) });
+      break;
+  }
+  // An edit to the text it already has is done: Telegram says so with a 400.
+  if (r.kind === "edit" && sent.status === 400 && sent.description?.includes("message is not modified")) return Response.json({ message: r.message });
+  if (sent.status !== 200) return botError(sent.status, sent.retry);
+  // A message and an edit return the message's id, which the registry keeps to route a reply.
+  const id = (sent.result as { message_id?: unknown } | undefined)?.message_id;
+  if (r.kind === "message" || r.kind === "edit") {
+    return isMessageId(id) ? Response.json({ message: id }) : botError(0);
+  }
+  return Response.json({});
+}
+
+// --- /telegram: the webhook, forwarded to the registry (R-TC-1) ---
+
+/** An update, as the registry's chat endpoint takes it: the sender, the chat message and what it holds. */
+export type Forward =
+  | { kind: "text"; update: number; chat: number; from: number; message: number; text: string }
+  | { kind: "reply"; update: number; chat: number; from: number; message: number; to: number; text: string; quoted?: string }
+  | { kind: "button"; update: number; chat: number; from: number; callback: string; to: number; reference: string }
+  | { kind: "not_text"; update: number; chat: number; from: number; message: number }
+  | { kind: "start"; update: number; chat: number; from: number; message: number };
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Obj) : null);
+
+/**
+ * What to forward for an update, or null to drop it: anything but a message
+ * or a button press in a private chat, an edited message, a press whose data
+ * is not a reference. What was typed is read only to be forwarded.
+ */
+export function forwardOf(body: string): Forward | null {
+  let u: Obj | null;
+  try {
+    u = obj(JSON.parse(body));
+  } catch {
+    return null;
+  }
+  if (!u || !isMessageId(u.update_id)) return null;
+  const update = u.update_id;
+  const press = obj(u.callback_query);
+  if (press) {
+    const msg = obj(press.message);
+    const chat = obj(msg?.chat);
+    const from = obj(press.from);
+    if (!msg || chat?.type !== "private" || !isChat(chat.id) || !isChat(from?.id) || !isMessageId(msg.message_id)) return null;
+    if (typeof press.id !== "string" || !CALLBACK.test(press.id) || typeof press.data !== "string" || !REFERENCE.test(press.data)) return null;
+    return { kind: "button", update, chat: chat.id, from: from.id, callback: press.id, to: msg.message_id, reference: press.data };
+  }
+  const msg = obj(u.message);
+  const chat = obj(msg?.chat);
+  const from = obj(msg?.from);
+  if (!msg || chat?.type !== "private" || !isChat(chat.id) || !isChat(from?.id) || !isMessageId(msg.message_id)) return null;
+  const at = { update, chat: chat.id, from: from.id, message: msg.message_id };
+  if (typeof msg.text !== "string") return { kind: "not_text", ...at };
+  if (/^\/start(@\w+)?(\s|$)/.test(msg.text)) return { kind: "start", ...at };
+  const to = obj(msg.reply_to_message);
+  if (!to || !isMessageId(to.message_id)) return { kind: "text", ...at, text: msg.text };
+  return { kind: "reply", ...at, to: to.message_id, text: msg.text, ...(typeof to.text === "string" ? { quoted: to.text } : {}) };
 }
 
 async function telegram(req: Request, env: Env): Promise<Response> {
-  if (!configured(env.WEBHOOK_SECRET) || !configured(env.BOT_TOKEN)) return status(503);
+  if (!configured(env.WEBHOOK_SECRET) || !configured(env.RING_SECRET) || !validUrl(env.CHAT_URL)) return status(503);
   if (!(await same(req.headers.get("x-telegram-bot-api-secret-token") ?? "", env.WEBHOOK_SECRET))) return status(401);
   const body = await read(req, UPDATE_MAX_BYTES);
-  // Anything that is not a message in a private chat is acknowledged and
-  // dropped: Telegram resends an update until it gets a 200.
-  const chat = body === null ? null : privateChat(body);
-  if (chat !== null && (await take(env, chat)) === 0) await send(env, replyMessage(chat));
-  return status(200);
+  // Anything that is not worth forwarding is acknowledged and dropped:
+  // Telegram resends an update until it gets a 200.
+  const f = body === null ? null : forwardOf(body);
+  if (!f) return status(200);
+  // The registry down, unreachable or not answering as itself (a secret or a
+  // route not yet in place) is a 502, so Telegram resends; it deduplicates on
+  // `update`. Anything else it answers is final: a 200.
+  try {
+    const res = await fetch(env.CHAT_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.RING_SECRET}` },
+      body: JSON.stringify(f),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return status(RESEND.has(res.status) || res.status >= 500 ? 502 : 200);
+  } catch {
+    return status(502);
+  }
 }
 
-/** The private chat an update's message came from; what was typed is never read. */
-function privateChat(body: string): number | null {
+/**
+ * The registry's answers that say the deployment, not the update, is wrong:
+ * a secret it doesn't know (401), its route not in place (404), a timeout
+ * (408), its rate limit (429), and any 5xx. Every other answer is final; the
+ * registry takes an update it won't act on (a stranger's) with a 200.
+ */
+const RESEND = new Set([401, 404, 408, 429]);
+
+function validUrl(u: string | undefined): boolean {
   try {
-    const chat = JSON.parse(body)?.message?.chat;
-    return chat?.type === "private" && isChat(chat.id) ? chat.id : null;
+    return typeof u === "string" && new URL(u).protocol === "https:";
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -245,21 +532,43 @@ async function take(env: Env, chat: number): Promise<number> {
   return res.status === 200 ? 0 : Number(res.headers.get("retry-after") ?? "1");
 }
 
+/** A ring's slot given back when Telegram didn't send it, so a retried ring spends one slot, not one per try. */
+async function giveBack(env: Env, chat: number): Promise<void> {
+  const stub = env.LIMITER.get(env.LIMITER.idFromName(String(chat)));
+  await stub.fetch("https://limiter/give", { method: "POST" });
+}
+
+/** What a Bot API call came to: its HTTP status (0 when it could not be reached) and its result. */
+interface Called {
+  status: number;
+  result?: unknown;
+  /** The Bot API's own wait (`parameters.retry_after`) when it answered 429. */
+  retry?: number;
+  /** Its error description. */
+  description?: string;
+}
+
 /**
- * sendMessage, the one Bot API method the relay calls; the Bot API's HTTP
- * status, or 0 when it could not be reached. The error is dropped, never
- * thrown or logged: the URL it was raised over holds the token.
+ * A Bot API method. The error is dropped, never thrown or logged: the URL it
+ * was raised over holds the token.
  */
-async function send(env: Env, message: Record<string, unknown>): Promise<number> {
+async function call(env: Env, method: string, body: Record<string, unknown>): Promise<Called> {
   try {
-    const res = await fetch(`${API}/bot${env.BOT_TOKEN}/sendMessage`, {
+    const res = await fetch(`${API}/bot${env.BOT_TOKEN}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(message),
+      body: JSON.stringify(body),
     });
-    return res.status;
+    const j = (await res.json().catch(() => null)) as { result?: unknown; description?: unknown; parameters?: { retry_after?: unknown } } | null;
+    const retry = j?.parameters?.retry_after;
+    return {
+      status: res.status,
+      result: j?.result,
+      ...(typeof retry === "number" && retry > 0 ? { retry: Math.ceil(retry) } : {}),
+      ...(typeof j?.description === "string" ? { description: j.description } : {}),
+    };
   } catch {
-    return 0;
+    return { status: 0 };
   }
 }
 
@@ -279,9 +588,14 @@ export class ChatLimiter {
     this.state = state;
   }
 
-  async fetch(_req: Request): Promise<Response> {
+  async fetch(req: Request): Promise<Response> {
     const now = Date.now();
     const sent = ((await this.state.storage.get<number[]>("sent")) ?? []).filter((t) => now - t < 3_600_000);
+    if (new URL(req.url).pathname === "/give") {
+      sent.pop();
+      await this.state.storage.put("sent", sent);
+      return new Response(null, { status: 200 });
+    }
     const last = sent[sent.length - 1];
     let wait = 0;
     if (last !== undefined && now - last < 1000 / PER_SECOND) wait = 1000 / PER_SECOND - (now - last);
