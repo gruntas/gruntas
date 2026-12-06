@@ -93,12 +93,13 @@ fn tc01_each_update_asks_the_act_d2_says() {
     assert_eq!(
         acts,
         vec![
-            Ok(Act::Ask { text: "what's stuck?".into() }),
+            Ok(Act::Ask { text: "what's stuck?".into(), quoted: None }),
             Ok(Act::Answer { decision: decision.clone(), choice: Choice::Text("Stripe, and keep the old keys".into()) }),
             Ok(Act::Message { session: session.clone(), text: "use Stripe".into() }),
-            Ok(Act::Ask { text: "why did it fail?".into() }),
+            Ok(Act::Ask { text: "why did it fail?".into(), quoted: Some("studio · storefront · Failed: tests red".into()) }),
             Ok(Act::Answer { decision: decision.clone(), choice: Choice::Option("b".into()) }),
             Ok(Act::Interrupt { session: session.clone() }),
+            Ok(Act::Deny { decision: "0190f3c2-0000-4000-8000-0000000000d3".into() }),
         ]
     );
     // A press that does not fit its item is no act.
@@ -109,6 +110,8 @@ fn tc01_each_update_asks_the_act_d2_says() {
     assert!(press("approve", ChatItem::Decision { decision }).is_err());
     assert_eq!(Press::parse(&Press::Option("f".into()).reference()), Some(Press::Option("f".into())));
     assert_eq!(Press::parse(&Press::Stop.reference()), Some(Press::Stop));
+    assert_eq!(Press::parse(&Press::Deny.reference()), Some(Press::Deny));
+    assert!(press("deny", ChatItem::Session { session: "0190f3c2-0000-7000-8000-0000000000aa".into() }).is_err());
 }
 
 #[test]

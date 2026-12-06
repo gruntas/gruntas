@@ -13,8 +13,9 @@
 //! - `ChatSend`: what a machine asks the registry to send (R-TC-1): a
 //!   message with its label and buttons, an edit of one it sent, or
 //!   Telegram's "typing…". The relay writes a message as its label's line
-//!   (`Label::line`), a line break, then the text (`telegram_text`), cut
-//!   to Telegram's 4096 characters with a visible "…".
+//!   (`Label::line`), a line break, then the text (`telegram_text`), and
+//!   cuts that whole text to Telegram's limit (4096, as Telegram counts:
+//!   UTF-16 code units) with a visible "…".
 //! - `AssistantFlag`: the designated machine saying, in the clear, that it
 //!   runs Gruntas for the person, named only by their opaque account id
 //!   (D17, R-TC-13).
@@ -27,7 +28,8 @@
 //! `ChatAct::admit` refuses one above it in words naming the level and the
 //! command that raises it. Answering a decision from the chat needs it
 //! marked reversible, by an option or in own words (D3, D16); one that is
-//! not, or does not say, goes through the Mini App's Face ID (D4).
+//! not, or does not say, goes through the Mini App's Face ID (D4). Denying
+//! a permission prompt is one tap at `answer`, whatever it says (D4).
 //!
 //! The registry carries chat text in the clear and never logs it (D5).
 //! Nothing here is sealed: a hostile registry, relay or bot-token holder
@@ -49,8 +51,9 @@ pub const MAX_TEXT: usize = 4096;
 /// The most buttons one message carries: six options and a Stop, or a
 /// Deny beside a Face ID button.
 pub const MAX_BUTTONS: usize = 8;
-/// The most characters a button's text, or one part of a label, has.
-pub const MAX_SHORT: usize = 64;
+/// The most characters a button's text, or one part of a label, has: a
+/// decision's option label, a list's or project's name fit.
+pub const MAX_SHORT: usize = crate::lists::MAX_TITLE;
 /// The longest reference a machine puts on a button. The registry puts
 /// its own opaque reference in Telegram's 64 bytes of button data, never
 /// this one (R-TC-1).
@@ -152,14 +155,17 @@ impl ChatUpdate {
     /// press of an option answers with it, a Stop interrupts; anything
     /// else is for Gruntas. `Err` is a press that does not fit its item (a
     /// reference this build does not know, an option on a session): the
-    /// machine answers it as no longer open.
+    /// machine answers it as no longer open. A Deny names no option: the
+    /// machine answers its permission prompt's (`permission::DENY`).
     pub fn act(&self) -> Result<ChatAct, String> {
         let act = match &self.input {
-            ChatInput::Text { text, .. } | ChatInput::Reply { text, item: None, .. } => Act::Ask { text: text.clone() },
+            ChatInput::Text { text, .. } => Act::Ask { text: text.clone(), quoted: None },
+            ChatInput::Reply { text, item: None, quoted, .. } => Act::Ask { text: text.clone(), quoted: quoted.clone() },
             ChatInput::Reply { text, item: Some(ChatItem::Decision { decision }), .. } => Act::Answer { decision: decision.clone(), choice: Choice::Text(text.clone()) },
             ChatInput::Reply { text, item: Some(ChatItem::Session { session }), .. } => Act::Message { session: session.clone(), text: text.clone() },
             ChatInput::Button { reference, item, .. } => match (Press::parse(reference), item) {
                 (Some(Press::Option(o)), ChatItem::Decision { decision }) => Act::Answer { decision: decision.clone(), choice: Choice::Option(o) },
+                (Some(Press::Deny), ChatItem::Decision { decision }) => Act::Deny { decision: decision.clone() },
                 (Some(Press::Stop), ChatItem::Session { session }) => Act::Interrupt { session: session.clone() },
                 _ => return Err(format!("the button {:?} does not act on this item", reference.escape_debug().to_string())),
             },
@@ -236,14 +242,19 @@ impl ChatSend {
         if buttons.len() > MAX_BUTTONS {
             return Err(format!("a message carries at most {MAX_BUTTONS} buttons"));
         }
+        // A press goes to the message's item, so a message with none has
+        // no button to press; an edit keeps the item it was sent with.
+        if matches!(self, ChatSend::Message { item: None, .. }) && buttons.iter().any(|b| matches!(b, Button::Press { .. })) {
+            return Err("a message with buttons to press names the item they act on".into());
+        }
         buttons.iter().try_for_each(Button::check)?;
         item.map_or(Ok(()), ChatItem::check)
     }
 }
 
 /// What a bot message about an item is labelled with (D8):
-/// "<machine> · <project> · <kind>", the project left out where there is
-/// none.
+/// "<machine> · <project> · <session> · <kind>", the project and the
+/// session each left out where there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Label {
@@ -251,6 +262,11 @@ pub struct Label {
     pub machine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The session's name as its machine shows it, for a message about a
+    /// session or one of its decisions: what tells two items of one
+    /// project apart (D9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// What the message is: "Decision", "Permission", "Finished", "Gruntas", …
     pub kind: String,
 }
@@ -258,11 +274,11 @@ pub struct Label {
 impl Label {
     /// Its line, as the message's first.
     pub fn line(&self) -> String {
-        [Some(self.machine.as_str()), self.project.as_deref(), Some(self.kind.as_str())].into_iter().flatten().collect::<Vec<_>>().join(LABEL_SEPARATOR)
+        [Some(self.machine.as_str()), self.project.as_deref(), self.session.as_deref(), Some(self.kind.as_str())].into_iter().flatten().collect::<Vec<_>>().join(LABEL_SEPARATOR)
     }
 
     fn check(&self) -> Result<(), String> {
-        [Some(&self.machine), self.project.as_ref(), Some(&self.kind)].into_iter().flatten().try_for_each(|p| short("a label's part", p))
+        [Some(&self.machine), self.project.as_ref(), self.session.as_ref(), Some(&self.kind)].into_iter().flatten().try_for_each(|p| short("a label's part", p))
     }
 }
 
@@ -301,10 +317,12 @@ pub fn reference_shaped(s: &str) -> bool {
 }
 
 /// What a machine's button does when pressed, as its reference says it:
-/// `option:b`, one of a decision's options; `stop`, interrupt a session.
+/// `option:b`, one of a decision's options; `deny`, a permission prompt
+/// denied; `stop`, interrupt a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
     Option(String),
+    Deny,
     Stop,
 }
 
@@ -313,6 +331,7 @@ impl Press {
     pub fn reference(&self) -> String {
         match self {
             Press::Option(o) => format!("option:{o}"),
+            Press::Deny => "deny".into(),
             Press::Stop => "stop".into(),
         }
     }
@@ -322,7 +341,11 @@ impl Press {
         match reference.strip_prefix("option:") {
             Some(o) if OPTION_IDS.contains(&o) => Some(Press::Option(o.into())),
             Some(_) => None,
-            None => (reference == "stop").then_some(Press::Stop),
+            None => match reference {
+                "deny" => Some(Press::Deny),
+                "stop" => Some(Press::Stop),
+                _ => None,
+            },
         }
     }
 }
@@ -362,12 +385,21 @@ pub struct ChatAct {
 pub enum Act {
     /// Answer one of this machine's decisions, by an option or in own words.
     Answer { decision: String, choice: Choice },
+    /// Deny one of this machine's permission prompts (D4): its decision
+    /// answered with `permission::DENY`. The machine refuses it for a
+    /// decision that is no permission prompt.
+    Deny { decision: String },
     /// Give one of this machine's sessions `text`.
     Message { session: String, text: String },
     /// Stop one of this machine's sessions' running turn.
     Interrupt { session: String },
-    /// Ask Gruntas, on the designated machine.
-    Ask { text: String },
+    /// Ask Gruntas, on the designated machine. `quoted` is the text of the
+    /// bot message replied to, when its item was gone (D8): context.
+    Ask {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quoted: Option<String>,
+    },
 }
 
 impl Act {
@@ -376,7 +408,7 @@ impl Act {
     /// Gruntas, which moved to `steer`.
     pub fn command(&self) -> &'static str {
         match self {
-            Act::Answer { .. } => "decide",
+            Act::Answer { .. } | Act::Deny { .. } => "decide",
             Act::Message { .. } => "message",
             Act::Interrupt { .. } => "interrupt",
             Act::Ask { .. } => "assistantRequest",
@@ -399,7 +431,7 @@ impl ChatAct {
     /// Whether this machine, `machine` by name, at `remote`, takes it (D3,
     /// D6, D16, R-TC-10). `reversible` is the decision's flag for an
     /// answer, as the machine holds it (one that doesn't say is not); it
-    /// is not read for anything else.
+    /// is not read for anything else, a Deny included.
     pub fn admit(&self, remote: Remote, machine: &str, reversible: bool) -> Result<(), ChatRefusal> {
         let needed = self.act.needed();
         if remote < needed {

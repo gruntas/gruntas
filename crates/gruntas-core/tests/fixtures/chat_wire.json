@@ -30,6 +30,11 @@
       "name": "Stop pressed on a session's message",
       "json": {"id": "0190f3c2-0000-4000-8000-0000000000c6", "at": "2026-12-06T10:05:00Z", "input": {"kind": "button", "to": 801, "reference": "stop", "item": {"what": "session", "session": "0190f3c2-0000-7000-8000-0000000000aa"}}},
       "message": 801
+    },
+    {
+      "name": "Deny pressed on a permission prompt's ring",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c7", "at": "2026-12-06T10:06:00Z", "input": {"kind": "button", "to": 795, "reference": "deny", "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}}},
+      "message": 795
     }
   ],
   "sends": [
@@ -42,6 +47,11 @@
       "name": "a decision not marked reversible: one Face ID button",
       "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e2", "label": {"machine": "studio", "project": "storefront", "kind": "Decision"}, "text": "Drop the orders table?", "buttons": [{"kind": "faceId", "text": "Approve with Face ID", "nonce": "0123456789abcdef0123456789abcdef"}], "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d2"}, "ring": "decision"},
       "telegramText": "studio · storefront · Decision\nDrop the orders table?"
+    },
+    {
+      "name": "a permission prompt: Deny in one tap, Allow with Face ID",
+      "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e5", "label": {"machine": "studio", "project": "storefront", "session": "checkout", "kind": "Permission"}, "text": "Bash: npm publish", "buttons": [{"kind": "press", "text": "Deny", "reference": "deny"}, {"kind": "faceId", "text": "Allow with Face ID", "nonce": "fedcba9876543210fedcba9876543210"}], "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}, "ring": "permission"},
+      "telegramText": "studio · storefront · checkout · Permission\nBash: npm publish"
     },
     {
       "name": "a follow-up, which answers the person and is no ring",
@@ -77,6 +87,7 @@
     {"shape": "send", "why": "more than 8 buttons", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "text": "x", "buttons": [{"kind": "press", "text": "1", "reference": "a"}, {"kind": "press", "text": "2", "reference": "a"}, {"kind": "press", "text": "3", "reference": "a"}, {"kind": "press", "text": "4", "reference": "a"}, {"kind": "press", "text": "5", "reference": "a"}, {"kind": "press", "text": "6", "reference": "a"}, {"kind": "press", "text": "7", "reference": "a"}, {"kind": "press", "text": "8", "reference": "a"}, {"kind": "press", "text": "9", "reference": "a"}]}},
     {"shape": "send", "why": "a Face ID button whose nonce is no ring's", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "text": "x", "buttons": [{"kind": "faceId", "text": "Approve with Face ID", "nonce": "xyz"}]}},
     {"shape": "send", "why": "a label part with a line break", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "label": {"machine": "studio\nfake", "kind": "Decision"}, "text": "x"}},
+    {"shape": "send", "why": "a button to press on a message that names no item", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "text": "x", "buttons": [{"kind": "press", "text": "Stop", "reference": "stop"}]}},
     {"shape": "flag", "why": "an account id that is not opaque", "json": {"account": "ada@example.com", "runs": true}}
   ],
   "admit": [
@@ -92,6 +103,9 @@
     {"remote": "steer", "act": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "use Stripe"}, "reversible": false, "refused": null},
     {"remote": "steer", "act": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "reversible": false, "refused": null},
     {"remote": "steer", "act": {"type": "ask", "text": "what's stuck?"}, "reversible": false, "refused": null},
+    {"remote": "off", "act": {"type": "deny", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."},
+    {"remote": "answer", "act": {"type": "deny", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}, "reversible": false, "refused": null},
+    {"remote": "steer", "act": {"type": "ask", "text": "why did it fail?", "quoted": "studio · storefront · Failed: tests red"}, "reversible": false, "refused": null},
     {"remote": "full", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."}
   ]
 }

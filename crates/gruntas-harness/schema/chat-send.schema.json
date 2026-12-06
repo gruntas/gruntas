@@ -113,7 +113,7 @@
   ],
   "$defs": {
     "Label": {
-      "description": "What a bot message about an item is labelled with (D8):\n\"<machine> · <project> · <kind>\", the project left out where there is\nnone.",
+      "description": "What a bot message about an item is labelled with (D8):\n\"<machine> · <project> · <session> · <kind>\", the project and the\nsession each left out where there is none.",
       "type": "object",
       "properties": {
         "machine": {
@@ -121,6 +121,13 @@
           "type": "string"
         },
         "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "description": "The session's name as its machine shows it, for a message about a\nsession or one of its decisions: what tells two items of one\nproject apart (D9).",
           "type": [
             "string",
             "null"
