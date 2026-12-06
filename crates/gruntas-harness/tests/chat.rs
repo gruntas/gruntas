@@ -12,34 +12,478 @@
 
 // TC03 — Ring with the question and its options, answer by a tap or a reply.
 
+mod tc03_support {
+    use gruntas_client::chat::{ChatInput, ChatItem, ChatSend, ChatUpdate};
+    use gruntas_client::e2e::DeviceId;
+    use gruntas_client::lists::NewDecision;
+    use gruntas_client::ring::Class;
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::chat::Machine;
+    use gruntas_harness::sync::rings::{self, Item, Ringer, Unsent};
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    pub const PROJECT: &str = "github.com/acme/storefront";
+    const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
+    pub const D1: &str = "0190f3c2-0000-4000-8000-0000000000d1";
+    pub const D2: &str = "0190f3c2-0000-4000-8000-0000000000d2";
+    const UPDATE: &str = "0190f3c2-0000-4000-8000-0000000000e1";
+
+    /// The registry as a test sees it: every message the machine asked it to send.
+    #[derive(Default)]
+    pub struct Registry(pub RefCell<Vec<ChatSend>>);
+
+    impl Ringer for Registry {
+        fn ring(&self, _: &gruntas_client::ring::RingRequest) -> Result<(), Unsent> {
+            Ok(())
+        }
+        fn chat(&self, m: &ChatSend) -> Result<(), Unsent> {
+            self.0.borrow_mut().push(m.clone());
+            Ok(())
+        }
+    }
+
+    /// A home whose daemon owns the list `train`, held by `HOLDER`, with
+    /// decision D1 (reversible) and D2 (not marked), both asking which store.
+    /// `remote` is the machine's setting.
+    pub fn home(name: &str, remote: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("gruntas-tc03-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (sessions, dir) = (home.join("sessions"), home.join("daemon"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            format!(r#"{{"remote":"{remote}"}}"#),
+        )
+        .unwrap();
+        let now = jiff::Timestamp::now();
+        let ask = |key: &str, reversible: bool| NewDecision {
+            key: key.into(),
+            question: "Which payment provider?".into(),
+            options: vec!["Stripe".into(), "Adyen".into()],
+            reversible,
+            ..NewDecision::default()
+        };
+        Store::update(&dir, now, |s| {
+            s.put(
+                PROJECT,
+                "train",
+                Claim {
+                    title: "Train".into(),
+                    holder: HOLDER.into(),
+                    ..Claim::default()
+                },
+                now,
+            )?;
+            s.ask(PROJECT, "train", ask("one", true), HOLDER, now, || {
+                D1.into()
+            })?;
+            s.ask(PROJECT, "train", ask("two", false), HOLDER, now, || {
+                D2.into()
+            })
+            .map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+        (home, sessions, dir)
+    }
+
+    pub fn decision(dir: &Path, id: &str) -> gruntas_client::lists::Decision {
+        Store::read(dir, jiff::Timestamp::now())
+            .unwrap()
+            .decision(id)
+            .unwrap()
+            .clone()
+    }
+
+    pub fn update(input: ChatInput) -> ChatUpdate {
+        ChatUpdate {
+            id: UPDATE.into(),
+            at: "2026-12-06T10:00:00Z".into(),
+            input,
+        }
+    }
+
+    /// The ring for decision `id` queued and sent: its messages.
+    pub fn rung(dir: &Path, registry: &Registry, id: &str) -> Vec<ChatSend> {
+        let now = jiff::Timestamp::now();
+        let d = decision(dir, id);
+        rings::ring_saying(
+            dir,
+            Class::Decision,
+            1,
+            Item::Decision {
+                decision: id.into(),
+                project: PROJECT.into(),
+                list: "train".into(),
+            },
+            &format!("decision:{id}"),
+            now,
+            Some(gruntas_harness::sync::chat::decision(&d)),
+        )
+        .unwrap();
+        rings::flush(dir, registry, "studio", &DeviceId([7; 16]), now).unwrap();
+        registry.0.borrow_mut().drain(..).collect()
+    }
+
+    pub fn machine<'a>(dir: &'a Path, sessions: &'a Path, device: &'a DeviceId) -> Machine<'a> {
+        Machine {
+            dir,
+            sessions,
+            name: "studio",
+            user: "usr_person",
+            device,
+        }
+    }
+
+    pub fn press(to: i64, option: &str, id: &str) -> ChatUpdate {
+        update(ChatInput::Button {
+            to,
+            reference: format!("option:{option}"),
+            item: ChatItem::Decision {
+                decision: id.into(),
+            },
+        })
+    }
+}
+
+use gruntas_client::chat::{self, Button, ChatInput, ChatItem, ChatSend};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::lists::{Choice, DecisionState};
+use gruntas_client::ring::Class;
+use gruntas_harness::sync::chat::{Handled, handle};
+use tc03_support::*;
+
 #[test]
-#[ignore = "TC03: tapping an option on a reversible decision's ring answers it on its machine, via telegram, and the message becomes \"Answered: <option>.\" with no buttons"]
 fn tc03_a_tapped_option_answers_a_reversible_decision_and_the_ring_shows_the_answer() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("tap", "steer");
+    let registry = Registry::default();
+    let sent = rung(&dir, &registry, D1);
+    let [
+        ChatSend::Message {
+            id,
+            label,
+            text,
+            buttons,
+            item,
+            ring,
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        label.as_ref().unwrap().line(),
+        "studio · storefront · Decision"
+    );
+    assert_eq!(text, "Which payment provider?");
+    assert_eq!(
+        buttons
+            .iter()
+            .map(|b| matches!(b, Button::Press { .. }))
+            .collect::<Vec<_>>(),
+        [true, true]
+    );
+    assert_eq!(
+        (item, ring),
+        (
+            &Some(ChatItem::Decision {
+                decision: D1.into()
+            }),
+            &Some(Class::Decision)
+        )
+    );
+
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "a", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let d = decision(&dir, D1);
+    assert_eq!(d.state, DecisionState::Answered);
+    let answer = d.answer.unwrap();
+    assert_eq!(
+        (answer.choice, answer.by.via.as_deref()),
+        (Choice::Option("a".into()), Some("telegram"))
+    );
+    let edits = registry.0.borrow();
+    let [
+        ChatSend::Edit {
+            of, text, buttons, ..
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(
+        (of.as_str(), text.as_str(), buttons.len()),
+        (id.as_str(), "Answered: Stripe.", 0)
+    );
+    drop(edits);
+
+    // A second tap on the same ring is said in words, and changes nothing.
+    registry.0.borrow_mut().clear();
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "b", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    assert!(
+        matches!(registry.0.borrow().as_slice(), [ChatSend::Message { text, .. }] if text == "This was already answered.")
+    );
+    assert_eq!(
+        decision(&dir, D1).answer.unwrap().choice,
+        Choice::Option("a".into())
+    );
+}
+
+/// A ring still waiting (the registry hasn't taken it yet) when its
+/// decision is answered by a tap in the chat never goes out with live
+/// buttons: the tap's edit says the answer, and the next flush sends nothing
+/// for it. That holds for a rule's answer's ring the tap overrides too,
+/// which only `handle` withdraws.
+#[test]
+fn tc03_a_ring_still_waiting_when_a_tap_answers_its_decision_never_goes_out_with_buttons() {
+    use gruntas_client::lists::Answerer;
+    use gruntas_client::protocol::{OriginKind, OriginRole};
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_harness::sync::chat::{message_id, rule_answer};
+    use gruntas_harness::sync::rings::{self, Item};
+    let me = DeviceId([7; 16]);
+    let item = Item::Decision {
+        decision: D1.into(),
+        project: PROJECT.into(),
+        list: "train".into(),
+    };
+    for (name, class) in [("waiting", Class::Decision), ("override", Class::RuleAnswer)] {
+        let (_home, sessions, dir) = home(name, "steer");
+        let now = jiff::Timestamp::now();
+        let spoken = if class == Class::RuleAnswer {
+            // D1 answered Stripe by a rule first.
+            let rule = Answerer {
+                user: "usr_person".into(),
+                device: "d".into(),
+                kind: OriginKind::Agent,
+                session: None,
+                via: None,
+                role: Some(OriginRole::Assistant),
+            };
+            Store::update(&dir, now, |s| {
+                s.answer(D1, &Choice::Option("a".into()), rule, now)
+                    .map(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+            rule_answer(&decision(&dir, D1))
+        } else {
+            gruntas_harness::sync::chat::decision(&decision(&dir, D1))
+        };
+        // Queued, and not yet taken by the registry.
+        assert!(
+            rings::ring_saying(&dir, class, 1, item.clone(), &format!("{name}:{D1}"), now, Some(spoken))
+                .unwrap()
+        );
+        let nonce = rings::rung_for(&dir, D1).remove(0).nonce;
+
+        let registry = Registry::default();
+        assert_eq!(
+            handle(
+                &machine(&dir, &sessions, &me),
+                &press(41, "b", D1),
+                &registry,
+                now
+            ),
+            Handled::Done,
+            "{name}"
+        );
+        assert_eq!(
+            decision(&dir, D1).answer.unwrap().choice,
+            Choice::Option("b".into()),
+            "{name}"
+        );
+        rings::flush(&dir, &registry, "studio", &me, now).unwrap();
+        let sent = registry.0.borrow();
+        assert!(
+            matches!(sent.as_slice(), [ChatSend::Edit { of, text, buttons, .. }] if *of == message_id(&nonce, 0) && text == "Answered: Adyen." && buttons.is_empty()),
+            "{name}: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|m| matches!(m, ChatSend::Message { id, .. } if *id == message_id(&nonce, 0))),
+            "{name}: the ring never went out"
+        );
+    }
 }
 
 #[test]
-#[ignore = "TC03: replying to a reversible decision's ring in own words answers it with those words"]
 fn tc03_a_reply_in_own_words_answers_a_reversible_decision() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("reply", "steer");
+    let registry = Registry::default();
+    rung(&dir, &registry, D1);
+    let reply = update(ChatInput::Reply {
+        message: 52,
+        to: 41,
+        text: "Mollie, it's cheaper".into(),
+        item: Some(ChatItem::Decision {
+            decision: D1.into(),
+        }),
+        quoted: None,
+    });
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &reply,
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let answer = decision(&dir, D1).answer.unwrap();
+    assert_eq!(
+        (answer.choice, answer.by.via.as_deref()),
+        (
+            Choice::Text("Mollie, it's cheaper".into()),
+            Some("telegram")
+        )
+    );
+    assert!(
+        matches!(registry.0.borrow().as_slice(), [ChatSend::Edit { text, buttons, .. }] if text == "Answered: Mollie, it's cheaper." && buttons.is_empty())
+    );
 }
 
 #[test]
-#[ignore = "TC03: a decision not marked reversible rings with only \"Approve with Face ID\""]
 fn tc03_a_decision_not_marked_reversible_shows_only_approve_with_face_id() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("faceid", "steer");
+    let registry = Registry::default();
+    let sent = rung(&dir, &registry, D2);
+    let [ChatSend::Message { buttons, .. }] = sent.as_slice() else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"),
+        "{buttons:?}"
+    );
+
+    // A reply to it is refused in words that point at Face ID, with its button; nothing is answered.
+    registry.0.borrow_mut().clear();
+    let reply = update(ChatInput::Reply {
+        message: 52,
+        to: 41,
+        text: "Adyen".into(),
+        item: Some(ChatItem::Decision {
+            decision: D2.into(),
+        }),
+        quoted: None,
+    });
+    let me = DeviceId([7; 16]);
+    handle(
+        &machine(&dir, &sessions, &me),
+        &reply,
+        &registry,
+        jiff::Timestamp::now(),
+    );
+    let said = registry.0.borrow();
+    let [ChatSend::Message { text, buttons, .. }] = said.as_slice() else {
+        panic!("{said:?}")
+    };
+    assert!(
+        text.contains("Face ID") && matches!(buttons.as_slice(), [Button::FaceId { .. }]),
+        "{text} {buttons:?}"
+    );
+    assert_eq!(decision(&dir, D2).state, DecisionState::Open);
 }
 
 #[test]
-#[ignore = "TC03: a machine at remote off refuses the tap in words naming the command that raises it"]
 fn tc03_a_machine_at_remote_off_refuses_the_tap_naming_the_command() {
-    unimplemented!("TC03")
+    let (_home, sessions, dir) = home("off", "off");
+    let registry = Registry::default();
+    rung(&dir, &registry, D1);
+    let me = DeviceId([7; 16]);
+    assert_eq!(
+        handle(
+            &machine(&dir, &sessions, &me),
+            &press(41, "a", D1),
+            &registry,
+            jiff::Timestamp::now()
+        ),
+        Handled::Done
+    );
+    let said = registry.0.borrow();
+    let [ChatSend::Message { text, .. }] = said.as_slice() else {
+        panic!("{said:?}")
+    };
+    assert_eq!(
+        text,
+        "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."
+    );
+    assert_eq!(decision(&dir, D1).state, DecisionState::Open);
 }
 
 #[test]
-#[ignore = "TC03: a digest has one labelled line and button per folded item, and each sends that item in full"]
 fn tc03_a_digest_has_one_button_per_folded_item_that_sends_it_in_full() {
-    unimplemented!("TC03")
+    // The registry folds rings past the budget and composes the digest
+    // from them (D18); what the machine owes it is each ring whole, with
+    // a label to line up by. A brief longer than a message goes in full
+    // across messages, in order.
+    let (_home, _sessions, dir) = home("digest", "steer");
+    let registry = Registry::default();
+    let one = rung(&dir, &registry, D1);
+    let two = rung(&dir, &registry, D2);
+    let line = |m: &ChatSend| match m {
+        ChatSend::Message { label, text, .. } => chat::digest_line(label.as_ref(), text),
+        _ => panic!(),
+    };
+    let (a, b) = (line(&one[0]), line(&two[0]));
+    assert_eq!(
+        a,
+        "studio · storefront · Decision — Which payment provider?"
+    );
+    assert!(
+        b.starts_with("studio · storefront · Decision — Which payment provider?"),
+        "{b}"
+    );
+    let ChatSend::Message { text, .. } = &one[0] else {
+        panic!()
+    };
+    assert_eq!(text, "Which payment provider?", "the ring in full");
+
+    let long: String = (0..1200).map(|i| format!("line {i}\n")).collect();
+    let spoken = gruntas_harness::sync::chat::plain(None, "Brief", &long);
+    let parts =
+        gruntas_harness::sync::chat::messages("studio", Class::Brief, &"ab".repeat(16), &spoken);
+    assert!(parts.len() > 1);
+    let joined: Vec<String> = parts
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { text, .. } => text.clone(),
+            _ => panic!(),
+        })
+        .collect();
+    assert!(joined.iter().all(|t| t.chars().count() <= chat::MAX_BODY));
+    assert_eq!(
+        joined.join("\n").split_whitespace().collect::<Vec<_>>(),
+        long.split_whitespace().collect::<Vec<_>>()
+    );
+    let ids: std::collections::BTreeSet<_> = parts
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { id, .. } => id.clone(),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(ids.len(), parts.len(), "each message has its own id");
+    assert!(parts.iter().all(|m| m.check().is_ok()));
 }
 
 // TC04 — Message a session by replying, and report back what it did.
