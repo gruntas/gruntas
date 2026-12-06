@@ -1,0 +1,250 @@
+//! The chat on the machine that owns the item (the chat-first Telegram
+//! spec, D3, D8, D16, D18, R-TC-3, R-TC-10): what a ring says in the chat,
+//! and a tap or a reply on it answering its decision.
+//!
+//! **What a ring says** (`Spoken`, built where the ring is queued, kept in
+//! its outbox entry until the registry takes it): the question and one
+//! button per option for a decision marked reversible, one "Approve with
+//! Face ID" button for one that is not; a rule's answer with the options
+//! to override it; a permission prompt's tool and input with Deny, and
+//! "Allow with Face ID" where `permissionPrompts` is `allow`; a failed
+//! list's reason, a lost holder's list, a finished list's title, a waiting
+//! session's last status, the brief and the wrap whole (split across
+//! messages), a failed plan step's reason. `rings::flush` writes each as a
+//! `ChatSend::Message` labelled "<machine> · <project> · <kind>" with the
+//! ring's class, so the registry holds it to quiet hours, the budget and
+//! the digest (D18); a registry without the chat's routes gets today's
+//! content-free ring.
+//!
+//! **What a tap or a reply does** (`handle`): the update is read as
+//! `ChatUpdate::act`, admitted by this machine's `remote` and the
+//! decision's reversibility (`ChatAct::admit`), and answers the decision as
+//! the person, `via: telegram`. The ring's message becomes "Answered: …"
+//! with no buttons; a refusal, a decision no longer open and one already
+//! answered are said in a message in words. An update that is not a decision
+//! answer is not this module's: it is `Handled::Later`, and stays with the
+//! registry.
+
+use super::rings::{self, Ringer, Unsent};
+use crate::daemon::lists::Store;
+use gruntas_client::chat::{self, Act, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::host_command::DecideRequest;
+use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
+use gruntas_client::permission;
+use gruntas_client::ring::Class;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// A ring's content, before it has a machine's label: what the message
+/// says and shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spoken {
+    /// The project's short name, if the ring is about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// What the message is: "Decision", "Permission", "List failed", …
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Btn>,
+    /// What a reply or a press goes to; none for a message a reply to
+    /// goes to Gruntas with (D8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ChatItem>,
+}
+
+/// A button as a ring's content names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Btn {
+    /// One of a decision's options.
+    Option { id: String, text: String },
+    /// Deny a permission prompt.
+    Deny,
+    /// "Approve with Face ID": opens the Mini App on the ring's item.
+    FaceId { text: String },
+}
+
+/// The project's short name: the last part of its origin, as the label
+/// carries it.
+pub fn project_name(project: &str) -> Option<String> {
+    let last = project.rsplit('/').next().map(lists::clean).filter(|s| !s.is_empty())?;
+    Some(cut(&last, chat::MAX_SHORT))
+}
+
+fn cut(s: &str, most: usize) -> String {
+    if s.chars().count() <= most { s.to_string() } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
+}
+
+fn body(s: &str) -> String {
+    cut(&lists::clean(s), chat::MAX_BODY)
+}
+
+fn label_of(d: &Decision) -> String {
+    d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// What an answer says in words: an option's label, or the person's own.
+fn said(d: &Decision, choice: &Choice) -> String {
+    match choice {
+        Choice::Option(id) => d.options.iter().find(|o| o.id == *id).map_or_else(|| id.clone(), |o| o.label.clone()),
+        Choice::Text(t) => t.clone(),
+    }
+}
+
+fn option_buttons(d: &Decision) -> Vec<Btn> {
+    d.options.iter().map(|o| Btn::Option { id: o.id.clone(), text: cut(&lists::clean(&o.label), chat::MAX_SHORT) }).collect()
+}
+
+/// A decision's ring (D8): the question; its options as buttons when it
+/// is marked reversible, one Face ID button when it is not.
+pub fn decision(d: &Decision) -> Spoken {
+    let buttons = if d.reversible { option_buttons(d) } else { vec![Btn::FaceId { text: "Approve with Face ID".into() }] };
+    let text = if d.reversible { body(&d.question) } else { body(&format!("{}\nOptions: {}", d.question, label_of(d))) };
+    Spoken { project: project_name(&d.project), kind: "Decision".into(), text, buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+}
+
+/// A rule's answer's ring: the answer, and the options to override it with.
+pub fn rule_answer(d: &Decision) -> Spoken {
+    let given = d.answer.as_ref().map_or_else(|| "an answer".to_string(), |a| said(d, &a.choice));
+    let text = body(&format!("Answered under your rule: {given}.\n{}", d.question));
+    Spoken { project: project_name(&d.project), kind: "Rule answer".into(), text, buttons: option_buttons(d), item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+}
+
+/// A permission prompt's ring: the tool and its input; Deny, and Allow with
+/// Face ID where this machine's `permissionPrompts` is `allow` and the
+/// prompt is not deny-only.
+pub fn permission_prompt(d: &Decision, allow: bool) -> Option<Spoken> {
+    let p = d.permission.as_deref()?;
+    let input = p.input.as_ref().map_or_else(|| "(input left out)".to_string(), |v| v.to_string());
+    let mut buttons = vec![Btn::Deny];
+    if allow && !p.deny_only {
+        buttons.push(Btn::FaceId { text: "Allow with Face ID".into() });
+    }
+    Some(Spoken { project: project_name(&d.project), kind: "Permission".into(), text: body(&format!("{}: {input}", p.tool)), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) })
+}
+
+/// A message with no buttons and no item.
+pub fn plain(project: Option<String>, kind: &str, text: &str) -> Spoken {
+    Spoken { project, kind: kind.into(), text: text.to_string(), buttons: Vec::new(), item: None }
+}
+
+/// What the machine's `Label` is for a ring's `Spoken`.
+pub fn label(machine: &str, s: &Spoken) -> Label {
+    Label { machine: machine.into(), project: s.project.clone(), session: None, kind: s.kind.clone() }
+}
+
+/// The id of the `part`th message of the ring with `nonce`: derived, so a
+/// ring sent again after a failure names the messages it did the first time.
+pub fn message_id(nonce: &str, part: usize) -> String {
+    let n = format!("{}{:04x}", &nonce[..28.min(nonce.len())], part % 0x10000);
+    format!("{}-{}-{}-{}-{}", &n[..8], &n[8..12], &n[12..16], &n[16..20], &n[20..32])
+}
+
+/// The messages that say `s` for the ring `nonce` of `class`, as machine
+/// `machine`: the text split across messages at the limit (D8), buttons and
+/// item on the first.
+pub fn messages(machine: &str, class: Class, nonce: &str, s: &Spoken) -> Vec<ChatSend> {
+    let parts = chat::split(&s.text);
+    let parts = if parts.is_empty() { vec!["(nothing to say)".to_string()] } else { parts };
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let first = i == 0;
+            let buttons = if first {
+                s.buttons
+                    .iter()
+                    .map(|b| match b {
+                        Btn::Option { id, text } => Button::Press { text: text.clone(), reference: chat::Press::Option(id.clone()).reference() },
+                        Btn::Deny => Button::Press { text: "Deny".into(), reference: chat::Press::Deny.reference() },
+                        Btn::FaceId { text } => Button::FaceId { text: text.clone(), nonce: nonce.to_string() },
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ChatSend::Message { id: message_id(nonce, i), label: Some(label(machine, s)), text, buttons, item: if first { s.item.clone() } else { None }, ring: Some(class) }
+        })
+        .collect()
+}
+
+/// This machine, as it takes a chat act.
+pub struct Machine<'a> {
+    /// The daemon's directory.
+    pub dir: &'a Path,
+    /// The session logs, `config.json` beside them.
+    pub sessions: &'a Path,
+    /// The machine's name, as a label and a refusal carry it.
+    pub name: &'a str,
+    /// The person, as the registry names them: whose answer it is.
+    pub user: &'a str,
+    pub device: &'a DeviceId,
+}
+
+/// What became of an update.
+#[derive(Debug, PartialEq)]
+pub enum Handled {
+    /// Taken, whatever it came to: the registry may drop it.
+    Done,
+    /// Not this module's, or not sayable yet: the registry keeps it.
+    Later,
+}
+
+/// `update` taken at `now`, answers sent through `to`.
+pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timestamp) -> Handled {
+    let Ok(act) = update.check().and_then(|()| update.act()) else { return Handled::Done };
+    let (decision, choice) = match &act.act {
+        Act::Answer { decision, choice } => (decision.as_str(), Some(choice.clone())),
+        Act::Deny { decision } => (decision.as_str(), None),
+        _ => return Handled::Later,
+    };
+    let Ok(store) = Store::read(m.dir, now) else { return Handled::Later };
+    let say = |text: String, buttons: Vec<Button>, project: Option<String>| -> Handled {
+        let msg = ChatSend::Message { id: message_id(&gruntas_client::ring::nonce(), 0), label: Some(Label { machine: m.name.into(), project, session: None, kind: "Decision".into() }), text, buttons, item: None, ring: None };
+        match to.chat(&msg) {
+            Ok(()) | Err(Unsent::Final(_)) => Handled::Done,
+            Err(_) => Handled::Later,
+        }
+    };
+    let Some(d) = store.decision(decision) else { return say("This is no longer open.".into(), Vec::new(), None) };
+    let project = project_name(&d.project);
+    let choice = match choice {
+        Some(c) => c,
+        None if d.permission.is_some() => Choice::Option(permission::DENY.into()),
+        None => return say("That isn't a permission prompt.".into(), Vec::new(), project),
+    };
+    if let Err(refusal) = act.admit(super::remote::level(m.sessions), m.name, d.reversible) {
+        let faceid = match refusal {
+            ChatRefusal::NeedsFaceId => rings::rung_for(m.dir, &d.id).into_iter().next().map(|r| Button::FaceId { text: "Approve with Face ID".into(), nonce: r.nonce }).into_iter().collect(),
+            ChatRefusal::RemoteTooLow { .. } => Vec::new(),
+        };
+        return say(refusal.to_string(), faceid, project);
+    }
+    // The answer is the person's, by the chat: the message's id is in
+    // host.log, as the answer's `via` has no room for it (D25).
+    let request = DecideRequest { decision: d.id.clone(), choice: choice.clone(), origin: chat::ChatAct::origin(), approval: None };
+    let user = m.user;
+    eprintln!("gruntas: chat message {} answered decision {} on this machine", act.message, d.id);
+    match super::lists::answer_with(m.dir, m.sessions, user, &m.device.to_string(), &request, now, None, |_| Ok(())) {
+        Ok(Ok(done)) => {
+            let words = chat::answered(&said(&done, &choice));
+            for r in rings::rung_for(m.dir, &done.id) {
+                let Some(said) = r.said else { continue };
+                let edit = ChatSend::Edit { of: message_id(&r.nonce, 0), label: Some(Label { machine: m.name.into(), project: said.project, session: None, kind: said.kind }), text: words.clone(), buttons: Vec::new() };
+                // A ring never sent (it went content-free, or is still
+                // waiting) has no message to edit.
+                let _ = to.chat(&edit);
+            }
+            Handled::Done
+        }
+        Ok(Err(Refusal::AlreadyAnswered { .. })) => say("This was already answered.".into(), Vec::new(), project),
+        Ok(Err(Refusal::UnknownDecision(_))) => say("This is no longer open.".into(), Vec::new(), project),
+        Ok(Err(r)) if d.state != DecisionState::Open => say(format!("This was already answered. ({r})"), Vec::new(), project),
+        Ok(Err(r)) => say(r.to_string(), Vec::new(), project),
+        Err(_) => Handled::Later,
+    }
+}

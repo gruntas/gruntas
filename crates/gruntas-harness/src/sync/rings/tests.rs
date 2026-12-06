@@ -59,7 +59,7 @@ fn task(id: &str, state: TaskState) -> Task {
 /// publisher does.
 fn look_at(dir: &Path, watch: &mut changes::Watch, tasks: &[Task], record: Option<&AssistantRecord>, now: Timestamp) {
     watch.observe(dir, tasks, now);
-    observe(dir, tasks, record, &me(), now).unwrap();
+    observe(dir, tasks, record, &me(), false, now).unwrap();
 }
 
 /// A recording stand-in for the registry that can be down.
@@ -347,7 +347,7 @@ fn tg06_an_unreadable_file_is_not_saved_over() {
     let (outbox, nonces) = (std::fs::read(d.join(FILE)).unwrap(), std::fs::read(d.join(NONCES)).unwrap());
     std::fs::write(d.join(FILE), b"{not json").unwrap();
     assert!(ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "m".into() }, "f", t0).is_err());
-    assert!(observe(d, &[], None, &me(), t0).is_err());
+    assert!(observe(d, &[], None, &me(), false, t0).is_err());
     assert!(flush(d, &Rang::default(), "laptop", &me(), t0).is_err());
     assert_eq!(std::fs::read(d.join(NONCES)).unwrap(), nonces, "the nonces kept");
     std::fs::write(d.join(FILE), &outbox).unwrap();

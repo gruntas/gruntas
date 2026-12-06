@@ -348,7 +348,8 @@ impl Designated {
                 // restarted, sent again since `answered` is not kept.
                 if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
                     let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
-                    if let Err(e) = crate::sync::rings::ring(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now) {
+                    let spoken = crate::sync::chat::plain(None, "Plan failed", &format!("Step {} of the plan failed: {}.", s.index + 1, outcome.trim_start_matches("refused: ")));
+                    if let Err(e) = crate::sync::rings::ring_saying(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now, Some(spoken)) {
                         self.say(format!("a failed plan step was not rung: {e}"));
                     }
                 }
@@ -467,12 +468,16 @@ impl Designated {
         // D7, D13); a brief the person asked for is answered where they
         // asked.
         let rung = match kind {
-            RunKind::Brief => Some((Class::Brief, crate::sync::rings::Item::Brief { brief: id.clone() })),
-            RunKind::Wrap => Some((Class::Wrap, crate::sync::rings::Item::Wrap { wrap: id.clone() })),
+            RunKind::Brief => Some((Class::Brief, "Brief", crate::sync::rings::Item::Brief { brief: id.clone() })),
+            RunKind::Wrap => Some((Class::Wrap, "Evening wrap", crate::sync::rings::Item::Wrap { wrap: id.clone() })),
             _ => None,
         };
-        if let Some((class, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
-            && let Err(e) = crate::sync::rings::ring(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now)
+        if let Some((class, label, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
+            && let Err(e) = {
+                // Their full text, which the chat splits across messages (D8).
+                let spoken = ended.as_ref().ok().map(|end| crate::sync::chat::plain(None, label, &end.output));
+                crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken)
+            }
         {
             self.say(format!("the {} was not rung: {e}", word(kind)));
         }
