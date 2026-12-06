@@ -820,10 +820,17 @@ pub mod tool {
     pub const ANSWER: &str = "assistant_answer";
     /// Schedule a follow-up.
     pub const FOLLOW_UP: &str = "assistant_follow_up";
+    /// Message a session on the chat message's word (the chat-first
+    /// Telegram spec, D14): a chat request run's only.
+    pub const MESSAGE: &str = "assistant_message";
+    /// Interrupt a session on the chat message's word (D14).
+    pub const INTERRUPT: &str = "assistant_interrupt";
+    /// Answer a reversible decision on the chat message's word (D14).
+    pub const DECIDE: &str = "assistant_decide";
 }
 
 /// The allow-list (D5): a run's tools equal this set exactly.
-pub const TOOLS: [&str; 13] = [
+pub const TOOLS: [&str; 16] = [
     tool::STATUS,
     tool::CHANGES,
     tool::TRANSCRIPT,
@@ -837,6 +844,9 @@ pub const TOOLS: [&str; 13] = [
     tool::PROPOSE_PLAN,
     tool::ANSWER,
     tool::FOLLOW_UP,
+    tool::MESSAGE,
+    tool::INTERRUPT,
+    tool::DECIDE,
 ];
 
 /// Whether `tools`, the names a run reports, are the allow-list exactly:

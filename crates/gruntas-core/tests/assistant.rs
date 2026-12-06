@@ -309,6 +309,40 @@ fn as01_the_basis_check_judges_the_sender() {
     assert_eq!(refusal(&target(&r, &p, "phone").0, &sent).code(), "not_in_reach");
 }
 
+/// TC06 (the chat-first Telegram spec, D14): an act on a chat message's
+/// word passes on designation, epoch, reach and the setting, with no lease
+/// running and no rule or plan; it returns the message's id. A rule or a
+/// plan step citing the chat message is refused as the wrong basis.
+#[test]
+fn tc06_the_basis_check_judges_an_act_on_the_chats_word() {
+    let p = person();
+    let r = record(&p);
+    let (t, _) = target(&r, &p, "laptop");
+    let (studio, laptop) = (p.device("studio").id(), p.device("laptop").id());
+    let origin = assistant();
+    let chat = Basis { epoch: 1, cites: Cites::Chat { message: 812 } };
+    let sent = Sent { from: &studio, origin: &origin, basis: &chat };
+    assert_eq!(basis::chat_act(&t, &sent), Ok(812));
+    // No lease needed: long after it lapsed, and before it starts.
+    let lapsed = Target { now: "2027-03-01T08:00:00Z".parse().unwrap(), ..target(&r, &p, "laptop").0 };
+    assert_eq!(basis::chat_act(&lapsed, &sent), Ok(812));
+    let code = |t: &Target<'_>, s: &Sent<'_>| basis::chat_act(t, s).unwrap_err().code();
+    assert_eq!(code(&Target { setting: Setting::Off, ..target(&r, &p, "laptop").0 }, &sent), "assistant_setting_off");
+    assert_eq!(code(&t, &Sent { from: &laptop, ..sent }), "not_designated");
+    let person_origin = Origin { kind: OriginKind::Person, ..assistant() };
+    assert_eq!(code(&t, &Sent { origin: &person_origin, ..sent }), "not_assistant", "the person's own origin is the target's to give, never the command's");
+    let old = Basis { epoch: 0, ..chat.clone() };
+    assert_eq!(code(&t, &Sent { basis: &old, ..sent }), "old_epoch");
+    assert_eq!(code(&target(&AssistantRecord { epoch: 2, ..r.clone() }, &p, "laptop").0, &Sent { basis: &Basis { epoch: 2, ..chat.clone() }, ..sent }), "assistant_off");
+    assert_eq!(code(&target(&r, &p, "phone").0, &sent), "not_in_reach");
+    let rule = rule_basis(1);
+    assert_eq!(code(&t, &Sent { basis: &rule, ..sent }), "wrong_basis");
+    // Neither a rule answer nor a plan step passes on the chat's word.
+    assert_eq!(basis::rule_answer(&t, &sent, &a_decision(), &Choice::Option("a".into())).unwrap_err().code(), "wrong_basis");
+    let step = plan(&p).steps[0].clone();
+    assert_eq!(basis::plan_step(&t, &sent, &step, &mut |_| true).unwrap_err().code(), "wrong_basis");
+}
+
 fn plan(p: &Person) -> Plan {
     let laptop = p.device("laptop").id().to_string();
     Plan {
@@ -453,8 +487,8 @@ fn as01_decisions_take_a_kind_and_older_peers_read_the_new_fields() {
 /// reporting one more, one fewer or one twice is not.
 #[test]
 fn as01_the_allow_list_is_exactly_the_assistants_tools() {
-    assert_eq!(TOOLS.len(), 13);
-    assert_eq!(TOOLS.iter().collect::<std::collections::BTreeSet<_>>().len(), 13);
+    assert_eq!(TOOLS.len(), 16);
+    assert_eq!(TOOLS.iter().collect::<std::collections::BTreeSet<_>>().len(), 16);
     assert!(TOOLS.iter().all(|t| t.starts_with("assistant_")));
     assistant::exactly_allowed(TOOLS).unwrap();
     let mut more = TOOLS.to_vec();

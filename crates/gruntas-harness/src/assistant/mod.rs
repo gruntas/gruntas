@@ -145,6 +145,9 @@ Plain text, short paragraphs, no headings, at most 600 words. Your final message
 
 const REQUEST: &str = "This is a request run: the person asked you something (the request in the inputs). \
 Answer it from the inputs and your tools. If the person gives an intent that needs agents to act, propose a plan with assistant_propose_plan and say that `gruntas ok <plan>` approves it. \
+When the person writes in the chat, you may instead do what their message itself asks: message a session (assistant_message), stop one (assistant_interrupt) or answer a decision with one of its options (assistant_decide), only as far as the message asks and nothing more. \
+Name the session or decision with the person's own words for it (its machine, project, branch or question); when the words fit more than one, the tool lists them: ask the person which one they mean and act on none. \
+Say what you did and to whom, with the label the tool answered; when a machine refuses, say so in plain words with the fix it names. \
 Your final message is the reply, exactly as the person will read it.";
 
 const PLAN: &str = "This is a plan run: the person gave an intent (the request in the inputs). \
@@ -264,6 +267,9 @@ fn description(name: &str) -> &'static str {
         PROPOSE_PLAN => "Propose a plan of exact steps for the person to approve on a terminal.",
         ANSWER => "Answer a decision under an accepted rule, citing it.",
         FOLLOW_UP => "Schedule a follow-up.",
+        MESSAGE => "In a chat request only: give a session text, as far as the person's chat message asks. Takes session (the person's words for it) and text.",
+        INTERRUPT => "In a chat request only: stop a session's running turn, as the person's chat message asks. Takes session (the person's words for it).",
+        DECIDE => "In a chat request only: answer a reversible decision with one of its options, as the person's chat message asks. Takes decision (the person's words for it) and option (its id or label).",
         _ => "",
     }
 }

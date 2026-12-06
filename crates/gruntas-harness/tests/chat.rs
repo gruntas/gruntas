@@ -1232,7 +1232,7 @@ mod tc05 {
         fn remote(&self) -> Remote {
             self.remote
         }
-        fn ask(&self, text: &str, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+        fn ask(&self, text: &str, _message: i64, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
             if *self.refuses.lock().unwrap() {
                 return HostAnswer::refused("busy", "too little of this request's time is left to run it (this one was not counted)");
             }
@@ -1325,7 +1325,8 @@ mod tc05 {
         use gruntas_client::assistant::tool;
         let read = |s: &str, _: Option<&str>| Ok(json!({ "session": s, "text": "[you] hi" }));
         let t = json!({ "machine": "studio", "session": "01a0ec7b-0000-7000-8000-0000000000b2" });
-        let gated = |remote| Gated { inner: &Inner, remote, me: vec!["ab".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }, { "name": "laptop", "online": false }] }), read: &read };
+        let ask = |_: &str, _: &gruntas_client::host_command::HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let gated = |remote| Gated { inner: &Inner, remote, me: vec!["ab".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }, { "name": "laptop", "online": false }] }), read: &read, acts: gruntas_harness::assistant::chat::Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &ask) };
         for remote in [Remote::Answer, Remote::Steer] {
             let g = gated(remote);
             assert_eq!(g.call(tool::STATUS, &json!({})).await.unwrap()["machines"].as_array().unwrap().len(), 2, "status needs no more than steer");
@@ -1426,33 +1427,313 @@ mod tc05 {
 }
 
 // TC06 — Let Gruntas act on what the person writes: message, interrupt, answer.
+//
+// A chat run's acting tools (`assistant::chat::Acts`, through `Gated` and the
+// ledger) on the designated machine, studio, each act sent to the machine
+// that holds its target and judged there by the target's own code
+// (`sync::acts::act`), with the registry's transport stood in by a call.
 
-#[test]
-#[ignore = "TC06: \"Tell <session> to <x>\" delivers to that session and replies with what was sent and to whom; the act is in the ledger with the chat message id"]
-fn tc06_tell_a_session_delivers_and_the_ledger_has_the_chat_message_id() {
-    unimplemented!("TC06")
-}
+#[cfg(unix)]
+mod tc06 {
+    use gruntas_client::assistant::basis::{Cites, Setting, Target};
+    use gruntas_client::assistant::fake::Person;
+    use gruntas_client::assistant::{tool, AssistantRecord};
+    use gruntas_client::host_command::{HostAnswer, HostCommand};
+    use gruntas_client::lists::{DecisionState, NewDecision};
+    use gruntas_client::protocol::OriginKind;
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::assistant::chat::{run_name, Acts, Gated, Known};
+    use gruntas_harness::assistant::ledger::{Ledger, Ledgered};
+    use gruntas_harness::assistant::{OpenDecision, Tools};
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::sync::acts::{act, Here};
+    use gruntas_harness::sync::god::inbox::Steer;
+    use jiff::Timestamp;
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
-#[test]
-#[ignore = "TC06: \"Stop <session>\" interrupts it; with nothing running it says so"]
-fn tc06_stop_a_session_interrupts_it_or_says_nothing_runs() {
-    unimplemented!("TC06")
-}
+    const NOW: &str = "2026-12-06T12:00:00Z";
+    /// Long before: a chat act needs no running lease.
+    const LEASE: &str = "2026-10-01T08:00:00Z";
+    const PROJECT: &str = "github.com/acme/storefront";
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000bb";
+    const CHECKOUT: &str = "0190f3c2-0000-7000-8000-0000000000c1";
+    const BILLING: &str = "0190f3c2-0000-7000-8000-0000000000c2";
+    const ELSEWHERE: &str = "0190f3c2-0000-7000-8000-0000000000c3";
+    /// The chat message the person wrote, as the desk took it.
+    const MESSAGE: i64 = 812;
 
-#[test]
-#[ignore = "TC06: \"Answer <decision> with <option>\" answers a reversible decision; a non-reversible one gets the Face ID button"]
-fn tc06_answer_a_reversible_decision_or_send_the_face_id_button() {
-    unimplemented!("TC06")
-}
+    fn now() -> Timestamp {
+        NOW.parse().unwrap()
+    }
 
-#[test]
-#[ignore = "TC06: two sessions matching the words get a question back, not an act"]
-fn tc06_an_ambiguous_target_gets_a_question_back() {
-    unimplemented!("TC06")
-}
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-tc06-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
 
-#[test]
-#[ignore = "TC06: a target with assistant off, out of reach, or below the needed remote refuses, and Gruntas relays the refusal in words"]
-fn tc06_a_target_that_refuses_is_relayed_in_words() {
-    unimplemented!("TC06")
+    /// A target machine as its daemon holds it: its lists and rings, its
+    /// settings, and what it delivered to its sessions.
+    struct Machine {
+        name: &'static str,
+        dir: PathBuf,
+        remote: Remote,
+        setting: Setting,
+        running: bool,
+        /// Its sessions can't be steered (no mod, say).
+        unsteerable: bool,
+        steers: Mutex<Vec<(String, Steer)>>,
+    }
+
+    impl Machine {
+        fn new(name: &'static str) -> Machine {
+            Machine { name, dir: dir(name), remote: Remote::Steer, setting: Setting::On, running: true, unsteerable: false, steers: Mutex::default() }
+        }
+
+        /// A decision opened in its lists: its id.
+        fn decision(&self, n: u8, question: &str, reversible: bool) -> String {
+            Store::update(&self.dir, now(), |s| {
+                if s.list(PROJECT, "ship").is_none() {
+                    s.put(PROJECT, "ship", Claim { title: "Ship checkout".into(), holder: HOLDER.into(), ..Claim::default() }, now())?;
+                }
+                let new = NewDecision { key: format!("k{n}"), question: question.into(), options: vec!["Stripe".into(), "PayPal".into()], reversible, ..NewDecision::default() };
+                s.ask(PROJECT, "ship", new, HOLDER, now(), || format!("0190f3c2-0000-4000-8000-0000000000{n:02x}")).map(|d| d.id.clone())
+            })
+            .unwrap()
+            .unwrap()
+        }
+
+        fn open(&self) -> Vec<OpenDecision> {
+            let s = Store::read(&self.dir, now()).unwrap();
+            s.decisions().iter().filter(|d| d.state == DecisionState::Open).map(|d| OpenDecision { machine: String::new(), decision: d.clone() }).collect()
+        }
+    }
+
+    /// The person's machines: studio designated, reaching itself and
+    /// laptop; desk outside its reach.
+    struct World {
+        p: Person,
+        record: AssistantRecord,
+        machines: Vec<Machine>,
+        /// Every command studio sent, to which machine.
+        sent: Mutex<Vec<(String, HostCommand)>>,
+    }
+
+    impl World {
+        fn new(machines: Vec<Machine>) -> World {
+            let p = Person::new("person-1", &["studio", "laptop", "desk"]);
+            let record = p.designated("studio", &["studio", "laptop"], LEASE);
+            World { p, record, machines, sent: Mutex::default() }
+        }
+
+        fn id(&self, name: &str) -> String {
+            self.p.device(name).id().to_string()
+        }
+
+        fn machine(&self, name: &str) -> &Machine {
+            self.machines.iter().find(|m| m.name == name).unwrap()
+        }
+
+        fn session(&self, on: &str, session: &str, branch: &str, summary: &str) -> Known {
+            Known { machine: self.id(on), name: on.into(), online: true, session: session.into(), project: Some(PROJECT.into()), branch: Some(branch.into()), summary: Some(summary.into()) }
+        }
+
+        /// What the target does with a command studio sent: its own judge.
+        fn ask(&self, to: &str, command: &HostCommand) -> Result<HostAnswer, (String, String)> {
+            self.sent.lock().unwrap().push((to.to_string(), command.clone()));
+            let Some(m) = self.machines.iter().find(|m| self.id(m.name) == to) else { return Err(("host_silent".into(), "no answer".into())) };
+            let t = Target { record: &self.record, machine: self.p.device(m.name).id(), setting: m.setting, now: now() };
+            let used = m.dir.join("assistant");
+            let steerable = |session: &str| if m.unsteerable { Err(HostAnswer::refused("cant_steer", format!("can't steer session {session} yet: no mod reads its inbox"))) } else { Ok(()) };
+            let here = Here { target: &t, remote: m.remote, name: m.name, dir: &m.dir, user: &self.p.id, used: &used, steerable: &steerable };
+            let deliver = |session: &str, s: &Steer| {
+                if matches!(s, Steer::Interrupt { .. }) && !m.running {
+                    return HostAnswer::refused("nothing_running", format!("nothing is running in session {session}"));
+                }
+                m.steers.lock().unwrap().push((session.to_string(), s.clone()));
+                HostAnswer::Delivered { session: session.into() }
+            };
+            Ok(act(&here, &self.p.device("studio").id(), "00000000-0000-4000-8000-00000000c0de", command.clone(), &deliver))
+        }
+    }
+
+    struct Inner;
+    impl Tools for Inner {
+        fn call<'a>(&'a self, name: &'a str, _: &'a Value) -> gruntas_harness::engine::BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async move { Err(format!("{name} is not one of a request run's tools")) })
+        }
+    }
+
+    /// One tool call of a chat run carrying out `MESSAGE`, through the
+    /// ledger in `ledger_dir`, as the run on studio makes it.
+    async fn call(w: &World, sessions: Vec<Known>, decisions: Vec<OpenDecision>, ledger_dir: &Path, name: &str, args: Value) -> Result<Value, String> {
+        let ask = |to: &str, c: &HostCommand| w.ask(to, c);
+        let names = ["studio", "laptop", "desk"].iter().map(|n| (w.id(n), n.to_string())).collect();
+        let read = |_: &str, _: Option<&str>| Err("not read here".to_string());
+        let acts = Acts::new(MESSAGE, w.record.epoch, sessions, decisions, names, &ask);
+        let gated = Gated { inner: &Inner, remote: Remote::Steer, me: vec![w.id("studio"), "studio".into()], status: json!({}), read: &read, acts };
+        let ledger = Ledger::open(ledger_dir, now()).unwrap();
+        let ledgered = Ledgered { ledger: &ledger, run: run_name(MESSAGE, "a1b2c3d4"), tools: &gated };
+        ledgered.call(name, &args).await
+    }
+
+    fn entries(ledger_dir: &Path) -> Vec<gruntas_client::assistant::LedgerEntry> {
+        Ledger::read(ledger_dir).unwrap().page(None, now()).unwrap().entries
+    }
+
+    #[tokio::test]
+    async fn tc06_tell_a_session_delivers_and_the_ledger_has_the_chat_message_id() {
+        let w = World::new(vec![Machine::new("laptop")]);
+        let ledger = dir("tell-ledger");
+        let sessions = vec![w.session("laptop", CHECKOUT, "feature/checkout", "wiring the checkout page"), w.session("laptop", BILLING, "fix/invoices", "billing emails")];
+        // The run claims another message: the act cites the desk's.
+        let done = call(&w, sessions, Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "the checkout one", "text": "use Stripe", "chatMessage": 999 })).await.unwrap();
+        assert_eq!((done["sent"].as_str(), done["to"].as_str()), (Some("use Stripe"), Some("laptop · storefront · feature/checkout · Session")), "{done}");
+        // Delivered to that session, as the person's message via telegram.
+        let steers = w.machine("laptop").steers.lock().unwrap();
+        let [(session, Steer::Message { text, origin, .. })] = steers.as_slice() else { panic!("one message: {steers:?}") };
+        assert_eq!((session.as_str(), text.as_str(), origin.kind, origin.via.as_deref(), origin.role), (CHECKOUT, "use Stripe", OriginKind::Person, Some("telegram"), None));
+        let sent = w.sent.lock().unwrap();
+        let [(to, HostCommand::PlanStep(p))] = sent.as_slice() else { panic!("{sent:?}") };
+        assert_eq!((to.as_str(), &p.basis.cites), (w.id("laptop").as_str(), &Cites::Chat { message: MESSAGE }));
+        // In the ledger, its run naming the chat message.
+        let e = entries(&ledger);
+        assert_eq!((e.len(), e[0].tool.as_str(), e[0].outcome.as_str()), (1, tool::MESSAGE, "ok"));
+        assert!(e[0].run.starts_with(&format!("chat-{MESSAGE}-")) && e[0].summary.contains("use Stripe"), "{:?}", e[0]);
+    }
+
+    #[tokio::test]
+    async fn tc06_stop_a_session_interrupts_it_or_says_nothing_runs() {
+        let w = World::new(vec![Machine::new("laptop")]);
+        let sessions = vec![w.session("laptop", CHECKOUT, "feature/orders", "migrating the orders table")];
+        let ledger = dir("stop-ledger");
+        let done = call(&w, sessions.clone(), Vec::new(), &ledger, tool::INTERRUPT, json!({ "session": "the orders migration" })).await;
+        assert!(done.unwrap_err().contains("No session matches"), "\"migration\" is not in its words: nothing is guessed");
+        let done = call(&w, sessions.clone(), Vec::new(), &ledger, tool::INTERRUPT, json!({ "session": "orders" })).await.unwrap();
+        assert_eq!(done["interrupted"], "laptop · storefront · feature/orders · Session");
+        assert!(matches!(w.machine("laptop").steers.lock().unwrap().as_slice(), [(s, Steer::Interrupt { origin, .. })] if s == CHECKOUT && origin.via.as_deref() == Some("telegram")));
+        // Nothing running: said so, and nothing was delivered.
+        let mut idle = Machine::new("laptop");
+        idle.running = false;
+        let w = World { machines: vec![idle], ..w };
+        let e = call(&w, sessions, Vec::new(), &ledger, tool::INTERRUPT, json!({ "session": "orders" })).await.unwrap_err();
+        assert!(e.contains("laptop refused") && e.contains("nothing is running"), "{e}");
+        assert!(w.machine("laptop").steers.lock().unwrap().is_empty());
+        assert_eq!(entries(&ledger).last().unwrap().outcome, "refused");
+    }
+
+    #[tokio::test]
+    async fn tc06_answer_a_reversible_decision_or_send_the_face_id_button() {
+        let w = World::new(vec![Machine::new("laptop")]);
+        let laptop = w.machine("laptop");
+        let reversible = laptop.decision(1, "Which payment provider?", true);
+        let fixed = laptop.decision(2, "Drop the old orders table?", false);
+        let decisions: Vec<OpenDecision> = laptop.open().into_iter().map(|o| OpenDecision { machine: w.id("laptop"), ..o }).collect();
+        let ledger = dir("answer-ledger");
+        let done = call(&w, Vec::new(), decisions.clone(), &ledger, tool::DECIDE, json!({ "decision": "payment provider", "option": "stripe" })).await.unwrap();
+        assert_eq!((done["answered"].as_str(), done["to"].as_str()), (Some("Stripe"), Some("laptop · storefront · Decision")), "{done}");
+        let s = Store::read(&laptop.dir, now()).unwrap();
+        let a = s.decision(&reversible).unwrap().answer.clone().unwrap();
+        assert_eq!((a.choice, a.by.kind, a.by.via.as_deref(), a.by.role, a.by.device), (gruntas_client::lists::Choice::Option("a".into()), OriginKind::Person, Some("telegram"), None, w.id("studio")));
+        // Not marked reversible: not answered, rung again with its Face ID button.
+        let e = call(&w, Vec::new(), decisions, &ledger, tool::DECIDE, json!({ "decision": "drop the old orders table", "option": "a" })).await.unwrap_err();
+        assert!(e.contains("isn't marked reversible") && e.contains("Face ID"), "{e}");
+        assert_eq!(Store::read(&laptop.dir, now()).unwrap().decision(&fixed).unwrap().state, DecisionState::Open);
+        let nonces = std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap();
+        assert!(nonces.contains(&fixed), "its ring is queued: {nonces}");
+        assert!(entries(&ledger).iter().all(|e| e.run.starts_with(&format!("chat-{MESSAGE}-"))));
+        // Once answered (by the person, with Face ID), it is closed: said so, never rung again.
+        Store::update(&laptop.dir, now(), |s| s.answer(&fixed, &gruntas_client::lists::Choice::Option("b".into()), gruntas_client::lists::Answerer { user: "person-1".into(), device: "phone".into(), kind: OriginKind::Person, session: None, via: None, role: None }, now()).map(|_| ())).unwrap().unwrap();
+        let before = std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap();
+        let t = Target { record: &w.record, machine: w.p.device("laptop").id(), setting: Setting::On, now: now() };
+        let (used, steerable) = (laptop.dir.join("assistant"), |_: &str| Ok(()));
+        let here = Here { target: &t, remote: Remote::Steer, name: "laptop", dir: &laptop.dir, user: "person-1", used: &used, steerable: &steerable };
+        let answer = gruntas_client::host_command::RuleAnswerRequest { decision: fixed.clone(), choice: gruntas_client::lists::Choice::Option("a".into()), origin: gruntas_harness::sync::plans::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: Cites::Chat { message: MESSAGE + 1 } } };
+        let refused = act(&here, &w.p.device("studio").id(), "00000000-0000-4000-8000-00000000c0df", HostCommand::RuleAnswer(answer), &|_, _| unreachable!());
+        assert!(matches!(&refused, HostAnswer::Refused { code, message } if code == "already_answered" && !message.contains("Face ID") && !message.contains("withdrawn")), "{refused:?}");
+        assert_eq!(std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap(), before, "not rung again");
+    }
+
+    #[tokio::test]
+    async fn tc06_an_ambiguous_target_gets_a_question_back() {
+        let w = World::new(vec![Machine::new("studio"), Machine::new("laptop")]);
+        let sessions = vec![w.session("studio", CHECKOUT, "feature/checkout", "checkout page"), w.session("laptop", ELSEWHERE, "fix/checkout-tax", "checkout taxes")];
+        let ledger = dir("ambiguous-ledger");
+        let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "checkout", "text": "use Stripe" })).await.unwrap_err();
+        assert!(e.starts_with("2 sessions match") && e.contains("studio · storefront · feature/checkout") && e.contains("laptop · storefront · fix/checkout-tax") && e.contains("Ask the person which one"), "{e}");
+        assert!(w.sent.lock().unwrap().is_empty(), "nothing was sent");
+        // An id is no way around it: the person's words say which one.
+        let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, json!({ "session": ELSEWHERE, "text": "use Stripe" })).await.unwrap_err();
+        assert!(e.contains("in the person's words"), "{e}");
+        // Nor do an agent's own words: its summary is never matched.
+        let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "taxes", "text": "use Stripe" })).await.unwrap_err();
+        assert!(e.starts_with("No session matches"), "{e}");
+        assert!(w.sent.lock().unwrap().is_empty(), "nothing was sent");
+        // The person's next words tell them apart.
+        call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "checkout tax", "text": "use Stripe" })).await.unwrap();
+        assert_eq!(w.machine("laptop").steers.lock().unwrap().len(), 1);
+        assert!(w.machine("studio").steers.lock().unwrap().is_empty());
+        // A machine that is offline is said so, nothing sent.
+        let mut asleep = sessions;
+        asleep[1].online = false;
+        let e = call(&w, asleep, Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "the checkout one on laptop", "text": "again" })).await.unwrap_err();
+        assert!(e.contains("laptop is offline"), "{e}");
+        assert_eq!(w.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tc06_a_target_that_refuses_is_relayed_in_words() {
+        let mut off = Machine::new("laptop");
+        off.setting = Setting::Off;
+        let mut answer = Machine::new("studio");
+        answer.remote = Remote::Answer;
+        let w = World::new(vec![off, answer, Machine::new("desk")]);
+        let sessions = vec![w.session("laptop", CHECKOUT, "feature/checkout", "checkout"), w.session("studio", BILLING, "fix/invoices", "invoices"), w.session("desk", ELSEWHERE, "spike/search", "search")];
+        let ledger = dir("refused-ledger");
+        let tell = |s: &str| json!({ "session": s, "text": "use Stripe" });
+        let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, tell("checkout")).await.unwrap_err();
+        assert!(e.contains("laptop refused") && e.contains("assistant setting is off"), "{e}");
+        let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, tell("search")).await.unwrap_err();
+        assert!(e.contains("desk refused") && e.contains("not one the assistant reaches"), "{e}");
+        let e = call(&w, sessions, Vec::new(), &ledger, tool::MESSAGE, tell("invoices")).await.unwrap_err();
+        assert!(e.contains("studio doesn't take this from your phone. On studio, run `gruntas remote steer`."), "{e}");
+        assert!(w.machines.iter().all(|m| m.steers.lock().unwrap().is_empty()), "none delivered");
+        assert!(entries(&ledger).iter().all(|e| e.outcome == "refused"));
+    }
+
+    /// A second delivery of an act, or the same act asked again for the
+    /// same chat message, never acts twice; nor does one that names another
+    /// machine than the one it reached.
+    #[test]
+    fn tc06_an_act_is_done_once_and_only_on_the_machine_it_names() {
+        use gruntas_client::assistant::basis::Basis;
+        use gruntas_client::assistant::Step;
+        use gruntas_client::host_command::PlanStepRequest;
+        let w = World::new(vec![Machine::new("laptop")]);
+        let step = |machine: String, message: i64| HostCommand::PlanStep(PlanStepRequest {
+            step: Step::Message { machine, session: CHECKOUT.into(), text: "use Stripe".into() },
+            origin: gruntas_harness::sync::plans::origin(),
+            basis: Basis { epoch: 1, cites: Cites::Chat { message } },
+        });
+        let laptop = w.id("laptop");
+        assert!(matches!(w.ask(&laptop, &step(laptop.clone(), MESSAGE)), Ok(HostAnswer::Delivered { .. })));
+        let again = w.ask(&laptop, &step(laptop.clone(), MESSAGE)).unwrap();
+        assert!(matches!(&again, HostAnswer::Refused { code, message } if code == "chat_act_used" && message.contains("already")), "{again:?}");
+        // Another chat message asking the same is another act.
+        assert!(matches!(w.ask(&laptop, &step(laptop.clone(), MESSAGE + 1)), Ok(HostAnswer::Delivered { .. })));
+        let elsewhere = w.ask(&laptop, &step(w.id("studio"), MESSAGE + 2)).unwrap();
+        assert!(matches!(&elsewhere, HostAnswer::Refused { code, .. } if code == "step_not_here"), "{elsewhere:?}");
+        assert_eq!(w.machine("laptop").steers.lock().unwrap().len(), 2);
+        // An act refused for its session is not used up: asked again once it can be steered, it is done.
+        let mut stuck = Machine::new("laptop");
+        stuck.unsteerable = true;
+        let w = World { machines: vec![stuck], ..w };
+        let first = w.ask(&laptop, &step(laptop.clone(), MESSAGE)).unwrap();
+        assert!(matches!(&first, HostAnswer::Refused { code, .. } if code == "cant_steer"), "{first:?}");
+        let w = World { machines: vec![Machine { unsteerable: false, ..w.machines.into_iter().next().unwrap() }], ..w };
+        assert!(matches!(w.ask(&laptop, &step(laptop.clone(), MESSAGE)), Ok(HostAnswer::Delivered { .. })));
+    }
 }

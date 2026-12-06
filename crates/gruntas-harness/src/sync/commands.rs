@@ -431,6 +431,10 @@ fn sent_at(created_at: &str) -> Instant {
 #[allow(clippy::too_many_arguments)]
 fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, sent: Instant, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
+    // Gruntas's acts on the chat's word (the chat-first Telegram spec, D14).
+    if super::acts::is_chat_act(&command) {
+        return tell(super::acts::answer(c, host, id, from, command));
+    }
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
         HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
