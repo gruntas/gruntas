@@ -1171,7 +1171,7 @@ mod tc05 {
             self.acked.lock().unwrap().push(id.into());
             Ok(())
         }
-        fn send(&self, s: &ChatSend) -> Result<(), String> {
+        fn send(&self, s: &ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
             self.sent.lock().unwrap().push(s.clone());
             Ok(())
         }
@@ -1272,10 +1272,12 @@ mod tc05 {
         desk(&d, 20, 10_000).pass(&r, &m, now());
         assert_eq!(r.seen(), ["typing", "Gruntas: studio's checkout list is stuck"], "an idle machine: typing, then the reply, labelled as Gruntas");
         assert_eq!(r.acked.lock().unwrap().len(), 1);
-        // A second delivery of the same update is the same update.
+        // A second delivery of the same update is the same update, to a
+        // desk started afresh (a restart) too: acknowledged, not asked again (TC08).
         r.acked.lock().unwrap().clear();
         desk(&d, 20, 10_000).pass(&r, &m, now());
-        assert_eq!(m.asked.lock().unwrap().len(), 2, "a desk of its own has no memory of it");
+        assert_eq!(m.asked.lock().unwrap().len(), 1, "taken once, across a restart");
+        assert_eq!(r.acked.lock().unwrap().len(), 1, "and acknowledged again");
         // A run that takes longer: "Working on it…" first, typing kept up, then the answer.
         let (r, mut m, d) = (Registry::default(), Machine::new(), dir("working"));
         m.takes = Duration::from_millis(400);
