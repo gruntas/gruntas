@@ -473,6 +473,123 @@ mod tc04 {
         assert_eq!(chat.0.borrow().len(), 2);
     }
 
+    /// `key`, a decision `SESSION` asks at `now` in a fresh list.
+    fn opens(daemon: &Path, key: &str, reversible: bool, id: &'static str, now: Timestamp) {
+        let list = Claim {
+            title: "Storefront".into(),
+            holder: SESSION.into(),
+            ..Default::default()
+        };
+        Store::update(daemon, now, |s| s.put(PROJECT, "shop", list, now).map(|_| ()))
+            .unwrap()
+            .unwrap();
+        let ask = NewDecision {
+            key: key.into(),
+            kind: Some("pick-db".into()),
+            question: format!("Use Postgres for {key}?"),
+            options: vec!["Postgres".into(), "SQLite".into()],
+            reversible,
+            ..NewDecision::default()
+        };
+        Store::update(daemon, now, |s| {
+            s.ask(PROJECT, "shop", ask, SESSION, now, || id.into()).map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+    }
+
+    fn message_at(daemon: &Path, id: &str, n: i64, now: Timestamp) {
+        let acker = mod_acks(daemon.to_path_buf(), SESSION);
+        follow::reply(
+            daemon,
+            &steer_machine(&[]),
+            &reply(id, n, "which database?", SESSION),
+            &deliver_to_inbox(daemon),
+            now,
+        )
+        .unwrap();
+        acker.join().unwrap();
+        let _ = std::fs::remove_file(inbox::path(daemon, SESSION));
+        let _ = std::fs::remove_file(inbox::acks_path(daemon, SESSION));
+    }
+
+    #[test]
+    fn tc04_a_decision_kept_from_ringing_is_still_said_when_a_second_message_comes_first() {
+        let (daemon, _) = dirs("second");
+        let (t0, t1, t2, t3, t4, t5) = (
+            t("2026-12-06T10:00:00Z"),
+            t("2026-12-06T10:01:00Z"),
+            t("2026-12-06T10:02:00Z"),
+            t("2026-12-06T10:02:30Z"),
+            t("2026-12-06T10:03:00Z"),
+            t("2026-12-06T10:04:00Z"),
+        );
+        let me = gruntas_client::e2e::DeviceId([7; 16]);
+        let mut watch = gruntas_harness::sync::god::changes::Watch::default();
+        watch.observe(&daemon, &[], t0);
+        rings::observe(&daemon, &[], None, &me, t0).unwrap();
+        message_at(&daemon, "0190f3c2-0000-4000-8000-0000000000c3", 814, t1);
+        opens(&daemon, "cart", true, "0190f3c2-0000-4000-8000-0000000000d1", t2);
+        // The rings see it first, and keep it from ringing: it is the follow-up's.
+        watch.observe(&daemon, &[], t3);
+        rings::observe(&daemon, &[], None, &me, t3).unwrap();
+        // The person writes again before the follow-up looks.
+        message_at(&daemon, "0190f3c2-0000-4000-8000-0000000000c4", 820, t4);
+        let store = Store::read(&daemon, t5).ok();
+        follow::observe(&daemon, "studio", &[], store.as_ref(), t5).unwrap();
+        let chat = Chat::default();
+        follow::flush(&daemon, &chat, t5).unwrap();
+        let ring = Rang::default();
+        rings::flush(&daemon, &ring, "studio", &me, t5).unwrap();
+        assert!(ring.0.borrow().is_empty(), "{:?}", ring.0.borrow());
+        assert_eq!(
+            chat.said(),
+            [(
+                "studio · storefront · Asks".to_string(),
+                "Use Postgres for cart?".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn tc04_a_face_id_button_that_cant_be_kept_leaves_the_question_to_the_next_look() {
+        let (daemon, _) = dirs("nonce");
+        let (t1, t2, t3, t4) = (
+            t("2026-12-06T10:01:00Z"),
+            t("2026-12-06T10:02:00Z"),
+            t("2026-12-06T10:03:00Z"),
+            t("2026-12-06T10:04:00Z"),
+        );
+        message_at(&daemon, "0190f3c2-0000-4000-8000-0000000000c3", 814, t1);
+        opens(&daemon, "tax", false, "0190f3c2-0000-4000-8000-0000000000d3", t2);
+        let decision = Store::read(&daemon, t3)
+            .unwrap()
+            .decisions()
+            .iter()
+            .find(|d| d.id == "0190f3c2-0000-4000-8000-0000000000d3")
+            .cloned()
+            .unwrap();
+        // The rings' nonces can't be read, so no Face ID button can be kept.
+        std::fs::write(daemon.join(rings::NONCES), b"not json").unwrap();
+        let store = Store::read(&daemon, t3).ok();
+        let chat = Chat::default();
+        follow::observe(&daemon, "studio", &[], store.as_ref(), t3).unwrap();
+        follow::flush(&daemon, &chat, t3).unwrap();
+        assert!(chat.said().is_empty(), "no Asks without its button");
+        assert_eq!(pending(&daemon).as_array().unwrap().len(), 1, "still owed");
+        assert!(follow::claims(&daemon, &decision), "and still kept from ringing");
+        // Once it can be kept, the next look says it, with the button.
+        std::fs::remove_file(daemon.join(rings::NONCES)).unwrap();
+        follow::observe(&daemon, "studio", &[], store.as_ref(), t4).unwrap();
+        follow::flush(&daemon, &chat, t4).unwrap();
+        let sent = chat.0.borrow();
+        assert!(
+            matches!(&sent[..], [ChatSend::Message { buttons, .. }] if matches!(&buttons[..], [Button::FaceId { .. }])),
+            "{sent:?}"
+        );
+        assert!(pending(&daemon).as_array().unwrap().is_empty());
+    }
+
     #[test]
     fn tc04_a_codex_session_says_in_one_line_why_it_cant_be_steered() {
         use gruntas_client::protocol::{Activity, PluginHarness, Registration};
