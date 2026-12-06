@@ -952,9 +952,8 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await until(info, (a) => a.remote === "steer");
     const refusal = `${machine} doesn't take this from a phone. On ${machine}, run gruntas remote full.`;
     await page.waitForFunction((t) => document.getElementById("remote-too-low")?.textContent === t, refusal, { timeout: 30000 });
-    await page.fill("#tell", "Rerun them once more");
-    await page.click("#send");
-    await page.waitForFunction((t) => document.getElementById("talk-log")?.textContent.endsWith(t), refusal, { timeout: 30000 });
+    // A request to Gruntas is taken at steer (the chat-first spec, D6); the
+    // ledger and the step-ups below still need full.
     // A step-up the machine would not count asks no Face ID, and says why.
     auths = faceIds();
     await page.click("#renew");
@@ -980,3 +979,10 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await s?.close();
   }
 });
+
+// TC07's acceptance tests (the chat-first Telegram spec, D4, D10, D22),
+// landed pending by TC01 for TC07 to fill in with the fake Telegram bridge.
+test.todo("TC07: a plan ring's \"Approve with Face ID\" opens Confirm on that plan; one Face ID approves it and the chat shows \"Answered: approved.\"");
+test.todo("TC07: a decision not marked reversible is answered from Confirm at remote answer");
+test.todo("TC07: \"Deny\" on a permission prompt denies it in one tap");
+test.todo("TC07: the tabs are gone: Confirm, Settings and Pairing are the three screens, and an older machine's ring opens Confirm naming the machine and `gruntas upgrade`");

@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Changed
+
+- **Asking Gruntas from your phone works at `remote steer`, the default.**
+  Talking to Gruntas no longer needs `gruntas remote full` on the designated
+  machine; reading a session's transcript or the assistant's ledger still does.
+  This is the first step towards writing to @gruntas_bot as you would to a
+  person.
+
 ## [2026.12.5] - 2026-12-06
 
 **Steer pi sessions too.** A message or an interrupt from your phone, the

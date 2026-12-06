@@ -5,8 +5,12 @@
 //! - `off`: `ping`.
 //! - `answer`: adds `lists` and `decide`.
 //! - `steer` (the default, the browser device's allowance before it): adds
-//!   `message` and `interrupt`.
-//! - `full`: adds `read`, `changes`, `ledger` and `assistantRequest`.
+//!   `message`, `interrupt` and `assistantRequest` (a request to Gruntas,
+//!   moved from `full` by the chat-first Telegram spec, D6).
+//! - `full`: adds `read`, `changes` and `ledger`.
+//!
+//! A chat act (`chat::ChatAct`) is held to the level of the command it does
+//! as the Mini App sends it, though no device signs it (D6).
 //!
 //! `lower` is taken from a browser at every level, `off` included: it only
 //! ever narrows (`narrows`). Every other command is never a browser's
@@ -39,8 +43,8 @@ pub enum Remote {
 const ADDS: [(Remote, &[&str]); 4] = [
     (Remote::Off, &["ping", "lower"]),
     (Remote::Answer, &["lists", "decide", "ring"]),
-    (Remote::Steer, &["message", "interrupt"]),
-    (Remote::Full, &["read", "changes", "ledger", "assistantRequest"]),
+    (Remote::Steer, &["message", "interrupt", "assistantRequest"]),
+    (Remote::Full, &["read", "changes", "ledger"]),
 ];
 
 impl Remote {

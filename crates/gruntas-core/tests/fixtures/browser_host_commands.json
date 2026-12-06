@@ -17,7 +17,7 @@
     {"type": "ledger", "command": {"type": "ledger"}, "remote": "full"},
     {"type": "planStep", "command": {"type": "planStep"}, "remote": null},
     {"type": "ruleAnswer", "command": {"type": "ruleAnswer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}, "origin": {"kind": "agent", "role": "assistant"}, "basis": {"epoch": 3, "cites": {"type": "rule", "rule": "rule-1"}}}, "remote": null},
-    {"type": "assistantRequest", "command": {"type": "assistantRequest", "text": "brief me", "origin": {"kind": "person"}}, "remote": "full"},
+    {"type": "assistantRequest", "command": {"type": "assistantRequest", "text": "brief me", "origin": {"kind": "person"}}, "remote": "steer"},
     {"type": "someFutureCommand", "command": {"type": "someFutureCommand"}, "remote": null}
   ]
 }
