@@ -438,9 +438,7 @@ impl Desk {
             }
         };
         (self.failures, self.said) = (0, None);
-        if !updates.is_empty() {
-            self.last = Some(Instant::now());
-        }
+        let mut took = false;
         let mut taken = Taken::load(&self.dir, now);
         for u in updates {
             // The registry names an update by a UUID: one it doesn't is
@@ -465,6 +463,7 @@ impl Desk {
                         taken.add(&self.dir, &u.id, now);
                         let _ = link.ack(&u.id);
                         self.answer(link, host, now, text, quoted.as_deref(), &chat);
+                        took = true;
                         continue;
                     }
                     _ if self.takes == Takes::Gruntas => Handled::Later,
@@ -474,7 +473,13 @@ impl Desk {
             if handled == Handled::Done {
                 taken.add(&self.dir, &u.id, now);
                 let _ = link.ack(&u.id);
+                took = true;
             }
+        }
+        // In use while this desk takes something; one left for the other
+        // desk or for later keeps no desk looking often.
+        if took {
+            self.last = Some(Instant::now());
         }
         let _ = self.flush(link, now);
     }
@@ -655,9 +660,11 @@ impl Registry {
         Ok(a.api)
     }
 
-    /// `r`, the client dropped when it failed.
-    fn kept<T, E>(&self, r: Result<T, E>) -> Result<T, E> {
-        if r.is_err() {
+    /// `r`, the client dropped when the key was refused (a rotated key, a
+    /// device no longer on the list) or the registry not reached, so the
+    /// next call builds it again.
+    fn kept<T>(&self, r: Result<T, gruntas_api::Error>) -> Result<T, gruntas_api::Error> {
+        if r.as_ref().is_err_and(|e| matches!(e.status, 0 | 401 | 403)) {
             *self.api.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
         r
@@ -667,7 +674,7 @@ impl Registry {
 impl Link for Registry {
     fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
         let api = self.api()?;
-        let held = self.kept(api.chat_updates().map_err(|e| e.code()))?;
+        let held = self.kept(api.chat_updates()).map_err(|e| e.code())?;
         Ok(held
             .into_iter()
             .filter_map(|v| match serde_json::from_value::<ChatUpdate>(v.clone()) {
@@ -686,17 +693,20 @@ impl Link for Registry {
 
     fn ack(&self, update: &str) -> Result<(), String> {
         let api = self.api()?;
-        self.kept(api.chat_ack(update).map_err(|e| e.code()))
+        self.kept(api.chat_ack(update)).map_err(|e| e.code())
     }
 
     fn send(&self, send: &ChatSend) -> Result<(), Unsent> {
         let api = self.api().map_err(Unsent::Later)?;
-        self.kept(super::follow::Chatter::send(api.as_ref(), send))
+        self.kept(api.chat_send(send)).map_err(|e| {
+            let words = format!("{} ({})", super::announce::words(&e), e.code());
+            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+        })
     }
 
     fn flag(&self, flag: &AssistantFlag) -> Result<(), String> {
         let api = self.api()?;
-        self.kept(api.put_assistant_flag(flag).map_err(|e| e.code()))
+        self.kept(api.put_assistant_flag(flag)).map_err(|e| e.code())
     }
 }
 
@@ -706,15 +716,14 @@ impl Link for Registry {
 pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
     let Some(dir) = c.socket.parent().map(PathBuf::from) else { return };
-    for (takes, name) in [(Takes::Items, "gruntas-chat"), (Takes::Gruntas, "gruntas-chat-gruntas")] {
+    for (takes, name) in [(Takes::Items, "chat-items"), (Takes::Gruntas, "chat-gruntas")] {
         let Some(link) = link(&c) else { return };
         let (c, stop, dir) = (c.clone(), stop.clone(), dir.clone());
         let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
             let mut desk = Desk::taking(dir, takes);
-            let (mut person, mut designated) = (None, None);
+            let mut person = None;
             while !stop.load(Ordering::SeqCst) {
-                let designation = (takes == Takes::Gruntas).then_some(&mut designated);
-                if let Some(host) = Live::new(&c, &mut person, designation) {
+                if let Some(host) = Live::new(&c, &mut person, takes == Takes::Gruntas) {
                     desk.pass(link.as_ref(), &host, Timestamp::now());
                 }
                 let until = Instant::now() + desk.wait();
@@ -738,11 +747,11 @@ struct Live<'a> {
 
 impl<'a> Live<'a> {
     /// `person` keeps the account id the registry names this device's
-    /// person by, asked once per device. `designated`, for the desk that
-    /// needs it, keeps the designation last read: a record that can't be
-    /// read now leaves it as it was, so one failed read never withdraws the
-    /// flag.
-    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, designated: Option<&mut Option<bool>>) -> Option<Live<'a>> {
+    /// person by, asked once per device. With `judged`, for Gruntas's desk,
+    /// the designation is read from the record: one that can't be read now
+    /// is no host, so that pass is skipped, the flag left as it was and the
+    /// free text left with the registry until it can be.
+    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, judged: bool) -> Option<Live<'a>> {
         let a = (c.announce.as_ref()?.keys)(false).ok()?;
         let account = match person {
             Some((d, p)) if *d == a.device => p.clone(),
@@ -752,14 +761,11 @@ impl<'a> Live<'a> {
                 p
             }
         };
-        let designated = match designated {
-            None => false,
-            Some(last) => {
-                if let Ok((record, me, _)) = super::assistant::followed(c) {
-                    *last = Some(super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
-                }
-                last.unwrap_or(false)
-            }
+        let designated = if judged {
+            let (record, me, _) = super::assistant::followed(c).ok()?;
+            super::assistant::designated(&record, &me, Timestamp::now()).is_ok()
+        } else {
+            false
         };
         let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
         Some(Live { c, designated, name, account, device: a.device })

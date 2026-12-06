@@ -1749,7 +1749,7 @@ mod tc08 {
     use gruntas_client::chat::{AssistantFlag, ChatInput, ChatItem, ChatSend, ChatUpdate};
     use gruntas_client::host_command::{AssistantReply, HostAnswer};
     use gruntas_client::remote::Remote;
-    use gruntas_harness::sync::chat::{Desk, Handled, Host, Link};
+    use gruntas_harness::sync::chat::{Desk, Handled, Host, Link, Takes};
     use gruntas_harness::sync::rings::Unsent;
     use jiff::Timestamp;
     use std::sync::Mutex;
@@ -1765,6 +1765,7 @@ mod tc08 {
         sent: Mutex<Vec<ChatSend>>,
         reads_down: Mutex<bool>,
         sends_down: Mutex<bool>,
+        flags: Mutex<usize>,
     }
 
     impl Link for Registry {
@@ -1786,6 +1787,7 @@ mod tc08 {
             Ok(())
         }
         fn flag(&self, _: &AssistantFlag) -> Result<(), String> {
+            *self.flags.lock().unwrap() += 1;
             Ok(())
         }
     }
@@ -1886,6 +1888,34 @@ mod tc08 {
         assert_eq!(m.items.lock().unwrap().iter().filter(|i| i.ends_with("802")).count(), 1, "the session's reply delivered once");
         assert_eq!(r.held.lock().unwrap().len(), 2);
         assert_eq!(r.said().len(), 1);
+    }
+
+    /// The daemon's two desks on one machine: the items' takes the session's
+    /// reply and never free text or the flag, Gruntas's takes the free text
+    /// and the flag and never an item; what each took is kept for both, so
+    /// a restart takes neither again.
+    #[test]
+    fn tc08_the_items_desk_and_gruntas_desk_each_take_their_own_and_keep_each_others() {
+        let (r, m, d) = (Registry::default(), Machine::default(), dir("split"));
+        let reply = || ChatInput::Reply { message: 11, to: 801, text: "use Stripe".into(), item: Some(ChatItem::Session { session: SESSION.into() }), quoted: None };
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, reply());
+        let paced = |takes| Desk::taking(d.clone(), takes).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
+        let (mut items, mut gruntas) = (paced(Takes::Items), paced(Takes::Gruntas));
+        items.pass(&r, &m, now());
+        assert!(m.asked.lock().unwrap().is_empty(), "free text is Gruntas's desk's");
+        assert_eq!((m.items.lock().unwrap().len(), *r.flags.lock().unwrap()), (1, 0), "the reply taken; no flag from the items' desk");
+        assert_eq!(r.held.lock().unwrap().len(), 1, "the free text left for the other desk");
+        gruntas.pass(&r, &m, now());
+        assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"]);
+        assert_eq!((m.items.lock().unwrap().len(), *r.flags.lock().unwrap()), (1, 1), "no item from Gruntas's desk; its flag announced");
+        assert!(r.held.lock().unwrap().is_empty());
+        // Both delivered again, to a desk started afresh: neither taken again.
+        r.hold(1, text("what's stuck?"));
+        r.hold(2, reply());
+        desk(&d).pass(&r, &m, now());
+        assert_eq!((m.asked.lock().unwrap().len(), m.items.lock().unwrap().len()), (1, 1));
+        assert!(r.held.lock().unwrap().is_empty());
     }
 
     #[test]
