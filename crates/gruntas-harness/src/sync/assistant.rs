@@ -229,7 +229,7 @@ impl Designated {
 
 /// The designation in `record` if it is this machine's (`me`) and its
 /// lease runs at `now`; refused naming which it isn't.
-fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> Result<gruntas_client::assistant::Designation, HostAnswer> {
+pub(crate) fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> Result<gruntas_client::assistant::Designation, HostAnswer> {
     let Some(d) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
     if !d.device.eq_ignore_ascii_case(&me.to_string()) {
         return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
@@ -259,7 +259,11 @@ fn request_adapter(home: &Path, dir: &Path, d: &gruntas_client::assistant::Desig
 
 /// The request turn, waited for until `until`: none once less than
 /// `LEAST_RUN` would be left with it, taken or not.
-fn request_turn(until: std::time::Instant) -> Option<std::sync::MutexGuard<'static, ()>> {
+///
+/// A chat request waits ahead of the schedule's runs (D20): while one
+/// waits, none of theirs takes the turn (`super::designated::scheduled_turn`).
+fn request_turn(until: std::time::Instant, chat: bool) -> Option<std::sync::MutexGuard<'static, ()>> {
+    let _waiting = chat.then(super::designated::ChatWaiting::new);
     loop {
         if until.saturating_duration_since(std::time::Instant::now()) < LEAST_RUN {
             return None;
@@ -288,6 +292,29 @@ fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnsw
     if ask.origin.attendance == Some(Attendance::Unattended) || unattended_here {
         return HostAnswer::refused("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended");
     }
+    start(c, until, &ask.text, Lane::Person)
+}
+
+/// Which of the person's ways of asking a request came by: `/gruntas` (30
+/// a day, one turn among the schedule's) or the chat (D13, D20).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Person,
+    Chat,
+}
+
+/// One of the person's chat messages to Gruntas (D2, D13), `text` being
+/// what its run is handed (`assistant::chat::Context::request`): run at
+/// once, in a lane of its own (`Lane::Chat`: its own cap, taking the turn
+/// ahead of the schedule's runs), and answered with the run's reply, or
+/// refused naming why in a line the chat shows as it is. Its origin is the
+/// person's, `via: telegram`, so the unattended refusal of `/gruntas`
+/// does not apply; `remote` was judged by the caller (`ChatAct::admit`).
+pub(crate) fn chat_request(c: &Config, text: &str) -> HostAnswer {
+    start(c, std::time::Instant::now() + REQUEST_BUDGET, text, Lane::Chat)
+}
+
+fn start(c: &Config, until: std::time::Instant, text: &str, lane: Lane) -> HostAnswer {
     let (Some(dir), Some(home)) = (c.socket.parent(), c.gruntas_home.clone()) else { return HostAnswer::refused("host_failed", "this host takes no requests") };
     let mut d = match Designated::judge(c, &home, jiff::Timestamp::now()) {
         Ok(d) => d,
@@ -297,8 +324,8 @@ fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnsw
         Ok(a) => a,
         Err(refused) => return refused,
     };
-    let Some(_turn) = request_turn(until) else { return busy() };
-    run_request(&mut d, dir, adapter, &ask.text, until)
+    let Some(_turn) = request_turn(until, lane == Lane::Chat) else { return busy() };
+    run_request(c, &mut d, dir, adapter, text, until, lane)
 }
 
 /// Refused, uncounted: too little of the request's time is left to run it.
@@ -312,7 +339,7 @@ fn busy() -> HostAnswer {
 /// written in the notebook; the reply. Counted once its inputs are read,
 /// with at least `LEAST_LIMIT` left to run; a run that then fails counted
 /// too.
-fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, until: std::time::Instant) -> HostAnswer {
+fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant::Adapter>, text: &str, until: std::time::Instant, lane: Lane) -> HostAnswer {
     use crate::assistant::{ledger, request as asked, Inputs, RunError, Runner};
     let failed = |why: String| HostAnswer::refused("host_failed", why);
     let now = jiff::Timestamp::now();
@@ -335,22 +362,46 @@ fn run_request(d: &mut Designated, dir: &Path, adapter: Box<dyn crate::assistant
         return busy();
     }
     let tz = jiff::tz::TimeZone::system();
-    let mut used = None;
-    if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
-        // Off or moved since: the record the write read again says so.
-        return match (&p, d.again(now)) {
-            (super::records::Problem::NotWriter(_), Err(refused)) => refused,
-            _ => HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}")),
-        };
-    }
-    if let Some(u) = used {
-        return HostAnswer::refused("requests_used", u.to_string());
+    match lane {
+        Lane::Person => {
+            let mut used = None;
+            if let Err(p) = d.write(|n| used = crate::assistant::caps::request(n, now, &tz).err()) {
+                // Off or moved since: the record the write read again says so.
+                return match (&p, d.again(now)) {
+                    (super::records::Problem::NotWriter(_), Err(refused)) => refused,
+                    _ => HostAnswer::refused("records_unreachable", format!("this machine could not write the assistant's notebook: {p}")),
+                };
+            }
+            if let Some(u) = used {
+                return HostAnswer::refused("requests_used", u.to_string());
+            }
+        }
+        Lane::Chat => {
+            // Paused (today's runs used) is said in a line, though a chat
+            // request is not counted toward it (D20). Its own cap was taken by the
+            // chat's desk (`super::chat::Desk`).
+            let paused = d.keeper.notebook().and_then(|o| o.record.pause.as_ref().filter(|_| o.record.caps.day == crate::assistant::caps::day(now, &tz)).map(|p| crate::assistant::caps::Paused(p.reason)));
+            if let Some(p) = paused {
+                return HostAnswer::refused("paused", p.to_string());
+            }
+        }
     }
     let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
     let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
     let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
     let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
-    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: &tools };
+    // A chat run's tools are held to this machine's `remote` (R-TC-5, D6).
+    let read = |session: &str, page: Option<&str>| match super::god::answer(c, &super::fleet::command_id(), HostCommand::Read { session: session.to_string(), page: page.map(String::from) }) {
+        HostAnswer::Page(p) => serde_json::to_value(p).map_err(|e| e.to_string()),
+        HostAnswer::Refused { message, .. } => Err(message),
+        _ => Err("the transcript could not be read".to_string()),
+    };
+    let gated = (lane == Lane::Chat).then(|| crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: std::iter::once(d.a.device.to_string()).chain(Some(machine_name(d)).filter(|n| !n.is_empty())).collect(), status: machines_status(d), read: &read });
+    let inner: &dyn crate::assistant::Tools = match &gated {
+        Some(g) => g,
+        None => &tools,
+    };
+    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: inner };
     let limit = left();
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
@@ -403,4 +454,30 @@ fn open_decisions(a: &super::announce::Announcer, reach: &[String], dir: &Path, 
     });
     found.extend(asked.into_iter().flatten());
     found
+}
+
+/// This machine's name as the person's device list shows it.
+fn machine_name(d: &Designated) -> String {
+    d.a.chain.devices().iter().find(|x| x.id() == d.a.device).map(|x| clean_name(&x.name)).unwrap_or_default()
+}
+
+fn clean_name(s: &str) -> String {
+    gruntas_client::lists::clean(s)
+}
+
+/// The machines' status a chat run is told (`assistant_status`): each
+/// machine in the designation's reach, by name, and whether it is online.
+fn machines_status(d: &Designated) -> serde_json::Value {
+    let online: Vec<String> = d.a.api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
+    let me = d.a.device.to_string();
+    let machines: Vec<serde_json::Value> = d
+        .designation
+        .reach
+        .iter()
+        .map(|m| {
+            let name = d.a.chain.devices().iter().find(|x| x.id().to_string().eq_ignore_ascii_case(m)).map(|x| clean_name(&x.name));
+            serde_json::json!({ "machine": m, "name": name, "online": online.contains(&m.to_ascii_lowercase()), "designated": m.eq_ignore_ascii_case(&me) })
+        })
+        .collect();
+    serde_json::json!({ "machines": machines })
 }
