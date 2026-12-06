@@ -1,8 +1,9 @@
 //! Steering a gruntas-run session, and telling the kinds apart (GA06, D5):
 //! a message is a prompt (with its origin) when the session is idle and a
 //! steer when a turn runs; an interrupt is today's interrupt command. A
-//! Codex, headless or plugin-less session is refused `cant_steer`, "can't
-//! steer this session yet", with the reason.
+//! Claude Code or pi session goes to its inbox (`super::inbox`). A Codex,
+//! headless or plugin-less session is refused `cant_steer`, "can't steer
+//! this session yet", with the reason.
 //!
 //! The daemon is asked as any client asks it, over its socket: a steer
 //! first, and a prompt when it says no turn is running. The prompt runs in
@@ -22,8 +23,6 @@ use std::path::Path;
 
 /// Why a Codex session is not steered (the launcher build makes it so).
 pub const CODEX: &str = "it is a Codex session, and gruntas delivers nothing to Codex until it starts Codex itself";
-/// Why a pi session is not: its extension reads no steer inbox.
-pub const PI: &str = "it is a pi session, and gruntas delivers nothing to pi yet";
 /// Why a subagent is not: it runs inside its parent's turn.
 pub const SUBAGENT: &str = "it is a subagent, which runs inside its parent's turn; message the session that started it";
 /// Why a Claude Code session with no terminal is not.
@@ -31,6 +30,9 @@ pub const HEADLESS: &str = "it runs headless, with no terminal, so nothing in it
 /// Why a Claude Code session whose plugin mod does not answer is not (the
 /// inbox's wait, GA05).
 pub const NO_MOD: &str = "no gruntas plugin mod reads its inbox; install or update the gruntas plugin in that Claude Code";
+/// Why a pi session whose gruntas extension does not answer is not: one
+/// from before it read the inbox, or none loaded.
+pub const NO_EXTENSION: &str = "it is a pi session, and no gruntas extension in it reads its inbox; update gruntas (`gruntas pi extension`) and restart that pi";
 
 /// The refusal for a session that can't be steered yet, saying `why`.
 pub fn cant_steer(why: &str) -> HostAnswer {
@@ -49,9 +51,10 @@ pub(crate) fn target(c: &Config, session: &str) -> Result<Target, HostAnswer> {
 pub fn target_in(daemon: &Path, sessions: &Path, session: &str) -> Result<Target, HostAnswer> {
     match crate::daemon::registry::Registry::read(daemon).get(session) {
         Some(r) if r.harness == PluginHarness::Codex => Err(cant_steer(CODEX)),
-        Some(r) if r.harness == PluginHarness::Pi => Err(cant_steer(PI)),
+        // pi's extension reads the inbox in every mode, print and RPC too.
+        Some(r) if r.harness == PluginHarness::Pi => Ok(Target::Inbox { unread: NO_EXTENSION }),
         Some(r) if r.attendance == Some(Attendance::Unattended) => Err(cant_steer(HEADLESS)),
-        Some(_) => Ok(Target::ClaudeCode),
+        Some(_) => Ok(Target::Inbox { unread: NO_MOD }),
         None => match crate::steer::start_of(sessions, session) {
             Some(s) if s.subagent_of.is_some() => Err(cant_steer(SUBAGENT)),
             Some(_) => Ok(Target::GruntasRun),
@@ -178,8 +181,8 @@ mod tests {
 
     /// Codex, headless and subagent sessions are refused `cant_steer` with
     /// the reason, and a plugin-less one (by the inbox's wait) in the words
-    /// checked here; a Claude Code session with a terminal goes to its
-    /// inbox, a gruntas-run one to the daemon.
+    /// checked here; a Claude Code session with a terminal and a pi session
+    /// go to their inbox, a gruntas-run one to the daemon.
     #[test]
     fn ga06_other_sessions_are_refused_with_the_reason() {
         let root = std::env::temp_dir().join(format!("gruntas-god-run-{}", std::process::id()));
@@ -192,13 +195,19 @@ mod tests {
         started(&sessions, None);
         assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::GruntasRun));
         registered(&daemon, PluginHarness::Claude, None);
-        assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::ClaudeCode));
-        for (harness, attendance, why) in [(PluginHarness::Codex, None, CODEX), (PluginHarness::Pi, None, PI), (PluginHarness::Claude, Some(Attendance::Unattended), HEADLESS)] {
+        assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_MOD }));
+        for attendance in [None, Some(Attendance::Attended), Some(Attendance::Unattended)] {
+            registered(&daemon, PluginHarness::Pi, attendance);
+            assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_EXTENSION }));
+        }
+        for (harness, attendance, why) in [(PluginHarness::Codex, None, CODEX), (PluginHarness::Claude, Some(Attendance::Unattended), HEADLESS)] {
             registered(&daemon, harness, attendance);
             assert_eq!(refusal_of(target_in(&daemon, &sessions, SESSION)), (refusal::CANT_STEER.to_string(), format!("can't steer this session yet: {why}")));
         }
         let plugin_less = cant_steer(NO_MOD);
         assert!(matches!(plugin_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("plugin")), "{plugin_less:?}");
+        let extension_less = cant_steer(NO_EXTENSION);
+        assert!(matches!(extension_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("pi session") && message.contains("update gruntas")), "{extension_less:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
