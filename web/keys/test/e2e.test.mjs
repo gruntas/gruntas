@@ -952,9 +952,8 @@ test("the Gruntas tab talks to Gruntas, and approves its plans and rules with a 
     await until(info, (a) => a.remote === "steer");
     const refusal = `${machine} doesn't take this from a phone. On ${machine}, run gruntas remote full.`;
     await page.waitForFunction((t) => document.getElementById("remote-too-low")?.textContent === t, refusal, { timeout: 30000 });
-    await page.fill("#tell", "Rerun them once more");
-    await page.click("#send");
-    await page.waitForFunction((t) => document.getElementById("talk-log")?.textContent.endsWith(t), refusal, { timeout: 30000 });
+    // A request to Gruntas is taken at steer (the chat-first spec, D6); the
+    // ledger and the step-ups below still need full.
     // A step-up the machine would not count asks no Face ID, and says why.
     auths = faceIds();
     await page.click("#renew");

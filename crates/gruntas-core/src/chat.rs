@@ -209,7 +209,9 @@ pub enum ChatSend {
     },
     /// The message this machine sent as `of` rewritten, its buttons now
     /// `buttons` (none, for "Answered: Stripe.", D8). An item answered
-    /// this way is answered: the registry drops its message links.
+    /// this way is answered: the registry drops its message links. An edit
+    /// keeps the item its message was sent with, so the registry refuses
+    /// one that puts buttons to press on a message sent with no item.
     Edit {
         of: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,7 +469,7 @@ impl std::fmt::Display for ChatRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ChatRefusal::RemoteTooLow { machine, needed } => write!(f, "{machine} doesn't take this from your phone. On {machine}, run `gruntas remote {}`.", needed.name()),
-            ChatRefusal::NeedsFaceId => f.write_str("This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."),
+            ChatRefusal::NeedsFaceId => f.write_str("This decision isn't marked reversible, so it takes Face ID: tap the Face ID button on its message."),
         }
     }
 }

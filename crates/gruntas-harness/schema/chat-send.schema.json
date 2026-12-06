@@ -61,7 +61,7 @@
       ]
     },
     {
-      "description": "The message this machine sent as `of` rewritten, its buttons now\n`buttons` (none, for \"Answered: Stripe.\", D8). An item answered\nthis way is answered: the registry drops its message links.",
+      "description": "The message this machine sent as `of` rewritten, its buttons now\n`buttons` (none, for \"Answered: Stripe.\", D8). An item answered\nthis way is answered: the registry drops its message links. An edit\nkeeps the item its message was sent with, so the registry refuses\none that puts buttons to press on a message sent with no item.",
       "type": "object",
       "properties": {
         "of": {

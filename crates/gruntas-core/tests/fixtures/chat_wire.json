@@ -95,8 +95,8 @@
     {"remote": "off", "act": {"type": "ask", "text": "what's stuck?"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
     {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": true, "refused": null},
     {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": true, "refused": null},
-    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."},
-    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap the Face ID button on its message."},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap the Face ID button on its message."},
     {"remote": "answer", "act": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "use Stripe"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
     {"remote": "answer", "act": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
     {"remote": "steer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": true, "refused": null},
@@ -106,6 +106,6 @@
     {"remote": "off", "act": {"type": "deny", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."},
     {"remote": "answer", "act": {"type": "deny", "decision": "0190f3c2-0000-4000-8000-0000000000d3"}, "reversible": false, "refused": null},
     {"remote": "steer", "act": {"type": "ask", "text": "why did it fail?", "quoted": "studio · storefront · Failed: tests red"}, "reversible": false, "refused": null},
-    {"remote": "full", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."}
+    {"remote": "full", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap the Face ID button on its message."}
   ]
 }

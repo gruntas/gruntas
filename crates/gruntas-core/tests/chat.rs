@@ -150,7 +150,7 @@ fn tc01_the_tickets_refusals_in_its_words() {
     assert_eq!(decision(true, Choice::Text("Stripe".into()), Remote::Steer), Ok(()));
     let refused = decision(false, Choice::Text("Stripe".into()), Remote::Full).unwrap_err();
     assert_eq!(refused, ChatRefusal::NeedsFaceId);
-    assert!(refused.to_string().contains("Approve with Face ID"), "{refused}");
+    assert!(refused.to_string().contains("Face ID button"), "{refused}");
 }
 
 #[test]
