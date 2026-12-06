@@ -76,8 +76,20 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
     t.type = "time";
     t.value = value;
     t.setAttribute("aria-label", id === "quiet-from" ? "Quiet from" : "Quiet until");
+    let last = value;
     const shown = el("span", {}, clockWord(value));
+    // A desktop webview's click opens the picker too, rather than an invisible field to type in.
+    t.addEventListener("click", () => {
+      try {
+        t.showPicker();
+      } catch {
+        // Opened already, or no picker here: the field takes typing.
+      }
+    });
     t.addEventListener("change", () => {
+      // A picker's Clear leaves no time, and nothing to tap: the last one stays.
+      if (!t.value) t.value = last;
+      last = t.value;
       shown.textContent = clockWord(t.value);
       save();
     });

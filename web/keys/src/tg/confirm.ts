@@ -95,7 +95,7 @@ function closed(m: Machine, back: HTMLElement): HTMLElement {
       ...head(m.name, `${m.name} is closed to this phone`),
       el("p", { cls: "body lead" }, `To answer its questions from here, run this on ${m.name}:`),
       command("gruntas remote answer"),
-      el("p", { cls: "body after" }, "Approving a plan, a rule or a tool needs gruntas remote full. Then tap the button in the chat again."),
+      el("p", { cls: "body after" }, "Approving a plan, accepting a rule or allowing a tool needs gruntas remote full. Then tap the button in the chat again."),
     ],
     [back],
   );
@@ -242,8 +242,11 @@ class Confirm {
 
   private permission(d: Decision): void {
     const p = d.permission!;
-    // The tool's name as the approval names it: every hidden character shown, nothing dropped (the desktop inbox's cut at 200).
-    const tool = visible(p.tool.slice(0, 200));
+    // The tool's name as the approval names it, one string wherever it shows: every hidden character and line break
+    // spelled as its code point, and a name past 200 characters cut with a "…" that says so.
+    const chars = [...p.tool];
+    const tool = visible(chars.slice(0, 200).join("")).replace(/\n/g, "[U+000A]") + (chars.length > 200 ? "…" : "");
+    // Telegram's Face ID prompt takes 128 characters of reason: the same name, cut where it says so.
     if (!atLeast(this.level, "full")) return this.tooLow(d.project, "full", "Allow");
     if (p.denyOnly || p.input === null) return this.notice("This can only be denied", "Its input is too long to show here, so it can't be allowed from a phone. Deny it in the chat.", labelLine(this.m.name, d.project));
     const input = p.input as Record<string, unknown>;
@@ -256,8 +259,8 @@ class Confirm {
       () =>
         this.act(
           problem,
-          async () => commandOn(this.d.link, this.m.id, { type: "decide", decision: d.id, choice: { option: "a" } }, await this.d.stepUp(`Allow ${clean(p.tool, 60)} on ${this.m.name}`)),
-          () => done("Allowed", `${clean(p.tool, 60)} runs once on ${this.m.name}.`),
+          async () => commandOn(this.d.link, this.m.id, { type: "decide", decision: d.id, choice: { option: "a" } }, await this.d.stepUp(`Allow ${[...tool].length > 60 ? `${[...tool].slice(0, 59).join("")}…` : tool} on ${this.m.name}`)),
+          () => done("Allowed", `${tool} runs once on ${this.m.name}.`),
           d.project,
           "full",
           "Allow",
