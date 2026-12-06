@@ -874,6 +874,15 @@ test("TC07: a decision not marked reversible is answered from Confirm at remote 
       await low.close();
     }
 
+    // At remote off the machine opens no ring: Confirm says what each kind of item needs, before any Face ID.
+    assert.equal((await info.ask("remote", { level: "off" })).remote, "off");
+    const opened = s.tg.native.auths;
+    const closed = await confirmOn(s, info, NONCE.secondPrompt, "remote-low");
+    assert.equal(await closed.textContent("#title"), "studio is closed to this phone");
+    assert.equal(await closed.textContent(".command code"), "gruntas remote answer");
+    assert.equal(s.tg.native.auths, opened + 1, "the unlock's only");
+    await closed.close();
+
     // At full, the Allow: one Face ID, the approval key's signature over the prompt's input.
     assert.equal((await info.ask("remote", { level: "full" })).remote, "full");
     const allow = await confirmOn(s, info, NONCE.secondPrompt, "permission");

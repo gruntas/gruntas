@@ -10,7 +10,9 @@
 // - A permission prompt's Allow, a plan, a rule to accept: a step-up, the
 //   approval key after a fresh Face ID, taken at `remote full`; below it,
 //   Confirm says so before any Face ID, with the command that raises it.
-// - A rule to delete: a step-up too, taken at any level (it only narrows).
+// - A rule to delete: a step-up too, at any level that opens the ring
+//   (`answer` and up; it only narrows). At `off` the machine opens no ring,
+//   and Confirm says what each kind of item needs, before any Face ID.
 //
 // Done says what happened, with a success haptic, and the Mini App closes
 // itself. Agents' words (a question, an option, a step, a statement, a
@@ -58,6 +60,9 @@ export async function openConfirm(d: ConfirmDeps, ring: { machine: string; nonce
   const a = await commandOn(d.link, m.id, { type: "ring", nonce: ring.nonce }, undefined, RING_MS).catch((e) => ({ type: "refused", code: "failed", message: words(e) }) as HostAnswer);
   if (a.type === "refused") {
     if (a.code === "unknown_ring") return notice("This is no longer open", `${m.name} rang nothing like it in the last week: it was answered, or it's gone.`);
+    // At `off` a machine opens no ring at all (`ring` is an `answer` command), so what it names is unknown here:
+    // the screen says what each kind of item needs, before any Face ID.
+    if (a.code === "remote_too_low") return show(closed(m, back()));
     if (a.code === "no_answer") return notice(`${m.name} didn't answer`, "It may be asleep or offline. Tap the button in the chat again once it's back.");
     return notice(`${m.name} didn't open it`, clean(a.message, 300));
   }
@@ -80,6 +85,20 @@ export async function openConfirm(d: ConfirmDeps, ring: { machine: string; nonce
     default:
       return notice("Nothing to confirm here", "Answer it in the chat: reply to its message there.", labelLine(m.name, project));
   }
+}
+
+/** A machine at `remote off`: nothing it rang opens from this phone until it is raised there. */
+function closed(m: Machine, back: HTMLElement): HTMLElement {
+  return screen(
+    "remote-low",
+    [
+      ...head(m.name, `${m.name} is closed to this phone`),
+      el("p", { cls: "body lead" }, `To answer its questions from here, run this on ${m.name}:`),
+      command("gruntas remote answer"),
+      el("p", { cls: "body after" }, "Approving a plan, a rule or a tool needs gruntas remote full. Then tap the button in the chat again."),
+    ],
+    [back],
+  );
 }
 
 /** D22's state: the machine named, and the command that brings it up to date. */
@@ -223,7 +242,8 @@ class Confirm {
 
   private permission(d: Decision): void {
     const p = d.permission!;
-    const tool = visible(clean(p.tool, 60));
+    // The tool's name as the approval names it: every hidden character shown, nothing dropped (the desktop inbox's cut at 200).
+    const tool = visible(p.tool.slice(0, 200));
     if (!atLeast(this.level, "full")) return this.tooLow(d.project, "full", "Allow");
     if (p.denyOnly || p.input === null) return this.notice("This can only be denied", "Its input is too long to show here, so it can't be allowed from a phone. Deny it in the chat.", labelLine(this.m.name, d.project));
     const input = p.input as Record<string, unknown>;
@@ -236,8 +256,8 @@ class Confirm {
       () =>
         this.act(
           problem,
-          async () => commandOn(this.d.link, this.m.id, { type: "decide", decision: d.id, choice: { option: "a" } }, await this.d.stepUp(`Allow ${tool} on ${this.m.name}`)),
-          () => done("Allowed", `${tool} runs once on ${this.m.name}.`),
+          async () => commandOn(this.d.link, this.m.id, { type: "decide", decision: d.id, choice: { option: "a" } }, await this.d.stepUp(`Allow ${clean(p.tool, 60)} on ${this.m.name}`)),
+          () => done("Allowed", `${clean(p.tool, 60)} runs once on ${this.m.name}.`),
           d.project,
           "full",
           "Allow",
