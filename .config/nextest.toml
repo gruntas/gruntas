@@ -42,6 +42,11 @@ filter = "binary(assistant_two_machines)"
 priority = 90
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# The chat end to end (TC08) runs two daemons for about 45 seconds: started early.
+[[profile.default.overrides]]
+filter = "binary(chat_end_to_end)"
+priority = 80
+
 [[profile.default.overrides]]
 filter = "binary(claude_backend)"
 test-group = "claude-backend"

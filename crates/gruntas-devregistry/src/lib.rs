@@ -293,11 +293,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
-        // The chat as the test plays the person (stand-in only, `chat.rs`).
-        (_, ["_chat"]) if get => chat::seen(a),
-        ("POST", ["_chat", "updates"]) => chat::hold(a, req),
-        ("PUT", ["_chat", "outage"]) => chat::outage(a, req),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -305,7 +301,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
 
 /// What the stand-in serves in place of a person at the dashboard, and the
 /// reads only it has.
-fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
+fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
     let get = m == "GET" || m == "HEAD";
     match (m, segs) {
         ("POST", ["_settings", "devices", id, "revocation"]) => sync::revoke(a, req, id),
@@ -317,6 +313,10 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_status_layer"]) if get => status::seen(a),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
+        // The chat as the test plays the person (`chat.rs`).
+        (_, ["_chat"]) if get => chat::seen(a),
+        ("POST", ["_chat", "updates"]) => chat::hold(a, req),
+        ("PUT", ["_chat", "outage"]) => chat::outage(a, req),
         _ => no_such_endpoint(),
     }
 }
