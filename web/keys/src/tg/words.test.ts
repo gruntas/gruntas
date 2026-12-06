@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ago, budgets, budgetWord, codeOf, grouped, labelLine, levelWord, lowerLevels, planTitle, projectName, RING_ROWS, rowOn, schemeOf, sessionFromScan, stepWords } from "./words.ts";
+import { ago, budgets, budgetWord, clockWord, codeOf, grouped, labelLine, levelWord, lowerLevels, planTitle, projectName, RING_ROWS, rowOn, schemeOf, sessionFromScan, stepWords } from "./words.ts";
 
 const names = (id: string) => (id === "aa" ? "studio" : id);
 
@@ -22,6 +22,9 @@ test("the sound limit's choices keep a budget set elsewhere", () => {
   assert.deepEqual(budgets(5), [2, 4, 5, 6, 10, 20, 30, null]);
   assert.equal(budgetWord(6), "6 an hour");
   assert.equal(budgetWord(null), "No limit");
+  // Quiet hours read as the locale says a time.
+  assert.equal(clockWord("22:00", "en-GB"), "22:00");
+  assert.equal(clockWord("08:00", "en-US"), "08:00 AM");
 });
 
 test("labels, steps and plans in the design's words", () => {

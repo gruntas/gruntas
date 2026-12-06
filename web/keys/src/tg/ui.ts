@@ -22,9 +22,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { cls?:
 const SVG = "http://www.w3.org/2000/svg";
 
 /** An icon from the design's paths: `[tag, attributes]` each, stroked in `currentColor`. */
-function icon(size: number, viewBox: string, stroke: number, shapes: [string, Record<string, string>][], cls = "icon"): SVGSVGElement {
+function icon(size: number | [number, number], viewBox: string, stroke: number, shapes: [string, Record<string, string>][], cls = "icon"): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");
-  for (const [k, v] of Object.entries({ width: String(size), height: String(size), viewBox, "aria-hidden": "true", class: cls })) svg.setAttribute(k, v);
+  const [w, h] = typeof size === "number" ? [size, size] : size;
+  for (const [k, v] of Object.entries({ width: String(w), height: String(h), viewBox, "aria-hidden": "true", class: cls })) svg.setAttribute(k, v);
   for (const [tag, attrs] of shapes) {
     const s = document.createElementNS(SVG, tag);
     for (const [k, v] of Object.entries({ fill: "none", stroke: "currentColor", "stroke-width": String(stroke), "stroke-linecap": "round", "stroke-linejoin": "round", ...attrs })) s.setAttribute(k, v);
@@ -39,7 +40,7 @@ export const faceIdIcon = () =>
     ["path", { d: "M8.5 9v1.5M15.5 9v1.5M12 9v4.2h-1M9 16.2c1.6 1.4 4.4 1.4 6 0" }],
   ]);
 export const checkIcon = () => icon(26, "0 0 24 24", 2.2, [["path", { d: "M5 12.5l4.5 4.5L19 7.5" }]]);
-export const chevronIcon = () => icon(8, "0 0 8 14", 1.8, [["path", { d: "M1.5 1.5L6.5 7l-5 5.5" }]], "chevron");
+export const chevronIcon = () => icon([8, 14], "0 0 8 14", 1.8, [["path", { d: "M1.5 1.5L6.5 7l-5 5.5" }]], "chevron");
 export const qrIcon = () =>
   icon(20, "0 0 24 24", 1.7, [
     ["rect", { x: "3.5", y: "3.5", width: "6", height: "6", rx: "1" }],

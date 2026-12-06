@@ -45,6 +45,13 @@ export function budgets(kept: number | null): (number | null)[] {
   return kept === null || offered.includes(kept) ? offered : [...offered.slice(0, -1), kept, null].sort((a, b) => (a ?? Infinity) - (b ?? Infinity));
 }
 
+/** A quiet-hours time ("22:00", as `<input type=time>` holds it) as the locale says it: "22:00", or "10:00 PM". */
+export function clockWord(value: string, locale?: string): string {
+  const m = /^(\d{2}):(\d{2})/.exec(value);
+  if (!m) return value;
+  return new Date(2000, 0, 1, Number(m[1]), Number(m[2])).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+}
+
 export const budgetWord = (n: number | null): string => (n === null ? "No limit" : `${n} an hour`);
 
 /** A project as a label says it: the repository's last part ("github.com/acme/storefront" → "storefront"). */

@@ -15,7 +15,7 @@ import type { Machine } from "../inbox/model.ts";
 import { clean } from "../popup/confirmations.ts";
 import type { Gruntas } from "../assistant/gruntas.ts";
 import { defaultPreferences } from "../assistant/model.ts";
-import { budgets, budgetWord, grouped, isLevel, levelWord, lowerLevels, RING_ROWS, rowOn, shortDay, type Level } from "./words.ts";
+import { budgets, budgetWord, clockWord, grouped, isLevel, levelWord, lowerLevels, RING_ROWS, rowOn, shortDay, type Level } from "./words.ts";
 import { chevronIcon, el, mono, row, toggle } from "./ui.ts";
 
 export interface SettingsDeps {
@@ -70,16 +70,22 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
   });
 
   // ------------------------------------------------------------- sound
+  // The platform's own time input over each time, which reads as the locale says it (22:00, or 10:00 PM).
   const time = (id: string, value: string) => {
     const t = el("input", { id, cls: "time" });
     t.type = "time";
     t.value = value;
-    t.addEventListener("change", save);
-    return t;
+    t.setAttribute("aria-label", id === "quiet-from" ? "Quiet from" : "Quiet until");
+    const shown = el("span", {}, clockWord(value));
+    t.addEventListener("change", () => {
+      shown.textContent = clockWord(t.value);
+      save();
+    });
+    return { input: t, shown: el("span", { cls: "clock" }, shown, t) };
   };
-  const from = time("quiet-from", p.quiet?.from ?? "22:00");
-  const to = time("quiet-to", p.quiet?.to ?? "08:00");
-  const hours = row("Hours", null, el("span", { cls: "value" }, from, el("span", { cls: "dash" }, "–"), to, chevronIcon()), "hours");
+  const { input: from, shown: fromShown } = time("quiet-from", p.quiet?.from ?? "22:00");
+  const { input: to, shown: toShown } = time("quiet-to", p.quiet?.to ?? "08:00");
+  const hours = row("Hours", null, el("span", { cls: "value" }, el("span", {}, fromShown, " – ", toShown), chevronIcon()), "hours");
   hours.hidden = p.quiet === null;
   const quiet = toggle("quiet", p.quiet !== null, (on) => {
     hours.hidden = !on;

@@ -133,11 +133,9 @@ h2 + .group { margin-top: 0; }
 /* The platform's own picker, over the whole row. */
 .picker { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .picker:disabled { cursor: default; }
-.time { border: 0; background: none; color: var(--secondary); font-size: 17px; line-height: 24px; font-variant-numeric: tabular-nums; width: auto; padding: 0; -webkit-appearance: none; appearance: none; }
-.time { field-sizing: content; }
-.time::-webkit-calendar-picker-indicator { display: none; }
-.time::-webkit-datetime-edit, .time::-webkit-datetime-edit-fields-wrapper { padding: 0; }
-.hours .dash { color: var(--secondary); }
+/* Each quiet-hours time: its words, and the platform's time input over them. */
+.clock { position: relative; }
+.time { position: absolute; inset: 0; width: 100%; opacity: 0; border: 0; padding: 0; cursor: pointer; font-size: 16px; }
 .footnote { margin-top: 12px; font-size: 15px; line-height: 20px; color: var(--secondary); }
 .device { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; }
 .device .detail .mono { color: inherit; }

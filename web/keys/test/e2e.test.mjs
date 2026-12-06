@@ -498,9 +498,9 @@ async function listedKey(info, name, ms = 30000) {
 
 async function telegramScenario(world, { asPerson = false } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-tg-"));
-  // An iPhone's screen: 390 × 844 points at 2x.
+  // An iPhone's screen, 390 × 844 points at 2x, less Telegram's own 91 points of status bar and header above the Mini App.
   const context = await chromium.launchPersistentContext(profile, {
-    viewport: { width: 390, height: 844 },
+    viewport: { width: 390, height: 753 },
     deviceScaleFactor: 2,
     locale: "en-GB",
     headless: true,
@@ -665,7 +665,7 @@ const OPEN = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
 const SECOND_PROMPT = "9f50b3c4-6e8b-4ca3-8e5f-7a9b1c3d5e6f";
 
 /**
- * Evidence for the PR, never committed: each screen at 390 × 844 @2x, when
+ * Evidence for the PR, never committed: each screen as a 390 × 844 @2x iPhone shows it below Telegram's header, when
  * TC07_SHOTS names a directory to keep them in.
  */
 async function shot(page, name, fullPage = name.startsWith("settings")) {
@@ -684,10 +684,13 @@ async function pairedPhone(info, s, { scan = false } = {}) {
   const page = await s.open(launch);
   await page.waitForSelector("#code", { state: "visible" });
   if (!scan) {
+    // Five characters typed, as the design shows it: the sixth box is the current one.
+    const partly = started.code.replace(/-/g, "").slice(0, 5);
+    await page.type("#code", partly);
     await shot(page, "pairing-light");
     const dark = await s.open(`${launch}&${DARK}`);
     await dark.waitForSelector("#code", { state: "visible" });
-    await dark.type("#code", started.code.slice(0, 5));
+    await dark.type("#code", partly);
     await shot(dark, "pairing-dark");
     await dark.close();
   }
@@ -930,6 +933,8 @@ test("TC07: the tabs are gone: Confirm, Settings and Pairing are the three scree
     assert.match(await studio.innerText(), /studio\s+Everything/);
     assert.match(await page.textContent("#fingerprint"), /^Paired \d+ \w+ · approval key [0-9A-F]{4}( [0-9A-F]{4}){7}$/);
     assert.equal(await page.textContent("#device .text"), "Telegram on iPhone");
+    // Quiet hours as the locale says a time (en-GB: 24 hours), over the platform's own time inputs.
+    assert.equal(await page.textContent(".hours .value"), "22:00 – 08:00");
     await shot(page, "settings-light");
     const dark = await s.open(`${IOS}&${DARK}`);
     await dark.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
