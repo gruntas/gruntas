@@ -326,7 +326,9 @@ pub trait Host: Sync {
     /// `take` counts it against the day's chat requests once its run is
     /// sure to start (`assistant::chat::take`): a request refused before
     /// that (busy, paused, not designated) is not counted.
-    fn ask(&self, text: &str, take: &super::assistant::Take<'_>) -> HostAnswer;
+    /// `message` is the chat message's id, which every act of the run
+    /// cites (D14).
+    fn ask(&self, text: &str, message: i64, take: &super::assistant::Take<'_>) -> HostAnswer;
 }
 
 /// What a pass remembers.
@@ -415,6 +417,7 @@ impl Desk {
         let _ = link.send(&ChatSend::Typing);
         let take = || crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string());
         let started = Instant::now();
+        let message = chat.message;
         let reply = std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             s.spawn(move || {
@@ -422,7 +425,7 @@ impl Desk {
                 // thread, in a build that unwinds (tests, dev builds). A
                 // release build aborts on a panic (`panic = "abort"`): the
                 // daemon ends, and its supervisor starts it again.
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, &take)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, message, &take)));
                 let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
             });
             let mut working = false;
@@ -511,7 +514,7 @@ impl Host for Live<'_> {
     fn remote(&self) -> Remote {
         super::remote::level(&self.c.sessions)
     }
-    fn ask(&self, text: &str, take: &super::assistant::Take<'_>) -> HostAnswer {
-        super::assistant::chat_request(self.c, text, take)
+    fn ask(&self, text: &str, message: i64, take: &super::assistant::Take<'_>) -> HostAnswer {
+        super::assistant::chat_request(self.c, text, message, take)
     }
 }

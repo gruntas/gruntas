@@ -114,6 +114,19 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
     go().unwrap_or_else(Claim::Failed)
 }
 
+/// `key` recorded as used in `dir` at `now`, kept as a step's hash is (for
+/// `KEEP_USED_DAYS`, synced before the act it guards): whether it was new.
+/// No plan message is counted. An act on the chat's word claims its own
+/// key this way (`super::acts`), so a second delivery of it never acts.
+pub(crate) fn once(dir: &Path, key: &str, now: jiff::Timestamp) -> Result<bool, String> {
+    let day = now.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
+    match claim(dir, key, None, &day, now) {
+        Claim::New => Ok(true),
+        Claim::Used | Claim::Capped => Ok(false),
+        Claim::Failed(why) => Err(why),
+    }
+}
+
 /// What `dir` keeps: none yet is nothing kept; a file that does not read
 /// is an error, never nothing.
 fn load(dir: &Path) -> Result<Kept, String> {

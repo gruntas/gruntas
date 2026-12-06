@@ -143,12 +143,16 @@ pub enum HostCommand {
     /// Answered `ledger`, through the answer record when over 4 KB.
     Ledger(LedgerQuery),
     /// One step of a plan the person approved (D11), on the machine it
-    /// names, held to the basis check (`assistant::basis::plan_step`).
+    /// names, held to the basis check (`assistant::basis::plan_step`); or
+    /// a message or an interrupt on a chat message's word (the chat-first
+    /// Telegram spec, D14), its basis citing that message
+    /// (`assistant::basis::chat_act`).
     /// Answered `delivered` for a message or an interrupt, `started` for a
     /// delegation, or refused with a `BasisRefusal`'s code.
     PlanStep(PlanStepRequest),
     /// An answer to one of this machine's decisions under a rule (D9),
-    /// held to the basis check (`assistant::basis::rule_answer`). Answered
+    /// held to the basis check (`assistant::basis::rule_answer`), or on a
+    /// chat message's word (D14, `assistant::basis::chat_act`). Answered
     /// `decided`, or refused with a `BasisRefusal`'s code.
     RuleAnswer(RuleAnswerRequest),
     /// The person's words to the assistant (D15), on the designated
@@ -783,7 +787,9 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Ledger(q) => q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the ledger command names no page cursor this host takes".into()),
         HostCommand::PlanStep(p) => assistant_origin(&p.origin).or_else(|| match &p.basis.cites {
             crate::assistant::basis::Cites::Step { plan, .. } => name_unfit("plan's id", plan, crate::lists::MAX_NAME),
-            crate::assistant::basis::Cites::Rule { .. } | crate::assistant::basis::Cites::Chat { .. } => Some("a plan step cites its plan and place".into()),
+            // On a chat message's word (D14): a message or an interrupt, never new work.
+            crate::assistant::basis::Cites::Chat { message } => chat_message_unfit(*message).or_else(|| matches!(p.step, crate::assistant::Step::Delegate { .. }).then(|| "new work is delegated only by a plan the person approved".into())),
+            crate::assistant::basis::Cites::Rule { .. } => Some("a plan step cites its plan and place, or the chat message it carries out".into()),
         }).or_else(|| p.step.check().err().map(|r| r.to_string())),
         HostCommand::RuleAnswer(r) => assistant_origin(&r.origin)
             .or_else(|| (!session_id_shaped(&r.decision)).then(|| format!("{:?} is not a decision id", r.decision.escape_debug().to_string())))
@@ -793,7 +799,8 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             })
             .or_else(|| match &r.basis.cites {
                 crate::assistant::basis::Cites::Rule { rule } => name_unfit("rule's id", rule, crate::lists::MAX_NAME),
-                crate::assistant::basis::Cites::Step { .. } | crate::assistant::basis::Cites::Chat { .. } => Some("a rule answer cites its rule".into()),
+                crate::assistant::basis::Cites::Chat { message } => chat_message_unfit(*message),
+                crate::assistant::basis::Cites::Step { .. } => Some("a rule answer cites its rule, or the chat message it carries out".into()),
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
@@ -878,6 +885,11 @@ fn assistant_origin(o: &Origin) -> Option<String> {
         return Some("the assistant's actions come from an agent with the role assistant".into());
     }
     (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some()).then(|| "the assistant's actions name no session, attendance or relay of their own".into())
+}
+
+/// A chat message's id as Telegram numbers them: above 0.
+fn chat_message_unfit(message: i64) -> Option<String> {
+    (message <= 0).then(|| "the chat message's id is not one Telegram gives".into())
 }
 
 fn no_role(o: &Origin) -> Option<String> {

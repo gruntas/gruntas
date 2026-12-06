@@ -936,3 +936,34 @@ fn as01_the_assistants_answers_go_through_the_answer_record_when_over_4_kb() {
         }
     }
 }
+
+/// TC06 (the chat-first Telegram spec, D14): a plan step or a rule answer
+/// may cite the chat message Gruntas carries out, as the assistant's: a
+/// message or an interrupt, never new work, and a message id Telegram
+/// gives. A browser never sends either.
+#[test]
+fn tc06_a_step_or_an_answer_on_the_chats_word_opens_as_the_assistants() {
+    let from = K::device(2, "studio").id();
+    let assistant = serde_json::json!({"kind": "agent", "role": "assistant"});
+    let chat = |m: i64| serde_json::json!({"epoch": 3, "cites": {"type": "chat", "message": m}});
+    let machine = "00".repeat(16);
+    let step = |s: serde_json::Value, m: i64| serde_json::json!({"type": "planStep", "step": s, "origin": assistant, "basis": chat(m)});
+    let message = serde_json::json!({"type": "message", "machine": machine, "session": GOD_SESSION, "text": "use Stripe"});
+    let interrupt = serde_json::json!({"type": "interrupt", "machine": machine, "session": GOD_SESSION});
+    let delegate = serde_json::json!({"type": "delegate", "machine": machine, "repository": "github.com/acme/app", "directory": "/src/app", "harness": "claude", "account": "claude:work", "model": "sonnet", "text": "go"});
+    let answer = |m: i64| serde_json::json!({"type": "ruleAnswer", "decision": DECISION, "choice": {"option": "a"}, "origin": assistant, "basis": chat(m)});
+    for ok in [step(message.clone(), 812), step(interrupt, 812), answer(812)] {
+        assert!(host_command::admit(ok.clone(), &from, None).is_ok(), "{ok}");
+        assert!(host_command::admit(ok, &from, Some(host_command::Browser { remote: Remote::Full, machine: "studio" })).is_err(), "never a browser's");
+    }
+    let refused = |c: serde_json::Value| match host_command::admit(c, &from, None) {
+        Err(HostAnswer::Refused { message, .. }) => message,
+        other => panic!("refused: {other:?}"),
+    };
+    assert!(refused(step(delegate, 812)).contains("delegated only by a plan the person approved"));
+    assert!(refused(step(message.clone(), 0)).contains("not one Telegram gives"));
+    assert!(refused(answer(-1)).contains("not one Telegram gives"));
+    // The person's own origin is the target's to give, never the command's.
+    let person = serde_json::json!({"type": "planStep", "step": message, "origin": {"kind": "person", "via": "telegram"}, "basis": chat(812)});
+    assert!(refused(person).contains("role assistant"));
+}
