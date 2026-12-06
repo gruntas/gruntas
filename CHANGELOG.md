@@ -21,6 +21,14 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Gruntas answers what you write in the Telegram chat.** On the machine that
+  runs Gruntas, free text from the chat starts a request at once, ahead of
+  scheduled runs, with typing shown and "Working on it…" past about 10 seconds.
+  It remembers the last 24 hours of the chat for follow-up questions, caps chat
+  requests at 200 a day (separate from `/gruntas`'s 30), and reads a session's
+  transcript or the ledger only on a machine at `remote full`. The machine
+  announces that it runs Gruntas when you turn it on, and withdraws it on `off`
+  or `move`.
 - **The ring relay carries the chat both ways.** What you type to
   @gruntas_bot, a reply to one of its messages and a tap on its buttons now
   reach the registry, and the relay can send, edit and acknowledge messages

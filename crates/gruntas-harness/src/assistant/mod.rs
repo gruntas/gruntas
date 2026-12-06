@@ -54,6 +54,8 @@ pub mod claude;
 pub mod pi;
 // The designated daemon's, as `daemon` and `sync` are.
 #[cfg(unix)]
+pub mod chat;
+#[cfg(unix)]
 pub mod ledger;
 #[cfg(unix)]
 pub mod request;

@@ -88,6 +88,41 @@ const LIST_PAGES: usize = 16;
 /// started it: the schedule's runs here, and the person's requests.
 pub static TURN: Mutex<()> = Mutex::new(());
 
+/// How many of the person's chat requests wait for `TURN` now: the
+/// schedule's runs let them go first (D20, "ahead of scheduled runs").
+static CHAT_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A chat request waiting for the turn, as long as it is held.
+pub(crate) struct ChatWaiting;
+
+impl ChatWaiting {
+    pub(crate) fn new() -> ChatWaiting {
+        CHAT_WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ChatWaiting
+    }
+}
+
+impl Drop for ChatWaiting {
+    fn drop(&mut self) {
+        CHAT_WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The turn, for a run the schedule or a plan started: taken only while no
+/// chat request waits for it.
+pub(crate) fn scheduled_turn() -> std::sync::MutexGuard<'static, ()> {
+    loop {
+        if CHAT_WAITING.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            match TURN.try_lock() {
+                Ok(g) => return g,
+                Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// How the designated daemon reaches the person's machines.
 pub trait Fleet: Sync {
     /// The machines announced online now, device ids in hex.
@@ -201,7 +236,7 @@ impl Designated {
             && self.adopted.as_ref() != Some(&head)
         {
             let adopted = {
-                let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+                let _turn = scheduled_turn();
                 Ledger::adopt(w.dir, &head, now)
             };
             match adopted {
@@ -298,7 +333,7 @@ impl Designated {
             .filter(|p| (0..p.steps.len() as u32).any(|i| !self.answered.contains(&(p.id.clone(), i))))
             .collect();
         for plan in due {
-            let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+            let _turn = scheduled_turn();
             let ledger = match Ledger::open(w.dir, now) {
                 Ok(l) => l,
                 Err(e) => {
@@ -444,7 +479,7 @@ impl Designated {
         let run = format!("{}-{}{nth}", word(kind), now.as_millisecond());
         // The ledger's head written while the turn is still held, so a run
         // after this one never has its head overwritten by this one's.
-        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let _turn = scheduled_turn();
         let ledger = match Ledger::open(w.dir, now) {
             Ok(l) => l,
             Err(e) => {
