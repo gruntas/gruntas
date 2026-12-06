@@ -256,7 +256,7 @@ impl Commands {
                 }
                 Ok((from, Ok(HostCommand::Ping { session }))) => {
                     // Answered here and now: nothing to run (D5).
-                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) };
+                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) };
                     let sealed = {
                         let mut s = me.lock();
                         s.keep(&id, Kept::Answer { from, answer });
@@ -433,13 +433,13 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
-        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) }),
+        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, host, from, request)),
         // What a ring's nonce names (the Telegram spec, D7): a hint for the
         // Mini App, never authority.
-        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now())),
+        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now(), super::remote::level(&c.sessions))),
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),

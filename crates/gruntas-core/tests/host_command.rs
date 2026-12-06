@@ -131,7 +131,7 @@ fn sl06_a_ping_and_its_pong_open_on_the_other_side() {
     }
     let session = SessionPing { health: Health::Serving, last_activity: Some("2026-11-23T11:59:00Z".into()), at: "2026-11-23T12:00:30Z".into() };
     assert_eq!(session.quiet_for(), Some(jiff::SignedDuration::from_secs(90)), "by the host's clock alone");
-    for pong in [HostAnswer::Pong { session: None }, HostAnswer::Pong { session: Some(session) }] {
+    for pong in [HostAnswer::Pong { session: None, remote: None }, HostAnswer::Pong { session: Some(session), remote: Some("steer".into()) }] {
         let sealed = host_command::seal_answer(&pong, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
         assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), pong);
     }
