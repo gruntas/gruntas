@@ -1,0 +1,171 @@
+//! The chat (the chat-first Telegram spec), standing in for the registry's
+//! chat routes (gruntas/cloud RC01, RC02) on a machine's API key:
+//!
+//! - `POST /v1/users/:user_id/chat/sends` with `{"send": ChatSend}`: kept,
+//!   answered 202 `{"send": {"state": "queued"}}`, or `repeat` for a
+//!   message id this machine sent before. No relay, no quiet hours, no
+//!   budget, nothing dropped.
+//! - `GET /v1/users/:user_id/chat/updates`: `{"updates": [ChatUpdate…]}`
+//!   held for the key's own device, oldest first, until acknowledged.
+//! - `DELETE /v1/users/:user_id/chat/updates/:id`: acknowledged, `{}`
+//!   whether or not it was held.
+//! - `PUT /v1/key/device/assistant` with `AssistantFlag`, signed by the
+//!   key's device: the designated machine's flag (D17), the latest kept.
+//!
+//! The paths are `gruntas_api::sync`'s `CHAT_SENDS`, `CHAT_UPDATES` and
+//! `ASSISTANT_FLAG`. What the person does in the chat is the test's to say
+//! (stand-in only): `POST /_chat/updates` with `{"device": <id>, "update":
+//! ChatUpdate}` holds one for that device; `GET /_chat` shows the sends,
+//! the updates still held and the flags; `PUT /_chat/outage` with
+//! `{"down": true}` answers every chat route 503 until `false`, as a
+//! registry that can't queue does.
+
+use crate::devices::{caller_of, key_device, signed_device};
+use crate::encode::Json;
+use crate::errors::{error, invalid};
+use crate::http::{Req, Resp};
+use crate::store::App;
+use gruntas_client::chat::{AssistantFlag, ChatSend, ChatUpdate};
+
+/// What the stand-in keeps of the chat.
+#[derive(Clone, Debug, Default)]
+pub struct Chat {
+    /// (device, send), in the order machines sent them.
+    pub sends: Vec<(String, ChatSend)>,
+    /// (device, update), oldest first, until acknowledged.
+    pub held: Vec<(String, ChatUpdate)>,
+    /// device → its flag, the latest.
+    pub flags: Vec<(String, AssistantFlag)>,
+    pub down: bool,
+}
+
+fn body(req: &mut Req) -> Result<Vec<u8>, Resp> {
+    req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
+}
+
+fn unqueued() -> Resp {
+    error(503, "chat_unqueued", "the registry could not queue this message — try again", None)
+}
+
+fn raw<T: serde::Serialize>(v: &T) -> Json {
+    Json::Raw(serde_json::to_string(v).unwrap_or_else(|_| "null".into()))
+}
+
+/// POST /v1/users/:user_id/chat/sends.
+pub fn send(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let bytes = body(req)?;
+        let mut s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        let device = key_device(&s.sync, &who)?;
+        if s.sync.chat.down {
+            return Err(unqueued());
+        }
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let given: ChatSend = v.get("send").cloned().and_then(|s| serde_json::from_value(s).ok()).ok_or_else(|| invalid("send", "must be a ChatSend"))?;
+        given.check().map_err(|e| invalid("send", &e))?;
+        let repeat = match &given {
+            ChatSend::Message { id, .. } => s.sync.chat.sends.iter().any(|(d, m)| *d == device && matches!(m, ChatSend::Message { id: i, .. } if i == id)),
+            _ => false,
+        };
+        if !repeat {
+            s.sync.chat.sends.push((device, given));
+        }
+        let state = if repeat { "repeat" } else { "queued" };
+        Ok(Resp::json(202, &Json::map([("send", Json::map([("state", Json::str(state))]))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/users/:user_id/chat/updates.
+pub fn updates(app: &App, req: &Req) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        let device = key_device(&s.sync, &who)?;
+        if s.sync.chat.down {
+            return Err(unqueued());
+        }
+        let held = s.sync.chat.held.iter().filter(|(d, _)| d.eq_ignore_ascii_case(&device)).map(|(_, u)| raw(u)).collect();
+        Ok(Resp::json(200, &Json::map([("updates", Json::Arr(held))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// DELETE /v1/users/:user_id/chat/updates/:id.
+pub fn ack(app: &App, req: &Req, id: &str) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let mut s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        let device = key_device(&s.sync, &who)?;
+        if s.sync.chat.down {
+            return Err(unqueued());
+        }
+        s.sync.chat.held.retain(|(d, u)| !(d.eq_ignore_ascii_case(&device) && u.id == id));
+        Ok(Resp::json(200, &Json::map_of(Vec::new())))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// PUT /v1/key/device/assistant, signed by the key's own device.
+pub fn flag(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let bytes = body(req)?;
+        let mut s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        let bound = key_device(&s.sync, &who)?;
+        let device = signed_device(&mut s.sync, req, &who, &bytes)?;
+        if device != bound {
+            return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound} but the request is signed by device {device}"), None));
+        }
+        let given: AssistantFlag = serde_json::from_slice(&bytes).map_err(|_| invalid("runs", "runs must be true or false"))?;
+        if given.account != who.person {
+            return Err(invalid("account", "account must be the person's account id"));
+        }
+        s.sync.chat.flags.retain(|(d, _)| *d != device);
+        s.sync.chat.flags.push((device, given.clone()));
+        Ok(Resp::json(200, &Json::map([("assistant", raw(&given))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// POST /_chat/updates: one update held for a device. Stand-in only.
+pub fn hold(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let bytes = body(req)?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let device = v.get("device").and_then(|d| d.as_str()).ok_or_else(|| invalid("device", "must be a device id"))?.to_string();
+        let update: ChatUpdate = v.get("update").cloned().and_then(|u| serde_json::from_value(u).ok()).ok_or_else(|| invalid("update", "must be a ChatUpdate"))?;
+        let mut s = app.lock();
+        s.sync.chat.held.push((device, update));
+        Ok(Resp::empty(204))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// PUT /_chat/outage: `{"down": bool}`. Stand-in only.
+pub fn outage(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let bytes = body(req)?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let down = v.get("down").and_then(|d| d.as_bool()).ok_or_else(|| invalid("down", "must be true or false"))?;
+        app.lock().sync.chat.down = down;
+        Ok(Resp::empty(204))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /_chat: what the stand-in holds. Stand-in only.
+pub fn seen(app: &App) -> Resp {
+    let s = app.lock();
+    let c = &s.sync.chat;
+    let pair = |d: &str, k: &str, v: Json| Json::map([("device", Json::str(d)), (k, v)]);
+    Resp::json(
+        200,
+        &Json::map([
+            ("sends", Json::Arr(c.sends.iter().map(|(d, m)| pair(d, "send", raw(m))).collect())),
+            ("held", Json::Arr(c.held.iter().map(|(d, u)| pair(d, "update", raw(u))).collect())),
+            ("flags", Json::Arr(c.flags.iter().map(|(d, f)| pair(d, "flag", raw(f))).collect())),
+        ]),
+    )
+}
