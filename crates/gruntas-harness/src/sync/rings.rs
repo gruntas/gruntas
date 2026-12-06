@@ -127,6 +127,13 @@ pub fn rung_for(dir: &Path, decision: &str) -> Vec<Rung> {
     nonces.rung.into_iter().rev().filter(|k| matches!(&k.item, Item::Decision { decision: d, .. } if d == decision)).map(|k| Rung { nonce: k.nonce, said: k.said }).collect()
 }
 
+/// The rings with these nonces that the registry has not taken yet,
+/// dropped: their decision is answered, and a ring that went out now would
+/// carry buttons for a question that is closed.
+pub fn withdraw(dir: &Path, nonces: &[String]) -> std::io::Result<()> {
+    with(dir, |_, o| o.waiting.retain(|w| !nonces.contains(&w.nonce)))
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Nonces {
     /// The digests' key: 32 random bytes, hex, made on first use.

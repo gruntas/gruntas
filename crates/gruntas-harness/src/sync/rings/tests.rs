@@ -453,3 +453,20 @@ fn tc03_a_ring_carries_its_content_and_buttons() {
     assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(LURE)));
     assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
 }
+
+/// TC03: a ring still waiting when its decision is answered never goes out
+/// with buttons for a closed question.
+#[test]
+fn tc03_a_waiting_ring_is_withdrawn_when_its_decision_is_answered() {
+    let dir = scratch("withdraw");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    let item = Item::Decision { decision: "dec-1".into(), project: PROJECT.into(), list: "train".into() };
+    ring_saying(d, Class::Decision, 1, item, "decision:dec-1", t0, Some(chat::plain(None, "Decision", "Which?"))).unwrap();
+    let nonces: Vec<String> = rung_for(d, "dec-1").into_iter().map(|r| r.nonce).collect();
+    assert_eq!(nonces.len(), 1);
+    withdraw(d, &nonces).unwrap();
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), t0).unwrap();
+    assert!(chats.0.borrow().is_empty());
+}

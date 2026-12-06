@@ -232,11 +232,15 @@ pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timest
     match super::lists::answer_with(m.dir, m.sessions, user, &m.device.to_string(), &request, now, None, |_| Ok(())) {
         Ok(Ok(done)) => {
             let words = chat::answered(&said(&done, &choice));
-            for r in rings::rung_for(m.dir, &done.id) {
+            let rung = rings::rung_for(m.dir, &done.id);
+            let _ = rings::withdraw(m.dir, &rung.iter().map(|r| r.nonce.clone()).collect::<Vec<_>>());
+            for r in rung {
                 let Some(said) = r.said else { continue };
                 let edit = ChatSend::Edit { of: message_id(&r.nonce, 0), label: Some(Label { machine: m.name.into(), project: said.project, session: None, kind: said.kind }), text: words.clone(), buttons: Vec::new() };
-                // A ring never sent (it went content-free, or is still
-                // waiting) has no message to edit.
+                // Best effort: a ring never sent (it went content-free, or
+                // was withdrawn above) has no message to edit, and one the
+                // registry could not take just now keeps its buttons; a tap
+                // on them says it was answered.
                 let _ = to.chat(&edit);
             }
             Handled::Done
