@@ -351,7 +351,7 @@ test('a session\'s start reads its inbox (where gruntas hook pi inbox says) with
   await next.fire('session_shutdown', { reason: 'quit' })
 })
 
-test('a manual compaction or a tree move refuses a message until it ends, pi goes idle, or a run starts; a run\'s own compaction does not', async t => {
+test('a manual compaction or a tree move refuses a message until pi takes prompts again (it fails, the move ends, pi goes idle, or a run starts); a run\'s own compaction does not', async t => {
   mock.timers.enable({ apis: ['setInterval'] })
   t.after(() => mock.timers.reset())
   const box = inboxDir()
@@ -369,7 +369,6 @@ test('a manual compaction or a tree move refuses a message until it ends, pi goe
   }
   // Each opener, with what ends it.
   const cases: [string, object, string, object][] = [
-    ['session_before_compact', { reason: 'manual' }, 'session_compact', { reason: 'manual' }],
     ['session_before_compact', { reason: 'manual' }, 'session_compact_failed', { reason: 'manual' }],
     ['session_before_tree', {}, 'session_tree', {}],
     ['session_before_tree', {}, 'agent_start', {}],
@@ -380,12 +379,17 @@ test('a manual compaction or a tree move refuses a message until it ends, pi goe
     await pi.fire(end, endPayload)
     assert.equal(await outcome(`e${n}`), 'delivered', end)
   }
-  // A cancelled one, which has no end: pi seen idle ends it.
-  await pi.fire('session_before_tree', {})
-  pi.ctx.idle = true
-  assert.equal(await outcome('c1'), 'delivered')
-  pi.ctx.idle = false
-  assert.equal(await outcome('c2'), 'delivered')
+  // session_compact comes while pi still holds the compaction: held on
+  // until pi is seen idle, as a cancelled move, which has no end, is.
+  for (const [open, openPayload, end] of [['session_before_compact', { reason: 'manual' }, 'session_compact'], ['session_before_tree', {}, undefined]] as const) {
+    await pi.fire(open, openPayload)
+    if (end) await pi.fire(end, { reason: 'manual' })
+    assert.equal(await outcome(`${open}-held`), 'refused', `${open} then ${end}`)
+    pi.ctx.idle = true
+    assert.equal(await outcome(`${open}-idle`), 'delivered')
+    pi.ctx.idle = false
+    assert.equal(await outcome(`${open}-after`), 'delivered')
+  }
   // A run's own compaction queues the steer.
   await pi.fire('session_before_compact', { reason: 'threshold' })
   assert.equal(await outcome('a1'), 'delivered')

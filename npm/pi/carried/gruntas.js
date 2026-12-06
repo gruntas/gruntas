@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:1594fc423290d420f1b555322f189d95f8e57bb0f441ed3a4c786c9964ae8907 body sha256:a84cfd2207dff35de7f1b782a5a44ec051dbc2a966527af90abd50df96130140. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:ed8a4fd4368d1573a3a9cc313be240678fe1d197101207710af23429b205f0cb body sha256:86d8871a881ea3b1d8ad2a4848772036d6f84cbc42513ff9b7e31787e421323d. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26193,7 +26193,7 @@ function install(pi, host) {
   let held = false;
   on("session_before_compact", (e) => void (e?.reason === "manual" && (held = true)));
   on("session_before_tree", () => void (held = true));
-  for (const end of ["session_compact", "session_compact_failed", "session_tree", "agent_start"]) on(end, () => void (held = false));
+  for (const end of ["session_compact_failed", "session_tree", "agent_start"]) on(end, () => void (held = false));
   on("session_start", (e, ctx) => {
     const s = session(ctx);
     fire("SessionStart", sessionStart(s, e.reason));

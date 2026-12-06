@@ -76,13 +76,17 @@ export function install(pi: ExtensionAPI, host: Host): void {
   // (a reload, a switch), so this instance sees one start and one shutdown.
   let inbox: ReturnType<typeof reader> | undefined
   let shut = false
-  // A manual compaction or a move in the tree, from its start to its end.
-  // A cancelled one has no end event, so pi seen idle, or a run starting,
-  // ends it too.
+  // A manual compaction or a move in the tree, from its start until pi
+  // takes prompts again. session_compact comes before pi lets go of the
+  // compaction (its handlers still run), so pi seen idle ends one that
+  // worked; session_compact_failed and session_tree come after. A cancelled
+  // one has no end event: pi seen idle, or a run starting, ends it. (A run
+  // another extension starts mid-compaction ends it early too: rare, and
+  // better than refusing a whole run's steers after a cancelled move.)
   let held = false
   on('session_before_compact', e => void (e?.reason === 'manual' && (held = true)))
   on('session_before_tree', () => void (held = true))
-  for (const end of ['session_compact', 'session_compact_failed', 'session_tree', 'agent_start']) on(end, () => void (held = false))
+  for (const end of ['session_compact_failed', 'session_tree', 'agent_start']) on(end, () => void (held = false))
   on('session_start', (e, ctx) => {
     const s = session(ctx)
     fire('SessionStart', sessionStart(s, e.reason))
