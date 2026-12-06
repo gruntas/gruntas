@@ -398,3 +398,58 @@ fn tg05_a_held_prompt_rings_unattended_at_once_attended_after_2_minutes_once() {
     assert!(items.iter().all(|i| matches!(i, Item::Decision { decision, .. } if decision.starts_with("perm-"))), "{items:?}");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// A stand-in registry that takes chat messages.
+#[derive(Default)]
+struct Chats(RefCell<Vec<gruntas_client::chat::ChatSend>>);
+
+impl Ringer for Chats {
+    fn ring(&self, _: &RingRequest) -> Result<(), Unsent> {
+        panic!("a ring that has content goes through the chat")
+    }
+    fn chat(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), Unsent> {
+        self.0.borrow_mut().push(m.clone());
+        Ok(())
+    }
+}
+
+/// TC03: a ring queued by the watch carries what its event is about: a
+/// reversible decision its question and an option button each, one not
+/// marked reversible one Face ID button, a failed list its title and the
+/// failed task's note; each labelled with machine, project and kind, in the
+/// ring's class. A registry without the chat gets the content-free ring
+/// (the tests above).
+#[test]
+fn tc03_a_ring_carries_its_content_and_buttons() {
+    use gruntas_client::chat::{Button, ChatSend};
+    let dir = scratch("content");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let t1 = plus(t0, 10);
+    lists(d, t1, |s| s.put(PROJECT, "train", claim("Train"), t1).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, t1, || "dec-1".into()).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("cache", false), HOLDER, t1, || "dec-2".into()).map(|_| ()));
+    lists(d, t1, |s| s.put(PROJECT, "broken", claim("Broken"), t1).map(|_| ()));
+    look_at(d, &mut w, &[], None, t1);
+    let t2 = plus(t1, 10);
+    lists(d, t2, |s| s.set_state(PROJECT, "broken", ListState::Failed, t2).map(|_| ()));
+    look_at(d, &mut w, &[], None, t2);
+
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), plus(t2, 5)).unwrap();
+    let sent = chats.0.borrow();
+    let line = |m: &ChatSend| match m {
+        ChatSend::Message { label, .. } => label.as_ref().unwrap().line(),
+        _ => panic!(),
+    };
+    let by_kind = |k: &str| sent.iter().find(|m| line(m).ends_with(k)).unwrap_or_else(|| panic!("no {k}: {sent:?}"));
+    let reversible = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.first(), Some(Button::Press { .. })))).expect("a decision with option buttons");
+    let faceid = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"))).expect("a decision with one Face ID button");
+    assert_eq!(line(reversible), "studio · app · Decision");
+    assert!(matches!(reversible, ChatSend::Message { text, buttons, ring: Some(Class::Decision), .. } if text == LURE && buttons.len() == 2));
+    assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(LURE)));
+    assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
+}
