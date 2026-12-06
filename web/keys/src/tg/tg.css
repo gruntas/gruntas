@@ -1,0 +1,176 @@
+/* The Mini App (the chat-first Telegram spec, D10, D19): design revision 2,
+   Paper `gruntas/ui` · `telegram.mini-app g6.1`, from its tokens. Ink and
+   paper; blue only for the done check and the pairing notice. Four type
+   sizes: headline 28/32, body 17/24, secondary 15/20, mono 16 for commands.
+   Light and dark follow Telegram's colour scheme (`data-scheme`). */
+
+@font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(/fonts/inter-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(/fonts/inter-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Paper Mono"; font-weight: 100 900; font-display: swap; src: url(/fonts/paper-mono.woff2) format("woff2"); }
+
+:root {
+  color-scheme: light;
+  --paper: oklch(98.8% 0.001 90);          /* paper-base */
+  --raised: oklch(100% 0 0);               /* paper-raised */
+  --sunken: oklch(96% 0.001 90);           /* paper-sunken */
+  --ink: oklch(14.5% 0.003 90);            /* neutral-1000 */
+  --on-ink: oklch(99% 0.002 90);           /* neutral-0 */
+  --secondary: oklch(45% 0.006 90);        /* neutral-600 */
+  --faint: oklch(65% 0.005 90);            /* neutral-400: an unpicked radio, a chevron, the code's dash */
+  --line: oklch(25% 0.004 90 / 12%);
+  --border: oklch(25% 0.004 90 / 20%);
+  --switch-off: oklch(87% 0.004 90);       /* neutral-200 */
+  --check-bg: oklch(91.2% 0.040 268);      /* blue-100 */
+  --check-fg: oklch(32.3% 0.114 268);      /* blue-800 */
+  --notice-bg: oklch(91.2% 0.040 268);     /* blue-100 */
+  --notice-border: transparent;
+  --notice-fg: oklch(32.3% 0.114 268);     /* blue-800 */
+  --radius-raised: 8px;
+  --radius-card: 10px;
+  --sans: "Inter", system-ui, sans-serif;
+  --mono: "Paper Mono", ui-monospace, monospace;
+}
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+  --paper: #171717;
+  --raised: #1f1f1e;
+  --sunken: #232322;
+  --ink: oklch(97% 0.002 90);              /* neutral-50 */
+  --on-ink: oklch(14.5% 0.003 90);         /* neutral-1000 */
+  --secondary: oklch(77% 0.004 90);        /* neutral-300 */
+  --faint: oklch(45% 0.006 90);            /* neutral-600 */
+  --line: #fcfcfb1f;
+  --border: #fcfcfb3d;
+  --switch-off: oklch(37% 0.005 90);       /* neutral-700 */
+  --check-bg: oklch(28.9% 0.096 268);      /* blue-850 */
+  --check-fg: oklch(91.2% 0.040 268);      /* blue-100 */
+  --notice-bg: #1f1f1e;
+  --notice-border: oklch(32.3% 0.114 268); /* blue-800 */
+  --notice-fg: oklch(91.2% 0.040 268);     /* blue-100 */
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--paper); color: var(--ink); }
+body {
+  font: 400 17px/24px var(--sans);
+  font-optical-sizing: auto;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-wrap: anywhere;
+  -webkit-text-size-adjust: 100%;
+}
+[hidden] { display: none !important; }
+button, input, select { font: inherit; color: inherit; }
+
+/* ---------------------------------------------------------------- screens */
+.screen { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+.content { display: flex; flex-direction: column; flex-grow: 1; padding: 40px 24px 0; }
+.settings .content { padding-block: 40px; }
+.actions { display: flex; flex-direction: column; flex-shrink: 0; gap: 4px; padding: 16px 24px 34px; position: sticky; bottom: 0; background: var(--paper); }
+
+.label, .meta { font-size: 15px; line-height: 20px; color: var(--secondary); }
+h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 32px; }
+.label + h1 { margin-top: 8px; }
+h1 + .meta { margin-top: 8px; }
+.meta .strong { color: var(--ink); font-weight: 500; }
+.body { color: var(--secondary); font-size: 17px; line-height: 24px; }
+h1 + .body, .lead { margin-top: 12px; }
+.after { margin-top: 16px; }
+.mono { font-family: var(--mono); font-size: 14px; color: var(--ink); }
+.body .mono, .lead .mono { font-size: 16px; }
+.problem { font-size: 15px; line-height: 20px; color: var(--ink); }
+.problem:empty { display: none; }
+.actions .problem { padding-bottom: 12px; }
+.content > .problem { margin-top: 12px; }
+
+/* ---------------------------------------------------------------- buttons */
+.btn { display: flex; align-items: center; justify-content: center; gap: 10px; border: 0; background: none; cursor: pointer; flex-shrink: 0; font-size: 17px; line-height: 22px; -webkit-tap-highlight-color: transparent; }
+.btn.primary { height: 54px; border-radius: var(--radius-card); background: var(--ink); color: var(--on-ink); font-weight: 600; }
+.btn.secondary { height: 54px; border-radius: var(--radius-card); background: var(--raised); border: 1px solid var(--line); color: var(--ink); font-weight: 600; }
+.btn.plain { height: 48px; color: var(--secondary); }
+.btn:disabled { cursor: default; }
+.btn.primary:disabled[data-busy] { opacity: 0.6; }
+.btn .icon { flex-shrink: 0; }
+
+/* A literal command and its Copy. */
+.command { display: flex; align-items: center; justify-content: space-between; height: 56px; margin-top: 16px; padding: 0 4px 0 16px; border-radius: var(--radius-card); background: var(--sunken); flex-shrink: 0; }
+.command code { font: 400 16px/22px var(--mono); color: var(--ink); }
+.copy { height: 44px; min-width: 64px; border: 0; background: none; font-size: 15px; font-weight: 500; line-height: 18px; color: var(--ink); cursor: pointer; }
+
+/* --------------------------------------------------------- groups and rows */
+.group { display: flex; flex-direction: column; list-style: none; margin-top: 24px; }
+h2 + .group { margin-top: 0; }
+.row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding-block: 12px; border-top: 1px solid var(--line); position: relative; }
+.group > .row:last-child { border-bottom: 1px solid var(--line); }
+.words { display: flex; flex-direction: column; flex-grow: 1; gap: 2px; min-width: 0; }
+.text { font-size: 17px; line-height: 24px; color: var(--ink); }
+.detail { font-size: 15px; line-height: 20px; color: var(--secondary); }
+
+/* A plan's steps. */
+.step { align-items: flex-start; }
+.step .n { width: 20px; flex-shrink: 0; font-size: 15px; line-height: 24px; color: var(--secondary); font-feature-settings: "tnum"; }
+
+/* A decision's options: whole rows tappable, radios in ink. */
+.option { align-items: flex-start; padding-block: 16px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.option input { position: absolute; opacity: 0; pointer-events: none; }
+.radio { width: 22px; height: 22px; margin-top: 1px; flex-shrink: 0; border-radius: 11px; border: 1.5px solid var(--faint); display: flex; align-items: center; justify-content: center; }
+.option input:checked + .radio { border-color: var(--ink); }
+.option input:checked + .radio::after { content: ""; width: 10px; height: 10px; border-radius: 5px; background: var(--ink); }
+.option input:checked ~ .words .text { font-weight: 500; }
+.option input:focus-visible + .radio { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* A permission prompt's input, exactly. */
+.input { margin-top: 24px; padding: 16px; border-radius: var(--radius-card); background: var(--sunken); font: 400 16px/22px var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* --------------------------------------------------------------- settings */
+.settings h2 { margin: 40px 0 8px; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--secondary); }
+.value { display: flex; align-items: center; gap: 12px; flex-shrink: 0; color: var(--secondary); font-size: 17px; line-height: 24px; }
+.chevron { color: var(--faint); flex-shrink: 0; }
+.unknown .chevron { display: none; }
+/* The platform's own picker, over the whole row. */
+.picker { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.picker:disabled { cursor: default; }
+.time { border: 0; background: none; color: var(--secondary); font-size: 17px; line-height: 24px; font-variant-numeric: tabular-nums; width: auto; padding: 0; -webkit-appearance: none; appearance: none; }
+.time { field-sizing: content; }
+.time::-webkit-calendar-picker-indicator { display: none; }
+.time::-webkit-datetime-edit, .time::-webkit-datetime-edit-fields-wrapper { padding: 0; }
+.hours .dash { color: var(--secondary); }
+.footnote { margin-top: 12px; font-size: 15px; line-height: 20px; color: var(--secondary); }
+.device { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; }
+.device .detail .mono { color: inherit; }
+
+/* The on/off switch: a checkbox drawn as the design's. */
+.switch { position: relative; flex-shrink: 0; display: block; width: 51px; height: 31px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.track { display: flex; width: 51px; height: 31px; padding: 2px; border-radius: 16px; background: var(--switch-off); transition: background 0.15s; }
+.knob { width: 27px; height: 27px; border-radius: 14px; background: var(--raised); box-shadow: #0000001f 0 1px 2px; transition: transform 0.15s; }
+.switch input:checked + .track { background: var(--ink); }
+.switch input:checked + .track .knob { transform: translateX(20px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* ---------------------------------------------------------------- pairing */
+.code { position: relative; display: flex; align-items: center; margin-top: 24px; }
+.code .half { display: flex; gap: 6px; }
+.box { display: flex; align-items: center; justify-content: center; width: 36px; height: 52px; flex-shrink: 0; border: 1px solid var(--border); border-radius: var(--radius-raised); background: var(--raised); font: 400 22px/28px var(--mono); color: var(--ink); }
+.box.current { border: 1.5px solid var(--ink); }
+.code .dash { width: 18px; flex-shrink: 0; text-align: center; font-size: 20px; line-height: 24px; color: var(--faint); }
+/* One real input behind the eight boxes. */
+.code input { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; caret-color: transparent; }
+.status { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; font-size: 15px; line-height: 18px; color: var(--ink); }
+.btn.scan { height: 44px; padding: 0; gap: 10px; color: var(--ink); font-size: 15px; font-weight: 500; line-height: 18px; }
+.status .said { color: var(--secondary); line-height: 20px; }
+.spinner { width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+.notice { display: flex; gap: 12px; margin-top: 24px; padding: 16px; border-radius: var(--radius-card); background: var(--notice-bg); border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 15px; line-height: 20px; }
+.notice .icon { flex-shrink: 0; }
+.notice .mono { color: inherit; }
+
+/* ------------------------------------------------------------------- done */
+.done { align-items: center; justify-content: center; padding: 0 24px 91px; text-align: center; }
+.check { display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 28px; background: var(--check-bg); color: var(--check-fg); flex-shrink: 0; }
+.done h1 { margin-top: 24px; }
+.done .body { margin-top: 8px; }

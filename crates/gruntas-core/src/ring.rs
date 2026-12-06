@@ -83,6 +83,14 @@ pub enum Item {
     Wrap { wrap: String },
     /// A step of an approved plan, from 0.
     PlanStep { plan: String, step: u32 },
+    /// A plan Gruntas proposed, by its id, for the person to approve with
+    /// Face ID (the chat-first Telegram spec, D4): its "Approve with Face
+    /// ID" button opens the Mini App's Confirm on it.
+    Plan { plan: String },
+    /// A rule Gruntas proposed, by the proposal's id, to accept with Face ID (D4).
+    RuleProposal { proposal: String },
+    /// One of the person's rules, by its id, to delete with Face ID (D4).
+    Rule { rule: String },
 }
 
 /// What a `ring` host command asks: the nonce a ring carried.
@@ -100,6 +108,12 @@ pub struct Rang {
     pub class: Class,
     pub item: Item,
     pub at: String,
+    /// The machine's `remote` level as it answers (`Remote::name`), so the
+    /// Mini App's Confirm says before any Face ID that the act needs more
+    /// (the chat-first Telegram spec, R-TC-8). None from a machine older
+    /// than the chat, which takes no chat acts: Confirm says to upgrade it (D22).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// One ring as a machine asks the registry for it (D7, D15): the whole of
