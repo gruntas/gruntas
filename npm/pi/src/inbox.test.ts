@@ -20,10 +20,12 @@ function fakeSession(idle: boolean) {
   const sent: { text: string; options?: unknown }[] = []
   const notes: string[] = []
   let aborts = 0
-  const t: Target & { idle: boolean } = {
+  const t: Target & { idle: boolean; holding: boolean } = {
     idle,
+    holding: false,
     sendUserMessage: (text, options) => void sent.push(options ? { text, options } : { text }),
     isIdle: () => t.idle,
+    held: () => t.holding,
     abort: () => void aborts++,
     notify: text => void notes.push(text),
   }
@@ -52,6 +54,23 @@ test('a message steers a running pi session, and starts a turn in an idle one; b
     assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'delivered' }])
     box.done()
   }
+})
+
+test('a message while a manual compaction or a tree move holds pi is refused, saying so, and not sent; an interrupt still aborts it', async () => {
+  const box = inbox([
+    { type: 'message', id: 'm1', text: FRAMED, origin: { kind: 'agent' }, at: now() },
+    { type: 'interrupt', id: 'i1', origin: { kind: 'agent' }, at: now() },
+  ])
+  const s = fakeSession(false)
+  s.t.holding = true
+  await reader(box.dir, SESSION, s.t).poll()
+  assert.deepEqual(s.sent, [])
+  assert.equal(s.aborts(), 1)
+  assert.deepEqual(box.acks(), [
+    { id: 'm1', outcome: 'refused', message: 'pi is compacting its context or moving in its session tree; send it again once that is done' },
+    { id: 'i1', outcome: 'delivered' },
+  ])
+  box.done()
 })
 
 test('an interrupt aborts a running turn (delivered); with nothing running it answers nothingRunning', async () => {

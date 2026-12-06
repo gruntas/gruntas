@@ -61,6 +61,8 @@ export function acked(acks: string): Set<string> {
 export interface Target {
   sendUserMessage(text: string, options?: { deliverAs: 'steer' }): void
   isIdle(): boolean
+  /** A manual compaction or a move in the session's tree holds it: pi refuses a message until it is done. */
+  held(): boolean
   abort(): void
   notify(text: string): void
 }
@@ -69,7 +71,7 @@ export interface Target {
 export function act(t: Target, s: Steer): Ack {
   try {
     // Not idle: a run, or a compaction, is under way; either is what an
-    // interrupt stops and a steer joins.
+    // interrupt stops.
     if (s.type === 'interrupt') {
       if (t.isIdle()) return { id: s.id, outcome: 'nothingRunning' }
       t.abort()
@@ -81,8 +83,12 @@ export function act(t: Target, s: Steer): Ack {
     }
     // The daemon framed it; a message that is not is not the daemon's.
     if (!s.text.startsWith('<steer from ')) return { id: s.id, outcome: 'refused', message: 'the message came without its origin' }
+    // pi turns a prompt away while a manual compaction or a move in its tree
+    // runs, telling only its own user: refused here, so the sender knows.
+    if (t.held()) return { id: s.id, outcome: 'refused', message: 'pi is compacting its context or moving in its session tree; send it again once that is done' }
     // pi takes it and reports its own failures (no model, say) as the
-    // extension's errors: submitted, as the Claude Code mod's is.
+    // extension's errors: submitted, as the Claude Code mod's is. A run's
+    // own compaction queues a steer.
     if (t.isIdle()) t.sendUserMessage(s.text)
     else t.sendUserMessage(s.text, { deliverAs: 'steer' })
     return { id: s.id, outcome: 'delivered' }

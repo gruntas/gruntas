@@ -76,6 +76,13 @@ export function install(pi: ExtensionAPI, host: Host): void {
   // (a reload, a switch), so this instance sees one start and one shutdown.
   let inbox: ReturnType<typeof reader> | undefined
   let shut = false
+  // A manual compaction or a move in the tree, from its start to its end.
+  // A cancelled one has no end event, so pi seen idle, or a run starting,
+  // ends it too.
+  let held = false
+  on('session_before_compact', e => void (e?.reason === 'manual' && (held = true)))
+  on('session_before_tree', () => void (held = true))
+  for (const end of ['session_compact', 'session_compact_failed', 'session_tree', 'agent_start']) on(end, () => void (held = false))
   on('session_start', (e, ctx) => {
     const s = session(ctx)
     fire('SessionStart', sessionStart(s, e.reason))
@@ -85,6 +92,7 @@ export function install(pi: ExtensionAPI, host: Host): void {
       inbox = reader(dir, s.id, {
         sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
         isIdle: () => ctx.isIdle(),
+        held: () => (held &&= !ctx.isIdle()),
         abort: () => ctx.abort(),
         notify: text => ctx.ui.notify(text, 'info'),
       })

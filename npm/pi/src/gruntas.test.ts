@@ -351,6 +351,47 @@ test('a session\'s start reads its inbox (where gruntas hook pi inbox says) with
   await next.fire('session_shutdown', { reason: 'quit' })
 })
 
+test('a manual compaction or a tree move refuses a message until it ends, pi goes idle, or a run starts; a run\'s own compaction does not', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  const box = inboxDir()
+  t.after(box.done)
+  const pi = fakePi()
+  const { host } = fakeHost(event => (event === 'inbox' ? `${box.dir}\n` : ''))
+  install(pi.api, host)
+  await pi.fire('session_start', { reason: 'startup' })
+  await settle()
+  pi.ctx.idle = false
+  const outcome = async (id: string) => {
+    box.put({ type: 'message', id, text: FRAMED })
+    await tick(() => box.acks().includes(`"${id}"`))
+    return box.acks().trim().split('\n').map(l => JSON.parse(l)).find(a => a.id === id).outcome
+  }
+  // Each opener, with what ends it.
+  const cases: [string, object, string, object][] = [
+    ['session_before_compact', { reason: 'manual' }, 'session_compact', { reason: 'manual' }],
+    ['session_before_compact', { reason: 'manual' }, 'session_compact_failed', { reason: 'manual' }],
+    ['session_before_tree', {}, 'session_tree', {}],
+    ['session_before_tree', {}, 'agent_start', {}],
+  ]
+  for (const [n, [open, openPayload, end, endPayload]] of cases.entries()) {
+    await pi.fire(open, openPayload)
+    assert.equal(await outcome(`h${n}`), 'refused', open)
+    await pi.fire(end, endPayload)
+    assert.equal(await outcome(`e${n}`), 'delivered', end)
+  }
+  // A cancelled one, which has no end: pi seen idle ends it.
+  await pi.fire('session_before_tree', {})
+  pi.ctx.idle = true
+  assert.equal(await outcome('c1'), 'delivered')
+  pi.ctx.idle = false
+  assert.equal(await outcome('c2'), 'delivered')
+  // A run's own compaction queues the steer.
+  await pi.fire('session_before_compact', { reason: 'threshold' })
+  assert.equal(await outcome('a1'), 'delivered')
+  await pi.fire('session_shutdown', { reason: 'quit' })
+})
+
 test('a shutdown before gruntas says where the inbox is starts no reader', async t => {
   mock.timers.enable({ apis: ['setInterval'] })
   t.after(() => mock.timers.reset())
