@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **The ring relay carries the chat both ways.** What you type to
+  @gruntas_bot, a reply to one of its messages and a tap on its buttons now
+  reach the registry, and the relay can send, edit and acknowledge messages
+  with their labels and buttons, show "typing…" and cut long text with a
+  visible "…". It still logs no message text. Messages that answer you no
+  longer count against the 30 rings an hour; a ring over the budget waits for
+  the next hour. The relay's webhook now takes `callback_query` updates too,
+  so a custodian re-runs the README's webhook step with the new
+  `allowed_updates`.
+
 ### Changed
 
 - **Asking Gruntas from your phone works at `remote steer`, the default.**
