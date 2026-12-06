@@ -30,6 +30,16 @@ use serde_json::{json, Value};
 
 const ATTEMPTS: u32 = 3;
 
+/// The chat's routes under `/v1/users/:user_id/` (gruntas/cloud
+/// `registry/config/routes.rb`: `resource :chat` with `resources :sends,
+/// only: :create` and `resources :updates, only: %i[index destroy]`), which
+/// the dev registry serves too.
+pub const CHAT_SENDS: &str = "chat/sends";
+pub const CHAT_UPDATES: &str = "chat/updates";
+/// The designated machine's flag, under `/v1/` (`resource :assistant` on
+/// the key's device).
+pub const ASSISTANT_FLAG: &str = "/key/device/assistant";
+
 fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
@@ -1056,6 +1066,46 @@ impl Client {
         let body = json!({ "ring": ring });
         let path = format!("{}/rings", self.user_path()?);
         self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
+    /// Asks the registry to send `send` to the person's chat (the chat-first
+    /// Telegram spec, R-TC-1): `send` is `gruntas_client::chat::ChatSend`.
+    /// The API key's alone, unsigned. Tried once: the caller's outbox tries
+    /// again. A registry that doesn't know the route answers 404; one that
+    /// can't queue it now, 503.
+    pub fn chat_send<T: Serialize>(&self, send: &T) -> Result<(), Error> {
+        let body = json!({ "send": send });
+        let path = format!("{}/{CHAT_SENDS}", self.user_path()?);
+        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
+    /// What the person did in the chat for this machine, as the registry
+    /// holds it (D6): each a `gruntas_client::chat::ChatUpdate`, oldest
+    /// first, until the machine takes it with `chat_ack`. Asked once: the
+    /// caller asks again at its next look.
+    pub fn chat_updates(&self) -> Result<Vec<Value>, Error> {
+        let path = format!("{}/{CHAT_UPDATES}", self.user_path()?);
+        let mut answer: Value = self.call("GET", &path, None, 1, None)?.0;
+        Ok(match answer.get_mut("updates").map(Value::take) {
+            Some(Value::Array(a)) => a,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Takes the chat update `id`: the registry drops it, and delivers it
+    /// to no one again.
+    pub fn chat_ack(&self, id: &str) -> Result<(), Error> {
+        let path = format!("{}/{CHAT_UPDATES}/{}", self.user_path()?, slug_path(id));
+        self.call::<Value>("DELETE", &path, None, ATTEMPTS, None).map(|_| ())
+    }
+
+    /// The designated machine's flag (the chat-first Telegram spec, D17,
+    /// R-TC-13): `flag` is `gruntas_client::chat::AssistantFlag`, the body
+    /// itself, in the clear, signed by this device; sent as it is
+    /// designated and withdrawn once it is not.
+    pub fn put_assistant_flag<T: Serialize>(&self, flag: &T) -> Result<(), Error> {
+        let body = serde_json::to_value(flag).map_err(|e| crate::error::fail("bad_flag", e.to_string()))?;
+        self.call_as_device::<Value>("PUT", ASSISTANT_FLAG, Some(body), ATTEMPTS, None).map(|_| ())
     }
 
     /// The counts last sent under `statistics_id`, as the registry holds

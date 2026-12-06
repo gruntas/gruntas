@@ -1,0 +1,859 @@
+//! The chat (the chat-first Telegram spec), on both sides of it.
+//!
+//! **On the machine that owns the item** (D3, D8, D16, D18, R-TC-3,
+//! R-TC-10): what a ring says in the chat, and a tap or a reply on it
+//! answering its decision.
+//!
+//! *What a ring says* (`Spoken`, built where the ring is queued, kept in
+//! its outbox entry until the registry takes it): the question and one
+//! button per option for a decision marked reversible, one "Approve with
+//! Face ID" button for one that is not; a rule's answer with the options
+//! to override it; a permission prompt's tool and input with Deny, and
+//! "Allow with Face ID" where `permissionPrompts` is `allow`; a failed
+//! list's reason, a lost holder's list, a finished list's title, a waiting
+//! session's last status, the brief and the wrap whole (split across
+//! messages), a failed plan step's reason. `rings::flush` writes each as a
+//! `ChatSend::Message` labelled "<machine> · <project> · <kind>" with the
+//! ring's class, so the registry holds it to quiet hours, the budget and
+//! the digest (D18); a registry without the chat's routes gets today's
+//! content-free ring.
+//!
+//! *What a tap or a reply does* (`handle`): the update is read as
+//! `ChatUpdate::act`, admitted by this machine's `remote` and the
+//! decision's reversibility (`ChatAct::admit`), and answers the decision as
+//! the person, `via: telegram`. The ring's message becomes "Answered: …"
+//! with no buttons; a refusal, a decision no longer open and one already
+//! answered are said in a message in words. An update that is not a decision
+//! answer is not this part's: it is `Handled::Later`, and stays with the
+//! registry.
+//!
+//! **On the designated machine** (D11, D13, D17, D20, R-TC-5, R-TC-13): it
+//! tells the registry it runs Gruntas, takes the person's free text, and
+//! posts Gruntas's reply.
+//!
+//! One `Desk::pass` a tick, on a thread of its own beside the assistant's
+//! (`spawn`), so a chat message never waits for the schedule's look:
+//!
+//! - the designation flag (`AssistantFlag`, D17): announced as this machine
+//!   is designated, withdrawn once it is not (`gruntas assistant off`, a
+//!   `move`, a lapsed lease), kept in `chat-flag.json` so an `off` while
+//!   the daemon was down is still withdrawn;
+//! - each free text (a message that is no reply, or a reply to a message
+//!   with no item, D2) judged against this machine's `remote` as a request
+//!   to Gruntas (`ChatAct::admit`, `steer`), run at once with the last 24
+//!   hours of the chat as context (`assistant::chat::Context`), "typing…"
+//!   sent while it runs and "Working on it…" past `WORKING_AFTER`, then the
+//!   reply sent labelled as Gruntas, or the one line saying why there is
+//!   none (paused, capped, refused);
+//! - any other update (a tap or a reply on a decision, a reply to a
+//!   session, a Stop) goes to the slice that owns its item, on every
+//!   machine: `handle` above, `follow::reply`, `interrupt` (`Live::item`).
+//!
+//! **The transport** (TC08). The registry carries the chat on the machine's
+//! own API key (`Link`, `Registry`: `gruntas_api`'s chat calls). The chat
+//! thread (`spawn`) is the one reader of this machine's updates: every
+//! `TICK` while the chat is in use, `IDLE` once it is quiet, backing off to
+//! `BACKOFF_MOST` while the registry can't be read, so a slow or down
+//! registry never holds up the daemon's other loops. An update is
+//! acknowledged once taken, whatever it came to, after it is remembered in
+//! `TAKEN`, so none is taken twice, across a restart too; one not taken
+//! (left for the designated machine, or a store that can't be read now)
+//! waits with the registry. Everything said goes through one outbox
+//! (`follow::say`, `follow::flush`), in order, kept through a registry
+//! that is down; only "typing…" is sent as it happens. Nothing here logs
+//! what the person or an agent wrote.
+
+use super::auto::Config;
+use super::rings::{self, Ringer, Unsent};
+use crate::assistant::chat::{Context, Who};
+use crate::daemon::lists::Store;
+use gruntas_client::chat::{self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::host_command::{DecideRequest, HostAnswer};
+use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
+use gruntas_client::permission;
+use gruntas_client::remote::Remote;
+use gruntas_client::ring::Class;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// A ring's content, before it has a machine's label: what the message
+/// says and shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spoken {
+    /// The project's short name, if the ring is about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// What the message is: "Decision", "Permission", "List failed", …
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Btn>,
+    /// What a reply or a press goes to; none for a message a reply to
+    /// goes to Gruntas with (D8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ChatItem>,
+}
+
+/// A button as a ring's content names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Btn {
+    /// One of a decision's options.
+    Option { id: String, text: String },
+    /// Deny a permission prompt.
+    Deny,
+    /// "Approve with Face ID": opens the Mini App on the ring's item.
+    FaceId { text: String },
+}
+
+/// The project's short name: the last part of its origin, as the label
+/// carries it.
+pub fn project_name(project: &str) -> Option<String> {
+    let last = project.rsplit('/').next().map(lists::clean).filter(|s| !s.is_empty())?;
+    Some(cut(&last, chat::MAX_SHORT))
+}
+
+fn cut(s: &str, most: usize) -> String {
+    if s.chars().count() <= most { s.to_string() } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
+}
+
+fn body(s: &str) -> String {
+    cut(&lists::clean(s), chat::MAX_BODY)
+}
+
+fn label_of(d: &Decision) -> String {
+    d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// What an answer says in words: an option's label, or the person's own.
+fn said(d: &Decision, choice: &Choice) -> String {
+    match choice {
+        Choice::Option(id) => d.options.iter().find(|o| o.id == *id).map_or_else(|| id.clone(), |o| o.label.clone()),
+        Choice::Text(t) => t.clone(),
+    }
+}
+
+fn option_buttons(d: &Decision) -> Vec<Btn> {
+    d.options.iter().map(|o| Btn::Option { id: o.id.clone(), text: cut(&lists::clean(&o.label), chat::MAX_SHORT) }).collect()
+}
+
+/// A decision's ring (D8): the question; its options as buttons when it
+/// is marked reversible, one Face ID button when it is not.
+pub fn decision(d: &Decision) -> Spoken {
+    let buttons = if d.reversible { option_buttons(d) } else { vec![Btn::FaceId { text: "Approve with Face ID".into() }] };
+    let text = if d.reversible { body(&d.question) } else { body(&format!("{}\nOptions: {}", d.question, label_of(d))) };
+    Spoken { project: project_name(&d.project), kind: "Decision".into(), text, buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+}
+
+/// A rule's answer's ring: the answer, and the options to override it with.
+pub fn rule_answer(d: &Decision) -> Spoken {
+    let given = d.answer.as_ref().map_or_else(|| "an answer".to_string(), |a| said(d, &a.choice));
+    let text = body(&format!("Answered under your rule: {given}.\n{}", d.question));
+    Spoken { project: project_name(&d.project), kind: "Rule answer".into(), text, buttons: option_buttons(d), item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+}
+
+/// A permission prompt's ring: the tool and its input; Deny, and Allow with
+/// Face ID where this machine's `permissionPrompts` is `allow` and the
+/// prompt is not deny-only.
+pub fn permission_prompt(d: &Decision, allow: bool) -> Option<Spoken> {
+    let p = d.permission.as_deref()?;
+    let input = p.input.as_ref().map_or_else(|| "(input left out)".to_string(), |v| v.to_string());
+    let mut buttons = vec![Btn::Deny];
+    if allow && !p.deny_only {
+        buttons.push(Btn::FaceId { text: "Allow with Face ID".into() });
+    }
+    Some(Spoken { project: project_name(&d.project), kind: "Permission".into(), text: body(&format!("{}: {input}", p.tool)), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) })
+}
+
+/// A message with no buttons and no item.
+pub fn plain(project: Option<String>, kind: &str, text: &str) -> Spoken {
+    Spoken { project, kind: kind.into(), text: text.to_string(), buttons: Vec::new(), item: None }
+}
+
+/// What the machine's `Label` is for a ring's `Spoken`.
+pub fn label(machine: &str, s: &Spoken) -> Label {
+    Label { machine: machine.into(), project: s.project.clone(), session: None, kind: s.kind.clone() }
+}
+
+/// The id of the `part`th message of the ring with `nonce`: derived, so a
+/// ring sent again after a failure names the messages it did the first time.
+pub fn message_id(nonce: &str, part: usize) -> String {
+    let n = format!("{}{:04x}", &nonce[..28.min(nonce.len())], part % 0x10000);
+    format!("{}-{}-{}-{}-{}", &n[..8], &n[8..12], &n[12..16], &n[16..20], &n[20..32])
+}
+
+/// The messages that say `s` for the ring `nonce` of `class`, as machine
+/// `machine`: the text split across messages at the limit (D8), buttons and
+/// item on the first.
+pub fn messages(machine: &str, class: Class, nonce: &str, s: &Spoken) -> Vec<ChatSend> {
+    let parts = chat::split(&s.text);
+    let parts = if parts.is_empty() { vec!["(nothing to say)".to_string()] } else { parts };
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let first = i == 0;
+            let buttons = if first {
+                s.buttons
+                    .iter()
+                    .map(|b| match b {
+                        Btn::Option { id, text } => Button::Press { text: text.clone(), reference: chat::Press::Option(id.clone()).reference() },
+                        Btn::Deny => Button::Press { text: "Deny".into(), reference: chat::Press::Deny.reference() },
+                        Btn::FaceId { text } => Button::FaceId { text: text.clone(), nonce: nonce.to_string() },
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ChatSend::Message { id: message_id(nonce, i), label: Some(label(machine, s)), text, buttons, item: if first { s.item.clone() } else { None }, ring: Some(class) }
+        })
+        .collect()
+}
+
+/// This machine, as it takes a chat act.
+pub struct Machine<'a> {
+    /// The daemon's directory.
+    pub dir: &'a Path,
+    /// The session logs, `config.json` beside them.
+    pub sessions: &'a Path,
+    /// The machine's name, as a label and a refusal carry it.
+    pub name: &'a str,
+    /// The person, as the registry names them: whose answer it is.
+    pub user: &'a str,
+    pub device: &'a DeviceId,
+}
+
+/// What became of an update.
+#[derive(Debug, PartialEq)]
+pub enum Handled {
+    /// Taken, whatever it came to: the registry may drop it.
+    Done,
+    /// Not this module's, or not sayable yet: the registry keeps it.
+    Later,
+}
+
+/// `update` taken at `now`, answers sent through `to`.
+pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timestamp) -> Handled {
+    let Ok(act) = update.check().and_then(|()| update.act()) else { return Handled::Done };
+    let (decision, choice) = match &act.act {
+        Act::Answer { decision, choice } => (decision.as_str(), Some(choice.clone())),
+        Act::Deny { decision } => (decision.as_str(), None),
+        _ => return Handled::Later,
+    };
+    let Ok(store) = Store::read(m.dir, now) else { return Handled::Later };
+    let say = |text: String, buttons: Vec<Button>, project: Option<String>| -> Handled {
+        let msg = ChatSend::Message { id: message_id(&gruntas_client::ring::nonce(), 0), label: Some(Label { machine: m.name.into(), project, session: None, kind: "Decision".into() }), text, buttons, item: None, ring: None };
+        match to.chat(&msg) {
+            Ok(()) | Err(Unsent::Final(_)) => Handled::Done,
+            Err(_) => Handled::Later,
+        }
+    };
+    let Some(d) = store.decision(decision) else { return say("This is no longer open.".into(), Vec::new(), None) };
+    let project = project_name(&d.project);
+    let choice = match choice {
+        Some(c) => c,
+        None if d.permission.is_some() => Choice::Option(permission::DENY.into()),
+        None => return say("That isn't a permission prompt.".into(), Vec::new(), project),
+    };
+    if let Err(refusal) = act.admit(super::remote::level(m.sessions), m.name, d.reversible) {
+        let faceid = match refusal {
+            ChatRefusal::NeedsFaceId => rings::rung_for(m.dir, &d.id).into_iter().next().map(|r| Button::FaceId { text: "Approve with Face ID".into(), nonce: r.nonce }).into_iter().collect(),
+            ChatRefusal::RemoteTooLow { .. } => Vec::new(),
+        };
+        return say(refusal.to_string(), faceid, project);
+    }
+    // The answer is the person's, by the chat: the message's id is in
+    // host.log, as the answer's `via` has no room for it (D25).
+    let request = DecideRequest { decision: d.id.clone(), choice: choice.clone(), origin: chat::ChatAct::origin(), approval: None };
+    let user = m.user;
+    eprintln!("gruntas: chat message {} answered decision {} on this machine", act.message, d.id);
+    match super::lists::answer_with(m.dir, m.sessions, user, &m.device.to_string(), &request, now, None, |_| Ok(())) {
+        Ok(Ok(done)) => {
+            let words = chat::answered(&said(&done, &choice));
+            let rung = rings::rung_for(m.dir, &done.id);
+            let _ = rings::withdraw(m.dir, &rung.iter().map(|r| r.nonce.clone()).collect::<Vec<_>>());
+            for r in rung {
+                let Some(said) = r.said else { continue };
+                let edit = ChatSend::Edit { of: message_id(&r.nonce, 0), label: Some(Label { machine: m.name.into(), project: said.project, session: None, kind: said.kind }), text: words.clone(), buttons: Vec::new() };
+                // Best effort: a ring never sent (it went content-free, or
+                // was withdrawn above) has no message to edit, and one the
+                // registry could not take just now keeps its buttons; a tap
+                // on them says it was answered.
+                let _ = to.chat(&edit);
+            }
+            Handled::Done
+        }
+        Ok(Err(Refusal::AlreadyAnswered { .. })) => say("This was already answered.".into(), Vec::new(), project),
+        Ok(Err(Refusal::UnknownDecision(_))) => say("This is no longer open.".into(), Vec::new(), project),
+        Ok(Err(r)) if d.state != DecisionState::Open => say(format!("This was already answered. ({r})"), Vec::new(), project),
+        Ok(Err(r)) => say(r.to_string(), Vec::new(), project),
+        Err(_) => Handled::Later,
+    }
+}
+
+
+/// How often a pass looks for the person's updates while the chat is in use.
+pub const TICK: Duration = Duration::from_secs(2);
+/// How often it looks once the chat has been quiet for `QUIET_AFTER`.
+pub const IDLE: Duration = Duration::from_secs(6);
+/// How long after the last update the chat counts as in use.
+const QUIET_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The longest wait between looks while the registry can't be read.
+pub const BACKOFF_MOST: Duration = Duration::from_secs(60);
+/// How often "typing…" is sent again while a run works: Telegram shows it
+/// for 5 seconds.
+pub const TYPING_EVERY: Duration = Duration::from_secs(4);
+/// How long a run may take before "Working on it…" is posted (D13).
+pub const WORKING_AFTER: Duration = Duration::from_secs(10);
+/// "Working on it…", as the spec words it.
+pub const WORKING: &str = "Working on it…";
+
+const FLAG: &str = "chat-flag.json";
+/// The updates this machine took, kept against a second delivery, a
+/// restart between taking one and acknowledging it included.
+pub const TAKEN: &str = "chat-taken.json";
+/// How long a taken update is remembered: past the registry's 24 hours.
+const TAKEN_KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(48);
+/// The most taken updates remembered; past it the oldest go.
+const MOST_TAKEN: usize = 2000;
+/// Held while `TAKEN` is read and written again.
+static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The registry's side of the chat, as a machine reads and writes it on
+/// its own API key (D6).
+pub trait Link: Sync {
+    /// The updates held for this machine, oldest first, those not yet
+    /// acknowledged.
+    fn updates(&self) -> Result<Vec<ChatUpdate>, String>;
+    /// `update` taken: the registry drops it (and its queued text).
+    fn ack(&self, update: &str) -> Result<(), String>;
+    /// One message for the chat: `Later` when it is worth trying again (a
+    /// 5xx, the network), `Final` when the registry refused it as malformed.
+    fn send(&self, send: &ChatSend) -> Result<(), Unsent>;
+    /// The designation flag, announced or withdrawn (D17).
+    fn flag(&self, flag: &AssistantFlag) -> Result<(), String>;
+}
+
+/// This machine, as a pass judges and answers with it.
+pub trait Host: Sync {
+    /// Whether this machine is Gruntas's now: designated, its lease running.
+    fn designated(&self) -> bool;
+    fn name(&self) -> String;
+    /// The person's opaque account id the flag names (D17).
+    fn account(&self) -> Option<String>;
+    fn remote(&self) -> Remote;
+    /// A request to Gruntas run at once with `text`, answered when it ends.
+    /// `take` counts it against the day's chat requests once its run is
+    /// sure to start (`assistant::chat::take`): a request refused before
+    /// that (busy, paused, not designated) is not counted.
+    /// `message` is the chat message's id, which every act of the run
+    /// cites (D14).
+    fn ask(&self, text: &str, message: i64, take: &super::assistant::Take<'_>) -> HostAnswer;
+    /// A chat act on one of this machine's items, `update` (a tap or a
+    /// reply on a decision, a reply to a session, a Stop): taken by the
+    /// slice that owns it, or left with the registry. None is taken by a
+    /// host that has no items.
+    fn item(&self, _update: &ChatUpdate, _now: Timestamp) -> Handled {
+        Handled::Later
+    }
+}
+
+/// Which updates a desk takes: the daemon runs one desk for the items and
+/// one for Gruntas, so a Gruntas run, minutes at most, never holds up a tap,
+/// a reply or a Stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// Every update (a test's desk).
+    All,
+    /// Taps, replies and Stops on this machine's items.
+    Items,
+    /// Free text for Gruntas, and the designation flag.
+    Gruntas,
+}
+
+/// What a pass remembers.
+pub struct Desk {
+    dir: PathBuf,
+    takes: Takes,
+    tz: jiff::tz::TimeZone,
+    typing_every: Duration,
+    working_after: Duration,
+    /// When an update last came.
+    last: Option<Instant>,
+    /// The registry's failures to be read in a row, and the last said.
+    failures: u32,
+    said: Option<String>,
+}
+
+impl Desk {
+    /// For the daemon whose directory is `dir`.
+    pub fn new(dir: PathBuf) -> Desk {
+        Desk::taking(dir, Takes::All)
+    }
+
+    /// For the daemon whose directory is `dir`, taking only what `takes` says.
+    pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
+        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None }
+    }
+
+    /// With other times than the spec's, and the day told in `tz`: for tests.
+    pub fn paced(mut self, tz: jiff::tz::TimeZone, typing_every: Duration, working_after: Duration) -> Desk {
+        (self.tz, self.typing_every, self.working_after) = (tz, typing_every, working_after);
+        self
+    }
+
+    /// One pass at `now`: the flag, then each update held for this machine,
+    /// in order, given to the part that owns it: free text to Gruntas when
+    /// this machine is designated (left for the one that is when it is
+    /// not), anything on an item to `Host::item`, each at the time it is
+    /// taken. One taken is remembered (`TAKEN`) before it is acknowledged,
+    /// so a second delivery, after a restart too, is only acknowledged; free
+    /// text is remembered before its run starts, so a restart never runs it
+    /// twice. Then what waits to be said is sent. A registry that can't be
+    /// read loses nothing: the updates wait there, and the next look comes
+    /// later (`wait`).
+    pub fn pass(&mut self, link: &dyn Link, host: &dyn Host, now: Timestamp) {
+        let started = Instant::now();
+        let at = |now: Timestamp| now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default();
+        let on = self.takes != Takes::Items && host.designated();
+        if self.takes != Takes::Items {
+            self.flag(link, host, on);
+        }
+        let updates = match link.updates() {
+            Ok(u) => u,
+            Err(e) => {
+                self.failures = self.failures.saturating_add(1);
+                // A registry without the chat's routes is not worth a line.
+                let routeless = matches!(e.as_str(), "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501");
+                if self.said.replace(e.clone()).as_ref() != Some(&e) && !routeless {
+                    eprintln!("gruntas: this machine could not read your chat: {e}; it tries again shortly");
+                }
+                let _ = self.flush(link, now);
+                return;
+            }
+        };
+        (self.failures, self.said) = (0, None);
+        let mut took = false;
+        let mut taken = Taken::load(&self.dir, now);
+        for u in updates {
+            // The registry names an update by a UUID: one it doesn't is
+            // never acted on, acknowledged or kept.
+            if !gruntas_client::host_command::session_id_shaped(&u.id) {
+                continue;
+            }
+            if taken.has(&u.id) {
+                let _ = link.ack(&u.id);
+                continue;
+            }
+            let now = at(now);
+            let handled = match u.check().and_then(|()| u.act()) {
+                // Not shaped as the contract says, or a press that acts on
+                // nothing: never acted on, and dropped.
+                Err(_) => Handled::Done,
+                Ok(chat) => match &chat.act {
+                    Act::Ask { .. } if self.takes == Takes::Items || !on => Handled::Later,
+                    Act::Ask { text, quoted } => {
+                        // At most once: a run a restart cut short is not
+                        // started again; the person can ask again.
+                        taken.add(&self.dir, &u.id, now);
+                        let _ = link.ack(&u.id);
+                        self.answer(link, host, now, text, quoted.as_deref(), &chat);
+                        took = true;
+                        continue;
+                    }
+                    _ if self.takes == Takes::Gruntas => Handled::Later,
+                    _ => host.item(&u, now),
+                },
+            };
+            if handled == Handled::Done {
+                taken.add(&self.dir, &u.id, now);
+                let _ = link.ack(&u.id);
+                took = true;
+            }
+        }
+        // In use while this desk takes something; one left for the other
+        // desk or for later keeps no desk looking often.
+        if took {
+            self.last = Some(Instant::now());
+        }
+        let _ = self.flush(link, now);
+    }
+
+    /// How long until the next pass: `TICK` while the chat is in use,
+    /// `IDLE` once it is quiet, doubling up to `BACKOFF_MOST` while the
+    /// registry can't be read.
+    pub fn wait(&self) -> Duration {
+        if self.failures > 0 {
+            return TICK.saturating_mul(1 << self.failures.min(5)).min(BACKOFF_MOST);
+        }
+        if self.last.is_some_and(|t| t.elapsed() < QUIET_AFTER) { TICK } else { IDLE }
+    }
+
+    /// What waits to be said (`follow::say`), sent in order through `link`.
+    fn flush(&self, link: &dyn Link, now: Timestamp) -> Result<(), String> {
+        super::follow::flush(&self.dir, &Via(link), now)
+    }
+
+    /// `announced` kept in `chat-flag.json`: the flag sent when it differs
+    /// from what the registry was last told, once it was sent.
+    fn flag(&self, link: &dyn Link, host: &dyn Host, on: bool) {
+        let told: Option<bool> = std::fs::read(self.dir.join(FLAG)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        // Never announced and not designated: nothing to withdraw.
+        if told.unwrap_or(false) == on {
+            return;
+        }
+        let Some(account) = host.account() else { return };
+        if link.flag(&AssistantFlag { account, runs: on }).is_ok() {
+            let _ = serde_json::to_vec(&on).map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
+        }
+    }
+
+    fn answer(&self, link: &dyn Link, host: &dyn Host, now: Timestamp, text: &str, quoted: Option<&str>, chat: &gruntas_client::chat::ChatAct) {
+        let name = host.name();
+        // Kept and sent in order, through a registry that is down too.
+        let say = |text: &str| {
+            let parts = chat::split(text);
+            for part in if parts.is_empty() { vec!["—".to_string()] } else { parts } {
+                let label = Label { machine: name.clone(), project: None, session: None, kind: "Gruntas".into() };
+                let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: Some(label), text: part, buttons: Vec::new(), item: None, ring: None }, now);
+            }
+            let _ = self.flush(link, now);
+        };
+        if let Err(refusal) = chat.admit(host.remote(), &name, true) {
+            say(&refusal.to_string());
+            return;
+        }
+        // The cap reached is said at once, with nothing started; counted
+        // only once the run is sure to start (`Host::ask`'s `take`).
+        if let Err(used) = crate::assistant::chat::left(&self.dir, now, &self.tz) {
+            say(&used.to_string());
+            return;
+        }
+        let ctx = Context::open(&self.dir);
+        let request = ctx.request(now, text, quoted);
+        let _ = link.send(&ChatSend::Typing);
+        let take = || crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string());
+        let started = Instant::now();
+        let message = chat.message;
+        let reply = std::thread::scope(|s| {
+            let (tx, rx) = mpsc::channel();
+            s.spawn(move || {
+                // A run that panics is a refusal, not the end of the chat's
+                // thread, in a build that unwinds (tests, dev builds). A
+                // release build aborts on a panic (`panic = "abort"`): the
+                // daemon ends, and its supervisor starts it again.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, message, &take)));
+                let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
+            });
+            let mut working = false;
+            loop {
+                // Wake for "Working on it…" on time, not at the next typing tick.
+                let wait = if working { self.typing_every } else { self.typing_every.min(self.working_after.saturating_sub(started.elapsed()).max(Duration::from_millis(1))) };
+                match rx.recv_timeout(wait) {
+                    Ok(r) => break r,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !working && started.elapsed() >= self.working_after {
+                            working = true;
+                            say(WORKING);
+                        }
+                        let _ = link.send(&ChatSend::Typing);
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break HostAnswer::refused("host_failed", "Gruntas's run stopped without an answer"),
+                }
+            }
+        });
+        let said = match reply {
+            HostAnswer::Reply(r) => r.text,
+            HostAnswer::Refused { message, .. } => message,
+            _ => "Gruntas gave no answer.".into(),
+        };
+        ctx.record(now, Who::Person, text);
+        ctx.record(now, Who::Gruntas, &said);
+        say(&said);
+    }
+}
+
+/// A `Link` as the outbox sends through it.
+struct Via<'a>(&'a dyn Link);
+
+impl super::follow::Chatter for Via<'_> {
+    fn send(&self, m: &ChatSend) -> Result<(), Unsent> {
+        self.0.send(m)
+    }
+}
+
+/// The updates taken here (`TAKEN`), oldest first, with when.
+#[derive(Default, Serialize, Deserialize)]
+struct Taken {
+    #[serde(default)]
+    taken: Vec<(String, String)>,
+}
+
+impl Taken {
+    /// As kept, less those older than `TAKEN_KEPT`; none when unreadable.
+    fn load(dir: &Path, now: Timestamp) -> Taken {
+        let mut t: Taken = std::fs::read(dir.join(TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        t.taken.retain(|(_, at)| at.parse::<Timestamp>().is_ok_and(|at| now < at + TAKEN_KEPT));
+        t
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.taken.iter().any(|(t, _)| t == id)
+    }
+
+    /// `id` taken at `now`, kept on disk before the registry is told; read
+    /// again under `TAKING`, so the daemon's two desks keep each other's.
+    fn add(&mut self, dir: &Path, id: &str, now: Timestamp) {
+        let _held = TAKING.lock().unwrap_or_else(|p| p.into_inner());
+        *self = Taken::load(dir, now);
+        self.taken.push((id.to_string(), now.to_string()));
+        let over = self.taken.len().saturating_sub(MOST_TAKEN);
+        self.taken.drain(..over);
+        if let Ok(b) = serde_json::to_vec(self)
+            && let Err(e) = crate::daemon::registry::write_private_synced(dir, TAKEN, &b)
+        {
+            eprintln!("gruntas: {TAKEN} could not be written: {e}");
+        }
+    }
+}
+
+fn uuid() -> String {
+    let h = gruntas_client::e2e::hex(&gruntas_client::e2e::random::<16>());
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// The registry's chat on this daemon's own API key (`gruntas_api`'s
+/// `chat_updates`, `chat_ack`, `chat_send`, `put_assistant_flag`): none
+/// without sync.
+pub(crate) fn link(c: &std::sync::Arc<Config>) -> Option<Box<dyn Link + Send>> {
+    c.announce.as_ref()?;
+    Some(Box::new(Registry { c: c.clone(), api: std::sync::Mutex::new(None) }))
+}
+
+/// The registry, through the client this daemon's keys build: built once
+/// and kept for `CLIENT_KEPT` (it asks who the key's person is once), and
+/// built again after a failure.
+struct Registry {
+    c: std::sync::Arc<Config>,
+    api: std::sync::Mutex<Option<(Instant, std::sync::Arc<gruntas_api::Client>)>>,
+}
+
+/// How long the chat's registry client is kept before it is built again.
+const CLIENT_KEPT: Duration = Duration::from_secs(5 * 60);
+
+impl Registry {
+    fn api(&self) -> Result<std::sync::Arc<gruntas_api::Client>, String> {
+        let mut held = self.api.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, api)) = held.as_ref()
+            && at.elapsed() < CLIENT_KEPT
+        {
+            return Ok(api.clone());
+        }
+        let o = self.c.announce.as_ref().ok_or("sync is not set up on this machine")?;
+        let a = (o.keys)(false).map_err(|(code, _)| code)?;
+        *held = Some((Instant::now(), a.api.clone()));
+        Ok(a.api)
+    }
+
+    /// `r`, the client dropped when the key was refused (a rotated key, a
+    /// device no longer on the list) or the registry not reached, so the
+    /// next call builds it again.
+    fn kept<T>(&self, r: Result<T, gruntas_api::Error>) -> Result<T, gruntas_api::Error> {
+        if r.as_ref().is_err_and(|e| matches!(e.status, 0 | 401 | 403)) {
+            *self.api.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        r
+    }
+}
+
+impl Link for Registry {
+    fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+        let api = self.api()?;
+        let held = self.kept(api.chat_updates()).map_err(|e| e.code())?;
+        Ok(held
+            .into_iter()
+            .filter_map(|v| match serde_json::from_value::<ChatUpdate>(v.clone()) {
+                Ok(u) => Some(u),
+                // One that doesn't read as an update is never acted on:
+                // dropped, when its id is one the registry names one by.
+                Err(_) => {
+                    if let Some(id) = v.get("id").and_then(|i| i.as_str()).filter(|id| gruntas_client::host_command::session_id_shaped(id)) {
+                        let _ = api.chat_ack(id);
+                    }
+                    None
+                }
+            })
+            .collect())
+    }
+
+    fn ack(&self, update: &str) -> Result<(), String> {
+        let api = self.api()?;
+        self.kept(api.chat_ack(update)).map_err(|e| e.code())
+    }
+
+    fn send(&self, send: &ChatSend) -> Result<(), Unsent> {
+        let api = self.api().map_err(Unsent::Later)?;
+        self.kept(api.chat_send(send)).map_err(|e| {
+            let words = format!("{} ({})", super::announce::words(&e), e.code());
+            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+        })
+    }
+
+    fn flag(&self, flag: &AssistantFlag) -> Result<(), String> {
+        let api = self.api()?;
+        self.kept(api.put_assistant_flag(flag)).map_err(|e| e.code())
+    }
+}
+
+/// The chat's two threads, beside the assistant's, ending when `stop` is
+/// set: one desk for the items, one for Gruntas (`Takes`), each one pass,
+/// then the pass's `wait`.
+pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    let Some(dir) = c.socket.parent().map(PathBuf::from) else { return };
+    for (takes, name) in [(Takes::Items, "chat-items"), (Takes::Gruntas, "chat-gruntas")] {
+        let Some(link) = link(&c) else { return };
+        let (c, stop, dir) = (c.clone(), stop.clone(), dir.clone());
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let mut desk = Desk::taking(dir, takes);
+            let mut person = None;
+            while !stop.load(Ordering::SeqCst) {
+                if let Some(host) = Live::new(&c, &mut person, takes == Takes::Gruntas) {
+                    desk.pass(link.as_ref(), &host, Timestamp::now());
+                }
+                let until = Instant::now() + desk.wait();
+                while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        });
+    }
+}
+
+/// This daemon as the chat's host: the designation read again from the
+/// registry each pass (`super::assistant::followed`).
+struct Live<'a> {
+    c: &'a Config,
+    designated: bool,
+    name: String,
+    account: String,
+    device: DeviceId,
+}
+
+impl<'a> Live<'a> {
+    /// `person` keeps the account id the registry names this device's
+    /// person by, asked once per device. With `judged`, for Gruntas's desk,
+    /// the designation is read from the record: one that can't be read now
+    /// is no host, so that pass is skipped, the flag left as it was and the
+    /// free text left with the registry until it can be.
+    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, judged: bool) -> Option<Live<'a>> {
+        let a = (c.announce.as_ref()?.keys)(false).ok()?;
+        let account = match person {
+            Some((d, p)) if *d == a.device => p.clone(),
+            _ => {
+                let p = a.api.user_id().ok()?;
+                *person = Some((a.device, p.clone()));
+                p
+            }
+        };
+        let designated = if judged {
+            let (record, me, _) = super::assistant::followed(c).ok()?;
+            super::assistant::designated(&record, &me, Timestamp::now()).is_ok()
+        } else {
+            false
+        };
+        let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
+        Some(Live { c, designated, name, account, device: a.device })
+    }
+}
+
+impl Host for Live<'_> {
+    fn designated(&self) -> bool {
+        self.designated
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn account(&self) -> Option<String> {
+        Some(self.account.clone())
+    }
+    fn remote(&self) -> Remote {
+        super::remote::level(&self.c.sessions)
+    }
+    fn ask(&self, text: &str, message: i64, take: &super::assistant::Take<'_>) -> HostAnswer {
+        super::assistant::chat_request(self.c, text, message, take)
+    }
+
+    /// A tap or a reply on a decision to `handle` (TC03), a reply to a
+    /// session to `follow::reply` (TC04), a Stop to `interrupt`; what they
+    /// say goes through the chat's outbox.
+    fn item(&self, update: &ChatUpdate, now: Timestamp) -> Handled {
+        let Some(dir) = self.c.socket.parent() else { return Handled::Later };
+        let Ok(act) = update.act() else { return Handled::Done };
+        match &act.act {
+            Act::Answer { .. } | Act::Deny { .. } => {
+                let m = Machine { dir, sessions: &self.c.sessions, name: &self.name, user: &self.account, device: &self.device };
+                handle(&m, update, &Outboxed { dir, now }, now)
+            }
+            Act::Message { session, .. } => {
+                let tasks = super::boards::board(dir, &self.device).tasks;
+                let m = super::follow::Machine { name: &self.name, remote: self.remote(), tasks: &tasks };
+                match super::follow::reply(dir, &m, update, &|s| super::god::deliver(self.c, session, s), now) {
+                    Ok(_) => Handled::Done,
+                    Err(_) => Handled::Later,
+                }
+            }
+            Act::Interrupt { .. } => interrupt(dir, &self.name, self.remote(), update, &|session, s| super::god::deliver(self.c, session, s), now),
+            Act::Ask { .. } => Handled::Later,
+        }
+    }
+}
+
+/// A Stop on a session's message (D3), `update`, on the machine `name` at
+/// `remote`: the session's running turn stopped as the person's act, `via:
+/// telegram`, by `deliver` (`god::deliver`); a refusal said in one line,
+/// through the chat's outbox in `dir`. Anything but a Stop is not this.
+pub fn interrupt(dir: &Path, name: &str, remote: Remote, update: &ChatUpdate, deliver: &dyn Fn(&str, &super::god::inbox::Steer) -> HostAnswer, now: Timestamp) -> Handled {
+    let Ok(act) = update.act() else { return Handled::Done };
+    let Act::Interrupt { session } = &act.act else { return Handled::Later };
+    let refused = match act.admit(remote, name, false) {
+        Err(r) => Some(r.to_string()),
+        Ok(()) => {
+            let origin = crate::protocol::Origin { device: Some(name.to_string()), ..chat::ChatAct::origin() };
+            match deliver(session, &super::god::inbox::Steer::Interrupt { id: update.id.clone(), origin, at: now.to_string() }) {
+                HostAnswer::Delivered { .. } => None,
+                HostAnswer::Refused { message, .. } => Some(message),
+                _ => Some(format!("{name} could not stop that session.")),
+            }
+        }
+    };
+    let Some(text) = refused else { return Handled::Done };
+    let label = Label { machine: name.to_string(), project: None, session: None, kind: "Not stopped".into() };
+    let said = ChatSend::Message { id: uuid(), label: Some(label), text: cut(&text, chat::MAX_BODY), buttons: Vec::new(), item: None, ring: None };
+    match super::follow::say(dir, said, now) {
+        Ok(()) => Handled::Done,
+        Err(_) => Handled::Later,
+    }
+}
+
+/// The chat's outbox as `handle`'s `Ringer`: what it says is kept and sent
+/// in order with the rest (`follow::say`).
+struct Outboxed<'a> {
+    dir: &'a Path,
+    now: Timestamp,
+}
+
+impl Ringer for Outboxed<'_> {
+    fn ring(&self, _: &gruntas_client::ring::RingRequest) -> Result<(), Unsent> {
+        Err(Unsent::Unsupported)
+    }
+
+    fn chat(&self, m: &ChatSend) -> Result<(), Unsent> {
+        super::follow::say(self.dir, m.clone(), self.now).map_err(|e| Unsent::Later(e.to_string()))
+    }
+}

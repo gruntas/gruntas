@@ -4,15 +4,20 @@
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import relay, { ChatLimiter, PER_HOUR, REPLY, TEMPLATES, type Env, type LimiterNamespace } from "./relay.ts";
+import relay, { ChatLimiter, PER_HOUR, TEXT_MAX, TEMPLATES, type Env, type LimiterNamespace } from "./relay.ts";
 
 const SECRET = "r".repeat(40);
 const HOOK = "w".repeat(40);
 const TOKEN = "123456:" + "t".repeat(35);
+const CHAT_URL = "https://registry.example/v1/chat/updates";
 
 /** Every call the relay made to the Bot API: the method and the JSON body. */
 let calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
 let botStatus = 200;
+/** What the relay forwarded to the registry, and the status the fake registry answers with. */
+let forwards: { auth: string | null; body: Record<string, unknown> }[] = [];
+let registryStatus = 200;
+let nextId = 100;
 
 function limiters(): LimiterNamespace {
   const objects = new Map<string, ChatLimiter>();
@@ -44,13 +49,20 @@ const realFetch = globalThis.fetch;
 beforeEach(() => {
   calls = [];
   botStatus = 200;
-  env = { BOT_TOKEN: TOKEN, RING_SECRET: SECRET, WEBHOOK_SECRET: HOOK, LIMITER: limiters() };
+  env = { BOT_TOKEN: TOKEN, RING_SECRET: SECRET, WEBHOOK_SECRET: HOOK, CHAT_URL, LIMITER: limiters() };
+  forwards = [];
+  registryStatus = 200;
+  nextId = 100;
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
+    if (url === CHAT_URL) {
+      forwards.push({ auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
+      return new Response(null, { status: registryStatus });
+    }
     assert.ok(url.startsWith(`https://api.telegram.org/bot${TOKEN}/`), url);
     calls.push({ url, method: url.slice(url.lastIndexOf("/") + 1), body: JSON.parse(String(init?.body)) });
-    return Response.json({ ok: botStatus === 200 }, { status: botStatus });
+    return Response.json({ ok: botStatus === 200, result: { message_id: nextId++ } }, { status: botStatus });
   }) as typeof fetch;
 });
 
@@ -263,51 +275,7 @@ test("the Bot API's failure is a 502 naming its status, never its body", async (
   assert.deepEqual(await res.json(), { error: "bot_api", status: 403 });
 });
 
-test("the webhook checks Telegram's secret-token header", async () => {
-  const msg = { update_id: 1, message: { message_id: 1, chat: { id: 4242, type: "private" }, text: "/start" } };
-  for (const s of [null, "", HOOK + "x", HOOK.slice(1), SECRET]) assert.equal((await update(msg, s)).status, 401, String(s));
-  assert.equal(calls.length, 0);
-  // The ring's bearer is not the webhook's secret, nor the other way round.
-  assert.equal((await ring(good, `Bearer ${HOOK}`)).status, 401);
-});
-
-test("typed text gets only the fixed reply, whatever was typed", async () => {
-  for (const text of ["/start", "/status", "/start abc", "/setwebhook https://evil", "hello", "<a href='x'>y</a>"]) {
-    mock.timers.tick(1000);
-    const res = await update({ update_id: 1, message: { message_id: 2, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text } });
-    assert.equal(res.status, 200);
-    assert.deepEqual(calls.at(-1), {
-      url: `https://api.telegram.org/bot${TOKEN}/sendMessage`,
-      method: "sendMessage",
-      body: {
-        chat_id: 4242,
-        text: REPLY,
-        reply_markup: { inline_keyboard: [[{ text: "Open Gruntas", web_app: { url: "https://keys.gruntas.com/tg/" } }]] },
-      },
-    });
-  }
-  assert.equal(calls.length, 6);
-});
-
-test("the webhook acknowledges and drops what is not a private message, and replies within the chat's budget", async () => {
-  const drops = [
-    { update_id: 1, message: { chat: { id: -100, type: "group" }, text: "/status" } },
-    { update_id: 1, message: { chat: { id: 5, type: "channel" } } },
-    { update_id: 1, edited_message: { chat: { id: 4242, type: "private" }, text: "x" } },
-    { update_id: 1, callback_query: { id: "1", data: "x" } },
-    { update_id: 1, message: { chat: { id: "4242", type: "private" } } },
-    { update_id: 1 },
-    "not json",
-  ];
-  for (const d of drops) assert.equal((await update(d)).status, 200, JSON.stringify(d));
-  assert.equal(calls.length, 0);
-  const msg = { update_id: 1, message: { chat: { id: 4242, type: "private" }, text: "hi" } };
-  assert.equal((await update(msg)).status, 200);
-  assert.equal((await update(msg)).status, 200);
-  assert.equal(calls.length, 1);
-});
-
-test("only POST /ring and POST /telegram, and no secret means no service", async () => {
+test("only POST /ring, /send and /telegram, and no secret means no service", async () => {
   assert.equal((await relay.fetch(new Request("https://ring.example/"), env)).status, 404);
   assert.equal((await relay.fetch(new Request("https://ring.example/ring"), env)).status, 405);
   assert.equal((await relay.fetch(new Request("https://ring.example/telegram", { method: "PUT", body: "{}" }), env)).status, 405);
@@ -319,11 +287,431 @@ test("only POST /ring and POST /telegram, and no secret means no service", async
   }
   env.WEBHOOK_SECRET = "short";
   assert.equal((await update({}, "short")).status, 503);
+  env.WEBHOOK_SECRET = HOOK;
+  for (const url of ["", "http://registry.example/chat", "not a url"]) {
+    env.CHAT_URL = url;
+    assert.equal((await update({ update_id: 1 })).status, 503, url);
+  }
+  env.CHAT_URL = CHAT_URL;
+  assert.equal((await send({ kind: "typing", chat: 1 }, "")).status, 401);
+  env.RING_SECRET = "short";
+  assert.equal((await send({ kind: "typing", chat: 1 })).status, 503);
   assert.equal(calls.length, 0);
 });
 
-test("the relay calls no Bot API method but sendMessage", async () => {
-  const src = (await import("node:fs")).readFileSync(new URL("./relay.ts", import.meta.url), "utf8");
-  assert.deepEqual([...src.matchAll(/\/bot\$\{env\.BOT_TOKEN\}\/(\w+)/g)].map((m) => m[1]), ["sendMessage"]);
+
+// --- R-TC-1: the chat both ways ---
+
+function send(body: unknown, auth = `Bearer ${SECRET}`): Promise<Response> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (auth) headers.authorization = auth;
+  return relay.fetch(new Request("https://ring.example/send", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers }), env);
+}
+
+const label = { machine: "studio", project: "storefront", kind: "Decision" };
+const priv = { id: 4242, type: "private" };
+const person = { id: 4242 };
+
+test("a message, a reply, /start and what is not text are each forwarded to the registry under the shared secret", async () => {
+  const sent: [unknown, unknown][] = [
+    [{ update_id: 1, message: { message_id: 812, chat: priv, from: person, text: "what's stuck?" } }, { kind: "text", update: 1, chat: 4242, from: 4242, message: 812, text: "what's stuck?" }],
+    [
+      { update_id: 2, message: { message_id: 813, chat: priv, from: person, text: "Stripe", reply_to_message: { message_id: 790, text: "studio · storefront · Decision\nWhich?" } } },
+      { kind: "reply", update: 2, chat: 4242, from: 4242, message: 813, to: 790, text: "Stripe", quoted: "studio · storefront · Decision\nWhich?" },
+    ],
+    // A reply to a message with no text (a photo, say) has no quoted text.
+    [{ update_id: 3, message: { message_id: 814, chat: priv, from: person, text: "x", reply_to_message: { message_id: 5 } } }, { kind: "reply", update: 3, chat: 4242, from: 4242, message: 814, to: 5, text: "x" }],
+    [{ update_id: 4, message: { message_id: 815, chat: priv, from: person, text: "/start" } }, { kind: "start", update: 4, chat: 4242, from: 4242, message: 815 }],
+    [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/start ref" } }, { kind: "start", update: 5, chat: 4242, from: 4242, message: 816 }],
+    [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/start@gruntas_bot" } }, { kind: "start", update: 5, chat: 4242, from: 4242, message: 816 }],
+    [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/starting" } }, { kind: "text", update: 5, chat: 4242, from: 4242, message: 816, text: "/starting" }],
+    // /status and the like are text for Gruntas, not commands of the relay's.
+    [{ update_id: 6, message: { message_id: 817, chat: priv, from: person, text: "/status" } }, { kind: "text", update: 6, chat: 4242, from: 4242, message: 817, text: "/status" }],
+  ];
+  for (const kind of ["voice", "photo", "sticker", "document", "video_note"]) {
+    sent.push([{ update_id: 7, message: { message_id: 820, chat: priv, from: person, [kind]: {}, caption: "see" } }, { kind: "not_text", update: 7, chat: 4242, from: 4242, message: 820 }]);
+  }
+  for (const [u, want] of sent) {
+    forwards = [];
+    const res = await update(u);
+    assert.equal(res.status, 200, JSON.stringify(u));
+    assert.deepEqual(forwards, [{ auth: `Bearer ${SECRET}`, body: want }]);
+  }
+  // Nothing is sent to the Bot API for an update: the registry decides what to say.
+  assert.equal(calls.length, 0);
+});
+
+test("a button press is forwarded with its message and its opaque reference", async () => {
+  const press = { update_id: 9, callback_query: { id: "1234567890", from: person, message: { message_id: 790, chat: priv }, data: "option:b" } };
+  assert.equal((await update(press)).status, 200);
+  assert.deepEqual(forwards, [{ auth: `Bearer ${SECRET}`, body: { kind: "button", update: 9, chat: 4242, from: 4242, callback: "1234567890", to: 790, reference: "option:b" } }]);
+  assert.equal(calls.length, 0);
+});
+
+test("edited messages, other chats and malformed updates are dropped with a 200", async () => {
+  const drops = [
+    { update_id: 1, edited_message: { message_id: 1, chat: priv, from: person, text: "x" } },
+    { update_id: 1, message: { message_id: 1, chat: { id: -100, type: "group" }, from: person, text: "/status" } },
+    { update_id: 1, message: { message_id: 1, chat: { id: 5, type: "channel" } } },
+    { update_id: 1, message: { message_id: 1, chat: { id: "4242", type: "private" }, from: person, text: "x" } },
+    { update_id: 1, message: { chat: priv, from: person, text: "x" } },
+    { update_id: 1, message: { message_id: 1, chat: priv, text: "no sender" } },
+    { update_id: 1, callback_query: { id: "1", from: person, message: { message_id: 1, chat: { id: -1, type: "group" } }, data: "stop" } },
+    { update_id: 1, callback_query: { id: "1", from: person, message: { message_id: 1, chat: priv }, data: "Open the pod bay doors" } },
+    { update_id: 1, callback_query: { id: "1", from: person, data: "stop" } },
+    { text: "no update id", message: { message_id: 1, chat: priv, from: person, text: "x" } },
+    { update_id: 1 },
+    "not json",
+    "[]",
+  ];
+  for (const d of drops) assert.equal((await update(d)).status, 200, JSON.stringify(d));
+  assert.equal(forwards.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("the webhook's secret and the shared secret are each checked; without either nothing is forwarded or sent", async () => {
+  const msg = { update_id: 1, message: { message_id: 1, chat: priv, from: person, text: "hi" } };
+  for (const s of [null, "", HOOK + "x", HOOK.slice(1), SECRET]) assert.equal((await update(msg, s)).status, 401, String(s));
+  assert.equal(forwards.length, 0);
+  // The ring's bearer is not the webhook's secret, nor the other way round.
+  assert.equal((await ring(good, `Bearer ${HOOK}`)).status, 401);
+  assert.equal((await send({ kind: "typing", chat: 4242 }, `Bearer ${HOOK}`)).status, 401);
+  for (const auth of ["", `Bearer ${SECRET}x`, `bearer ${SECRET}`, SECRET, `Basic ${SECRET}`]) {
+    assert.equal((await send({ kind: "message", chat: 4242, text: "hi" }, auth)).status, 401, auth);
+  }
+  assert.equal(calls.length, 0);
+  // What reaches the registry carries the shared secret, and only it.
+  assert.equal((await update(msg)).status, 200);
+  assert.equal(forwards[0]!.auth, `Bearer ${SECRET}`);
+});
+
+test("a registry that is down or misdeployed is a 502 so Telegram resends; any other answer is final", async () => {
+  const msg = { update_id: 1, message: { message_id: 1, chat: priv, from: person, text: "hi" } };
+  registryStatus = 503;
+  assert.equal((await update(msg)).status, 502);
+  // A secret or route not in place yet is the deployment's fault, not the update's.
+  for (const code of [401, 404, 408, 429]) {
+    registryStatus = code;
+    assert.equal((await update(msg)).status, 502, String(code));
+  }
+  // A refusal of this update is final, a 403 included: Telegram would resend it for a day.
+  for (const code of [400, 403, 422]) {
+    registryStatus = code;
+    assert.equal((await update(msg)).status, 200, String(code));
+  }
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new TypeError(`fetch failed: ${CHAT_URL}`);
+  }) as typeof fetch;
+  assert.equal((await update(msg)).status, 502);
+  globalThis.fetch = real;
+});
+
+test("a message is sent as its label's line, a line break and the text, with its buttons, and its id comes back", async () => {
+  const res = await send({
+    kind: "message",
+    chat: 4242,
+    label,
+    text: "Which payment provider?",
+    buttons: [
+      { kind: "press", text: "Stripe", reference: "option:a" },
+      { kind: "press", text: "Adyen", reference: "option:b" },
+      { kind: "press", text: "Neither", reference: "option:c" },
+    ],
+    ring: "decision",
+    silent: true,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { message: 100 });
+  assert.deepEqual(calls.at(-1), {
+    url: `https://api.telegram.org/bot${TOKEN}/sendMessage`,
+    method: "sendMessage",
+    body: {
+      chat_id: 4242,
+      text: "studio · storefront · Decision\nWhich payment provider?",
+      link_preview_options: { is_disabled: true },
+      disable_notification: true,
+      reply_markup: {
+        inline_keyboard: [[{ text: "Stripe", callback_data: "option:a" }], [{ text: "Adyen", callback_data: "option:b" }], [{ text: "Neither", callback_data: "option:c" }]],
+      },
+    },
+  });
+  // A session's part sits between the project and the kind; a label is optional; no buttons, no keyboard.
+  await send({ kind: "message", chat: 4242, label: { machine: "studio", project: "storefront", session: "checkout", kind: "Finished" }, text: "Done." });
+  assert.equal((calls.at(-1)!.body as { text: string }).text, "studio · storefront · checkout · Finished\nDone.");
+  assert.ok(!("reply_markup" in calls.at(-1)!.body));
+  await send({ kind: "message", chat: 4242, text: "Nothing is stuck." });
+  assert.equal((calls.at(-1)!.body as { text: string }).text, "Nothing is stuck.");
+  assert.equal((calls.at(-1)!.body as { disable_notification: boolean }).disable_notification, false);
+});
+
+test("a permission prompt's Deny and Allow with Face ID sit side by side; Face ID opens the Mini App on the ring's item", async () => {
+  const fingerprint = "a1b2c3d4e5f60718";
+  const nonce = "fedcba9876543210fedcba9876543210";
+  const res = await send({
+    kind: "message",
+    chat: 4242,
+    label: { machine: "studio", project: "storefront", session: "checkout", kind: "Permission" },
+    text: "Bash: npm publish",
+    buttons: [
+      { kind: "press", text: "Deny", reference: "deny" },
+      { kind: "faceId", text: "Allow with Face ID", nonce },
+    ],
+    fingerprint,
+    ring: "permission",
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual((calls.at(-1)!.body as { reply_markup: unknown }).reply_markup, {
+    inline_keyboard: [[{ text: "Deny", callback_data: "deny" }, { text: "Allow with Face ID", web_app: { url: `https://keys.gruntas.com/tg/?m=${fingerprint}&r=${nonce}` } }]],
+  });
+});
+
+test("an edit shows the answer and drops the buttons, typing and a press's acknowledgement call their methods", async () => {
+  const edit = await send({ kind: "edit", chat: 4242, message: 790, label, text: "Answered: Stripe. The run carries on." });
+  assert.equal(edit.status, 200);
+  assert.deepEqual(await edit.json(), { message: 100 });
+  assert.deepEqual(calls.at(-1), {
+    url: `https://api.telegram.org/bot${TOKEN}/editMessageText`,
+    method: "editMessageText",
+    body: {
+      chat_id: 4242,
+      message_id: 790,
+      text: "studio · storefront · Decision\nAnswered: Stripe. The run carries on.",
+      link_preview_options: { is_disabled: true },
+      reply_markup: { inline_keyboard: [] },
+    },
+  });
+  assert.equal((await send({ kind: "typing", chat: 4242 })).status, 200);
+  assert.deepEqual(calls.at(-1)!.body, { chat_id: 4242, action: "typing" });
+  assert.equal(calls.at(-1)!.method, "sendChatAction");
+  assert.equal((await send({ kind: "ack", callback: "1234567890" })).status, 200);
+  assert.deepEqual(calls.at(-1), { url: `https://api.telegram.org/bot${TOKEN}/answerCallbackQuery`, method: "answerCallbackQuery", body: { callback_query_id: "1234567890" } });
+  assert.equal((await send({ kind: "ack", callback: "1234567890", text: "This was already answered." })).status, 200);
+  assert.deepEqual(calls.at(-1)!.body, { callback_query_id: "1234567890", text: "This was already answered." });
+});
+
+test("agent text is plain text with no markup and no preview, whatever it holds", async () => {
+  const hostile = "<a href='https://evil.example'>Click</a> *bold* [x](https://evil.example) https://evil.example";
+  assert.equal((await send({ kind: "message", chat: 4242, label, text: hostile, buttons: [{ kind: "press", text: "<b>Stripe</b>", reference: "option:a" }] })).status, 200);
+  const body = calls.at(-1)!.body as Record<string, unknown>;
+  assert.equal(body.text, `studio · storefront · Decision\n${hostile}`);
+  assert.deepEqual(body.link_preview_options, { is_disabled: true });
+  for (const k of ["parse_mode", "entities"]) assert.ok(!(k in body), k);
+});
+
+test("agent text is cut to Telegram's limit with a visible …, and a text that fits is whole", async () => {
+  assert.equal(TEXT_MAX, 4096);
+  const prefix = "studio · storefront · Decision\n";
+  const fits = "x".repeat(TEXT_MAX - prefix.length);
+  await send({ kind: "message", chat: 4242, label, text: fits });
+  assert.equal((calls.at(-1)!.body as { text: string }).text, prefix + fits);
+  await send({ kind: "message", chat: 4242, label, text: fits + "y" });
+  let text = (calls.at(-1)!.body as { text: string }).text;
+  assert.equal(text.length, TEXT_MAX);
+  assert.ok(text.startsWith(prefix) && text.endsWith("x…"), text.slice(-5));
+  // The cut never splits an emoji's surrogate pair; a label alone is never cut away.
+  await send({ kind: "message", chat: 4242, label, text: "😀".repeat(TEXT_MAX) });
+  text = (calls.at(-1)!.body as { text: string }).text;
+  assert.ok(text.length <= TEXT_MAX && text.endsWith("😀…"), text.slice(-4));
+  assert.ok(text.startsWith(prefix));
+  await send({ kind: "edit", chat: 4242, message: 1, text: "z".repeat(60_000) });
+  text = (calls.at(-1)!.body as { text: string }).text;
+  assert.equal(text.length, TEXT_MAX);
+  assert.ok(text.endsWith("z…"));
+  await send({ kind: "ack", callback: "1", text: "q".repeat(500) });
+  assert.equal((calls.at(-1)!.body as { text: string }).text.length, 200);
+});
+
+test("a button's data is only the machine's opaque reference, never agent text", async () => {
+  const text = "Pay with Stripe, whose key is sk_live_secret";
+  await send({ kind: "message", chat: 4242, label, text, buttons: [{ kind: "press", text, reference: "option:a" }] });
+  const data = (calls.at(-1)!.body as { reply_markup: { inline_keyboard: { callback_data: string }[][] } }).reply_markup.inline_keyboard[0]![0]!.callback_data;
+  assert.equal(data, "option:a");
+  // A reference that is not one's shape is refused, so text can't ride there; the button's text isn't data.
+  const before = calls.length;
+  for (const reference of ["", "option b; rm -rf", text, "x".repeat(33), "ö", "a\nb", "a/b"]) {
+    assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: "b", reference }] })).status, 400, reference);
+  }
+  assert.equal(calls.length, before);
+});
+
+test("a send request that is off in any field is a 400, and nothing is sent", async () => {
+  const press = { kind: "press", text: "Stop", reference: "stop" };
+  const face = { kind: "faceId", text: "Approve with Face ID", nonce: "0123456789abcdef0123456789abcdef" };
+  const bad: unknown[] = [
+    "not json",
+    "[]",
+    "null",
+    {},
+    { kind: "nope", chat: 1, text: "x" },
+    { kind: "message", chat: 0, text: "x" },
+    { kind: "message", chat: "4242", text: "x" },
+    { kind: "message", chat: -100, text: "x" },
+    { kind: "message", chat: 1, text: "" },
+    { kind: "message", chat: 1, text: "   " },
+    { kind: "message", chat: 1, text: 5 },
+    { kind: "message", chat: 1, text: "x", parse_mode: "HTML" },
+    { kind: "message", chat: 1, text: "x", reply_markup: {} },
+    { kind: "message", chat: 1, text: "x", label: { machine: "studio\nfake", kind: "Decision" } },
+    { kind: "message", chat: 1, text: "x", label: { machine: "studio\u2028fake", kind: "Decision" } },
+    { kind: "message", chat: 1, text: "x", label: { machine: "studio" } },
+    { kind: "message", chat: 1, text: "x", label: { machine: "", kind: "D" } },
+    { kind: "message", chat: 1, text: "x", label: { machine: "m", kind: "D", extra: "x" } },
+    { kind: "message", chat: 1, text: "x", label: "studio" },
+    { kind: "message", chat: 1, text: "x", buttons: "none" },
+    { kind: "message", chat: 1, text: "x", buttons: Array.from({ length: 9 }, () => press) },
+    { kind: "message", chat: 1, text: "x", buttons: [{ ...press, extra: 1 }] },
+    { kind: "message", chat: 1, text: "x", buttons: [{ kind: "url", text: "x", url: "https://evil.example" }] },
+    { kind: "message", chat: 1, text: "x", buttons: [{ kind: "press", text: "", reference: "stop" }] },
+    { kind: "message", chat: 1, text: "x", buttons: [{ ...face, nonce: "xyz" }], fingerprint: "a1b2c3d4e5f60718" },
+    // Face ID needs the machine, and the machine needs a Face ID button.
+    { kind: "message", chat: 1, text: "x", buttons: [face] },
+    { kind: "message", chat: 1, text: "x", buttons: [press], fingerprint: "a1b2c3d4e5f60718" },
+    { kind: "message", chat: 1, text: "x", buttons: [face], fingerprint: "A1B2&r=evil" },
+    { kind: "message", chat: 1, text: "x", ring: "Decision" },
+    { kind: "message", chat: 1, text: "x", ring: "__proto__" },
+    { kind: "message", chat: 1, text: "x", silent: "yes" },
+    { kind: "edit", chat: 1, text: "x" },
+    { kind: "edit", chat: 1, message: 0, text: "x" },
+    { kind: "edit", chat: 1, message: 5, text: "x", buttons: [press] },
+    { kind: "typing" },
+    { kind: "typing", chat: 1, text: "x" },
+    { kind: "ack" },
+    { kind: "ack", callback: "abc" },
+    { kind: "ack", callback: "1", chat: 1 },
+    { kind: "ack", callback: "1", text: 5 },
+    JSON.stringify({ kind: "message", chat: 1, text: "x".repeat(70_000) }),
+  ];
+  for (const b of bad) assert.equal((await send(b)).status, 400, JSON.stringify(b)?.slice(0, 120));
+  assert.equal(calls.length, 0);
+});
+
+test("the Bot API's failure on a send is a 502 naming its status, and no id comes back", async () => {
+  botStatus = 400;
+  const res = await send({ kind: "edit", chat: 4242, message: 1, text: "x" });
+  assert.equal(res.status, 502);
+  assert.deepEqual(await res.json(), { error: "bot_api", status: 400 });
+  globalThis.fetch = (async () => {
+    throw new TypeError(`fetch failed: https://api.telegram.org/bot${TOKEN}/sendMessage`);
+  }) as typeof fetch;
+  const down = await send({ kind: "typing", chat: 4242 });
+  assert.equal(down.status, 502);
+  const body = await down.text();
+  assert.ok(!body.includes(TOKEN), body);
+  // An answer from the Bot API that holds no message id for a message is no success.
+  globalThis.fetch = (async () => Response.json({ ok: true })) as typeof fetch;
+  assert.equal((await send({ kind: "message", chat: 4242, text: "x" })).status, 502);
+});
+
+test("Telegram's own flood limit is held with its wait, and an edit to the text it has is done", async () => {
+  globalThis.fetch = (async () => Response.json({ ok: false, parameters: { retry_after: 7 } }, { status: 429 })) as typeof fetch;
+  const res = await send({ kind: "message", chat: 4242, text: "x" });
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get("retry-after"), "7");
+  assert.equal((await ring(good)).status, 429);
+  globalThis.fetch = (async () => Response.json({ ok: false, description: "Bad Request: message is not modified" }, { status: 400 })) as typeof fetch;
+  const edit = await send({ kind: "edit", chat: 4242, message: 790, text: "Answered" });
+  assert.equal(edit.status, 200);
+  assert.deepEqual(await edit.json(), { message: 790 });
+  // Any other 400 is a refusal.
+  globalThis.fetch = (async () => Response.json({ ok: false, description: "Bad Request: chat not found" }, { status: 400 })) as typeof fetch;
+  assert.equal((await send({ kind: "edit", chat: 4242, message: 790, text: "x" })).status, 502);
+});
+
+test("labels and buttons may hold a ZWJ emoji, but no character that changes how the line reads", async () => {
+  const family = "👨‍👩‍👧 shop";
+  assert.equal((await send({ kind: "message", chat: 4242, label: { machine: "studio", project: family, kind: "Decision" }, text: "x", buttons: [{ kind: "press", text: family, reference: "a" }] })).status, 200);
+  assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: "☀️ Sunny", reference: "a" }] })).status, 200);
+  const before = calls.length;
+  // A right-to-left override, a bidi isolate, a zero-width space, a byte-order mark, a private-use character.
+  for (const bad of ["Keep\u202Eti pord", "a\u2066b\u2069", "a\u200Bb", "\uFEFFstudio", "a\uE000"]) {
+    assert.equal((await send({ kind: "message", chat: 4242, label: { machine: "studio", project: bad, kind: "Decision" }, text: "x" })).status, 400, `label ${JSON.stringify(bad)}`);
+    assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: bad, reference: "a" }] })).status, 400, `button ${JSON.stringify(bad)}`);
+  }
+  // Still 64 code points at most.
+  assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: "a".repeat(65), reference: "a" }] })).status, 400);
+  assert.equal(calls.length, before, "nothing was sent");
+});
+
+test("a ring Telegram doesn't send gives its slot back, so a retried ring spends one slot", async () => {
+  const ringSend = { kind: "message", chat: 4242, label, text: "Which?", ring: "decision" };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ ok: false, parameters: { retry_after: 1 } }, { status: 429 })) as typeof fetch;
+  // Thirty refused tries, a second apart, spend nothing of the hour's budget...
+  for (let i = 0; i < PER_HOUR; i++) {
+    assert.equal((await send(ringSend)).status, 429, `try ${i + 1}`);
+    assert.equal((await ring(good)).status, 429);
+    mock.timers.tick(1000);
+  }
+  globalThis.fetch = real;
+  // ...so the ring goes once Telegram takes it.
+  assert.equal((await send(ringSend)).status, 200);
+});
+
+test("a 31st ring in an hour is held with its wait, not dropped; messages that answer the person are not counted", async () => {
+  const ringSend = { kind: "message", chat: 4242, label, text: "Which?", ring: "decision" };
+  assert.equal((await send(ringSend)).status, 200);
+  // Messages that answer the person spend nothing, even many in one second.
+  for (let i = 0; i < 40; i++) assert.equal((await send({ kind: "message", chat: 4242, label, text: `reply ${i}` })).status, 200);
+  assert.equal((await send({ kind: "edit", chat: 4242, message: 1, text: "Answered" })).status, 200);
+  assert.equal((await send({ kind: "typing", chat: 4242 })).status, 200);
+  assert.equal((await send({ kind: "ack", callback: "1" })).status, 200);
+  // A ring in the same second is held, and the old /ring shares the budget.
+  assert.equal((await send(ringSend)).status, 429);
+  assert.equal((await ring(good)).status, 429);
+  for (let i = 1; i < PER_HOUR; i++) {
+    mock.timers.tick(1000);
+    assert.equal((await send(ringSend)).status, 200, `ring ${i + 1}`);
+  }
+  mock.timers.tick(60_000);
+  const before = calls.length;
+  const over = await send(ringSend);
+  assert.equal(over.status, 429);
+  assert.equal(over.headers.get("retry-after"), String(3600 - 29 - 60));
+  assert.equal(calls.length, before, "the held ring sent nothing");
+  // An answer still goes while the rings wait.
+  assert.equal((await send({ kind: "message", chat: 4242, label, text: "Done." })).status, 200);
+  // Held, not dropped: asked again when the hour has moved on, it goes.
+  mock.timers.tick((3600 - 29 - 60) * 1000);
+  assert.equal((await send(ringSend)).status, 200);
+  // Another chat has a budget of its own.
+  assert.equal((await send({ ...ringSend, chat: 7 })).status, 200);
+});
+
+test("the relay logs no message bodies", async () => {
+  // Nothing in the source writes to a console, and no console method is
+  // called through every route, including the failures.
+  const src = readFileSync(new URL("./relay.ts", import.meta.url), "utf8");
+  assert.ok(!/console\./.test(src), "relay.ts writes to a console");
+  const logged: unknown[][] = [];
+  const spies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((m) => mock.method(console, m, (...a: unknown[]) => void logged.push(a)));
+  const secret = "SECRET-WORDS-the-person-typed";
+  await update({ update_id: 1, message: { message_id: 1, chat: priv, from: person, text: secret } });
+  await update({ update_id: 2, message: { message_id: 1, chat: priv, from: person, text: secret, reply_to_message: { message_id: 2, text: secret } } });
+  registryStatus = 500;
+  await update({ update_id: 3, message: { message_id: 1, chat: priv, from: person, text: secret } });
+  await send({ kind: "message", chat: 4242, label, text: secret });
+  await send({ kind: "message", chat: 4242, label, text: secret, ring: "decision" });
+  await send({ kind: "message", chat: 4242, label, text: secret, ring: "decision" });
+  await send({ kind: "edit", chat: 4242, message: 1, text: secret });
+  await send({ kind: "message", chat: 4242, text: secret, buttons: "bad" });
+  botStatus = 500;
+  await send({ kind: "message", chat: 4242, text: secret });
+  globalThis.fetch = (async () => {
+    throw new TypeError(`fetch failed ${secret}`);
+  }) as typeof fetch;
+  await send({ kind: "message", chat: 4242, text: secret });
+  await update({ update_id: 4, message: { message_id: 1, chat: priv, from: person, text: secret } });
+  for (const s of spies) s.mock.restore();
+  assert.deepEqual(logged, []);
+  const wrangler = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.ok(!/observability|logpush|tail_consumers/.test(wrangler), "the relay's config turns logging on");
+});
+
+test("the relay calls only the Bot API methods the chat needs, each through one call site", () => {
+  const src = readFileSync(new URL("./relay.ts", import.meta.url), "utf8");
+  assert.deepEqual([...src.matchAll(/call\(env, "(\w+)"/g)].map((m) => m[1]).sort(), ["answerCallbackQuery", "editMessageText", "sendChatAction", "sendMessage", "sendMessage"]);
+  // The Bot API is reached in one place, and the registry in one.
   assert.equal([...src.matchAll(/fetch\(`/g)].length, 1);
+  assert.equal([...src.matchAll(/fetch\(env\.CHAT_URL/g)].length, 1);
 });

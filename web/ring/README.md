@@ -1,9 +1,9 @@
 # The ring relay
 
 The Cloudflare Worker that holds @gruntas_bot's token, and the only thing
-that does (D3, R-TG-1). The registry asks it to ring; it sends one
-fixed-template message with one Open button and never anything an agent
-wrote. Whoever holds a bot's token can change what its Mini App button opens
+that does (D3, R-TG-1). It carries the chat both ways (R-TC-1): each update
+from the person's private chat goes to the registry, and what the registry
+asks to be said goes to the chat. Whoever holds a bot's token can change what its Mini App button opens
 without any visible sign, so the token stays with the release's custodian
 and never with the registry.
 
@@ -39,13 +39,72 @@ name like a domain is never a link, and one button: a `web_app` "Open" to
 `https://keys.gruntas.com/tg/?m=<fingerprint>&r=<nonce>`, or with
 `fallback` a `url` "Open" to the inbox.
 
-`POST /telegram` is the bot's webhook, checked against
-`X-Telegram-Bot-Api-Secret-Token`. A message in a private chat, whatever it
-says, gets "Open Gruntas to see what needs you." and a `web_app` button
-"Open Gruntas" to `https://keys.gruntas.com/tg/`, within the same per-chat
-budget; anything else is acknowledged and dropped.
+### `POST /send`: the registry's chat send
 
-The Worker calls no Bot API method but `sendMessage`.
+Same bearer, a JSON body of at most 64 KiB, one of four kinds, each with
+exactly these fields and no other:
+
+| Kind | Fields | Bot API method |
+|---|---|---|
+| `message` | `chat`, `text`, and optionally `label`, `buttons` (at most 8), `fingerprint`, `ring`, `silent` | `sendMessage` |
+| `edit` | `chat`, `message` (a sent message's id), `text`, optionally `label` | `editMessageText`, with its buttons dropped |
+| `typing` | `chat` | `sendChatAction` (`typing`) |
+| `ack` | `callback` (a button press's id), optionally `text` (the toast, cut at 200) | `answerCallbackQuery` |
+
+A `label` is `{machine, project?, session?, kind}`, each part 1–64 printable
+characters; the message is the label's parts joined by ` · `, a line break
+and the text. A button is `{kind:"press", text, reference}`, whose
+`reference` (1–32 of `A–Z a–z 0–9 : _ -`) is the button's whole callback
+data, or `{kind:"faceId", text, nonce}`, a `web_app` button to
+`https://keys.gruntas.com/tg/?m=<fingerprint>&r=<nonce>` (so a message with
+one carries the machine's `fingerprint`, and only such a message does). Two
+buttons sit side by side, more one to a row. `ring` (a ring class) marks a
+message as a ring; `silent` sends it without a notification.
+
+The text is plain: no parse mode, no entities, no link preview, and it is
+cut to Telegram's 4096 characters with a visible "…" as its last. Agent text
+reaches nothing but the text and a button's label; a button's data is only
+the opaque reference.
+
+A `message` and an `edit` answer `200 {"message": <id>}`, the sent message's
+id, which the registry keeps to route a reply; the others `200 {}`. Other
+answers are `/ring`'s: 400, 401, 502, 503, and for a `message` marked `ring`
+a 429 with `Retry-After` when the chat's ring budget is spent, so the
+registry holds that ring for the next hour. Messages that answer the person
+(no `ring`), edits, typing and acknowledgements are limited only by
+Telegram, and a ring's budget isn't spent on them.
+
+### `POST /telegram`: the webhook
+
+Checked against `X-Telegram-Bot-Api-Secret-Token`. Each message or button
+press in a private chat is forwarded as JSON to the registry's chat endpoint
+(`CHAT_URL`, an https URL in the Worker's vars) with `Authorization: Bearer
+<RING_SECRET>`; the relay sends nothing to the chat for it, the registry
+decides what to say. Every forward carries `update` (Telegram's update id,
+to deduplicate a resend), `chat` and `from` (the sender's Telegram id), and:
+
+| `kind` | When | More fields |
+|---|---|---|
+| `text` | a message that is not a reply | `message`, `text` |
+| `reply` | a reply | `message`, `to` (the replied-to message's id), `text`, `quoted` (its text, when it has one) |
+| `button` | an inline button pressed | `callback`, `to` (the message the button is under), `reference` (the button's data) |
+| `not_text` | voice, a photo, a sticker, a file: a message with no text | `message` |
+| `start` | `/start` | `message` |
+
+Edited messages, updates from groups or channels, and anything malformed are
+acknowledged and dropped. Telegram resends an update until the webhook
+answers 200. The webhook answers 502, so Telegram resends, while the
+registry is down, unreachable, slow (10 s) or misdeployed: it answered 5xx,
+401 (a secret it doesn't know), 404 (its route not in place), 408 or 429.
+Every other answer is final. So the registry takes an update it won't act on
+(a stranger's, one for a gone item) with a 200, never 401/403/404.
+
+The Worker calls only `sendMessage`, `editMessageText`, `sendChatAction` and
+`answerCallbackQuery`, and logs nothing: no message body is written
+anywhere.
+
+Rings (`/ring`, and a `/send` message marked `ring`) are limited per chat to
+one a second and 30 an hour, counted in one Durable Object per chat.
 
 ## Release
 
@@ -82,7 +141,7 @@ Done once, by the holder of the release's credentials, never by the registry.
    Hand `ring-secret` to the registry's operator over a private channel, then
    `shred -u ring-secret`.
 4. **Set the webhook**, pointing Telegram at the relay with that secret and
-   only message updates:
+   only messages and button presses:
    ```bash
    read -rs TOKEN   # the BotFather token, typed, not stored
    # The token reaches curl on stdin (printf is the shell's own) and the
@@ -90,7 +149,7 @@ Done once, by the holder of the release's credentials, never by the registry.
    printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TOKEN" | curl -sS -K - \
      --data-urlencode "url=https://<relay host>/telegram" \
      --data-urlencode "secret_token@webhook-secret" \
-     --data-urlencode 'allowed_updates=["message"]' \
+     --data-urlencode 'allowed_updates=["message","callback_query"]' \
      --data-urlencode "drop_pending_updates=true"
    shred -u webhook-secret; unset TOKEN
    ```

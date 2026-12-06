@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AssistantFlag",
+  "description": "The designated machine's word that it runs Gruntas for the person\n(D17, R-TC-13): `runs` true as it is designated, false when designation\nmoves or the assistant is turned off. `account` is the person's opaque\naccount id, as the registry names them; nothing else of the assistant.",
+  "type": "object",
+  "properties": {
+    "account": {
+      "type": "string"
+    },
+    "runs": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "account",
+    "runs"
+  ]
+}

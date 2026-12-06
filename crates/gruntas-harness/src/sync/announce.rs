@@ -487,6 +487,7 @@ impl Publisher {
             run.done = Some(done);
             // The assistant, on the machine it designates (the assistant's
             // D2): its own thread, ending with this publisher.
+            super::chat::spawn(c2.clone(), run.stopping.clone());
             super::designated::spawn(c2, run.stopping.clone());
         }
     }
@@ -605,7 +606,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         if !t.stopping()
             && let Some(a) = &last
         {
-            rings.tick(&c.socket, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            rings.tick(&c.socket, &c.sessions, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -781,6 +782,9 @@ struct Rings {
     said: Option<String>,
     /// The failure to keep rings said since the last look that kept them.
     unkept: Option<String>,
+    /// The failure to tell the chat what a messaged session did, said
+    /// since the last time it went.
+    follow_said: Option<String>,
 }
 
 impl Rings {
@@ -788,7 +792,7 @@ impl Rings {
 
     /// This machine's events looked at and its waiting rings sent, at most
     /// once every `EVERY`; a failure said once in host.log.
-    fn tick(&mut self, socket: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+    fn tick(&mut self, socket: &Path, sessions: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
         if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
             return;
         }
@@ -796,7 +800,7 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
-        match super::rings::observe(dir, &tasks, record, &a.device, now) {
+        match super::rings::observe(dir, &tasks, record, &a.device, super::remote::permission_prompts(sessions) == "allow", now) {
             Ok(()) => self.unkept = None,
             Err(e) => {
                 if self.unkept.replace(e.to_string()).is_none() {
@@ -805,6 +809,18 @@ impl Rings {
             }
         }
         let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        // What the sessions the person messaged from the chat did since
+        // (D12), said in the chat; a failure said once, as a ring's is.
+        let lists = crate::daemon::lists::Store::read(dir, now).ok();
+        let said = super::follow::observe(dir, &name, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
+        match said {
+            Ok(()) => self.follow_said = None,
+            Err(e) => {
+                if self.follow_said.replace(e.clone()).is_none() {
+                    eprintln!("gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day");
+                }
+            }
+        }
         match super::rings::flush(dir, a.api.as_ref(), &name, &a.device, now) {
             Ok(()) => self.said = None,
             Err(e) => {
