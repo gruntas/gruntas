@@ -282,7 +282,7 @@ mod tc05 {
         // `gruntas assistant off`: withdrawn; and a machine never designated sends nothing.
         *laptop.designated.lock().unwrap() = false;
         l.pass(&r, &laptop, now());
-        assert_eq!(r.flags.lock().unwrap().last().unwrap().runs, false);
+        assert!(!r.flags.lock().unwrap().last().unwrap().runs);
         let before = r.flags.lock().unwrap().len();
         desk(&dir("flag-never"), 20, 1000).pass(&r, &studio, now());
         assert_eq!(r.flags.lock().unwrap().len(), before);
