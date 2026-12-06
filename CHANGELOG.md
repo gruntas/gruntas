@@ -53,6 +53,13 @@ breaking changes may affect it without notice.
   is never answered from the chat: its message comes again with the "Approve
   with Face ID" button. Each act is in the assistant's ledger under the chat
   message it came from.
+- **Reply to a session's message in the chat and hear back what it did.** A
+  reply to a bot message about a session reaches that session as a message
+  from you, marked as sent from Telegram, and the session's first outcome
+  after it (finished with its status summary, asking, or failed) comes back
+  in the chat, labelled with its machine and project. A question it asks
+  arrives with its option buttons instead of a separate ring. A session
+  gruntas can't steer (a Codex session) answers in one line why.
 - **The ring relay carries the chat both ways.** What you type to
   @gruntas_bot, a reply to one of its messages and a tap on its buttons now
   reach the registry, and the relay can send, edit and acknowledge messages

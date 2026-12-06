@@ -17,6 +17,7 @@ pub mod commands;
 pub mod designated;
 pub mod direct;
 pub mod fleet;
+pub mod follow;
 pub mod god;
 pub mod handoff;
 pub mod host;
