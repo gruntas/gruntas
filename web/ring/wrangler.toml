@@ -10,7 +10,13 @@ no_bundle = true
 compatibility_date = "2026-11-01"
 workers_dev = false
 
-# One Durable Object per chat holds its budget: a message a second, 30 an hour.
+# R-TC-1: where the relay forwards the person's messages, replies and button
+# presses, under RING_SECRET: the registry's chat endpoint. Not a secret;
+# gruntas/cloud sets it with the route when it deploys the relay.
+[vars]
+CHAT_URL = "https://api.gruntas.com/v1/chat/updates"
+
+# One Durable Object per chat holds its ring budget: one a second, 30 an hour.
 [[durable_objects.bindings]]
 name = "LIMITER"
 class_name = "ChatLimiter"
