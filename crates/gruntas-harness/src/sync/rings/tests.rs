@@ -6,6 +6,7 @@ use gruntas_client::lists::{Answerer, Choice, ListState, NewDecision};
 use gruntas_client::protocol::OriginKind;
 use gruntas_client::status::{TaskMetadata, TaskStatus};
 use std::cell::{Cell, RefCell};
+use gruntas_client::remote::Remote;
 
 const PROJECT: &str = "github.com/acme/app";
 const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
@@ -263,11 +264,11 @@ fn tg06_a_nonce_opens_its_item_for_7_days() {
     let rang = Rang::default();
     flush(d, &rang, "laptop", &me(), t0).unwrap();
     let nonce = rang.sent.borrow()[0].nonce.clone();
-    assert_eq!(resolve(d, &nonce, plus(t0, 3600)), HostAnswer::Ring(Box::new(Rang_ { class: Class::Stalled, item, at: t0.to_string() })));
+    assert_eq!(resolve(d, &nonce, plus(t0, 3600), Remote::Answer), HostAnswer::Ring(Box::new(Rang_ { class: Class::Stalled, item, at: t0.to_string(), remote: Some("answer".into()) })));
     let unknown = |a: HostAnswer| matches!(a, HostAnswer::Refused { code, .. } if code == ring::UNKNOWN_RING);
-    assert!(unknown(resolve(d, &ring::nonce(), t0)));
-    assert!(unknown(resolve(d, "../../etc/passwd", t0)));
-    assert!(unknown(resolve(d, &nonce, t0 + ring::NONCE_KEPT + SignedDuration::from_secs(1))), "a week-old nonce");
+    assert!(unknown(resolve(d, &ring::nonce(), t0, Remote::Answer)));
+    assert!(unknown(resolve(d, "../../etc/passwd", t0, Remote::Answer)));
+    assert!(unknown(resolve(d, &nonce, t0 + ring::NONCE_KEPT + SignedDuration::from_secs(1), Remote::Answer)), "a week-old nonce");
     let _ = std::fs::remove_dir_all(d);
 }
 

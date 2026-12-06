@@ -23,7 +23,7 @@
 
 /tg/*
   ! Content-Security-Policy
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; font-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /inbox
   ! Content-Security-Policy

@@ -597,6 +597,11 @@ pub enum HostAnswer {
     Pong {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionPing>,
+        /// The machine's `remote` level (`Remote::name`), which the Mini
+        /// App's Settings shows and lowers from (the chat-first Telegram
+        /// spec, D10). None from an older machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<String>,
     },
     /// The answer is in the command's answer record (`open_record`): it
     /// did not fit the 4 KB an answer is.
