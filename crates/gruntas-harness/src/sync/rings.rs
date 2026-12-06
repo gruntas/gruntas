@@ -41,7 +41,9 @@
 //! on the presence publisher's thread, outside the files' lock, a failure
 //! tried again after a backoff (`BACKOFF` doubling to `BACKOFF_MOST`) and
 //! never blocking the daemon, for `OUTBOX_KEPT`; one the registry refuses
-//! as malformed is dropped, so it holds up none behind it. `resolve`
+//! as malformed is dropped, so it holds up none behind it, and a decision's
+//! or a permission prompt's ring whose decision is answered or withdrawn
+//! before it went is dropped unsent, however it was answered. `resolve`
 //! answers the `ring` host command.
 
 use super::chat::{self, Spoken};
@@ -128,10 +130,31 @@ pub fn rung_for(dir: &Path, decision: &str) -> Vec<Rung> {
 }
 
 /// The rings with these nonces that the registry has not taken yet,
-/// dropped: their decision is answered, and a ring that went out now would
-/// carry buttons for a question that is closed.
+/// dropped: their decision was just answered in the chat. `flush` drops a
+/// decision's or a permission prompt's ring whose decision is closed however
+/// it was answered (`closed`); this also takes a rule's answer's ring, which
+/// an answer in the chat overrides (R-TC-3).
 pub fn withdraw(dir: &Path, nonces: &[String]) -> std::io::Result<()> {
     with(dir, |_, o| o.waiting.retain(|w| !nonces.contains(&w.nonce)))
+}
+
+/// Whether `w` is a decision's or a permission prompt's ring whose decision
+/// is no longer open in `store`: answered (in the chat, the Mini App, at the
+/// terminal, by an agent or a rule) or withdrawn. A ring that went out now
+/// would carry buttons for a question that is closed. A rule's answer's ring
+/// is about an answered decision, so it is never one.
+fn closed(store: Option<&Store>, rung: &[Kept], w: &Waiting) -> bool {
+    if !matches!(w.class, Class::Decision | Class::Permission) {
+        return false;
+    }
+    let Some(store) = store else { return false };
+    rung.iter()
+        .find(|k| k.nonce == w.nonce)
+        .and_then(|k| match &k.item {
+            Item::Decision { decision, .. } => store.decision(decision),
+            _ => None,
+        })
+        .is_some_and(|d| d.state != DecisionState::Open)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -329,16 +352,23 @@ impl Ringer for gruntas_api::Client {
 /// The waiting rings due at `now` sent as the machine `name` with device
 /// `me`, outside `LOCK`; one refused waits its backoff and the rest due wait
 /// as long, one refused as malformed goes (said in host.log), one older
-/// than `OUTBOX_KEPT` goes. The failure to try again after, if any.
+/// than `OUTBOX_KEPT` goes, and one whose decision is no longer open goes
+/// unsent (`closed`), however it was answered. The failure to try again
+/// after, if any.
 pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
     let oldest = now - OUTBOX_KEPT;
     let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
-    let due: Vec<Waiting> = {
+    // Read before `LOCK`, as `observe` does; unreadable, no ring is closed.
+    let store = Store::read(dir, now).ok();
+    let (due, shut): (Vec<Waiting>, Vec<String>) = {
         let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting.into_iter().filter(|w| fresh(w) && !at(&w.next).is_some_and(|t| t > now)).collect()
+        let waiting = load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting;
+        let rung = load::<Nonces>(dir, NONCES).map(|n| n.rung).unwrap_or_default();
+        let shut: Vec<String> = waiting.iter().filter(|w| closed(store.as_ref(), &rung, w)).map(|w| w.nonce.clone()).collect();
+        (waiting.into_iter().filter(|w| fresh(w) && !shut.contains(&w.nonce) && !at(&w.next).is_some_and(|t| t > now)).collect(), shut)
     };
     let machine = ring::machine_name(name);
-    let mut gone: Vec<String> = Vec::new();
+    let mut gone: Vec<String> = shut;
     let mut failed: Option<(String, String)> = None;
 
     for w in &due {

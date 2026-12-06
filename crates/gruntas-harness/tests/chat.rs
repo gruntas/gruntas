@@ -248,6 +248,83 @@ fn tc03_a_tapped_option_answers_a_reversible_decision_and_the_ring_shows_the_ans
     );
 }
 
+/// A ring still waiting (the registry hasn't taken it yet) when its
+/// decision is answered by a tap in the chat never goes out with live
+/// buttons: the tap's edit says the answer, and the next flush sends nothing
+/// for it. That holds for a rule's answer's ring the tap overrides too,
+/// which only `handle` withdraws.
+#[test]
+fn tc03_a_ring_still_waiting_when_a_tap_answers_its_decision_never_goes_out_with_buttons() {
+    use gruntas_client::lists::Answerer;
+    use gruntas_client::protocol::{OriginKind, OriginRole};
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_harness::sync::chat::{message_id, rule_answer};
+    use gruntas_harness::sync::rings::{self, Item};
+    let me = DeviceId([7; 16]);
+    let item = Item::Decision {
+        decision: D1.into(),
+        project: PROJECT.into(),
+        list: "train".into(),
+    };
+    for (name, class) in [("waiting", Class::Decision), ("override", Class::RuleAnswer)] {
+        let (_home, sessions, dir) = home(name, "steer");
+        let now = jiff::Timestamp::now();
+        let spoken = if class == Class::RuleAnswer {
+            // D1 answered Stripe by a rule first.
+            let rule = Answerer {
+                user: "usr_person".into(),
+                device: "d".into(),
+                kind: OriginKind::Agent,
+                session: None,
+                via: None,
+                role: Some(OriginRole::Assistant),
+            };
+            Store::update(&dir, now, |s| {
+                s.answer(D1, &Choice::Option("a".into()), rule, now)
+                    .map(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+            rule_answer(&decision(&dir, D1))
+        } else {
+            gruntas_harness::sync::chat::decision(&decision(&dir, D1))
+        };
+        // Queued, and not yet taken by the registry.
+        assert!(
+            rings::ring_saying(&dir, class, 1, item.clone(), &format!("{name}:{D1}"), now, Some(spoken))
+                .unwrap()
+        );
+        let nonce = rings::rung_for(&dir, D1).remove(0).nonce;
+
+        let registry = Registry::default();
+        assert_eq!(
+            handle(
+                &machine(&dir, &sessions, &me),
+                &press(41, "b", D1),
+                &registry,
+                now
+            ),
+            Handled::Done,
+            "{name}"
+        );
+        assert_eq!(
+            decision(&dir, D1).answer.unwrap().choice,
+            Choice::Option("b".into()),
+            "{name}"
+        );
+        rings::flush(&dir, &registry, "studio", &me, now).unwrap();
+        let sent = registry.0.borrow();
+        assert!(
+            matches!(sent.as_slice(), [ChatSend::Edit { of, text, buttons, .. }] if *of == message_id(&nonce, 0) && text == "Answered: Adyen." && buttons.is_empty()),
+            "{name}: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|m| matches!(m, ChatSend::Message { id, .. } if *id == message_id(&nonce, 0))),
+            "{name}: the ring never went out"
+        );
+    }
+}
+
 #[test]
 fn tc03_a_reply_in_own_words_answers_a_reversible_decision() {
     let (_home, sessions, dir) = home("reply", "steer");

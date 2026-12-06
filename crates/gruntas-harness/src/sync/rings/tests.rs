@@ -163,7 +163,9 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     let got: Vec<(String, u64)> = kept["rings"].as_array().unwrap().iter().map(|r| (r["class"].as_str().unwrap().to_string(), r["count"].as_u64().unwrap())).collect();
     let mut got = got;
     got.sort();
-    let want = [("decision", 2), ("decision", 2), ("holder_gone", 1), ("list_failed", 1), ("list_finished", 1), ("rule_answer", 1)];
+    // dec-1's decision ring was still waiting when the rule answered it, so
+    // it went unsent: the rule's answer's ring says it instead.
+    let want = [("decision", 2), ("holder_gone", 1), ("list_failed", 1), ("list_finished", 1), ("rule_answer", 1)];
     assert_eq!(got, want.map(|(c, n)| (c.to_string(), n)), "{kept}");
     for r in kept["rings"].as_array().unwrap() {
         assert_eq!(r["machine"], "Ada-s-laptop");
@@ -454,19 +456,68 @@ fn tc03_a_ring_carries_its_content_and_buttons() {
     assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
 }
 
-/// TC03: a ring still waiting when its decision is answered never goes out
-/// with buttons for a closed question.
+/// TC03: a decision's or a permission prompt's ring still waiting (the
+/// registry down, or backing off) when its decision is answered some other
+/// way, in the Mini App or at the terminal, or withdrawn, never goes out
+/// with buttons for a closed question; one whose decision is still open
+/// does, and so does a rule's answer's ring, which is about an answered
+/// decision. `withdraw`, which the chat's own answer calls, takes a rule's
+/// answer's ring too.
 #[test]
-fn tc03_a_waiting_ring_is_withdrawn_when_its_decision_is_answered() {
+fn tc03_a_waiting_ring_goes_unsent_once_its_decision_is_closed_however_it_was_answered() {
+    use gruntas_client::chat::ChatSend;
     let dir = scratch("withdraw");
     let d = dir.as_path();
     let t0 = t("2026-12-02T10:00:00Z");
-    let item = Item::Decision { decision: "dec-1".into(), project: PROJECT.into(), list: "train".into() };
-    ring_saying(d, Class::Decision, 1, item, "decision:dec-1", t0, Some(chat::plain(None, "Decision", "Which?"))).unwrap();
-    let nonces: Vec<String> = rung_for(d, "dec-1").into_iter().map(|r| r.nonce).collect();
-    assert_eq!(nonces.len(), 1);
-    withdraw(d, &nonces).unwrap();
+    lists(d, t0, |s| s.put(PROJECT, "train", claim("Train"), t0).map(|_| ()));
+    for id in ["dec-1", "dec-2", "dec-3", "dec-4"] {
+        lists(d, t0, |s| s.ask(PROJECT, "train", ask(id, true), HOLDER, t0, || id.into()).map(|_| ()));
+    }
+    let item = |id: &str| Item::Decision { decision: id.into(), project: PROJECT.into(), list: "train".into() };
+    let queue = |class: Class, id: &str, kind: &str| {
+        ring_saying(d, class, 1, item(id), &format!("{kind}:{id}"), t0, Some(chat::plain(None, kind, id))).unwrap();
+        rung_for(d, id).into_iter().next().unwrap().nonce
+    };
+    let answered_in_app = queue(Class::Decision, "dec-1", "Decision");
+    let withdrawn = queue(Class::Permission, "dec-2", "Permission");
+    let open = queue(Class::Decision, "dec-3", "Decision");
+    let by_rule = queue(Class::RuleAnswer, "dec-4", "Rule answer");
+
+    // The registry is down: every ring waits its backoff.
+    let rang = Rang::default();
+    rang.down.set(true);
+    assert!(flush(d, &rang, "studio", &me(), t0).is_err());
+
+    let t1 = plus(t0, 5);
+    let person = Answerer { user: "u".into(), device: "d".into(), kind: OriginKind::Person, session: None, via: None, role: None };
+    lists(d, t1, |s| s.answer("dec-1", &Choice::Option("a".into()), person.clone(), t1).map(|_| ()));
+    lists(d, t1, |s| s.resolve("dec-2", gruntas_client::lists::Resolution::Withdrawn, None, t1).map(|_| ()));
+    let by = Answerer { kind: OriginKind::Agent, role: Some(OriginRole::Assistant), ..person };
+    lists(d, t1, |s| s.answer("dec-4", &Choice::Option("a".into()), by, t1).map(|_| ()));
+
+    // Still backing off: nothing is sent, but the closed rings are gone.
     let chats = Chats::default();
-    flush(d, &chats, "studio", &me(), t0).unwrap();
+    flush(d, &chats, "studio", &me(), t1).unwrap();
     assert!(chats.0.borrow().is_empty());
+    let waiting: Vec<String> = load::<Outbox>(d, FILE).unwrap().waiting.into_iter().map(|w| w.nonce).collect();
+    assert_eq!(waiting, [open.clone(), by_rule.clone()], "{answered_in_app} and {withdrawn} dropped");
+
+    // The backoff over: the open decision's ring and the rule's answer's go.
+    flush(d, &chats, "studio", &me(), plus(t1, 600)).unwrap();
+    let sent: Vec<String> = chats
+        .0
+        .borrow()
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { text, .. } => text.clone(),
+            m => panic!("{m:?}"),
+        })
+        .collect();
+    assert_eq!(sent, ["dec-3", "dec-4"]);
+
+    // `withdraw` takes a rule's answer's ring, as an override in the chat does.
+    assert!(ring_saying(d, Class::RuleAnswer, 1, item("dec-4"), "rule_answer:dec-4:again", t1, Some(chat::plain(None, "Rule answer", "dec-4"))).unwrap());
+    withdraw(d, &rung_for(d, "dec-4").into_iter().map(|r| r.nonce).collect::<Vec<_>>()).unwrap();
+    assert!(load::<Outbox>(d, FILE).unwrap().waiting.is_empty());
+    let _ = std::fs::remove_dir_all(d);
 }
