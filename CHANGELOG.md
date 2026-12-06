@@ -19,6 +19,17 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.6] - 2026-12-07
+
+**Write to @gruntas_bot as you would to a person.** It answers, steers your
+agents, and asks for Face ID only when an act widens what they may do. A ring
+carries the question with a button per answer: tap one, or reply in your own
+words. Anything else you write goes to Gruntas, which answers within seconds
+and can message or stop a session or answer a decision for you. A session you
+message tells you what it did. The Mini App is now only for confirming with
+Face ID, settings and pairing. Restart the server on each machine after
+updating (`gruntas server stop && gruntas server start`).
+
 ### Added
 
 - **The Telegram chat now reaches your machines.** Each machine's daemon
