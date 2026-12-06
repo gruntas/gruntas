@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -51,19 +52,6 @@ test('a message steers a running pi session, and starts a turn in an idle one; b
     assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'delivered' }])
     box.done()
   }
-})
-
-test('a message to a session that went busy since the idle check is steered instead', async () => {
-  const box = inbox([{ type: 'message', id: 'm1', text: FRAMED, at: now() }])
-  const s = fakeSession(true)
-  s.t.sendUserMessage = (text, options) => {
-    if (!options) throw new Error('Agent is already processing')
-    s.sent.push({ text, options })
-  }
-  await reader(box.dir, SESSION, s.t).poll()
-  assert.deepEqual(s.sent, [{ text: FRAMED, options: { deliverAs: 'steer' } }])
-  assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'delivered' }])
-  box.done()
 })
 
 test('an interrupt aborts a running turn (delivered); with nothing running it answers nothingRunning', async () => {
@@ -116,14 +104,33 @@ test('each steer is acted on and acked once: across polls, and across readers (a
   box.done()
 })
 
-test('no inbox, an unreadable one, or pi refusing the message never throws; pi\'s refusal is acked as refused', async () => {
+test('no inbox never throws; a runtime pi let go of (it throws) is acked as refused', async () => {
   const s = fakeSession(false)
   await reader('/nowhere/at/all', SESSION, s.t).poll()
   const box = inbox([{ type: 'message', id: 'm1', text: FRAMED, at: now() }])
   s.t.sendUserMessage = () => {
-    throw new Error('no model')
+    throw new Error('This extension ctx is stale')
   }
   await reader(box.dir, SESSION, s.t).poll()
-  assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'refused', message: 'pi would not take it: no model' }])
+  assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'refused', message: 'pi would not take it: This extension ctx is stale' }])
+  box.done()
+})
+
+test('a reader stopped while a poll reads (a reload) acts on nothing more, leaving the steer to the next reader', async () => {
+  const box = inbox([{ type: 'message', id: 'm1', text: FRAMED, at: now() }])
+  const s = fakeSession(false)
+  // The stop lands as the poll reads the acks file, after it read the inbox.
+  const r = reader(box.dir, SESSION, s.t, {
+    read: p => {
+      if (p.endsWith('.acks.jsonl')) r.stop()
+      return readFile(p, 'utf8')
+    },
+    write: (p, text) => writeFile(p, text),
+  })
+  await r.poll()
+  assert.deepEqual([s.sent, box.acks()], [[], []])
+  await reader(box.dir, SESSION, s.t).poll()
+  assert.equal(s.sent.length, 1)
+  assert.deepEqual(box.acks(), [{ id: 'm1', outcome: 'delivered' }])
   box.done()
 })

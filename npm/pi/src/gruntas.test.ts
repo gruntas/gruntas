@@ -297,7 +297,7 @@ async function tick(until: () => boolean) {
 
 const FRAMED = '<steer from 01a0ec7b-0000-7000-8000-0000000000a1 on laptop, by an agent>\nrebase first\n</steer>'
 
-test('a session\'s start reads its inbox (gruntas hook pi inbox, asked once) with that start\'s ctx; a shutdown stops it', async t => {
+test('a session\'s start reads its inbox (where gruntas hook pi inbox says) with that start\'s ctx; a shutdown stops it', async t => {
   mock.timers.enable({ apis: ['setInterval'] })
   t.after(() => mock.timers.reset())
   const box = inboxDir()
@@ -335,18 +335,39 @@ test('a session\'s start reads its inbox (gruntas hook pi inbox, asked once) wit
     { id: 'n1', outcome: 'delivered' },
   ])
 
-  // A reload stops this reader, and the start after it reads on, asking no more.
+  // A reload stops this reader; pi runs the factory again, whose start reads on.
   await pi.fire('session_shutdown', { reason: 'reload' })
   box.put({ type: 'message', id: 'm3', text: FRAMED })
   await tick(() => false)
   await settle()
   assert.equal(box.acks().includes('m3'), false)
-  await pi.fire('session_start', { reason: 'reload' })
+  const next = fakePi()
+  install(next.api, host)
+  await next.fire('session_start', { reason: 'reload' })
   await settle()
   await tick(() => box.acks().includes('m3'))
-  assert.equal(box.acks().includes('m3'), true)
-  assert.equal(inboxAsks.length, 1)
+  assert.deepEqual(next.sent, [{ text: FRAMED }])
+  assert.equal(inboxAsks.length, 2)
+  await next.fire('session_shutdown', { reason: 'quit' })
+})
+
+test('a shutdown before gruntas says where the inbox is starts no reader', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  const box = inboxDir()
+  t.after(box.done)
+  let answer = (_: string | undefined) => {}
+  const pi = fakePi()
+  const { host } = fakeHost()
+  install(pi.api, { ...host, run: (command, stdin, limitMs) => (command[3] === 'inbox' ? new Promise(r => (answer = r)) : host.run(command, stdin, limitMs)) })
+  await pi.fire('session_start', { reason: 'startup' })
   await pi.fire('session_shutdown', { reason: 'quit' })
+  answer(box.dir)
+  await settle()
+  box.put({ type: 'message', id: 'm1', text: FRAMED })
+  await tick(() => false)
+  await settle()
+  assert.deepEqual([pi.sent, box.acks()], [[], ''])
 })
 
 test('without gruntas to say where the inbox is, a session starts and ends as before, reading nothing', async t => {

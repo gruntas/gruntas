@@ -71,23 +71,17 @@ export function install(pi: ExtensionAPI, host: Host): void {
   /** Runs the hook without waiting on it: the host kills it past the limit, so none outlives it. */
   const fire = (event: HookEvent, payload: string) => void host.run(argv(event), payload, LIMIT_MS)
 
-  // The steer inbox, read from each session's start to its shutdown, with
-  // that start's ctx; `started` tells a start apart from the one before, so
-  // a shutdown before the inbox's directory is known starts no reader.
-  let inboxDir: Promise<string | undefined> | undefined
+  // The steer inbox, read from the session's start to its shutdown with
+  // that start's ctx. pi runs the factory again for every session it starts
+  // (a reload, a switch), so this instance sees one start and one shutdown.
   let inbox: ReturnType<typeof reader> | undefined
-  let started = 0
+  let shut = false
   on('session_start', (e, ctx) => {
     const s = session(ctx)
     fire('SessionStart', sessionStart(s, e.reason))
-    const start = ++started
-    inboxDir ??= host.run(argv('inbox'), '', LIMIT_MS).then(out => {
+    void host.run(argv('inbox'), '', LIMIT_MS).then(out => {
       const dir = out?.trim()
-      return dir?.startsWith('/') ? dir : undefined
-    })
-    void inboxDir.then(dir => {
-      if (dir === undefined || start !== started) return
-      inbox?.stop()
+      if (shut || !dir?.startsWith('/')) return
       inbox = reader(dir, s.id, {
         sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
         isIdle: () => ctx.isIdle(),
@@ -99,12 +93,10 @@ export function install(pi: ExtensionAPI, host: Host): void {
   })
   // A reload tears the runtime down and starts the same session again: its
   // SessionEnd, not waited on, could land after the new start and
-  // deregister the session that is still running. The inbox's reader stops
-  // on every shutdown: the next start, reload or not, starts its own.
+  // deregister the session that is still running.
   on('session_shutdown', (e, ctx) => {
-    started++
+    shut = true
     inbox?.stop()
-    inbox = undefined
     if (e.reason !== 'reload') fire('SessionEnd', sessionEnd(session(ctx), e.reason))
   })
 

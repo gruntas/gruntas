@@ -59,21 +59,17 @@ export function acked(acks: string): Set<string> {
 
 /** The session a steer lands in: pi's `sendUserMessage` and the `ctx` of its `session_start`. */
 export interface Target {
-  sendUserMessage(text: string, options?: { deliverAs: 'steer' }): unknown
+  sendUserMessage(text: string, options?: { deliverAs: 'steer' }): void
   isIdle(): boolean
   abort(): void
   notify(text: string): void
 }
 
-/** Ignores a rejection, should `f` return a promise. */
-function quietly(f: () => unknown): void {
-  const r = f()
-  if (r instanceof Promise) r.catch(() => undefined)
-}
-
 /** What `s` comes to in the session `t`. */
 export function act(t: Target, s: Steer): Ack {
   try {
+    // Not idle: a run, or a compaction, is under way; either is what an
+    // interrupt stops and a steer joins.
     if (s.type === 'interrupt') {
       if (t.isIdle()) return { id: s.id, outcome: 'nothingRunning' }
       t.abort()
@@ -85,17 +81,13 @@ export function act(t: Target, s: Steer): Ack {
     }
     // The daemon framed it; a message that is not is not the daemon's.
     if (!s.text.startsWith('<steer from ')) return { id: s.id, outcome: 'refused', message: 'the message came without its origin' }
-    if (t.isIdle()) {
-      try {
-        quietly(() => t.sendUserMessage(s.text))
-        return { id: s.id, outcome: 'delivered' }
-      } catch {
-        // A turn started since: it takes the message as a steer.
-      }
-    }
-    quietly(() => t.sendUserMessage(s.text, { deliverAs: 'steer' }))
+    // pi takes it and reports its own failures (no model, say) as the
+    // extension's errors: submitted, as the Claude Code mod's is.
+    if (t.isIdle()) t.sendUserMessage(s.text)
+    else t.sendUserMessage(s.text, { deliverAs: 'steer' })
     return { id: s.id, outcome: 'delivered' }
   } catch (e) {
+    // A runtime pi has let go of (a reload under way) throws.
     return { id: s.id, outcome: 'refused', message: `pi would not take it: ${e instanceof Error ? e.message : String(e)}` }
   }
 }
@@ -119,6 +111,7 @@ export function reader(dir: string, session: string, t: Target, fs: Files = file
   /** The steers this reader acted on, so each is delivered once. */
   const done = new Set<string>()
   let polling = false
+  let stopped = false
   let timer: ReturnType<typeof setInterval> | undefined
 
   /** One read of the inbox: each steer due acted on once, and acked. */
@@ -138,6 +131,9 @@ export function reader(dir: string, session: string, t: Target, fs: Files = file
       // Each acked as soon as it is acted on, so a reload in between never
       // delivers one again.
       for (const s of steers) {
+        // Stopped while reading: the session's runtime is going, and the
+        // next one's reader acts on what is left.
+        if (stopped) return
         done.add(s.id)
         lines = [...lines, JSON.stringify(act(t, s))].slice(-ACKS_KEPT)
         await fs.write(acksPath, lines.join('\n') + '\n')
@@ -153,10 +149,12 @@ export function reader(dir: string, session: string, t: Target, fs: Files = file
     poll,
     /** Reads every POLL_MS until `stop`; the timer never keeps pi up. */
     start() {
+      if (stopped) return
       timer ??= setInterval(() => void poll(), POLL_MS)
       timer.unref?.()
     },
     stop() {
+      stopped = true
       if (timer !== undefined) clearInterval(timer)
       timer = undefined
     },

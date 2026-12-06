@@ -51,8 +51,9 @@ pub(crate) fn target(c: &Config, session: &str) -> Result<Target, HostAnswer> {
 pub fn target_in(daemon: &Path, sessions: &Path, session: &str) -> Result<Target, HostAnswer> {
     match crate::daemon::registry::Registry::read(daemon).get(session) {
         Some(r) if r.harness == PluginHarness::Codex => Err(cant_steer(CODEX)),
-        Some(r) if r.attendance == Some(Attendance::Unattended) => Err(cant_steer(HEADLESS)),
+        // pi's extension reads the inbox in every mode, print and RPC too.
         Some(r) if r.harness == PluginHarness::Pi => Ok(Target::Inbox { unread: NO_EXTENSION }),
+        Some(r) if r.attendance == Some(Attendance::Unattended) => Err(cant_steer(HEADLESS)),
         Some(_) => Ok(Target::Inbox { unread: NO_MOD }),
         None => match crate::steer::start_of(sessions, session) {
             Some(s) if s.subagent_of.is_some() => Err(cant_steer(SUBAGENT)),
@@ -195,8 +196,10 @@ mod tests {
         assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::GruntasRun));
         registered(&daemon, PluginHarness::Claude, None);
         assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_MOD }));
-        registered(&daemon, PluginHarness::Pi, None);
-        assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_EXTENSION }));
+        for attendance in [None, Some(Attendance::Attended), Some(Attendance::Unattended)] {
+            registered(&daemon, PluginHarness::Pi, attendance);
+            assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_EXTENSION }));
+        }
         for (harness, attendance, why) in [(PluginHarness::Codex, None, CODEX), (PluginHarness::Claude, Some(Attendance::Unattended), HEADLESS)] {
             registered(&daemon, harness, attendance);
             assert_eq!(refusal_of(target_in(&daemon, &sessions, SESSION)), (refusal::CANT_STEER.to_string(), format!("can't steer this session yet: {why}")));

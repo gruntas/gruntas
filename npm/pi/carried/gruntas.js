@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:7ab9f9551bd93a12bad2ae81f376dc6809a5644fce4e883ab0cabb00a19fdfba body sha256:91b6ac7755f333388001b6c7867d5cb6c1186ead503ecaebe15537620a95b200. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:5c0a0ac9cac13c941e054af3b3ec1b5d070d8971ffd4a7b08879d0bae9bb639a body sha256:0ce14634fd2fe38117df67f9ce70c0148dc13a316ba2cb64ccb8273f0ac92335. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26084,10 +26084,6 @@ function acked(acks) {
   }
   return ids;
 }
-function quietly(f) {
-  const r = f();
-  if (r instanceof Promise) r.catch(() => void 0);
-}
 function act(t, s) {
   try {
     if (s.type === "interrupt") {
@@ -26100,14 +26096,8 @@ function act(t, s) {
       return { id: s.id, outcome: "delivered" };
     }
     if (!s.text.startsWith("<steer from ")) return { id: s.id, outcome: "refused", message: "the message came without its origin" };
-    if (t.isIdle()) {
-      try {
-        quietly(() => t.sendUserMessage(s.text));
-        return { id: s.id, outcome: "delivered" };
-      } catch {
-      }
-    }
-    quietly(() => t.sendUserMessage(s.text, { deliverAs: "steer" }));
+    if (t.isIdle()) t.sendUserMessage(s.text);
+    else t.sendUserMessage(s.text, { deliverAs: "steer" });
     return { id: s.id, outcome: "delivered" };
   } catch (e) {
     return { id: s.id, outcome: "refused", message: `pi would not take it: ${e instanceof Error ? e.message : String(e)}` };
@@ -26123,6 +26113,7 @@ function reader(dir, session2, t, fs = files, now = Date.now) {
   const acksPath = `${dir}/${session2}.acks.jsonl`;
   const done = /* @__PURE__ */ new Set();
   let polling = false;
+  let stopped = false;
   let timer;
   async function poll() {
     if (polling) return;
@@ -26138,6 +26129,7 @@ function reader(dir, session2, t, fs = files, now = Date.now) {
       if (steers.length === 0) return;
       let lines = acks.split("\n").filter((l) => l.trim() !== "");
       for (const s of steers) {
+        if (stopped) return;
         done.add(s.id);
         lines = [...lines, JSON.stringify(act(t, s))].slice(-ACKS_KEPT);
         await fs.write(acksPath, lines.join("\n") + "\n");
@@ -26151,10 +26143,12 @@ function reader(dir, session2, t, fs = files, now = Date.now) {
     poll,
     /** Reads every POLL_MS until `stop`; the timer never keeps pi up. */
     start() {
+      if (stopped) return;
       timer ??= setInterval(() => void poll(), POLL_MS);
       timer.unref?.();
     },
     stop() {
+      stopped = true;
       if (timer !== void 0) clearInterval(timer);
       timer = void 0;
     }
@@ -26193,20 +26187,14 @@ function install(pi, host) {
   }
   if (host.onPath("gruntas-mcp")) pi.registerMcpServer("gruntas", MCP_SERVER2);
   const fire = (event, payload) => void host.run(argv(event), payload, LIMIT_MS);
-  let inboxDir;
   let inbox;
-  let started = 0;
+  let shut = false;
   on("session_start", (e, ctx) => {
     const s = session(ctx);
     fire("SessionStart", sessionStart(s, e.reason));
-    const start = ++started;
-    inboxDir ??= host.run(argv("inbox"), "", LIMIT_MS).then((out) => {
+    void host.run(argv("inbox"), "", LIMIT_MS).then((out) => {
       const dir = out?.trim();
-      return dir?.startsWith("/") ? dir : void 0;
-    });
-    void inboxDir.then((dir) => {
-      if (dir === void 0 || start !== started) return;
-      inbox?.stop();
+      if (shut || !dir?.startsWith("/")) return;
       inbox = reader(dir, s.id, {
         sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
         isIdle: () => ctx.isIdle(),
@@ -26217,9 +26205,8 @@ function install(pi, host) {
     });
   });
   on("session_shutdown", (e, ctx) => {
-    started++;
+    shut = true;
     inbox?.stop();
-    inbox = void 0;
     if (e.reason !== "reload") fire("SessionEnd", sessionEnd(session(ctx), e.reason));
   });
   const inputs = /* @__PURE__ */ new Map();
