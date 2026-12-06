@@ -297,7 +297,10 @@ fn older(message: &str) -> bool {
 }
 
 /// Words that name no session or decision by themselves.
-const FILLER: [&str; 12] = ["the", "one", "that", "this", "session", "agent", "decision", "question", "and", "for", "with", "about"];
+const FILLER: [&str; 29] = [
+    "the", "one", "that", "this", "session", "agent", "decision", "question", "and", "for", "with", "about", //
+    "on", "in", "my", "to", "of", "at", "it", "is", "me", "us", "an", "or", "so", "up", "do", "be", "we",
+];
 
 /// The words in `words` that tell a target apart: lower case, two
 /// letters or more, `FILLER` left out.
@@ -515,15 +518,24 @@ mod tests {
         let twice = Acts::new(7, 1, Vec::new(), vec![decision(&[("a", "Ship"), ("b", "ship")])], Vec::new(), &ask);
         assert!(twice.call(tool::DECIDE, &json!({ "decision": "provider", "option": "Ship" })).unwrap_err().contains("no one option"));
         // Ids: refused until listed, then taken.
-        let (one, two) = ("0190f3c2-0000-7000-8000-0000000000c1", "0190f3c2-0000-7000-8000-0000000000c2");
+        let (one, two) = ("0190f3c2-0000-7000-8000-0000000000c1", "77aa01b4-0000-7000-8000-0000000000c2");
         let acts = Acts::new(7, 1, vec![known(one, "db", "feature/checkout"), known(two, "pi", "feature/checkout")], Vec::new(), Vec::new(), &ask);
         assert!(acts.call(tool::INTERRUPT, &json!({ "session": two })).unwrap_err().contains("in the person's words"));
         assert!(acts.call(tool::INTERRUPT, &json!({ "session": "checkout" })).unwrap_err().contains("2 sessions match"));
         acts.call(tool::INTERRUPT, &json!({ "session": two })).unwrap();
-        // Two-letter names, as whole words only; the shown start of an id.
-        acts.call(tool::INTERRUPT, &json!({ "session": "the pi one" })).unwrap();
+        // Two-letter names, as whole words only, the everyday ones left out; the shown start of an id.
+        let n = sent.lock().unwrap().len();
+        acts.call(tool::INTERRUPT, &json!({ "session": "the one on pi" })).unwrap();
         assert!(acts.call(tool::INTERRUPT, &json!({ "session": "d" })).is_err());
-        acts.call(tool::INTERRUPT, &json!({ "session": "0190f3c2" })).unwrap_err();
+        acts.call(tool::INTERRUPT, &json!({ "session": "77aa01b4" })).unwrap();
+        let to = |c: &HostCommand| match c {
+            HostCommand::PlanStep(p) => match &p.step {
+                Step::Interrupt { session, .. } => session.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(sent.lock().unwrap()[n..].iter().map(to).collect::<Vec<_>>(), [two, two]);
         // Refusals: an older machine's, and a current one's in its own words.
         *answer.lock().unwrap() = Ok(HostAnswer::refused("bad_command", "a plan step cites its plan and place"));
         assert!(acts.call(tool::INTERRUPT, &json!({ "session": "db" })).unwrap_err().contains("gruntas upgrade"));

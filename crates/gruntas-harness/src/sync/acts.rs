@@ -187,7 +187,10 @@ fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &
             return Err(Refusal::NotPermitted { why: ChatRefusal::NeedsFaceId.to_string() });
         }
         if !d.reversible {
-            return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() });
+            return Err(match (&d.answer, d.state) {
+                (Some(won), lists::DecisionState::Answered) => Refusal::AlreadyAnswered { answer: won.choice.clone() },
+                _ => Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() },
+            });
         }
         // Claimed inside the lists' lock, judged on the decision as it is now.
         if let Some(refused) = claimed(h, key) {

@@ -585,7 +585,7 @@ mod tc06 {
         let here = Here { target: &t, remote: Remote::Steer, name: "laptop", dir: &laptop.dir, user: "person-1", used: &used, steerable: &steerable };
         let answer = gruntas_client::host_command::RuleAnswerRequest { decision: fixed.clone(), choice: gruntas_client::lists::Choice::Option("a".into()), origin: gruntas_harness::sync::plans::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: Cites::Chat { message: MESSAGE + 1 } } };
         let refused = act(&here, &w.p.device("studio").id(), "00000000-0000-4000-8000-00000000c0df", HostCommand::RuleAnswer(answer), &|_, _| unreachable!());
-        assert!(matches!(&refused, HostAnswer::Refused { message, .. } if !message.contains("Face ID")), "{refused:?}");
+        assert!(matches!(&refused, HostAnswer::Refused { code, message } if code == "already_answered" && !message.contains("Face ID") && !message.contains("withdrawn")), "{refused:?}");
         assert_eq!(std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap(), before, "not rung again");
     }
 
@@ -611,7 +611,7 @@ mod tc06 {
         // A machine that is offline is said so, nothing sent.
         let mut asleep = sessions;
         asleep[1].online = false;
-        let e = call(&w, asleep, Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "laptop checkout", "text": "again" })).await.unwrap_err();
+        let e = call(&w, asleep, Vec::new(), &ledger, tool::MESSAGE, json!({ "session": "the checkout one on laptop", "text": "again" })).await.unwrap_err();
         assert!(e.contains("laptop is offline"), "{e}");
         assert_eq!(w.sent.lock().unwrap().len(), 1);
     }
