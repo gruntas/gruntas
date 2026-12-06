@@ -415,12 +415,14 @@ mod tc06 {
         remote: Remote,
         setting: Setting,
         running: bool,
+        /// Its sessions can't be steered (no mod, say).
+        unsteerable: bool,
         steers: Mutex<Vec<(String, Steer)>>,
     }
 
     impl Machine {
         fn new(name: &'static str) -> Machine {
-            Machine { name, dir: dir(name), remote: Remote::Steer, setting: Setting::On, running: true, steers: Mutex::default() }
+            Machine { name, dir: dir(name), remote: Remote::Steer, setting: Setting::On, running: true, unsteerable: false, steers: Mutex::default() }
         }
 
         /// A decision opened in its lists: its id.
@@ -477,7 +479,8 @@ mod tc06 {
             let Some(m) = self.machines.iter().find(|m| self.id(m.name) == to) else { return Err(("host_silent".into(), "no answer".into())) };
             let t = Target { record: &self.record, machine: self.p.device(m.name).id(), setting: m.setting, now: now() };
             let used = m.dir.join("assistant");
-            let here = Here { target: &t, remote: m.remote, name: m.name, dir: &m.dir, user: &self.p.id, used: &used };
+            let steerable = |session: &str| if m.unsteerable { Err(HostAnswer::refused("cant_steer", format!("can't steer session {session} yet: no mod reads its inbox"))) } else { Ok(()) };
+            let here = Here { target: &t, remote: m.remote, name: m.name, dir: &m.dir, user: &self.p.id, used: &used, steerable: &steerable };
             let deliver = |session: &str, s: &Steer| {
                 if matches!(s, Steer::Interrupt { .. }) && !m.running {
                     return HostAnswer::refused("nothing_running", format!("nothing is running in session {session}"));
@@ -574,6 +577,16 @@ mod tc06 {
         let nonces = std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap();
         assert!(nonces.contains(&fixed), "its ring is queued: {nonces}");
         assert!(entries(&ledger).iter().all(|e| e.run.starts_with(&format!("chat-{MESSAGE}-"))));
+        // Once answered (by the person, with Face ID), it is closed: said so, never rung again.
+        Store::update(&laptop.dir, now(), |s| s.answer(&fixed, &gruntas_client::lists::Choice::Option("b".into()), gruntas_client::lists::Answerer { user: "person-1".into(), device: "phone".into(), kind: OriginKind::Person, session: None, via: None, role: None }, now()).map(|_| ())).unwrap().unwrap();
+        let before = std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap();
+        let t = Target { record: &w.record, machine: w.p.device("laptop").id(), setting: Setting::On, now: now() };
+        let (used, steerable) = (laptop.dir.join("assistant"), |_: &str| Ok(()));
+        let here = Here { target: &t, remote: Remote::Steer, name: "laptop", dir: &laptop.dir, user: "person-1", used: &used, steerable: &steerable };
+        let answer = gruntas_client::host_command::RuleAnswerRequest { decision: fixed.clone(), choice: gruntas_client::lists::Choice::Option("a".into()), origin: gruntas_harness::sync::plans::origin(), basis: gruntas_client::assistant::basis::Basis { epoch: 1, cites: Cites::Chat { message: MESSAGE + 1 } } };
+        let refused = act(&here, &w.p.device("studio").id(), "00000000-0000-4000-8000-00000000c0df", HostCommand::RuleAnswer(answer), &|_, _| unreachable!());
+        assert!(matches!(&refused, HostAnswer::Refused { message, .. } if !message.contains("Face ID")), "{refused:?}");
+        assert_eq!(std::fs::read_to_string(laptop.dir.join(gruntas_harness::sync::rings::NONCES)).unwrap(), before, "not rung again");
     }
 
     #[tokio::test]
@@ -646,5 +659,13 @@ mod tc06 {
         let elsewhere = w.ask(&laptop, &step(w.id("studio"), MESSAGE + 2)).unwrap();
         assert!(matches!(&elsewhere, HostAnswer::Refused { code, .. } if code == "step_not_here"), "{elsewhere:?}");
         assert_eq!(w.machine("laptop").steers.lock().unwrap().len(), 2);
+        // An act refused for its session is not used up: asked again once it can be steered, it is done.
+        let mut stuck = Machine::new("laptop");
+        stuck.unsteerable = true;
+        let w = World { machines: vec![stuck], ..w };
+        let first = w.ask(&laptop, &step(laptop.clone(), MESSAGE)).unwrap();
+        assert!(matches!(&first, HostAnswer::Refused { code, .. } if code == "cant_steer"), "{first:?}");
+        let w = World { machines: vec![Machine { unsteerable: false, ..w.machines.into_iter().next().unwrap() }], ..w };
+        assert!(matches!(w.ask(&laptop, &step(laptop.clone(), MESSAGE)), Ok(HostAnswer::Delivered { .. })));
     }
 }

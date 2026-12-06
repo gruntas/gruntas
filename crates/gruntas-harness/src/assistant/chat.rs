@@ -253,10 +253,12 @@ impl Known {
         json!({ "label": self.label(), "online": self.online, "summary": self.summary })
     }
 
-    /// The words it is named by: its machine, project and branch, which
-    /// gruntas says of it, never the agent's own words.
+    /// The words it is named by: its machine, project, branch and the
+    /// start of its id its label shows, which gruntas says of it, never
+    /// the agent's own words.
     fn words(&self) -> String {
-        [Some(self.name.as_str()), self.project.as_deref(), self.branch.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")
+        let shown: String = self.session.chars().take(8).collect();
+        [Some(self.name.as_str()), self.project.as_deref(), self.branch.as_deref(), Some(shown.as_str())].into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -288,19 +290,26 @@ pub struct Acts<'a> {
     offered: std::sync::Mutex<Vec<String>>,
 }
 
+/// Whether a `bad_command` refusal is a machine before this build's: one
+/// that reads no chat basis, or refuses it as the wrong one.
+fn older(message: &str) -> bool {
+    message.contains("does not read") || message.ends_with("a plan step cites its plan and place") || message.ends_with("a rule answer cites its rule")
+}
+
 /// Words that name no session or decision by themselves.
 const FILLER: [&str; 12] = ["the", "one", "that", "this", "session", "agent", "decision", "question", "and", "for", "with", "about"];
 
-/// The words in `words` that tell a target apart: lower case, three
+/// The words in `words` that tell a target apart: lower case, two
 /// letters or more, `FILLER` left out.
 fn tokens(words: &str) -> Vec<String> {
-    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3 && !FILLER.contains(w)).map(String::from).collect()
+    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2 && !FILLER.contains(w)).map(String::from).collect()
 }
 
-/// Whether every one of `want` starts a word of `have`.
+/// Whether every one of `want` starts a word of `have`: a word of two
+/// letters only as a whole word (`db`, `pi`).
 fn named(want: &[String], have: &str) -> bool {
     let have: Vec<String> = have.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(String::from).collect();
-    want.iter().all(|w| have.iter().any(|h| h.starts_with(w.as_str())))
+    want.iter().all(|w| have.iter().any(|h| if w.chars().count() < 3 { h == w } else { h.starts_with(w.as_str()) }))
 }
 
 impl<'a> Acts<'a> {
@@ -352,7 +361,7 @@ impl<'a> Acts<'a> {
         let name = self.name(machine);
         match (self.ask)(machine, command) {
             // A machine before this build knows no act on the chat's word (D22).
-            Ok(HostAnswer::Refused { code, .. }) if code == "bad_command" => Err(format!("{name} runs an older gruntas. Run `gruntas upgrade` there to act on it from the chat.")),
+            Ok(HostAnswer::Refused { code, message }) if code == "bad_command" && older(&message) => Err(format!("{name} runs an older gruntas. Run `gruntas upgrade` there to act on it from the chat.")),
             Ok(HostAnswer::Refused { message, .. }) => Err(format!("{name} refused: {}", clean(&message))),
             Ok(a) => Ok(a),
             Err((code, message)) if code == "host_silent" => Err(format!("{name} didn't answer in time: it may still do it once it reads the request, and won't do it twice for this chat message. ({})", clean(&message))),
@@ -418,7 +427,9 @@ impl<'a> Acts<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gruntas_client::assistant::tool;
     use serde_json::json;
+    use std::sync::Mutex;
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gruntas-tc05-{name}-{}", std::process::id()));
@@ -470,6 +481,55 @@ mod tests {
     fn gated<'a>(remote: Remote, read: &'a ReadPage<'a>) -> Gated<'a> {
         let acts = Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &|_, _| Err(("none".into(), "no machine".into())));
         Gated { inner: &Inner, remote, me: vec!["abcd".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }] }), read, acts }
+    }
+
+    fn decision(options: &[(&str, &str)]) -> OpenDecision {
+        let mut d = gruntas_client::assistant::fake::decision("0190f3c2-0000-4000-8000-0000000000d1", "github.com/acme/storefront", "ship", None, &[]);
+        d.question = "Which provider?".into();
+        d.options = options.iter().map(|(id, label)| gruntas_client::lists::DecisionOption { id: (*id).into(), label: (*label).into() }).collect();
+        OpenDecision { machine: "aa".into(), decision: d }
+    }
+
+    fn known(session: &str, name: &str, branch: &str) -> Known {
+        Known { machine: "aa".into(), name: name.into(), online: true, session: session.into(), project: Some("github.com/acme/storefront".into()), branch: Some(branch.into()), summary: None }
+    }
+
+    /// TC06: an option's id wins over a label; two equal labels name none;
+    /// an id is taken only once listed to the run; a machine before this
+    /// build is said so, a refusal of a current one is not.
+    #[test]
+    fn tc06_options_ids_and_refusals_are_read_as_the_target_means_them() {
+        let sent: Mutex<Vec<HostCommand>> = Mutex::default();
+        let answer = Mutex::new(Ok(HostAnswer::Delivered { session: String::new() }));
+        let ask = |_: &str, c: &HostCommand| {
+            sent.lock().unwrap().push(c.clone());
+            answer.lock().unwrap().clone()
+        };
+        let choice = |c: &HostCommand| match c {
+            HostCommand::RuleAnswer(r) => r.choice.clone(),
+            other => panic!("{other:?}"),
+        };
+        let acts = Acts::new(7, 1, Vec::new(), vec![decision(&[("a", "b"), ("b", "Ship")])], Vec::new(), &ask);
+        acts.call(tool::DECIDE, &json!({ "decision": "provider", "option": "b" })).unwrap();
+        assert_eq!(choice(&sent.lock().unwrap()[0]), Choice::Option("b".into()), "the id, not the label \"b\"");
+        let twice = Acts::new(7, 1, Vec::new(), vec![decision(&[("a", "Ship"), ("b", "ship")])], Vec::new(), &ask);
+        assert!(twice.call(tool::DECIDE, &json!({ "decision": "provider", "option": "Ship" })).unwrap_err().contains("no one option"));
+        // Ids: refused until listed, then taken.
+        let (one, two) = ("0190f3c2-0000-7000-8000-0000000000c1", "0190f3c2-0000-7000-8000-0000000000c2");
+        let acts = Acts::new(7, 1, vec![known(one, "db", "feature/checkout"), known(two, "pi", "feature/checkout")], Vec::new(), Vec::new(), &ask);
+        assert!(acts.call(tool::INTERRUPT, &json!({ "session": two })).unwrap_err().contains("in the person's words"));
+        assert!(acts.call(tool::INTERRUPT, &json!({ "session": "checkout" })).unwrap_err().contains("2 sessions match"));
+        acts.call(tool::INTERRUPT, &json!({ "session": two })).unwrap();
+        // Two-letter names, as whole words only; the shown start of an id.
+        acts.call(tool::INTERRUPT, &json!({ "session": "the pi one" })).unwrap();
+        assert!(acts.call(tool::INTERRUPT, &json!({ "session": "d" })).is_err());
+        acts.call(tool::INTERRUPT, &json!({ "session": "0190f3c2" })).unwrap_err();
+        // Refusals: an older machine's, and a current one's in its own words.
+        *answer.lock().unwrap() = Ok(HostAnswer::refused("bad_command", "a plan step cites its plan and place"));
+        assert!(acts.call(tool::INTERRUPT, &json!({ "session": "db" })).unwrap_err().contains("gruntas upgrade"));
+        *answer.lock().unwrap() = Ok(HostAnswer::refused("bad_command", "a rule answers with an option, a to f"));
+        let e = acts.call(tool::INTERRUPT, &json!({ "session": "db" })).unwrap_err();
+        assert!(!e.contains("upgrade") && e.contains("a to f"), "{e}");
     }
 
     #[tokio::test]

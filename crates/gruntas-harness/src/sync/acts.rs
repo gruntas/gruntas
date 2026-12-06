@@ -70,6 +70,9 @@ pub struct Here<'a> {
     pub user: &'a str,
     /// Where the acts done here are kept (`plans::dir`), each claimed once.
     pub used: &'a Path,
+    /// Whether a session here can be steered (`god::run::target`): asked
+    /// before an act on it is claimed, so one refused for it is not used up.
+    pub steerable: &'a dyn Fn(&str) -> Result<(), HostAnswer>,
 }
 
 /// The code an act done here before is refused with.
@@ -79,6 +82,37 @@ pub const USED: &str = "chat_act_used";
 /// judged and carried out on `h`; `id` is the command's, which a steer is
 /// delivered under. `deliver` gives a session its steer (`god::deliver`).
 pub fn act(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, deliver: &dyn Fn(&str, &Steer) -> HostAnswer) -> HostAnswer {
+    let (message, what) = described(&command);
+    let answer = carried(h, from, id, command, deliver);
+    // Every act here and every refusal, its basis's too, names its chat message (D25).
+    let outcome = match &answer {
+        HostAnswer::Refused { code, .. } => format!("refused {code}"),
+        _ => "done".into(),
+    };
+    eprintln!("gruntas: chat message {message}: Gruntas's {what} on this machine, via {VIA}, sent by {from}: {outcome}");
+    answer
+}
+
+/// The chat message a command cites, and what it asks, for host.log: its
+/// kind and target, never its text.
+fn described(command: &HostCommand) -> (i64, String) {
+    use gruntas_client::assistant::Step;
+    let cited = |b: &Basis| match b.cites {
+        Cites::Chat { message } => message,
+        _ => 0,
+    };
+    match command {
+        HostCommand::PlanStep(p) => (cited(&p.basis), match &p.step {
+            Step::Message { session, .. } => format!("message to session {}", lists::clean(session)),
+            Step::Interrupt { session, .. } => format!("interrupt of session {}", lists::clean(session)),
+            Step::Delegate { .. } => "delegation".into(),
+        }),
+        HostCommand::RuleAnswer(r) => (cited(&r.basis), format!("answer {:?} to decision {}", r.choice, lists::clean(&r.decision))),
+        _ => (0, "act".into()),
+    }
+}
+
+fn carried(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, deliver: &dyn Fn(&str, &Steer) -> HostAnswer) -> HostAnswer {
     use gruntas_client::assistant::Step;
     let me = h.target.machine.to_string();
     let (act, origin, basis): (Act, Origin, Basis) = match command {
@@ -95,25 +129,7 @@ pub fn act(h: &Here<'_>, from: &DeviceId, id: &str, command: HostCommand, delive
         Ok(m) => m,
         Err(r) => return HostAnswer::refused(r.code(), format!("{} took nothing: {r}", h.name)),
     };
-    let chat = ChatAct { message, act };
-    let answer = judged(h, from, id, &chat, deliver);
-    // Every act here and every refusal names its chat message (D25).
-    let outcome = match &answer {
-        HostAnswer::Refused { code, .. } => format!("refused {code}"),
-        _ => "done".into(),
-    };
-    eprintln!("gruntas: chat message {message}: Gruntas's {} on this machine, via {VIA}, sent by {from}: {outcome}", what(&chat.act));
-    answer
-}
-
-/// What `act` is, for host.log: its kind and target, never its text.
-fn what(act: &Act) -> String {
-    match act {
-        Act::Message { session, .. } => format!("message to session {session}"),
-        Act::Interrupt { session } => format!("interrupt of session {session}"),
-        Act::Answer { decision, choice } => format!("answer {choice:?} to decision {}", lists::clean(decision)),
-        Act::Deny { .. } | Act::Ask { .. } => "act".into(),
-    }
+    judged(h, from, id, &ChatAct { message, act }, deliver)
 }
 
 /// The key an act is claimed once by: the sender, the chat message and
@@ -129,7 +145,7 @@ fn key(from: &DeviceId, chat: &ChatAct) -> String {
 fn claimed(h: &Here<'_>, key: &str) -> Option<HostAnswer> {
     match super::plans::once(h.used, key, h.target.now) {
         Ok(true) => None,
-        Ok(false) => Some(HostAnswer::refused(USED, format!("{} did this for that chat message already, so it did nothing more", h.name))),
+        Ok(false) => Some(HostAnswer::refused(USED, format!("{} was asked this already for that chat message, so it did nothing more: its first answer said what came of it", h.name))),
         Err(why) => Some(HostAnswer::refused(super::plans::NOT_RECORDED, format!("{} could not record the act, so it did not do it: {why}", h.name))),
     }
 }
@@ -142,8 +158,8 @@ fn judged(h: &Here<'_>, from: &DeviceId, id: &str, chat: &ChatAct, deliver: &dyn
     }
     let (person, at, key) = (ChatAct::origin(), h.target.now.to_string(), key(from, chat));
     match &chat.act {
-        Act::Message { session, text } => claimed(h, &key).unwrap_or_else(|| deliver(session, &Steer::Message { id: id.to_string(), text: text.clone(), origin: person, at })),
-        Act::Interrupt { session } => claimed(h, &key).unwrap_or_else(|| deliver(session, &Steer::Interrupt { id: id.to_string(), origin: person, at })),
+        Act::Message { session, text } => (h.steerable)(session).err().or_else(|| claimed(h, &key)).unwrap_or_else(|| deliver(session, &Steer::Message { id: id.to_string(), text: text.clone(), origin: person, at })),
+        Act::Interrupt { session } => (h.steerable)(session).err().or_else(|| claimed(h, &key)).unwrap_or_else(|| deliver(session, &Steer::Interrupt { id: id.to_string(), origin: person, at })),
         Act::Answer { decision, choice } => match decide(h, from, chat.message, decision, choice, &key) {
             Ok(d) => HostAnswer::Decided(Box::new(d)),
             Err(refused) => refused,
@@ -171,7 +187,7 @@ fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &
             return Err(Refusal::NotPermitted { why: ChatRefusal::NeedsFaceId.to_string() });
         }
         if !d.reversible {
-            return Err(Refusal::NotPermitted { why: ChatRefusal::NeedsFaceId.to_string() });
+            return Err(Refusal::Closed { state: d.state, asked_again: d.asked_again.clone() });
         }
         // Claimed inside the lists' lock, judged on the decision as it is now.
         if let Some(refused) = claimed(h, key) {
@@ -214,6 +230,7 @@ pub(crate) fn answer(c: &super::auto::Config, host: &str, id: &str, from: &Devic
     let t = super::assistant::target(Some(&record), me, super::assistant::setting(&c.sessions), jiff::Timestamp::now());
     let name = gruntas_client::ring::machine_name(host);
     let used = super::plans::dir(&c.sessions);
-    let h = Here { target: &t, remote: super::remote::level(&c.sessions), name: &name, dir, user: &user, used: &used };
+    let steerable = |session: &str| super::god::run::target(c, session).map(|_| ());
+    let h = Here { target: &t, remote: super::remote::level(&c.sessions), name: &name, dir, user: &user, used: &used, steerable: &steerable };
     act(&h, from, id, command, &|session, s| super::god::deliver(c, session, s))
 }
