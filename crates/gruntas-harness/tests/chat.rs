@@ -395,6 +395,15 @@ mod tc04 {
         })
         .unwrap()
         .unwrap();
+        // A second one it opened, not reversible: it is said too, with Face ID.
+        Store::update(&daemon, t2, |s| {
+            s.ask(PROJECT, "shop", ask("tax", false), SESSION, t2, || {
+                "0190f3c2-0000-4000-8000-0000000000d3".into()
+            })
+            .map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
         // Another session's decision rings as it always did.
         Store::update(&daemon, t2, |s| {
             s.ask(PROJECT, "shop", ask("other", true), OTHER, t2, || {
@@ -420,19 +429,22 @@ mod tc04 {
         );
 
         let sent = chat.0.borrow();
-        let [
-            ChatSend::Message {
-                label,
-                text,
-                buttons,
-                item,
-                ring: none,
-                ..
-            },
-        ] = &sent[..]
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let ChatSend::Message {
+            label,
+            text,
+            buttons,
+            item,
+            ring: none,
+            ..
+        } = &sent[0]
         else {
             panic!("{sent:?}")
         };
+        let ChatSend::Message { buttons: face, .. } = &sent[1] else {
+            panic!("{sent:?}")
+        };
+        assert!(matches!(&face[..], [Button::FaceId { text, .. }] if text == "Approve with Face ID"), "{face:?}");
         assert_eq!(label.as_ref().unwrap().line(), "studio · storefront · Asks");
         assert_eq!(text, "Use Postgres for cart?");
         assert_eq!(
@@ -458,7 +470,7 @@ mod tc04 {
         // Said once; and it rings no more, later either.
         follow::observe(&daemon, "studio", &[], store.as_ref(), t3).unwrap();
         follow::flush(&daemon, &chat, t3).unwrap();
-        assert_eq!(chat.0.borrow().len(), 1);
+        assert_eq!(chat.0.borrow().len(), 2);
     }
 
     #[test]

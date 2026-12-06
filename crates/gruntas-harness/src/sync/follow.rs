@@ -27,7 +27,7 @@ use crate::daemon::lists::Store;
 use crate::daemon::registry::write_private_synced;
 use crate::protocol::Origin;
 use gruntas_client::chat::{
-    Act, Button, ChatAct, ChatItem, ChatSend, ChatUpdate, Label, MAX_SHORT, Press,
+    Act, Button, ChatAct, ChatItem, ChatSend, ChatUpdate, Label, MAX_BUTTONS, MAX_SHORT, Press,
 };
 use gruntas_client::host_command::HostAnswer;
 use gruntas_client::lists::{Decision, DecisionState, clean};
@@ -304,99 +304,51 @@ fn follows(p: &Pending, d: &Decision) -> bool {
 }
 
 /// Each messaged session's first outcome since, said in the chat (queued
-/// for `flush`). `machine` is this machine's name. Sessions the board does
-/// not show wait; a message older than `PENDING_KEPT` is forgotten.
-pub fn observe(
-    dir: &Path,
-    machine: &str,
-    tasks: &[Task],
-    store: Option<&Store>,
-    now: Timestamp,
-) -> std::io::Result<()> {
-    let mut pending_decisions: Vec<(String, Decision)> = Vec::new();
-    let held = |s: &str| {
-        store.is_some_and(|st| {
-            st.decisions().iter().any(|d| {
-                d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()
-            })
-        })
-    };
-    // The nonce a Face ID button opens is kept beside the ring nonces.
-    let mut faces: Vec<(String, String)> = Vec::new();
-    let wanted: Vec<Pending> = load(dir)?.pending;
-    for p in &wanted {
-        if let Some(d) = store.and_then(|st| st.decisions().iter().find(|d| follows(p, d))) {
-            let face = if d.reversible {
-                None
-            } else {
-                Some(super::rings::nonce_for(
-                    dir,
-                    Class::Decision,
-                    super::rings::Item::Decision {
-                        decision: d.id.clone(),
-                        project: d.project.clone(),
-                        list: d.list.clone(),
-                    },
-                    &format!("follow-up:{}", d.id),
-                    now,
-                )?)
-            };
-            if let Some(n) = face {
-                faces.push((d.id.clone(), n));
-            }
-            pending_decisions.push((p.session.clone(), d.clone()));
-        }
-    }
+/// for `flush`): the decisions it opened after the message, each as one
+/// "Asks" with its buttons, else its Task's state set after it. `machine` is
+/// this machine's name. Sessions the board does not show wait; a message
+/// older than `PENDING_KEPT` is forgotten.
+pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>, now: Timestamp) -> std::io::Result<()> {
+    let held = |s: &str| store.is_some_and(|st| st.decisions().iter().any(|d| d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()));
     with(dir, |s| {
-        s.pending
-            .retain(|p| at(&p.at).is_some_and(|t| now < t + PENDING_KEPT));
+        s.pending.retain(|p| at(&p.at).is_some_and(|t| now < t + PENDING_KEPT));
         for p in s.pending.clone() {
-            let done = if let Some((_, d)) = pending_decisions
-                .iter()
-                .find(|(sess, _)| *sess == p.session)
-            {
-                let buttons = if d.reversible {
-                    d.options
-                        .iter()
-                        .map(|o| Button::Press {
-                            text: clean(&o.label).chars().take(MAX_SHORT).collect(),
-                            reference: Press::Option(o.id.clone()).reference(),
-                        })
-                        .collect()
-                } else {
-                    faces
-                        .iter()
-                        .find(|(id, _)| *id == d.id)
-                        .map(|(_, n)| {
-                            vec![Button::FaceId {
-                                text: "Approve with Face ID".into(),
-                                nonce: n.clone(),
-                            }]
-                        })
-                        .unwrap_or_default()
-                };
-                s.asked.push(d.id.clone());
-                let over = s.asked.len().saturating_sub(MOST_ASKED);
-                s.asked.drain(..over);
-                Some(said(
-                    label(machine, Some(&d.project), "Asks"),
-                    &d.question,
-                    buttons,
-                    Some(ChatItem::Decision {
-                        decision: d.id.clone(),
-                    }),
-                ))
-            } else {
-                outcome(machine, tasks, &p, held(&p.session))
-            };
-            if let Some(send) = done {
-                s.pending.retain(|q| q.session != p.session);
+            // Every decision it opened since, so none claimed by `claims`
+            // goes unsaid.
+            let asked: Vec<&Decision> = store.map(|st| st.decisions().iter().filter(|d| follows(&p, d)).collect()).unwrap_or_default();
+            let mut sends: Vec<ChatSend> = Vec::new();
+            for d in &asked {
+                sends.push(asks(dir, machine, d, now));
+            }
+            if sends.is_empty() {
+                sends.extend(outcome(machine, tasks, &p, held(&p.session)));
+            }
+            if sends.is_empty() {
+                continue;
+            }
+            s.pending.retain(|q| q.session != p.session);
+            s.asked.extend(asked.iter().map(|d| d.id.clone()));
+            let over = s.asked.len().saturating_sub(MOST_ASKED);
+            s.asked.drain(..over);
+            for send in sends {
                 queue(s, send, now);
             }
         }
-        s.waiting
-            .retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
+        s.waiting.retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
     })
+}
+
+/// A decision a messaged session asked, as the chat is told: its question
+/// and its options as buttons when it is marked reversible, else one
+/// "Approve with Face ID" (D4) opening it in the Mini App.
+fn asks(dir: &Path, machine: &str, d: &Decision, now: Timestamp) -> ChatSend {
+    let buttons = if d.reversible {
+        d.options.iter().take(MAX_BUTTONS).map(|o| Button::Press { text: Some(clean(&o.label)).filter(|l| !l.is_empty()).unwrap_or_else(|| o.id.clone()).chars().take(MAX_SHORT).collect(), reference: Press::Option(o.id.clone()).reference() }).collect()
+    } else {
+        let item = super::rings::Item::Decision { decision: d.id.clone(), project: d.project.clone(), list: d.list.clone() };
+        super::rings::nonce_for(dir, Class::Decision, item, &format!("follow-up:{}", d.id), now).ok().map(|nonce| vec![Button::FaceId { text: "Approve with Face ID".into(), nonce }]).unwrap_or_default()
+    };
+    said(label(machine, Some(&d.project), "Asks"), &d.question, buttons, Some(ChatItem::Decision { decision: d.id.clone() }))
 }
 
 /// What `p`'s session did since the message, if it did: its Task's state
