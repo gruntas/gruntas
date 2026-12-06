@@ -1,0 +1,97 @@
+{
+  "about": "The chat's wire shapes (chat-first Telegram spec, D2, D6, D8, D14, D17, R-TC-1, R-TC-13), as gruntas_core::chat writes them; the registry and the ring relay copy these. `updates` are what the registry hands a machine (ChatUpdate), each with the chat message an act on it records; `sends` what a machine asks the registry to send (ChatSend), each message with the text the relay sends for it (label line, line break, text; Telegram's 4096-character cut aside); `flags` the designated machine's AssistantFlag; `bases` an assistant act's basis citing a chat message; `invalid` shapes that read but fail their check; `admit` how a machine at each remote level judges each chat act. Every valid case round-trips unchanged.",
+  "updates": [
+    {
+      "name": "free text, for Gruntas",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c1", "at": "2026-12-06T10:00:00Z", "input": {"kind": "text", "message": 812, "text": "what's stuck?"}},
+      "message": 812
+    },
+    {
+      "name": "a reply to a decision's ring, in own words",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c2", "at": "2026-12-06T10:01:00Z", "input": {"kind": "reply", "message": 813, "to": 790, "text": "Stripe, and keep the old keys", "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d1"}}},
+      "message": 813
+    },
+    {
+      "name": "a reply to a session's follow-up",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c3", "at": "2026-12-06T10:02:00Z", "input": {"kind": "reply", "message": 814, "to": 801, "text": "use Stripe", "item": {"what": "session", "session": "0190f3c2-0000-7000-8000-0000000000aa"}}},
+      "message": 814
+    },
+    {
+      "name": "a reply to a message whose item is gone, for Gruntas with the quoted text",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c4", "at": "2026-12-06T10:03:00Z", "input": {"kind": "reply", "message": 815, "to": 700, "text": "why did it fail?", "quoted": "studio · storefront · Failed: tests red"}},
+      "message": 815
+    },
+    {
+      "name": "an option pressed on a decision's ring",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c5", "at": "2026-12-06T10:04:00Z", "input": {"kind": "button", "to": 790, "reference": "option:b", "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d1"}}},
+      "message": 790
+    },
+    {
+      "name": "Stop pressed on a session's message",
+      "json": {"id": "0190f3c2-0000-4000-8000-0000000000c6", "at": "2026-12-06T10:05:00Z", "input": {"kind": "button", "to": 801, "reference": "stop", "item": {"what": "session", "session": "0190f3c2-0000-7000-8000-0000000000aa"}}},
+      "message": 801
+    }
+  ],
+  "sends": [
+    {
+      "name": "a reversible decision's ring: the question, one button per option",
+      "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "label": {"machine": "studio", "project": "storefront", "kind": "Decision"}, "text": "Which payment provider?", "buttons": [{"kind": "press", "text": "Stripe", "reference": "option:a"}, {"kind": "press", "text": "Adyen", "reference": "option:b"}], "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d1"}, "ring": "decision"},
+      "telegramText": "studio · storefront · Decision\nWhich payment provider?"
+    },
+    {
+      "name": "a decision not marked reversible: one Face ID button",
+      "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e2", "label": {"machine": "studio", "project": "storefront", "kind": "Decision"}, "text": "Drop the orders table?", "buttons": [{"kind": "faceId", "text": "Approve with Face ID", "nonce": "0123456789abcdef0123456789abcdef"}], "item": {"what": "decision", "decision": "0190f3c2-0000-4000-8000-0000000000d2"}, "ring": "decision"},
+      "telegramText": "studio · storefront · Decision\nDrop the orders table?"
+    },
+    {
+      "name": "a follow-up, which answers the person and is no ring",
+      "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e3", "label": {"machine": "studio", "project": "storefront", "kind": "Finished"}, "text": "Checkout uses Stripe; tests green.", "buttons": [{"kind": "press", "text": "Stop", "reference": "stop"}], "item": {"what": "session", "session": "0190f3c2-0000-7000-8000-0000000000aa"}},
+      "telegramText": "studio · storefront · Finished\nCheckout uses Stripe; tests green."
+    },
+    {
+      "name": "Gruntas's reply, no project",
+      "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e4", "label": {"machine": "studio", "kind": "Gruntas"}, "text": "Nothing is stuck: two sessions are working."},
+      "telegramText": "studio · Gruntas\nNothing is stuck: two sessions are working."
+    },
+    {
+      "name": "the ring edited to its answer, its buttons dropped",
+      "json": {"kind": "edit", "of": "0190f3c2-0000-4000-8000-0000000000e1", "label": {"machine": "studio", "project": "storefront", "kind": "Decision"}, "text": "Answered: Stripe. The run carries on."},
+      "telegramText": "studio · storefront · Decision\nAnswered: Stripe. The run carries on."
+    },
+    {
+      "name": "typing",
+      "json": {"kind": "typing"}
+    }
+  ],
+  "flags": [
+    {"name": "announced as designated", "json": {"account": "usr_01HZX3", "runs": true}},
+    {"name": "withdrawn", "json": {"account": "usr_01HZX3", "runs": false}}
+  ],
+  "bases": [
+    {"name": "an assistant act on a chat message's word", "json": {"epoch": 4, "cites": {"type": "chat", "message": 812}}}
+  ],
+  "invalid": [
+    {"shape": "update", "why": "an id that is no UUID", "json": {"id": "1", "at": "2026-12-06T10:00:00Z", "input": {"kind": "text", "message": 1, "text": "hi"}}},
+    {"shape": "update", "why": "empty text", "json": {"id": "0190f3c2-0000-4000-8000-0000000000c1", "at": "2026-12-06T10:00:00Z", "input": {"kind": "text", "message": 1, "text": "  "}}},
+    {"shape": "update", "why": "a reference no machine puts on a button", "json": {"id": "0190f3c2-0000-4000-8000-0000000000c1", "at": "2026-12-06T10:00:00Z", "input": {"kind": "button", "to": 1, "reference": "option b; rm -rf", "item": {"what": "session", "session": "0190f3c2-0000-7000-8000-0000000000aa"}}}},
+    {"shape": "send", "why": "more than 8 buttons", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "text": "x", "buttons": [{"kind": "press", "text": "1", "reference": "a"}, {"kind": "press", "text": "2", "reference": "a"}, {"kind": "press", "text": "3", "reference": "a"}, {"kind": "press", "text": "4", "reference": "a"}, {"kind": "press", "text": "5", "reference": "a"}, {"kind": "press", "text": "6", "reference": "a"}, {"kind": "press", "text": "7", "reference": "a"}, {"kind": "press", "text": "8", "reference": "a"}, {"kind": "press", "text": "9", "reference": "a"}]}},
+    {"shape": "send", "why": "a Face ID button whose nonce is no ring's", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "text": "x", "buttons": [{"kind": "faceId", "text": "Approve with Face ID", "nonce": "xyz"}]}},
+    {"shape": "send", "why": "a label part with a line break", "json": {"kind": "message", "id": "0190f3c2-0000-4000-8000-0000000000e1", "label": {"machine": "studio\nfake", "kind": "Decision"}, "text": "x"}},
+    {"shape": "flag", "why": "an account id that is not opaque", "json": {"account": "ada@example.com", "runs": true}}
+  ],
+  "admit": [
+    {"remote": "off", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": true, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."},
+    {"remote": "off", "act": {"type": "ask", "text": "what's stuck?"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": true, "refused": null},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": true, "refused": null},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."},
+    {"remote": "answer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."},
+    {"remote": "answer", "act": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "use Stripe"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
+    {"remote": "answer", "act": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "reversible": false, "refused": "remote_too_low", "says": "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."},
+    {"remote": "steer", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}}, "reversible": true, "refused": null},
+    {"remote": "steer", "act": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "use Stripe"}, "reversible": false, "refused": null},
+    {"remote": "steer", "act": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "reversible": false, "refused": null},
+    {"remote": "steer", "act": {"type": "ask", "text": "what's stuck?"}, "reversible": false, "refused": null},
+    {"remote": "full", "act": {"type": "answer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"text": "Stripe"}}, "reversible": false, "refused": "needs_face_id", "says": "This decision isn't marked reversible, so it takes Face ID: tap Approve with Face ID on its message."}
+  ]
+}

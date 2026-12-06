@@ -855,7 +855,7 @@
       ]
     },
     "Cites": {
-      "description": "The rule or the approved plan step a basis cites.",
+      "description": "The rule, the approved plan step or the chat message a basis cites.",
       "oneOf": [
         {
           "description": "A rule of the assistant record, by its id.",
@@ -895,6 +895,24 @@
             "type",
             "plan",
             "index"
+          ]
+        },
+        {
+          "description": "The chat message, by its Telegram id, whose words the act carries\nout (the chat-first Telegram spec, D14): a message, an interrupt or\nan answer to a reversible decision, as far as the message asks.\nJudged on designation, epoch, reach and the `assistant` setting\nwith no lease, rule or plan, and on the target's `remote` as the\nperson's act (`chat::ChatAct::admit`). No check here passes it yet:\n`rule_answer` and `plan_step` refuse it as the wrong basis.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "type": {
+              "type": "string",
+              "const": "chat"
+            }
+          },
+          "required": [
+            "type",
+            "message"
           ]
         }
       ]

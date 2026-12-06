@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChatSend",
+  "description": "What a machine asks the registry to send to the chat (R-TC-1).",
+  "oneOf": [
+    {
+      "description": "A new message. `id` is the machine's, a fresh UUID, which an edit\nnames. `item` is what a reply to it or a press of its buttons goes\nto, none for one of Gruntas's replies (a reply to it goes to\nGruntas, D8). `ring` is the class of a ring (D8), which counts\nagainst the loud-ring budget and quiet hours and may fold into a\ndigest (D18); none for a message that answers the person (Gruntas's\nreplies, follow-ups), which never does.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Label"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Button"
+          }
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ring": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Class"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "message"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "text"
+      ]
+    },
+    {
+      "description": "The message this machine sent as `of` rewritten, its buttons now\n`buttons` (none, for \"Answered: Stripe.\", D8). An item answered\nthis way is answered: the registry drops its message links.",
+      "type": "object",
+      "properties": {
+        "of": {
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Label"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Button"
+          }
+        },
+        "kind": {
+          "type": "string",
+          "const": "edit"
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "text"
+      ]
+    },
+    {
+      "description": "Telegram's \"typing…\" while Gruntas works on a reply (D13).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "typing"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    }
+  ],
+  "$defs": {
+    "Label": {
+      "description": "What a bot message about an item is labelled with (D8):\n\"<machine> · <project> · <kind>\", the project left out where there is\nnone.",
+      "type": "object",
+      "properties": {
+        "machine": {
+          "description": "The machine's name, as a ring carries it (`ring::machine_name`).",
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "What the message is: \"Decision\", \"Permission\", \"Finished\", \"Gruntas\", …",
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "kind"
+      ]
+    },
+    "Button": {
+      "description": "A button under a message.",
+      "oneOf": [
+        {
+          "description": "Pressed in the chat: `reference` comes back to this machine in the\npress (`ChatInput::Button`). The machine's own (`Press`), opaque to\nthe registry and the relay.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "press"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "reference"
+          ]
+        },
+        {
+          "description": "\"Approve with Face ID\" (D4): opens the Mini App on the item a\nring's nonce names, as a ring's Open button does today.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "nonce": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "faceId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "nonce"
+          ]
+        }
+      ]
+    },
+    "ChatItem": {
+      "description": "What a bot message is about, which a reply to it or a press of its\nbuttons goes to (D2): the registry keeps it beside the message's id\nuntil the item is answered or withdrawn (R-TC-2), and learns nothing\nelse of it.",
+      "oneOf": [
+        {
+          "description": "One of the sending machine's decisions, by its id.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "decision"
+            }
+          },
+          "required": [
+            "what",
+            "decision"
+          ]
+        },
+        {
+          "description": "One of the sending machine's sessions, by its id.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "what": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "what",
+            "session"
+          ]
+        }
+      ]
+    },
+    "Class": {
+      "description": "What a ring is about: the fixed list the ring relay takes (D3).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "list_failed"
+          ]
+        },
+        {
+          "description": "A decision opened that no rule answered.",
+          "type": "string",
+          "const": "decision"
+        },
+        {
+          "description": "A decision answered under one of the person's rules: off by default\nat the registry (D8).",
+          "type": "string",
+          "const": "rule_answer"
+        },
+        {
+          "description": "A list finished: off by default at the registry (D8).",
+          "type": "string",
+          "const": "list_finished"
+        },
+        {
+          "description": "An unfinished list's holder session gone, rung by the list's machine.",
+          "type": "string",
+          "const": "holder_gone"
+        },
+        {
+          "description": "A session input-required for over 5 minutes, once per stall.",
+          "type": "string",
+          "const": "stalled"
+        },
+        {
+          "description": "A tool-permission prompt held for the phone (D12).",
+          "type": "string",
+          "const": "permission"
+        },
+        {
+          "description": "The brief is ready (the designated machine).",
+          "type": "string",
+          "const": "brief"
+        },
+        {
+          "description": "The evening wrap is ready (the designated machine, D13).",
+          "type": "string",
+          "const": "wrap"
+        },
+        {
+          "description": "A step of an approved plan failed (the designated machine).",
+          "type": "string",
+          "const": "plan_failed"
+        }
+      ]
+    }
+  }
+}

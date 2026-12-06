@@ -778,7 +778,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Ledger(q) => q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the ledger command names no page cursor this host takes".into()),
         HostCommand::PlanStep(p) => assistant_origin(&p.origin).or_else(|| match &p.basis.cites {
             crate::assistant::basis::Cites::Step { plan, .. } => name_unfit("plan's id", plan, crate::lists::MAX_NAME),
-            crate::assistant::basis::Cites::Rule { .. } => Some("a plan step cites its plan and place".into()),
+            crate::assistant::basis::Cites::Rule { .. } | crate::assistant::basis::Cites::Chat { .. } => Some("a plan step cites its plan and place".into()),
         }).or_else(|| p.step.check().err().map(|r| r.to_string())),
         HostCommand::RuleAnswer(r) => assistant_origin(&r.origin)
             .or_else(|| (!session_id_shaped(&r.decision)).then(|| format!("{:?} is not a decision id", r.decision.escape_debug().to_string())))
@@ -788,7 +788,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             })
             .or_else(|| match &r.basis.cites {
                 crate::assistant::basis::Cites::Rule { rule } => name_unfit("rule's id", rule, crate::lists::MAX_NAME),
-                crate::assistant::basis::Cites::Step { .. } => Some("a rule answer cites its rule".into()),
+                crate::assistant::basis::Cites::Step { .. } | crate::assistant::basis::Cites::Chat { .. } => Some("a rule answer cites its rule".into()),
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
