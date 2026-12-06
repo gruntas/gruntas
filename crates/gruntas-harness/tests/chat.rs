@@ -1890,10 +1890,12 @@ mod tc08 {
         assert_eq!(r.said().len(), 1);
     }
 
-    /// The daemon's two desks on one machine: the items' takes the session's
-    /// reply and never free text or the flag, Gruntas's takes the free text
-    /// and the flag and never an item; what each took is kept for both, so
-    /// a restart takes neither again.
+    /// The daemon's two desks on one machine, each passing with the other's
+    /// kind waiting: Gruntas's takes the free text and the flag and never
+    /// an item, the items' takes the session's reply and never free text,
+    /// and never touches the flag Gruntas's desk announced. What each took
+    /// is in `TAKEN` for both (one after the other here), so a restart
+    /// takes neither again.
     #[test]
     fn tc08_the_items_desk_and_gruntas_desk_each_take_their_own_and_keep_each_others() {
         let (r, m, d) = (Registry::default(), Machine::default(), dir("split"));
@@ -1902,13 +1904,16 @@ mod tc08 {
         r.hold(2, reply());
         let paced = |takes| Desk::taking(d.clone(), takes).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
         let (mut items, mut gruntas) = (paced(Takes::Items), paced(Takes::Gruntas));
-        items.pass(&r, &m, now());
-        assert!(m.asked.lock().unwrap().is_empty(), "free text is Gruntas's desk's");
-        assert_eq!((m.items.lock().unwrap().len(), *r.flags.lock().unwrap()), (1, 0), "the reply taken; no flag from the items' desk");
-        assert_eq!(r.held.lock().unwrap().len(), 1, "the free text left for the other desk");
         gruntas.pass(&r, &m, now());
         assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"]);
-        assert_eq!((m.items.lock().unwrap().len(), *r.flags.lock().unwrap()), (1, 1), "no item from Gruntas's desk; its flag announced");
+        assert!(m.items.lock().unwrap().is_empty(), "the session's reply is the items' desk's");
+        assert_eq!(*r.flags.lock().unwrap(), 1, "the flag announced");
+        assert_eq!(r.held.lock().unwrap().len(), 1, "the reply left for the other desk");
+        items.pass(&r, &m, now());
+        items.pass(&r, &m, now());
+        assert_eq!(m.asked.lock().unwrap().len(), 1);
+        assert_eq!(m.items.lock().unwrap().len(), 1, "the reply taken once");
+        assert_eq!(*r.flags.lock().unwrap(), 1, "the items' desk never withdraws the flag");
         assert!(r.held.lock().unwrap().is_empty());
         // Both delivered again, to a desk started afresh: neither taken again.
         r.hold(1, text("what's stuck?"));
