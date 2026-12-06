@@ -92,9 +92,12 @@ to deduplicate a resend), `chat` and `from` (the sender's Telegram id), and:
 | `start` | `/start` | `message` |
 
 Edited messages, updates from groups or channels, and anything malformed are
-acknowledged and dropped. A registry that is down or unreachable makes the
-webhook answer 502, so Telegram resends the update; one that answers 4xx
-makes it final.
+acknowledged and dropped. Telegram resends an update until the webhook
+answers 200. The webhook answers 502, so Telegram resends, while the
+registry is down, unreachable, slow (10 s) or misdeployed: it answered 5xx,
+401 (a secret it doesn't know), 404 (its route not in place), 408 or 429.
+Every other answer is final. So the registry takes an update it won't act on
+(a stranger's, one for a gone item) with a 200, never 401/403/404.
 
 The Worker calls only `sendMessage`, `editMessageText`, `sendChatAction` and
 `answerCallbackQuery`, and logs nothing: no message body is written

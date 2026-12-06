@@ -181,6 +181,7 @@ async function ring(req: Request, env: Env): Promise<Response> {
   const retry = await take(env, r.chat);
   if (retry > 0) return held(retry);
   const sent = await call(env, "sendMessage", ringMessage(r));
+  if (sent.status !== 200) await giveBack(env, r.chat);
   return sent.status === 200 ? status(200) : botError(sent.status, sent.retry);
 }
 
@@ -213,8 +214,15 @@ export type Send =
   | { kind: "typing"; chat: number }
   | { kind: "ack"; callback: string; text?: string };
 
-/** A button's text or a label's part: one line, no control characters (a ZWJ emoji is fine). */
-const SHORT = /^[^\p{Cc}\u2028\u2029]{1,64}$/u;
+/**
+ * A button's text or a label's part: one line of visible characters, 1 to 64
+ * code points. Line separators and every format, control, private-use and
+ * unassigned character are refused (a right-to-left override could make a
+ * label or a button read as another), except the joiners and variation
+ * selectors a ZWJ emoji is made of.
+ */
+const SHORT = /^(?:[^\p{C}\u2028\u2029]|[\u200C\u200D\uFE0E\uFE0F])+$/u;
+const short = (v: unknown): v is string => typeof v === "string" && SHORT.test(v) && [...v].length <= 64;
 /** A button's reference: the machine's own, 1 to 32 of `A–Z a–z 0–9 : _ -`, opaque to the relay. */
 const REFERENCE = /^[A-Za-z0-9:_-]{1,32}$/;
 /** Telegram's callback query ids are digits. */
@@ -229,15 +237,15 @@ function parseLabel(v: unknown): Label | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   if (!only(o, "machine", "project", "session", "kind")) return null;
-  for (const k of ["machine", "kind"]) if (typeof o[k] !== "string" || !SHORT.test(o[k])) return null;
-  for (const k of ["project", "session"]) if (k in o && (typeof o[k] !== "string" || !SHORT.test(o[k]))) return null;
+  for (const k of ["machine", "kind"]) if (!short(o[k])) return null;
+  for (const k of ["project", "session"]) if (k in o && !short(o[k])) return null;
   return { machine: o.machine as string, kind: o.kind as string, ...("project" in o ? { project: o.project as string } : {}), ...("session" in o ? { session: o.session as string } : {}) };
 }
 
 function parseButton(v: unknown): Button | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
-  if (typeof o.text !== "string" || !SHORT.test(o.text)) return null;
+  if (!short(o.text)) return null;
   if (o.kind === "press" && only(o, "kind", "text", "reference") && typeof o.reference === "string" && REFERENCE.test(o.reference)) {
     return { kind: "press", text: o.text, reference: o.reference };
   }
@@ -349,6 +357,7 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
         disable_notification: r.silent,
         ...(r.buttons.length ? { reply_markup: { inline_keyboard: keyboard(r.buttons, r.fingerprint) } } : {}),
       });
+      if (r.ring && sent.status !== 200) await giveBack(env, r.chat);
       break;
     }
     case "edit":
@@ -437,7 +446,7 @@ async function telegram(req: Request, env: Env): Promise<Response> {
   if (!f) return status(200);
   // The registry down, unreachable or not answering as itself (a secret or a
   // route not yet in place) is a 502, so Telegram resends; it deduplicates on
-  // `update`. Its refusal of this update (a 400) is final: a 200.
+  // `update`. Anything else it answers is final: a 200.
   try {
     const res = await fetch(env.CHAT_URL, {
       method: "POST",
@@ -451,8 +460,13 @@ async function telegram(req: Request, env: Env): Promise<Response> {
   }
 }
 
-/** A registry answer that says it is the deployment, not the update, that is wrong. */
-const RESEND = new Set([401, 403, 404, 408, 429]);
+/**
+ * The registry's answers that say the deployment, not the update, is wrong:
+ * a secret it doesn't know (401), its route not in place (404), a timeout
+ * (408), its rate limit (429), and any 5xx. Every other answer is final; the
+ * registry takes an update it won't act on (a stranger's) with a 200.
+ */
+const RESEND = new Set([401, 404, 408, 429]);
 
 function validUrl(u: string | undefined): boolean {
   try {
@@ -518,6 +532,12 @@ async function take(env: Env, chat: number): Promise<number> {
   return res.status === 200 ? 0 : Number(res.headers.get("retry-after") ?? "1");
 }
 
+/** A ring's slot given back when Telegram didn't send it, so a retried ring spends one slot, not one per try. */
+async function giveBack(env: Env, chat: number): Promise<void> {
+  const stub = env.LIMITER.get(env.LIMITER.idFromName(String(chat)));
+  await stub.fetch("https://limiter/give", { method: "POST" });
+}
+
 /** What a Bot API call came to: its HTTP status (0 when it could not be reached) and its result. */
 interface Called {
   status: number;
@@ -568,9 +588,14 @@ export class ChatLimiter {
     this.state = state;
   }
 
-  async fetch(_req: Request): Promise<Response> {
+  async fetch(req: Request): Promise<Response> {
     const now = Date.now();
     const sent = ((await this.state.storage.get<number[]>("sent")) ?? []).filter((t) => now - t < 3_600_000);
+    if (new URL(req.url).pathname === "/give") {
+      sent.pop();
+      await this.state.storage.put("sent", sent);
+      return new Response(null, { status: 200 });
+    }
     const last = sent[sent.length - 1];
     let wait = 0;
     if (last !== undefined && now - last < 1000 / PER_SECOND) wait = 1000 / PER_SECOND - (now - last);

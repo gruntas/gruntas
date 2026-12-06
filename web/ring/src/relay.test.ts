@@ -385,16 +385,17 @@ test("the webhook's secret and the shared secret are each checked; without eithe
   assert.equal(forwards[0]!.auth, `Bearer ${SECRET}`);
 });
 
-test("a registry that is down is a 502 so Telegram resends; one that refuses the update is final", async () => {
+test("a registry that is down or misdeployed is a 502 so Telegram resends; any other answer is final", async () => {
   const msg = { update_id: 1, message: { message_id: 1, chat: priv, from: person, text: "hi" } };
   registryStatus = 503;
   assert.equal((await update(msg)).status, 502);
   // A secret or route not in place yet is the deployment's fault, not the update's.
-  for (const code of [401, 403, 404, 408, 429]) {
+  for (const code of [401, 404, 408, 429]) {
     registryStatus = code;
     assert.equal((await update(msg)).status, 502, String(code));
   }
-  for (const code of [400, 422]) {
+  // A refusal of this update is final, a 403 included: Telegram would resend it for a day.
+  for (const code of [400, 403, 422]) {
     registryStatus = code;
     assert.equal((await update(msg)).status, 200, String(code));
   }
@@ -617,9 +618,34 @@ test("Telegram's own flood limit is held with its wait, and an edit to the text 
   assert.equal((await send({ kind: "edit", chat: 4242, message: 790, text: "x" })).status, 502);
 });
 
-test("labels and buttons may hold a ZWJ emoji", async () => {
+test("labels and buttons may hold a ZWJ emoji, but no character that changes how the line reads", async () => {
   const family = "👨‍👩‍👧 shop";
   assert.equal((await send({ kind: "message", chat: 4242, label: { machine: "studio", project: family, kind: "Decision" }, text: "x", buttons: [{ kind: "press", text: family, reference: "a" }] })).status, 200);
+  assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: "☀️ Sunny", reference: "a" }] })).status, 200);
+  const before = calls.length;
+  // A right-to-left override, a bidi isolate, a zero-width space, a byte-order mark, a private-use character.
+  for (const bad of ["Keep\u202Eti pord", "a\u2066b\u2069", "a\u200Bb", "\uFEFFstudio", "a\uE000"]) {
+    assert.equal((await send({ kind: "message", chat: 4242, label: { machine: "studio", project: bad, kind: "Decision" }, text: "x" })).status, 400, `label ${JSON.stringify(bad)}`);
+    assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: bad, reference: "a" }] })).status, 400, `button ${JSON.stringify(bad)}`);
+  }
+  // Still 64 code points at most.
+  assert.equal((await send({ kind: "message", chat: 4242, text: "x", buttons: [{ kind: "press", text: "a".repeat(65), reference: "a" }] })).status, 400);
+  assert.equal(calls.length, before, "nothing was sent");
+});
+
+test("a ring Telegram doesn't send gives its slot back, so a retried ring spends one slot", async () => {
+  const ringSend = { kind: "message", chat: 4242, label, text: "Which?", ring: "decision" };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ ok: false, parameters: { retry_after: 1 } }, { status: 429 })) as typeof fetch;
+  // Thirty refused tries, a second apart, spend nothing of the hour's budget...
+  for (let i = 0; i < PER_HOUR; i++) {
+    assert.equal((await send(ringSend)).status, 429, `try ${i + 1}`);
+    assert.equal((await ring(good)).status, 429);
+    mock.timers.tick(1000);
+  }
+  globalThis.fetch = real;
+  // ...so the ring goes once Telegram takes it.
+  assert.equal((await send(ringSend)).status, 200);
 });
 
 test("a 31st ring in an hour is held with its wait, not dropped; messages that answer the person are not counted", async () => {
