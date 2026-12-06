@@ -241,7 +241,7 @@
       ]
     },
     {
-      "description": "One step of a plan the person approved (D11), on the machine it\nnames, held to the basis check (`assistant::basis::plan_step`).\nAnswered `delivered` for a message or an interrupt, `started` for a\ndelegation, or refused with a `BasisRefusal`'s code.",
+      "description": "One step of a plan the person approved (D11), on the machine it\nnames, held to the basis check (`assistant::basis::plan_step`); or\na message or an interrupt on a chat message's word (the chat-first\nTelegram spec, D14), its basis citing that message\n(`assistant::basis::chat_act`).\nAnswered `delivered` for a message or an interrupt, `started` for a\ndelegation, or refused with a `BasisRefusal`'s code.",
       "type": "object",
       "properties": {
         "type": {
@@ -255,7 +255,7 @@
       ]
     },
     {
-      "description": "An answer to one of this machine's decisions under a rule (D9),\nheld to the basis check (`assistant::basis::rule_answer`). Answered\n`decided`, or refused with a `BasisRefusal`'s code.",
+      "description": "An answer to one of this machine's decisions under a rule (D9),\nheld to the basis check (`assistant::basis::rule_answer`), or on a\nchat message's word (D14, `assistant::basis::chat_act`). Answered\n`decided`, or refused with a `BasisRefusal`'s code.",
       "type": "object",
       "properties": {
         "type": {
@@ -898,7 +898,7 @@
           ]
         },
         {
-          "description": "The chat message, by its Telegram id, whose words the act carries\nout (the chat-first Telegram spec, D14): a message, an interrupt or\nan answer to a reversible decision, as far as the message asks.\nJudged on designation, epoch, reach and the `assistant` setting\nwith no lease, rule or plan, and on the target's `remote` as the\nperson's act (`chat::ChatAct::admit`). No check here passes it yet:\n`rule_answer` and `plan_step` refuse it as the wrong basis.",
+          "description": "The chat message, by its Telegram id, whose words the act carries\nout (the chat-first Telegram spec, D14): a message, an interrupt or\nan answer to a reversible decision, as far as the message asks.\nCarried by a `planStep` (a message or an interrupt) or a\n`ruleAnswer`, judged by `chat_act` on designation, epoch, reach and\nthe `assistant` setting with no lease, rule or plan, then on the\ntarget's `remote` as the person's act (`chat::ChatAct::admit`).\n`rule_answer` and `plan_step` refuse it as the wrong basis.",
           "type": "object",
           "properties": {
             "message": {

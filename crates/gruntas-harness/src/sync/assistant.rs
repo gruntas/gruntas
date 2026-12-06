@@ -303,7 +303,8 @@ fn request(c: &Config, sent: std::time::Instant, ask: &AssistantAsk) -> HostAnsw
 #[derive(Clone, Copy)]
 enum Lane<'a> {
     Person,
-    Chat(&'a Take<'a>),
+    /// With the chat message's id, which every act of its run cites (D14).
+    Chat(&'a Take<'a>, i64),
 }
 
 /// One more of the day's chat requests counted, or the line saying the cap
@@ -318,8 +319,9 @@ pub(crate) type Take<'a> = dyn Fn() -> Result<(), String> + Sync + 'a;
 /// person's, `via: telegram`, so the unattended refusal of `/gruntas`
 /// does not apply; `remote` was judged by the caller (`ChatAct::admit`).
 /// `take` counts it against the chat's cap once its run is sure to start.
-pub(crate) fn chat_request(c: &Config, text: &str, take: &Take<'_>) -> HostAnswer {
-    start(c, std::time::Instant::now() + REQUEST_BUDGET, text, Lane::Chat(take))
+/// `message` is the chat message's id, which the run's acts cite (D14).
+pub(crate) fn chat_request(c: &Config, text: &str, message: i64, take: &Take<'_>) -> HostAnswer {
+    start(c, std::time::Instant::now() + REQUEST_BUDGET, text, Lane::Chat(take, message))
 }
 
 fn start(c: &Config, until: std::time::Instant, text: &str, lane: Lane<'_>) -> HostAnswer {
@@ -332,7 +334,7 @@ fn start(c: &Config, until: std::time::Instant, text: &str, lane: Lane<'_>) -> H
         Ok(a) => a,
         Err(refused) => return refused,
     };
-    let Some(_turn) = request_turn(until, matches!(lane, Lane::Chat(_))) else { return busy() };
+    let Some(_turn) = request_turn(until, matches!(lane, Lane::Chat(..))) else { return busy() };
     run_request(c, &mut d, dir, adapter, text, until, lane)
 }
 
@@ -384,7 +386,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
                 return HostAnswer::refused("requests_used", u.to_string());
             }
         }
-        Lane::Chat(take) => {
+        Lane::Chat(take, _) => {
             // Paused (today's runs used) is said in a line, though a chat
             // request is not counted toward it (D20), nor toward its own cap.
             let paused = d.keeper.notebook().and_then(|o| o.record.pause.as_ref().filter(|_| o.record.caps.day == crate::assistant::caps::day(now, &tz)).map(|p| crate::assistant::caps::Paused(p.reason)));
@@ -407,12 +409,32 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         HostAnswer::Refused { message, .. } => Err(message),
         _ => Err("the transcript could not be read".to_string()),
     };
-    let gated = matches!(lane, Lane::Chat(_)).then(|| crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&d.a.chain, &d.a.device), status: machines_status(d), read: &read });
+    // A chat run acts on its message's word (D14): each act sent to the
+    // machine that holds its target, which judges it (`super::acts`).
+    let a = &d.a;
+    let ask = |machine: &str, command: &HostCommand| match DeviceId::parse(machine) {
+        Some(to) => super::god::ask(a, &to, &shown_name(&a.chain, machine), command, super::god::ASK_WAIT),
+        None => Err(("bad_machine".to_string(), format!("{machine:?} is not one of the person's machines"))),
+    };
+    let gated = match lane {
+        Lane::Chat(_, message) => {
+            let sessions = known_sessions(a);
+            let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
+            let acts = crate::assistant::chat::Acts { message, epoch: d.record.epoch, sessions: sessions.clone(), decisions: inputs.decisions.clone(), names, ask: &ask };
+            Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status: machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions), read: &read, acts })
+        }
+        Lane::Person => None,
+    };
     let inner: &dyn crate::assistant::Tools = match &gated {
         Some(g) => g,
         None => &tools,
     };
-    let ledgered = ledger::Ledgered { ledger: &book, run: format!("request-{}", id()), tools: inner };
+    // A chat run's entries name its chat message (D14, D25).
+    let run = match lane {
+        Lane::Chat(_, message) => crate::assistant::chat::run_name(message, &id()),
+        Lane::Person => format!("request-{}", id()),
+    };
+    let ledgered = ledger::Ledgered { ledger: &book, run, tools: inner };
     let limit = left();
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
@@ -492,20 +514,46 @@ pub(crate) fn me(chain: &gruntas_client::device_chain::Chain, device: &DeviceId)
 }
 
 /// The machines' status a chat run is told (`assistant_status`): each
-/// machine in the designation's reach, by name, and whether it is online.
-fn machines_status(d: &Designated) -> serde_json::Value {
-    let online: Vec<String> = d.a.api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
-    let me = d.a.device.to_string();
-    let machines: Vec<serde_json::Value> = d
-        .designation
-        .reach
+/// machine in the designation's `reach`, by name, and whether it is
+/// online; and the sessions on the person's machines (`known_sessions`),
+/// each with its label, to name in an act.
+fn machines_status(api: &gruntas_api::Client, chain: &gruntas_client::device_chain::Chain, device: &DeviceId, reach: &[String], sessions: &[crate::assistant::chat::Known]) -> serde_json::Value {
+    let online: Vec<String> = api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
+    let me = device.to_string();
+    let machines: Vec<serde_json::Value> = reach
         .iter()
         .map(|m| {
-            let name = shown_name(&d.a.chain, m);
+            let name = shown_name(chain, m);
             serde_json::json!({ "machine": m, "name": name, "online": online.contains(&m.to_ascii_lowercase()), "designated": m.eq_ignore_ascii_case(&me) })
         })
         .collect();
-    serde_json::json!({ "machines": machines })
+    let sessions: Vec<serde_json::Value> = sessions.iter().map(|k| serde_json::json!({ "label": k.label(), "session": k, })).collect();
+    serde_json::json!({ "machines": machines, "sessions": sessions })
+}
+
+/// The sessions on the person's machines, as their status boards say
+/// them: what a chat run names in an act (`assistant::chat::Acts`). A
+/// board that can't be read leaves its machine's out.
+fn known_sessions(a: &super::announce::Announcer) -> Vec<crate::assistant::chat::Known> {
+    let Ok(boards) = super::boards::read(&a.api, &a.keys, &a.chain) else { return Vec::new() };
+    let mut out = Vec::new();
+    for r in boards {
+        let Ok(board) = r.board else { continue };
+        let name = shown_name(&a.chain, &r.device);
+        for t in board.tasks {
+            let g = t.metadata.gruntas;
+            let summary = t.status.message.as_ref().map(|m| gruntas_client::lists::clean(&m.summary())).filter(|s| !s.is_empty());
+            out.push(crate::assistant::chat::Known {
+                machine: r.device.clone(),
+                name: name.clone(),
+                session: t.id,
+                project: g.project.map(|f| gruntas_client::lists::clean(&f.value)),
+                branch: g.branch.map(|f| gruntas_client::lists::clean(&f.value)),
+                summary,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]

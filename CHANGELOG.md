@@ -29,6 +29,19 @@ breaking changes may affect it without notice.
   transcript or the ledger only on a machine at `remote full`. The machine
   announces that it runs Gruntas when you turn it on, and withdraws it on `off`
   or `move`.
+- **Gruntas acts on what you write in the Telegram chat.** "Tell the checkout
+  one to use Stripe", "stop the migration" or "answer the payment question with
+  Stripe" now messages that session, interrupts it, or answers that decision,
+  and Gruntas replies with what it did and to which session or decision,
+  labelled with its machine and project. If your words fit two sessions it asks
+  which one you mean and does nothing. Each act is checked by the machine it
+  lands on, as your own act from the chat: that machine's `assistant` setting,
+  whether Gruntas reaches it, and its `remote` level (`steer` to message or
+  stop a session, `answer` to answer a decision). A refusal is passed back in
+  words with the command that fixes it. A decision that isn't marked reversible
+  is never answered from the chat: its message comes again with the "Approve
+  with Face ID" button. Each act is in the assistant's ledger under the chat
+  message it came from.
 - **The ring relay carries the chat both ways.** What you type to
   @gruntas_bot, a reply to one of its messages and a tap on its buttons now
   reach the registry, and the relay can send, edit and acknowledge messages
