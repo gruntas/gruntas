@@ -181,11 +181,18 @@ async function ring(req: Request, env: Env): Promise<Response> {
   const retry = await take(env, r.chat);
   if (retry > 0) return held(retry);
   const sent = await call(env, "sendMessage", ringMessage(r));
-  return sent.status === 200 ? status(200) : botError(sent.status);
+  return sent.status === 200 ? status(200) : botError(sent.status, sent.retry);
 }
 
-/** What the Bot API refused: its HTTP status, never its body. */
-const botError = (code: number) => Response.json({ error: "bot_api", status: code }, { status: 502 });
+/**
+ * What the Bot API refused: its HTTP status, never its body. Telegram's own
+ * flood limit is a 429 with its wait, as the ring budget's is, so the
+ * registry holds the message rather than losing it.
+ */
+function botError(code: number, retry?: number): Response {
+  if (code === 429 && retry) return held(retry);
+  return Response.json({ error: "bot_api", status: code }, { status: 502 });
+}
 
 // --- /send: what the registry asks the relay to put in the chat (R-TC-1) ---
 
@@ -206,8 +213,8 @@ export type Send =
   | { kind: "typing"; chat: number }
   | { kind: "ack"; callback: string; text?: string };
 
-/** A button's text or a label's part: a line of printable characters. */
-const SHORT = /^[^\p{C}]{1,64}$/u;
+/** A button's text or a label's part: one line, no control characters (a ZWJ emoji is fine). */
+const SHORT = /^[^\p{Cc}\u2028\u2029]{1,64}$/u;
 /** A button's reference: the machine's own, 1 to 32 of `A–Z a–z 0–9 : _ -`, opaque to the relay. */
 const REFERENCE = /^[A-Za-z0-9:_-]{1,32}$/;
 /** Telegram's callback query ids are digits. */
@@ -361,7 +368,9 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
       sent = await call(env, "answerCallbackQuery", { callback_query_id: r.callback, ...(r.text ? { text: r.text } : {}) });
       break;
   }
-  if (sent.status !== 200) return botError(sent.status);
+  // An edit to the text it already has is done: Telegram says so with a 400.
+  if (r.kind === "edit" && sent.status === 400 && sent.description?.includes("message is not modified")) return Response.json({ message: r.message });
+  if (sent.status !== 200) return botError(sent.status, sent.retry);
   // A message and an edit return the message's id, which the registry keeps to route a reply.
   const id = (sent.result as { message_id?: unknown } | undefined)?.message_id;
   if (r.kind === "message" || r.kind === "edit") {
@@ -412,7 +421,7 @@ export function forwardOf(body: string): Forward | null {
   if (!msg || chat?.type !== "private" || !isChat(chat.id) || !isChat(from?.id) || !isMessageId(msg.message_id)) return null;
   const at = { update, chat: chat.id, from: from.id, message: msg.message_id };
   if (typeof msg.text !== "string") return { kind: "not_text", ...at };
-  if (msg.text === "/start" || msg.text.startsWith("/start ")) return { kind: "start", ...at };
+  if (/^\/start(@\w+)?(\s|$)/.test(msg.text)) return { kind: "start", ...at };
   const to = obj(msg.reply_to_message);
   if (!to || !isMessageId(to.message_id)) return { kind: "text", ...at, text: msg.text };
   return { kind: "reply", ...at, to: to.message_id, text: msg.text, ...(typeof to.text === "string" ? { quoted: to.text } : {}) };
@@ -426,19 +435,24 @@ async function telegram(req: Request, env: Env): Promise<Response> {
   // Telegram resends an update until it gets a 200.
   const f = body === null ? null : forwardOf(body);
   if (!f) return status(200);
-  // The registry down or unreachable is a 502, so Telegram resends; it
-  // deduplicates on `update`. Its refusal of an update is final: a 200.
+  // The registry down, unreachable or not answering as itself (a secret or a
+  // route not yet in place) is a 502, so Telegram resends; it deduplicates on
+  // `update`. Its refusal of this update (a 400) is final: a 200.
   try {
     const res = await fetch(env.CHAT_URL, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${env.RING_SECRET}` },
       body: JSON.stringify(f),
+      signal: AbortSignal.timeout(10_000),
     });
-    return status(res.status >= 500 ? 502 : 200);
+    return status(RESEND.has(res.status) || res.status >= 500 ? 502 : 200);
   } catch {
     return status(502);
   }
 }
+
+/** A registry answer that says it is the deployment, not the update, that is wrong. */
+const RESEND = new Set([401, 403, 404, 408, 429]);
 
 function validUrl(u: string | undefined): boolean {
   try {
@@ -508,6 +522,10 @@ async function take(env: Env, chat: number): Promise<number> {
 interface Called {
   status: number;
   result?: unknown;
+  /** The Bot API's own wait (`parameters.retry_after`) when it answered 429. */
+  retry?: number;
+  /** Its error description. */
+  description?: string;
 }
 
 /**
@@ -521,8 +539,14 @@ async function call(env: Env, method: string, body: Record<string, unknown>): Pr
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    const result = res.status === 200 ? ((await res.json().catch(() => null)) as { result?: unknown } | null)?.result : undefined;
-    return { status: res.status, result };
+    const j = (await res.json().catch(() => null)) as { result?: unknown; description?: unknown; parameters?: { retry_after?: unknown } } | null;
+    const retry = j?.parameters?.retry_after;
+    return {
+      status: res.status,
+      result: j?.result,
+      ...(typeof retry === "number" && retry > 0 ? { retry: Math.ceil(retry) } : {}),
+      ...(typeof j?.description === "string" ? { description: j.description } : {}),
+    };
   } catch {
     return { status: 0 };
   }

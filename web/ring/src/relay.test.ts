@@ -323,6 +323,8 @@ test("a message, a reply, /start and what is not text are each forwarded to the 
     [{ update_id: 3, message: { message_id: 814, chat: priv, from: person, text: "x", reply_to_message: { message_id: 5 } } }, { kind: "reply", update: 3, chat: 4242, from: 4242, message: 814, to: 5, text: "x" }],
     [{ update_id: 4, message: { message_id: 815, chat: priv, from: person, text: "/start" } }, { kind: "start", update: 4, chat: 4242, from: 4242, message: 815 }],
     [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/start ref" } }, { kind: "start", update: 5, chat: 4242, from: 4242, message: 816 }],
+    [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/start@gruntas_bot" } }, { kind: "start", update: 5, chat: 4242, from: 4242, message: 816 }],
+    [{ update_id: 5, message: { message_id: 816, chat: priv, from: person, text: "/starting" } }, { kind: "text", update: 5, chat: 4242, from: 4242, message: 816, text: "/starting" }],
     // /status and the like are text for Gruntas, not commands of the relay's.
     [{ update_id: 6, message: { message_id: 817, chat: priv, from: person, text: "/status" } }, { kind: "text", update: 6, chat: 4242, from: 4242, message: 817, text: "/status" }],
   ];
@@ -387,8 +389,15 @@ test("a registry that is down is a 502 so Telegram resends; one that refuses the
   const msg = { update_id: 1, message: { message_id: 1, chat: priv, from: person, text: "hi" } };
   registryStatus = 503;
   assert.equal((await update(msg)).status, 502);
-  registryStatus = 400;
-  assert.equal((await update(msg)).status, 200);
+  // A secret or route not in place yet is the deployment's fault, not the update's.
+  for (const code of [401, 403, 404, 408, 429]) {
+    registryStatus = code;
+    assert.equal((await update(msg)).status, 502, String(code));
+  }
+  for (const code of [400, 422]) {
+    registryStatus = code;
+    assert.equal((await update(msg)).status, 200, String(code));
+  }
   const real = globalThis.fetch;
   globalThis.fetch = (async () => {
     throw new TypeError(`fetch failed: ${CHAT_URL}`);
@@ -543,6 +552,7 @@ test("a send request that is off in any field is a 400, and nothing is sent", as
     { kind: "message", chat: 1, text: "x", parse_mode: "HTML" },
     { kind: "message", chat: 1, text: "x", reply_markup: {} },
     { kind: "message", chat: 1, text: "x", label: { machine: "studio\nfake", kind: "Decision" } },
+    { kind: "message", chat: 1, text: "x", label: { machine: "studio\u2028fake", kind: "Decision" } },
     { kind: "message", chat: 1, text: "x", label: { machine: "studio" } },
     { kind: "message", chat: 1, text: "x", label: { machine: "", kind: "D" } },
     { kind: "message", chat: 1, text: "x", label: { machine: "m", kind: "D", extra: "x" } },
@@ -590,6 +600,26 @@ test("the Bot API's failure on a send is a 502 naming its status, and no id come
   // An answer from the Bot API that holds no message id for a message is no success.
   globalThis.fetch = (async () => Response.json({ ok: true })) as typeof fetch;
   assert.equal((await send({ kind: "message", chat: 4242, text: "x" })).status, 502);
+});
+
+test("Telegram's own flood limit is held with its wait, and an edit to the text it has is done", async () => {
+  globalThis.fetch = (async () => Response.json({ ok: false, parameters: { retry_after: 7 } }, { status: 429 })) as typeof fetch;
+  const res = await send({ kind: "message", chat: 4242, text: "x" });
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get("retry-after"), "7");
+  assert.equal((await ring(good)).status, 429);
+  globalThis.fetch = (async () => Response.json({ ok: false, description: "Bad Request: message is not modified" }, { status: 400 })) as typeof fetch;
+  const edit = await send({ kind: "edit", chat: 4242, message: 790, text: "Answered" });
+  assert.equal(edit.status, 200);
+  assert.deepEqual(await edit.json(), { message: 790 });
+  // Any other 400 is a refusal.
+  globalThis.fetch = (async () => Response.json({ ok: false, description: "Bad Request: chat not found" }, { status: 400 })) as typeof fetch;
+  assert.equal((await send({ kind: "edit", chat: 4242, message: 790, text: "x" })).status, 502);
+});
+
+test("labels and buttons may hold a ZWJ emoji", async () => {
+  const family = "👨‍👩‍👧 shop";
+  assert.equal((await send({ kind: "message", chat: 4242, label: { machine: "studio", project: family, kind: "Decision" }, text: "x", buttons: [{ kind: "press", text: family, reference: "a" }] })).status, 200);
 });
 
 test("a 31st ring in an hour is held with its wait, not dropped; messages that answer the person are not counted", async () => {
