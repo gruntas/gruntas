@@ -19,6 +19,8 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.9] - 2026-12-07
+
 ### Changed
 
 - **The Telegram chat reads like a chat.** Bold, italics, code and bullets
