@@ -195,14 +195,14 @@ export type HostAnswer =
 | { type: "started"; sessionId: string }
 | { type: "taken"; sessionId: string }
 | { type: "refused"; code: string; message: string }
-| { type: "pong"; session?: { health: string; lastActivity?: string | null; at: string } | null }
+| { type: "pong"; session?: { health: string; lastActivity?: string | null; at: string } | null; remote?: "off" | "answer" | "steer" | "full" }
 | { type: "recorded" }
 | { type: "page"; session: string; text: string; next?: string | null }
 | { type: "changes"; since: string; at: string; changes: Json[] }
 | { type: "delivered"; session: string }
 | { type: "lists"; [key: string]: Json }
 | { type: "decided"; [key: string]: Json }
-| { type: "ring"; class: string; item: RingItem; at: string }
+| { type: "ring"; class: string; item: RingItem; at: string; remote?: "off" | "answer" | "steer" | "full" }
 | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
 | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
 | { type: "lowered"; setting: string; value: string };
@@ -214,7 +214,10 @@ export type RingItem =
 | { what: "session"; session: string }
 | { what: "brief"; brief: string }
 | { what: "wrap"; wrap: string }
-| { what: "planStep"; plan: string; step: number };
+| { what: "planStep"; plan: string; step: number }
+| { what: "plan"; plan: string }
+| { what: "ruleProposal"; proposal: string }
+| { what: "rule"; rule: string };
 
 /** The assistant's recommendation for one open decision, from the notebook (`assistant::StoredRecommendation`). */
 export interface StoredRecommendation {
@@ -548,6 +551,11 @@ export class BrowserDevice {
      */
     signRequest(method: string, target: string, nowMs: number): SignedRequest;
     /**
+     * This Telegram account bound to the person (Telegram spec D15):
+     * Telegram's launch data, signed as the PUT that binds it.
+     */
+    signTelegramBinding(userId: string, initData: string, nowMs: number): SignedRequest;
+    /**
      * What is held: public values only.
      */
     state(): State;
@@ -623,6 +631,7 @@ export interface InitOutput {
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_signTelegramBinding: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
     readonly browserdevice_storeAnswer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => void;
     readonly browserdevice_storeCache: (a: number, b: number) => void;

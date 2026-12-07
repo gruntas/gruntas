@@ -28,8 +28,10 @@ pub mod run;
 /// How a session is steered, once the `steer` setting let the origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    /// An interactive Claude Code session with the plugin's mod: its inbox.
-    ClaudeCode,
+    /// An interactive Claude Code session (the plugin's mod reads its inbox)
+    /// or a pi session (the extension does): its inbox. `unread` is why it is
+    /// refused when nothing acks a steer in time.
+    Inbox { unread: &'static str },
     /// A session gruntas runs: the daemon's own prompt, steer and interrupt.
     GruntasRun,
 }
@@ -59,7 +61,7 @@ fn steer(c: &Config, session: &str, s: inbox::Steer) -> HostAnswer {
 /// their basis (`super::plans`).
 pub(crate) fn deliver(c: &Config, session: &str, s: &inbox::Steer) -> HostAnswer {
     match run::target(c, session) {
-        Ok(Target::ClaudeCode) => inbox::deliver(c, session, s),
+        Ok(Target::Inbox { unread }) => inbox::deliver(c, session, s, unread),
         Ok(Target::GruntasRun) => run::deliver(c, session, s),
         Err(refused) => refused,
     }

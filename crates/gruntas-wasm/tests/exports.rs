@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 32] = [
+const OPERATIONS: [&str; 33] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -31,6 +31,7 @@ const OPERATIONS: [&str; 32] = [
     "record_write",    // the assistant record, attributed (Telegram D14)
     "open_assistant",  // the record and the notebook, for the Gruntas tab (Telegram D9)
     "sign_preferences", // the ring preferences (Telegram D8)
+    "sign_telegram_binding", // this Telegram account bound to the person (Telegram D15)
     "permission_input_hash", // what a permission prompt's Allow approves (Telegram D12)
     "store_open",      // the central store from the browser's cache (central state D20)…
     "store_keys",      // …its id key and the approval keys it takes…

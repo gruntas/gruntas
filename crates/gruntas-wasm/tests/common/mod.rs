@@ -40,6 +40,7 @@ pub trait Api: Sized {
     fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String>;
+    fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String>;
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
@@ -331,6 +332,32 @@ pub fn lock_wipes_and_the_slots_restore<A: Api>() {
     let mut c = A::new(ORIGIN).unwrap();
     c.load_slot("device", b"not json").unwrap();
     assert!(c.state().is_err());
+}
+
+/// Telegram's launch data signed as the PUT that binds this Telegram
+/// account to the person (Telegram spec D15): the binding's route, the launch
+/// data whole in the body, over the registry's lines; never from an unpaired
+/// device, for a malformed user, or with launch data that can't be Telegram's.
+pub fn signs_a_telegram_binding_as_the_put_that_binds_it<A: Api>() {
+    let mut unpaired = A::new(ORIGIN).unwrap();
+    let init = "query_id=AAH&user=%7B%22id%22%3A4242%7D&auth_date=1800000000&signature=abc&hash=0";
+    assert!(unpaired.sign_telegram_binding(USER, init, NOW).is_err(), "no device, no binding");
+    let mut w = World::new();
+    let (mut b, _, id) = paired::<A>(&mut w);
+    let mine = w.chain.devices().iter().find(|d| d.id().to_string() == id).unwrap().signing;
+    let r = b.sign_telegram_binding(USER, init, NOW).unwrap();
+    let target = format!("/v1/users/{USER}/telegram_binding");
+    assert_eq!((r["method"].as_str(), r["target"].as_str()), (Some("PUT"), Some(target.as_str())));
+    let body = r["body"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "telegram_binding": { "init_data": init } }));
+    let h = &r["headers"];
+    let digest = e2e::hex(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
+    let lines = format!("krowk/registry/v2\nPUT\n{target}\n{}\n{digest}\n{id}\n{ORIGIN}", h["X-Krowk-Timestamp"].as_str().unwrap());
+    assert!(e2e::verify_registry_request(&mine.0, &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()));
+    for bad in ["", "a\nb", &"x".repeat(4097)] {
+        assert!(b.sign_telegram_binding(USER, bad, NOW).is_err(), "{bad:?}");
+    }
+    assert!(b.sign_telegram_binding("../x", init, NOW).is_err());
 }
 
 /// The registry signs the lines the registry rebuilds, only for the routes

@@ -41,6 +41,12 @@ pub fn files() -> Vec<(&'static str, String)> {
         ("assistant-record-v2.schema.json", render(schemars::schema_for!(gruntas_client::assistant::attributed::AttributedRecord))),
         ("notebook.schema.json", render(schemars::schema_for!(gruntas_client::assistant::Notebook))),
         ("signed-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::SignedRecord))),
+        // The chat (the chat-first Telegram spec): what the registry hands
+        // a machine, what a machine asks it to send, and the designated
+        // machine's flag, all in the clear.
+        ("chat-update.schema.json", render(schemars::schema_for!(gruntas_client::chat::ChatUpdate))),
+        ("chat-send.schema.json", render(schemars::schema_for!(gruntas_client::chat::ChatSend))),
+        ("assistant-flag.schema.json", render(schemars::schema_for!(gruntas_client::chat::AssistantFlag))),
     ]
 }
 

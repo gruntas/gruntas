@@ -74,6 +74,7 @@
 
 pub mod approval;
 pub mod assistant;
+pub mod chat;
 pub mod device_chain;
 pub mod e2e;
 pub mod host_command;

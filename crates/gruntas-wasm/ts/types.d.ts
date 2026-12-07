@@ -193,14 +193,14 @@ export type HostAnswer =
   | { type: "started"; sessionId: string }
   | { type: "taken"; sessionId: string }
   | { type: "refused"; code: string; message: string }
-  | { type: "pong"; session?: { health: string; lastActivity?: string | null; at: string } | null }
+  | { type: "pong"; session?: { health: string; lastActivity?: string | null; at: string } | null; remote?: "off" | "answer" | "steer" | "full" }
   | { type: "recorded" }
   | { type: "page"; session: string; text: string; next?: string | null }
   | { type: "changes"; since: string; at: string; changes: Json[] }
   | { type: "delivered"; session: string }
   | { type: "lists"; [key: string]: Json }
   | { type: "decided"; [key: string]: Json }
-  | { type: "ring"; class: string; item: RingItem; at: string }
+  | { type: "ring"; class: string; item: RingItem; at: string; remote?: "off" | "answer" | "steer" | "full" }
   | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
   | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
   | { type: "lowered"; setting: string; value: string };
@@ -212,7 +212,10 @@ export type RingItem =
   | { what: "session"; session: string }
   | { what: "brief"; brief: string }
   | { what: "wrap"; wrap: string }
-  | { what: "planStep"; plan: string; step: number };
+  | { what: "planStep"; plan: string; step: number }
+  | { what: "plan"; plan: string }
+  | { what: "ruleProposal"; proposal: string }
+  | { what: "rule"; rule: string };
 
 /** The assistant's recommendation for one open decision, from the notebook (`assistant::StoredRecommendation`). */
 export interface StoredRecommendation {

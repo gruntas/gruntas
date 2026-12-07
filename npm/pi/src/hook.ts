@@ -11,8 +11,8 @@ import { spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
-/** The events `gruntas hook pi` takes, in Claude Code's names. */
-export type HookEvent = 'SessionStart' | 'SessionEnd' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'Stop' | 'usage'
+/** The events `gruntas hook pi` takes, in Claude Code's names; `inbox` prints where the steer inboxes are. */
+export type HookEvent = 'SessionStart' | 'SessionEnd' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'Stop' | 'usage' | 'inbox'
 
 /** The argv of the hook for `event`. */
 export function argv(event: HookEvent): string[] {

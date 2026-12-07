@@ -108,6 +108,9 @@ for (const { file, ancestors, api } of files) {
       assert.equal(h.get("referrer-policy"), "no-referrer", path);
       for (const v of p.values()) assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*|data:|blob:/.test(v), v);
     }
+    // The Mini App's fonts, its own (the chat-first spec's design); no other page loads any.
+    for (const path of ["/tg/", "/tg/index.html"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), "'self'", path);
+    for (const path of ["/inbox", "/frame", "/pair", "/confirm"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), undefined, path);
     // The key frame, the workers and every other page keep connect-src 'none'.
     for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/unlock", "/pair"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
   });

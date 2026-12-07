@@ -11,11 +11,12 @@ import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import gruntas, { INSTALL_HINT, install, PROVIDER_ONLY, providerOnly } from './gruntas.ts'
 import { argv, claudeToolName, onPath, run, sessionEnd, sessionStart, stop, toolEvent } from './hook.ts'
 import type { Host, Session } from './hook.ts'
+import { POLL_MS } from './inbox.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkg = join(here, '..')
@@ -39,7 +40,11 @@ type Handler = (event: any, ctx: any) => unknown
 function fakePi() {
   const handlers = new Map<string, Handler[]>()
   const mcp: { name: string; config: any }[] = []
+  const sent: { text: string; options?: unknown }[] = []
   const api = {
+    sendUserMessage(text: string, options?: unknown) {
+      sent.push(options ? { text, options } : { text })
+    },
     on(event: string, h: Handler) {
       handlers.set(event, [...(handlers.get(event) ?? []), h])
     },
@@ -52,6 +57,10 @@ function fakePi() {
     cwd: SESSION.cwd,
     hasUI: true,
     mode: 'tui',
+    idle: true,
+    aborts: 0,
+    isIdle: () => ctx.idle,
+    abort: () => void ctx.aborts++,
     ui: { notify: (message: string, level?: string) => notes.push({ message, level }) },
     sessionManager: { getSessionId: () => SESSION.id, getSessionFile: () => SESSION.file, getCwd: () => SESSION.cwd },
   }
@@ -61,21 +70,26 @@ function fakePi() {
     for (const h of handlers.get(event) ?? []) out.push(await h(payload, ctx))
     return out
   }
-  return { api: api as never, handlers, mcp, notes, ctx, fire }
+  return { api: api as never, handlers, mcp, notes, ctx, fire, sent }
 }
 
-/** The machine, faked: each run is recorded and answered with `answer(event)`. */
+/**
+ * The machine, faked: each hook run is recorded and answered with
+ * `answer(event)`; the asks for the inbox's directory are counted apart.
+ */
 function fakeHost(answer: (event: string) => string | undefined = () => '', opts: { onPath?: boolean; platform?: string } = {}) {
   const runs: { argv: readonly string[]; stdin: unknown; limitMs: number }[] = []
+  const inboxAsks: (readonly string[])[] = []
   const host: Host = {
     platform: opts.platform ?? 'linux',
     onPath: () => opts.onPath ?? true,
     run: async (command, stdin, limitMs) => {
-      runs.push({ argv: command, stdin: JSON.parse(stdin), limitMs })
+      if (command[3] === 'inbox') inboxAsks.push(command)
+      else runs.push({ argv: command, stdin: JSON.parse(stdin), limitMs })
       return answer(command[3] ?? '')
     },
   }
-  return { host, runs }
+  return { host, runs, inboxAsks }
 }
 
 /** Lets fire-and-forget runs happen. */
@@ -261,6 +275,169 @@ test('PI02: without gruntas on the PATH, a session\'s start shows the install hi
   await settle()
   assert.deepEqual(runs, [])
   assert.deepEqual(pi.notes.map(n => n.message), [INSTALL_HINT])
+})
+
+// --- Steering: the session's inbox -------------------------------------------
+
+/** An inbox directory, with one fresh line for SESSION written by `put`; the acks file's text by `acks`. */
+function inboxDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'gruntas-pi-steer-'))
+  const put = (line: object) => writeFileSync(join(dir, `${SESSION.id}.jsonl`), JSON.stringify({ ...line, at: new Date().toISOString() }) + '\n')
+  const acks = () => (existsSync(join(dir, `${SESSION.id}.acks.jsonl`)) ? readFileSync(join(dir, `${SESSION.id}.acks.jsonl`), 'utf8') : '')
+  return { dir, put, acks, done: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+/**
+ * The inbox's poll ticked until `until` holds (a poll still writing its last
+ * ack skips a tick), or 50 ticks. Between ticks it waits for the poll's file
+ * reads and writes, which finish on libuv's thread pool, not the event loop:
+ * a few milliseconds of real time each (setTimeout is not mocked), so a busy
+ * machine's slow disk can't make it give up early.
+ */
+async function tick(until: () => boolean) {
+  for (let n = 0; n < 50 && !until(); n++) {
+    mock.timers.tick(POLL_MS)
+    for (let i = 0; i < 20 && !until(); i++) {
+      await new Promise(r => setImmediate(r))
+      if (i % 4 === 3) await new Promise(r => setTimeout(r, 5))
+    }
+  }
+}
+
+const FRAMED = '<steer from 01a0ec7b-0000-7000-8000-0000000000a1 on laptop, by an agent>\nrebase first\n</steer>'
+
+test('a session\'s start reads its inbox (where gruntas hook pi inbox says) with that start\'s ctx; a shutdown stops it', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  const box = inboxDir()
+  t.after(box.done)
+  const pi = fakePi()
+  const { host, inboxAsks } = fakeHost(event => (event === 'inbox' ? `${box.dir}\n` : ''))
+  install(pi.api, host)
+  await pi.fire('session_start', { reason: 'startup' })
+  await settle()
+  assert.deepEqual(inboxAsks, [argv('inbox')])
+
+  // A running turn: the message steers it; an interrupt aborts it.
+  pi.ctx.idle = false
+  box.put({ type: 'message', id: 'm1', text: FRAMED })
+  await tick(() => box.acks().includes('m1'))
+  assert.deepEqual(pi.sent, [{ text: FRAMED, options: { deliverAs: 'steer' } }])
+  box.put({ type: 'interrupt', id: 'i1' })
+  await tick(() => box.acks().includes('i1'))
+  assert.equal(pi.ctx.aborts, 1)
+  // Idle: the message starts a turn; an interrupt finds nothing running.
+  pi.ctx.idle = true
+  box.put({ type: 'message', id: 'm2', text: FRAMED })
+  await tick(() => box.acks().includes('m2'))
+  assert.deepEqual(pi.sent.at(-1), { text: FRAMED })
+  box.put({ type: 'interrupt', id: 'i2' })
+  await tick(() => box.acks().includes('i2'))
+  box.put({ type: 'notice', id: 'n1', text: 'Type /exit to continue on work' })
+  await tick(() => box.acks().includes('n1'))
+  assert.deepEqual(pi.notes.at(-1), { message: 'Type /exit to continue on work', level: 'info' })
+  assert.deepEqual(box.acks().trim().split('\n').map(l => JSON.parse(l)), [
+    { id: 'm1', outcome: 'delivered' },
+    { id: 'i1', outcome: 'delivered' },
+    { id: 'm2', outcome: 'delivered' },
+    { id: 'i2', outcome: 'nothingRunning' },
+    { id: 'n1', outcome: 'delivered' },
+  ])
+
+  // A reload stops this reader; pi runs the factory again, whose start reads on.
+  await pi.fire('session_shutdown', { reason: 'reload' })
+  box.put({ type: 'message', id: 'm3', text: FRAMED })
+  await tick(() => false)
+  await settle()
+  assert.equal(box.acks().includes('m3'), false)
+  const next = fakePi()
+  install(next.api, host)
+  await next.fire('session_start', { reason: 'reload' })
+  await settle()
+  await tick(() => box.acks().includes('m3'))
+  assert.deepEqual(next.sent, [{ text: FRAMED }])
+  assert.equal(inboxAsks.length, 2)
+  await next.fire('session_shutdown', { reason: 'quit' })
+})
+
+test('a manual compaction or a tree move refuses a message until pi takes prompts again (it fails, the move ends, pi goes idle, or a run starts); a run\'s own compaction does not', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  const box = inboxDir()
+  t.after(box.done)
+  const pi = fakePi()
+  const { host } = fakeHost(event => (event === 'inbox' ? `${box.dir}\n` : ''))
+  install(pi.api, host)
+  await pi.fire('session_start', { reason: 'startup' })
+  await settle()
+  pi.ctx.idle = false
+  const outcome = async (id: string) => {
+    box.put({ type: 'message', id, text: FRAMED })
+    await tick(() => box.acks().includes(`"${id}"`))
+    return box.acks().trim().split('\n').map(l => JSON.parse(l)).find(a => a.id === id).outcome
+  }
+  // Each opener, with what ends it.
+  const cases: [string, object, string, object][] = [
+    ['session_before_compact', { reason: 'manual' }, 'session_compact_failed', { reason: 'manual' }],
+    ['session_before_tree', {}, 'session_tree', {}],
+    ['session_before_tree', {}, 'agent_start', {}],
+  ]
+  for (const [n, [open, openPayload, end, endPayload]] of cases.entries()) {
+    await pi.fire(open, openPayload)
+    assert.equal(await outcome(`h${n}`), 'refused', open)
+    await pi.fire(end, endPayload)
+    assert.equal(await outcome(`e${n}`), 'delivered', end)
+  }
+  // session_compact comes while pi still holds the compaction: held on
+  // until pi is seen idle, as a cancelled move, which has no end, is.
+  for (const [open, openPayload, end] of [['session_before_compact', { reason: 'manual' }, 'session_compact'], ['session_before_tree', {}, undefined]] as const) {
+    await pi.fire(open, openPayload)
+    if (end) await pi.fire(end, { reason: 'manual' })
+    assert.equal(await outcome(`${open}-held`), 'refused', `${open} then ${end}`)
+    pi.ctx.idle = true
+    assert.equal(await outcome(`${open}-idle`), 'delivered')
+    pi.ctx.idle = false
+    assert.equal(await outcome(`${open}-after`), 'delivered')
+  }
+  // A run's own compaction queues the steer.
+  await pi.fire('session_before_compact', { reason: 'threshold' })
+  assert.equal(await outcome('a1'), 'delivered')
+  await pi.fire('session_shutdown', { reason: 'quit' })
+})
+
+test('a shutdown before gruntas says where the inbox is starts no reader', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  const box = inboxDir()
+  t.after(box.done)
+  let answer = (_: string | undefined) => {}
+  const pi = fakePi()
+  const { host } = fakeHost()
+  install(pi.api, { ...host, run: (command, stdin, limitMs) => (command[3] === 'inbox' ? new Promise(r => (answer = r)) : host.run(command, stdin, limitMs)) })
+  await pi.fire('session_start', { reason: 'startup' })
+  await pi.fire('session_shutdown', { reason: 'quit' })
+  answer(box.dir)
+  await settle()
+  box.put({ type: 'message', id: 'm1', text: FRAMED })
+  await tick(() => false)
+  await settle()
+  assert.deepEqual([pi.sent, box.acks()], [[], ''])
+})
+
+test('without gruntas to say where the inbox is, a session starts and ends as before, reading nothing', async t => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  t.after(() => mock.timers.reset())
+  for (const answer of [undefined, '', 'inbox: no runtime dir\n']) {
+    const pi = fakePi()
+    const { host, runs } = fakeHost(event => (event === 'inbox' ? answer : ''))
+    install(pi.api, host)
+    await pi.fire('session_start', { reason: 'startup' })
+    await settle()
+    mock.timers.tick(POLL_MS)
+    await pi.fire('session_shutdown', { reason: 'quit' })
+    assert.deepEqual(runs.map(r => r.argv[3]), ['SessionStart', 'SessionEnd'])
+    assert.deepEqual(pi.sent, [])
+  }
 })
 
 // --- PI03: the bash guard and heavy builds -----------------------------------

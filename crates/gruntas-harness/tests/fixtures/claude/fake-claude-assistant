@@ -23,7 +23,7 @@ log "env-gruntas $(env | grep -c '^GRUNTAS_')"
 log "pid $$"
 
 ALLOWED=""
-for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up; do
+for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up message interrupt decide show_decisions; do
   ALLOWED="$ALLOWED${ALLOWED:+,}\"mcp__${SERVER}__assistant_$t\""
 done
 TOOLS="${FAKE_ASSISTANT_TOOLS-$ALLOWED}"

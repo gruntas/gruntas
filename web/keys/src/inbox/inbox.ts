@@ -60,6 +60,72 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class
   return e;
 }
 
+/** What reaches the registry as this device: the worker's inbox ops, and where the registry is. */
+export interface Link {
+  call<T>(op: string, fields?: Record<string, unknown>, transfer?: Transferable[]): Promise<T>;
+  api: string;
+  userId: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+function sent(l: Link, r: SignedRequest): Promise<Response> {
+  return (l.fetch ?? fetch.bind(globalThis))(l.api + r.target, { method: r.method, headers: r.headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store" });
+}
+
+/** A GET the worker signed, sent. */
+export async function signedGet(l: Link, target: string): Promise<Response> {
+  return sent(l, await l.call<SignedRequest>("inboxSign", { target }));
+}
+
+/** The verified device list, brought up to date: its machines, and why it was not brought up to date, if it was not. */
+export async function listMachines(l: Link): Promise<{ machines: Machine[]; problem: string | null }> {
+  const entries: ListEntry[] = [];
+  let after: number | null = null;
+  for (let i = 0; i < 64; i++) {
+    const r = await signedGet(l, `/v1/users/${l.userId}/devices${after === null ? "" : `?after=${after}`}`);
+    if (!r.ok) break;
+    const page = (await r.json()) as { entries?: ListEntry[]; next?: number | null };
+    entries.push(...(page.entries ?? []).map((e) => ({ entry: e.entry, signatures: e.signatures })));
+    if (typeof page.next !== "number") break;
+    after = page.next;
+  }
+  let problem: string | null = null;
+  const state = entries.length
+    ? await l.call<State>("inboxAdoptDeviceList", { entries }).catch(() => {
+        problem = "Your device list didn't check out, so this shows the machines this phone knew.";
+        return l.call<State>("inboxState");
+      })
+    : await l.call<State>("inboxState");
+  return { machines: state.devices.filter((x) => x.kind === "device").map((x) => ({ id: x.id, name: clean(x.name, 64) })), problem };
+}
+
+/** A command to `machine`, signed by the worker, sent, and its answer opened, or a refusal in words when none comes by `waitMs`. */
+export async function commandOn(l: Link, machine: string, command: Record<string, unknown>, seed?: Uint8Array, waitMs = ANSWER_MS): Promise<HostAnswer> {
+  const now = l.now ?? Date.now;
+  const post = await l.call<CommandPost>("inboxCommand", { userId: l.userId, to: machine, command, seed }, seed ? [seed.buffer as ArrayBuffer] : []);
+  const out = await sent(l, post.request);
+  if (!out.ok) return { type: "refused", code: "registry", message: `The registry didn't take it (${out.status}).` };
+  const base = `/v1/users/${l.userId}/devices/${post.to}/commands/${post.commandId}`;
+  const deadline = now() + waitMs;
+  while (now() < deadline) {
+    const r = await signedGet(l, base);
+    if (r.ok) {
+      const { command: c } = (await r.json()) as { command?: { answered?: boolean; answer?: string | null } };
+      if (c?.answered && typeof c.answer === "string") {
+        const a = await l.call<HostAnswer>("inboxOpenAnswer", { command: post.commandId, host: post.to, sealed: unhex(c.answer) });
+        if (a.type !== "recorded") return a;
+        const rec = await signedGet(l, `${base}/answer_record`);
+        const { answer_record: ar } = (await rec.json()) as { answer_record?: { sealed?: string } };
+        if (!ar?.sealed) break;
+        return l.call<HostAnswer>("inboxOpenAnswer", { command: post.commandId, host: post.to, sealed: unhex(ar.sealed), record: true });
+      }
+    }
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  return { type: "refused", code: "no_answer", message: "The machine didn't answer. It may be asleep or offline." };
+}
+
 export class Inbox {
   private readonly d: InboxDeps;
   private readonly fetcher: typeof fetch;
@@ -118,60 +184,28 @@ export class Inbox {
 
   // ------------------------------------------------------------ the registry
 
-  private async get(target: string): Promise<Response> {
-    const r = await this.d.call<SignedRequest>("inboxSign", { target });
-    return this.send(r);
+  private get(target: string): Promise<Response> {
+    return signedGet(this.link, target);
   }
 
   private send(r: SignedRequest, signal?: AbortSignal): Promise<Response> {
     return this.fetcher(this.d.api + r.target, { method: r.method, headers: r.headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store", signal });
   }
 
+  private get link(): Link {
+    return { call: this.d.call, api: this.d.api, userId: this.d.userId, fetch: this.fetcher, now: this.now };
+  }
+
   /** The verified device list, brought up to date: its machines. */
   private async machinesListed(): Promise<Machine[]> {
-    const entries: ListEntry[] = [];
-    let after: number | null = null;
-    for (let i = 0; i < 64; i++) {
-      const r = await this.get(`/v1/users/${this.d.userId}/devices${after === null ? "" : `?after=${after}`}`);
-      if (!r.ok) break;
-      const page = (await r.json()) as { entries?: ListEntry[]; next?: number | null };
-      entries.push(...(page.entries ?? []).map((e) => ({ entry: e.entry, signatures: e.signatures })));
-      if (typeof page.next !== "number") break;
-      after = page.next;
-    }
-    this.listProblem = null;
-    const state = entries.length
-      ? await this.d.call<State>("inboxAdoptDeviceList", { entries }).catch(() => {
-          this.listProblem = "Your device list didn't check out, so this shows the machines this phone knew.";
-          return this.d.call<State>("inboxState");
-        })
-      : await this.d.call<State>("inboxState");
-    return state.devices.filter((x) => x.kind === "device").map((x) => ({ id: x.id, name: clean(x.name, 64) }));
+    const { machines, problem } = await listMachines(this.link);
+    this.listProblem = problem;
+    return machines;
   }
 
   /** A command to `machine`, signed by the worker, sent, and its answer opened, or a refusal in words when it never comes. */
-  async command(machine: string, command: Record<string, unknown>, seed?: Uint8Array): Promise<HostAnswer> {
-    const post = await this.d.call<CommandPost>("inboxCommand", { userId: this.d.userId, to: machine, command, seed }, seed ? [seed.buffer as ArrayBuffer] : []);
-    const sent = await this.send(post.request);
-    if (!sent.ok) return { type: "refused", code: "registry", message: `The registry didn't take it (${sent.status}).` };
-    const base = `/v1/users/${this.d.userId}/devices/${post.to}/commands/${post.commandId}`;
-    const deadline = this.now() + ANSWER_MS;
-    while (this.now() < deadline) {
-      const r = await this.get(base);
-      if (r.ok) {
-        const { command: c } = (await r.json()) as { command?: { answered?: boolean; answer?: string | null } };
-        if (c?.answered && typeof c.answer === "string") {
-          const a = await this.d.call<HostAnswer>("inboxOpenAnswer", { command: post.commandId, host: post.to, sealed: unhex(c.answer) });
-          if (a.type !== "recorded") return a;
-          const rec = await this.get(`${base}/answer_record`);
-          const { answer_record: ar } = (await rec.json()) as { answer_record?: { sealed?: string } };
-          if (!ar?.sealed) break;
-          return this.d.call<HostAnswer>("inboxOpenAnswer", { command: post.commandId, host: post.to, sealed: unhex(ar.sealed), record: true });
-        }
-      }
-      await new Promise((res) => setTimeout(res, 400));
-    }
-    return { type: "refused", code: "no_answer", message: "The machine didn't answer. It may be asleep or offline." };
+  command(machine: string, command: Record<string, unknown>, seed?: Uint8Array): Promise<HostAnswer> {
+    return commandOn(this.link, machine, command, seed);
   }
 
   private async board(m: Machine): Promise<Board | null> {

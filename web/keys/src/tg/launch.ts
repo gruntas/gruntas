@@ -13,6 +13,15 @@ export interface Launch {
   platform: string;
   /** The pairing session's id, 32 lowercase hex digits, or null. */
   session: string | null;
+  /** Telegram's theme (`tgWebAppThemeParams`), as it sent it: the Mini App's light or dark follows it. */
+  theme: unknown;
+  /**
+   * Telegram's launch data (`tgWebAppData`, what `Telegram.WebApp.initData`
+   * is), signed by Telegram, naming the Telegram user who opened the Mini App;
+   * empty outside Telegram. The registry binds that user to the person with
+   * it (D15).
+   */
+  initData: string;
 }
 
 const SESSION = /^[0-9a-f]{32}$/;
@@ -25,7 +34,13 @@ export function launchParams(hash: string): Launch {
     const data = new URLSearchParams(p.get("tgWebAppData") ?? "");
     start = data.get("start_param");
   }
-  return { platform, session: start !== null && SESSION.test(start) ? start : null };
+  let theme: unknown = null;
+  try {
+    theme = JSON.parse(p.get("tgWebAppThemeParams") ?? "null");
+  } catch {
+    // No theme: the system's scheme stands.
+  }
+  return { platform, session: start !== null && SESSION.test(start) ? start : null, theme, initData: p.get("tgWebAppData") ?? "" };
 }
 
 /** The device Telegram on `platform` pairs as (D2), or null where it can't be one. */
@@ -52,11 +67,6 @@ export function nameApart(base: string, taken: unknown): string {
 
 /** What Telegram Desktop and Web are told (D6, R-TG-4): they pair nothing. */
 export const NOT_A_DEVICE = "Telegram on this computer can't hold your keys. Open Gruntas on your phone, or in your browser at keys.gruntas.com/inbox.";
-
-/** A code as typed: spaces gone, upper case. The module checks the rest. */
-export function normalizeCode(typed: string): string {
-  return typed.replace(/\s+/g, "").toUpperCase();
-}
 
 export function hex(b: Uint8Array): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");

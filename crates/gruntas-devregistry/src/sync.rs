@@ -239,6 +239,8 @@ pub struct SyncStore {
     /// The rings machines asked for, once per (person, digest) (the
     /// Telegram spec, D7).
     pub rings: Vec<crate::rings::Ring>,
+    /// The chat's sends, held updates and designation flags (`chat.rs`).
+    pub chat: crate::chat::Chat,
     /// Person → their ring preferences as last written, JSON (the
     /// Telegram spec, D8): kept, never applied here.
     pub ring_preferences: std::collections::HashMap<String, String>,

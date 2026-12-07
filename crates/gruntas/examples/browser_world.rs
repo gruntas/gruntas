@@ -28,8 +28,10 @@
 //! under a rule still to be overridden, a permission prompt and a failed
 //! list; `decide` (an Allow held to the approval key pinned in its config);
 //! `message` and `interrupt`; `read`, a transcript page; and `ring`, for
-//! one nonce (`RING_NONCE`) that names the open decision. The Mini App's
-//! test (TG09) drives it.
+//! the nonces below: the open decision, the two permission prompts, a plan,
+//! a rule proposal, and an older machine's ring, whose answer names
+//! no `remote` level. `ping` and `ring` answer the host's level. The Mini
+//! App's tests (TG09, TC07) drive it.
 //!
 //! It is the assistant's designated machine too (the Telegram spec, D9,
 //! TG11), standing in for the daemon and its runs: it writes the
@@ -314,8 +316,19 @@ const RULED: &str = "6c2d8a0f-3b5e-4f70-9b2c-4d6e8f0a2b3c";
 const PROMPT: &str = "7d3e9b1a-4c6f-4a81-8c3d-5e7f9a1b3c4d";
 const SECOND: &str = "8e4fa2b3-5d7a-4b92-9d4e-6f8a0b2c4d5e";
 const SECOND_PROMPT: &str = "9f50b3c4-6e8b-4ca3-8e5f-7a9b1c3d5e6f";
-/// The one nonce the studio rang, for the open decision.
+/// The nonces the studio rang: the open decision's; the permission
+/// prompts' (the first, then the second); the plan's (`CHAT_PLAN`) and the
+/// rule proposal's (q1); and one an older machine
+/// rang, whose answer says no level (the chat-first Telegram spec, D4, D22).
 const RING_NONCE: &str = "00112233445566778899aabbccddeeff";
+const PROMPT_NONCE: &str = "10112233445566778899aabbccddeeff";
+const SECOND_PROMPT_NONCE: &str = "11112233445566778899aabbccddeeff";
+const PLAN_NONCE: &str = "20112233445566778899aabbccddeeff";
+const PROPOSAL_NONCE: &str = "30112233445566778899aabbccddeeff";
+const OLDER_NONCE: &str = "40112233445566778899aabbccddeeff";
+/// The plan Gruntas proposed in the chat, which `PLAN_NONCE` names.
+const CHAT_PLAN: &str = "p7";
+
 
 /// What the studio's host holds, as the test drives it.
 struct Host {
@@ -366,7 +379,7 @@ impl Host {
     fn answer(&mut self, command: HostCommand, from: &DeviceId, chain: &Chain, pins: &[Pin], remote: Remote) -> HostAnswer {
         use gruntas_client::lists::{Answer, Answerer, Choice, DecisionState};
         match command {
-            HostCommand::Ping { .. } => HostAnswer::Pong { session: None },
+            HostCommand::Ping { .. } => HostAnswer::Pong { session: None, remote: Some(remote.name().into()) },
             HostCommand::Lists(_) => HostAnswer::Lists(Box::new(self.lists.clone())),
             HostCommand::Decide(d) => {
                 let Some(decision) = self.lists.decisions.iter_mut().find(|x| x.id == d.decision) else {
@@ -390,12 +403,21 @@ impl Host {
             }
             HostCommand::Message { session, .. } | HostCommand::Interrupt { session, .. } => HostAnswer::Delivered { session },
             HostCommand::Read { session, .. } => HostAnswer::Page(host_command::TranscriptPage { session, text: "[you] Add Adyen behind a flag.\n[agent] Done: <script>alert(1)</script> is escaped in the template.".into(), next: None }),
-            HostCommand::Ring(q) if q.nonce == RING_NONCE => HostAnswer::Ring(Box::new(gruntas_client::ring::Rang {
-                class: gruntas_client::ring::Class::Decision,
-                item: gruntas_client::ring::Item::Decision { decision: OPEN.into(), project: "github.com/acme/storefront".into(), list: "checkout".into() },
-                at: jiff::Timestamp::now().to_string(),
-            })),
-            HostCommand::Ring(_) => HostAnswer::refused("unknown_ring", "this machine rang no such nonce in the last 7 days"),
+            HostCommand::Ring(q) => {
+                use gruntas_client::ring::{Class, Item, Rang};
+                let decision = |id: &str| Item::Decision { decision: id.into(), project: "github.com/acme/storefront".into(), list: "checkout".into() };
+                let level = Some(remote.name().to_string());
+                let (class, item, remote) = match q.nonce.as_str() {
+                    RING_NONCE => (Class::Decision, decision(OPEN), level),
+                    PROMPT_NONCE => (Class::Permission, decision(PROMPT), level),
+                    SECOND_PROMPT_NONCE => (Class::Permission, decision(SECOND_PROMPT), level),
+                    PLAN_NONCE => (Class::Decision, Item::Plan { plan: CHAT_PLAN.into() }, level),
+                    PROPOSAL_NONCE => (Class::Decision, Item::RuleProposal { proposal: "q1".into() }, level),
+                    OLDER_NONCE => (Class::Decision, decision(SECOND), None),
+                    _ => return HostAnswer::refused("unknown_ring", "this machine rang no such nonce in the last 7 days"),
+                };
+                HostAnswer::Ring(Box::new(Rang { class, item, at: jiff::Timestamp::now().to_string(), remote }))
+            }
             _ => HostAnswer::refused("unknown_command", "the studio's stand-in host answers only what a browser sends"),
         }
     }
@@ -448,6 +470,12 @@ impl Designated {
                 from: vec!["d1".into(), "d2".into()],
                 proposed_at: ago(2),
             }],
+            // The plan Gruntas proposed in the chat, which a ring's Face ID button names.
+            plans: vec![Plan {
+                id: CHAT_PLAN.into(),
+                steps: ["Replace the card form with Stripe Elements", "Run the checkout tests and fix what fails"].map(|t| Step::Message { machine: me.to_string(), session: SESSION.into(), text: t.into() }).to_vec(),
+                proposed_at: now.to_string(),
+            }],
             recommendations: vec![StoredRecommendation { machine: me.to_string(), decision: OPEN.into(), option: "b".into(), why: "Adyen already settles the EU accounts.".into(), evidence: vec![] }],
             ..Notebook::default()
         };
@@ -481,7 +509,8 @@ impl Designated {
                 HostAnswer::Reply(Box::new(AssistantReply { text: brief.text, plan: None, brief: Some(brief.id) }))
             }
             HostCommand::AssistantRequest(ask) => {
-                let id = format!("p{}", self.notebook.plans.len() + 1);
+                // Numbered apart from the plan the chat proposed.
+                let id = format!("p{}", self.notebook.plans.iter().filter(|p| p.id != CHAT_PLAN).count() + 1);
                 let step = Step::Message { machine: self.me.to_string(), session: SESSION.into(), text: format!("Do as the person asked: {}", ask.text.trim()) };
                 self.notebook.plans.push(Plan { id: id.clone(), steps: vec![step], proposed_at: now });
                 self.save_notebook(keys, chain);

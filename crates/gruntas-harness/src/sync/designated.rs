@@ -91,6 +91,41 @@ const LIST_PAGES: usize = 16;
 /// started it: the schedule's runs here, and the person's requests.
 pub static TURN: Mutex<()> = Mutex::new(());
 
+/// How many of the person's chat requests wait for `TURN` now: the
+/// schedule's runs let them go first (D20, "ahead of scheduled runs").
+static CHAT_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A chat request waiting for the turn, as long as it is held.
+pub(crate) struct ChatWaiting;
+
+impl ChatWaiting {
+    pub(crate) fn new() -> ChatWaiting {
+        CHAT_WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ChatWaiting
+    }
+}
+
+impl Drop for ChatWaiting {
+    fn drop(&mut self) {
+        CHAT_WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The turn, for a run the schedule or a plan started: taken only while no
+/// chat request waits for it.
+pub(crate) fn scheduled_turn() -> std::sync::MutexGuard<'static, ()> {
+    loop {
+        if CHAT_WAITING.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            match TURN.try_lock() {
+                Ok(g) => return g,
+                Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// How the designated daemon reaches the person's machines.
 pub trait Fleet: Sync {
     /// The machines announced online now, device ids in hex.
@@ -225,7 +260,7 @@ impl Designated {
             && self.adopted.as_ref() != Some(&head)
         {
             let adopted = {
-                let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+                let _turn = scheduled_turn();
                 Ledger::adopt(w.dir, &head, now)
             };
             match adopted {
@@ -322,7 +357,7 @@ impl Designated {
             .filter(|p| (0..p.steps.len() as u32).any(|i| !self.answered.contains(&(p.id.clone(), i))))
             .collect();
         for plan in due {
-            let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+            let _turn = scheduled_turn();
             let ledger = match Ledger::open(w.dir, now) {
                 Ok(l) => l,
                 Err(e) => {
@@ -372,7 +407,8 @@ impl Designated {
                 // restarted, sent again since `answered` is not kept.
                 if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
                     let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
-                    if let Err(e) = crate::sync::rings::ring(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now) {
+                    let spoken = crate::sync::chat::plain(None, "Plan failed", &format!("Step {} of the plan failed: {}.", s.index + 1, outcome.trim_start_matches("refused: ")));
+                    if let Err(e) = crate::sync::rings::ring_saying(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now, Some(spoken)) {
                         self.say(format!("a failed plan step was not rung: {e}"));
                     }
                 }
@@ -468,7 +504,7 @@ impl Designated {
         let run = format!("{}-{}{nth}", word(kind), now.as_millisecond());
         // The ledger's head written while the turn is still held, so a run
         // after this one never has its head overwritten by this one's.
-        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let _turn = scheduled_turn();
         let ledger = match Ledger::open(w.dir, now) {
             Ok(l) => l,
             Err(e) => {
@@ -491,12 +527,16 @@ impl Designated {
         // D7, D13); a brief the person asked for is answered where they
         // asked.
         let rung = match kind {
-            RunKind::Brief => Some((Class::Brief, crate::sync::rings::Item::Brief { brief: id.clone() })),
-            RunKind::Wrap => Some((Class::Wrap, crate::sync::rings::Item::Wrap { wrap: id.clone() })),
+            RunKind::Brief => Some((Class::Brief, "Brief", crate::sync::rings::Item::Brief { brief: id.clone() })),
+            RunKind::Wrap => Some((Class::Wrap, "Evening wrap", crate::sync::rings::Item::Wrap { wrap: id.clone() })),
             _ => None,
         };
-        if let Some((class, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
-            && let Err(e) = crate::sync::rings::ring(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now)
+        if let Some((class, label, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
+            && let Err(e) = {
+                // Their full text, which the chat splits across messages (D8).
+                let spoken = ended.as_ref().ok().map(|end| crate::sync::chat::plain(None, label, &end.output));
+                crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken)
+            }
         {
             self.say(format!("the {} was not rung: {e}", word(kind)));
         }

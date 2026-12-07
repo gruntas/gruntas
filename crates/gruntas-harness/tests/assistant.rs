@@ -4058,7 +4058,7 @@ mod as05b {
 
         let sent = rang.0.lock().unwrap().clone();
         assert_eq!(sent.iter().map(|r| (r.class, r.count, r.machine.as_str(), r.fingerprint.clone())).collect::<Vec<_>>(), [(Class::Brief, 1, "laptop", p.device("laptop").id().to_string()), (Class::PlanFailed, 1, "laptop", p.device("laptop").id().to_string())]);
-        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now, gruntas_client::remote::Remote::Steer) {
             HostAnswer::Ring(r) => r.item,
             other => panic!("{other:?}"),
         };
@@ -4112,7 +4112,7 @@ mod as05b {
         let [.., brief, wrap] = briefs.as_slice() else { panic!("{briefs:?}") };
         assert!(!brief.wrap && wrap.wrap, "the wrap kept beside the brief, marked one: {briefs:?}");
         assert_eq!(wrap.text, "Billing shipped; nothing runs overnight.");
-        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now) {
+        let item = |nonce: &str| match rings::resolve(&laptop_dir, nonce, now, gruntas_client::remote::Remote::Steer) {
             HostAnswer::Ring(r) => (r.class, r.item),
             other => panic!("{other:?}"),
         };

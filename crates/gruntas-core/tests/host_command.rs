@@ -131,7 +131,7 @@ fn sl06_a_ping_and_its_pong_open_on_the_other_side() {
     }
     let session = SessionPing { health: Health::Serving, last_activity: Some("2026-11-23T11:59:00Z".into()), at: "2026-11-23T12:00:30Z".into() };
     assert_eq!(session.quiet_for(), Some(jiff::SignedDuration::from_secs(90)), "by the host's clock alone");
-    for pong in [HostAnswer::Pong { session: None }, HostAnswer::Pong { session: Some(session) }] {
+    for pong in [HostAnswer::Pong { session: None, remote: None }, HostAnswer::Pong { session: Some(session), remote: Some("steer".into()) }] {
         let sealed = host_command::seal_answer(&pong, ID, &w.host.id(), &w.phone.id(), &keys(1), 1).unwrap();
         assert_eq!(host_command::open_answer(&sealed, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), pong);
     }
@@ -725,7 +725,7 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
                     got.unwrap_or_else(|a| panic!("{name} from a browser at {}: {a:?}", level.name()));
                 }
                 Some(n) => assert_eq!(got, Err(HostAnswer::refused("remote_too_low", format!("studio doesn't take this from a phone. On studio, run gruntas remote {}.", n.name()))), "{name} at {}", level.name()),
-                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, message, interrupt, continue, read, changes, ledger, assistantRequest, not {name:?}"))), "{name} at {}", level.name()),
+                None => assert_eq!(got, Err(HostAnswer::refused("not_for_browser", format!("a browser may send only ping, lower, lists, decide, ring, showDecision, message, interrupt, continue, assistantRequest, read, changes, ledger, not {name:?}"))), "{name} at {}", level.name()),
             }
         }
         // Never refused for being a browser's when it is not one.
@@ -737,12 +737,15 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
 
 /// TG02 (D10): the default is steer, which takes what a browser took
 /// before the setting: ping, lists, decide, message and interrupt, and
-/// `lower`, taken at every level; and since the central store, `continue`
-/// (a take from the synced log, central state D18).
+/// `lower`, taken at every level; and since the chat (chat-first spec,
+/// D6, TC01), a request to the assistant; and a decision's card shown
+/// again in the person's own chat (D8), which answers nothing; and since
+/// the central store, `continue` (a take from the synced log, central
+/// state D18).
 #[test]
 fn tg02_the_default_is_steer_and_takes_what_a_browser_took_before() {
     assert_eq!(Remote::default(), Remote::Steer);
-    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt", "continue"]);
+    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "showDecision", "message", "interrupt", "continue", "assistantRequest"]);
     assert_eq!(Remote::Off.commands(), ["ping", "lower"]);
 }
 
@@ -936,4 +939,35 @@ fn as01_the_assistants_answers_go_through_the_answer_record_when_over_4_kb() {
             Some(r) => assert_eq!(host_command::open_record(&r, ID, &w.host.id(), &w.phone.id(), &keys(1), &c).unwrap(), answer),
         }
     }
+}
+
+/// TC06 (the chat-first Telegram spec, D14): a plan step or a rule answer
+/// may cite the chat message Gruntas carries out, as the assistant's: a
+/// message or an interrupt, never new work, and a message id Telegram
+/// gives. A browser never sends either.
+#[test]
+fn tc06_a_step_or_an_answer_on_the_chats_word_opens_as_the_assistants() {
+    let from = K::device(2, "studio").id();
+    let assistant = serde_json::json!({"kind": "agent", "role": "assistant"});
+    let chat = |m: i64| serde_json::json!({"epoch": 3, "cites": {"type": "chat", "message": m}});
+    let machine = "00".repeat(16);
+    let step = |s: serde_json::Value, m: i64| serde_json::json!({"type": "planStep", "step": s, "origin": assistant, "basis": chat(m)});
+    let message = serde_json::json!({"type": "message", "machine": machine, "session": GOD_SESSION, "text": "use Stripe"});
+    let interrupt = serde_json::json!({"type": "interrupt", "machine": machine, "session": GOD_SESSION});
+    let delegate = serde_json::json!({"type": "delegate", "machine": machine, "repository": "github.com/acme/app", "directory": "/src/app", "harness": "claude", "account": "claude:work", "model": "sonnet", "text": "go"});
+    let answer = |m: i64| serde_json::json!({"type": "ruleAnswer", "decision": DECISION, "choice": {"option": "a"}, "origin": assistant, "basis": chat(m)});
+    for ok in [step(message.clone(), 812), step(interrupt, 812), answer(812)] {
+        assert!(host_command::admit(ok.clone(), &from, None).is_ok(), "{ok}");
+        assert!(host_command::admit(ok, &from, Some(host_command::Browser { remote: Remote::Full, machine: "studio" })).is_err(), "never a browser's");
+    }
+    let refused = |c: serde_json::Value| match host_command::admit(c, &from, None) {
+        Err(HostAnswer::Refused { message, .. }) => message,
+        other => panic!("refused: {other:?}"),
+    };
+    assert!(refused(step(delegate, 812)).contains("delegated only by a plan the person approved"));
+    assert!(refused(step(message.clone(), 0)).contains("not one Telegram gives"));
+    assert!(refused(answer(-1)).contains("not one Telegram gives"));
+    // The person's own origin is the target's to give, never the command's.
+    let person = serde_json::json!({"type": "planStep", "step": message, "origin": {"kind": "person", "via": "telegram"}, "basis": chat(812)});
+    assert!(refused(person).contains("role assistant"));
 }

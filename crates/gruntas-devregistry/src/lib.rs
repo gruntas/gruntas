@@ -21,6 +21,7 @@
 
 mod artifacts;
 mod auth;
+mod chat;
 mod commands;
 mod conn;
 mod devices;
@@ -218,6 +219,9 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // The device's sealed announcement to the person's others (R-HOST-3),
         // signed by it.
         ("PUT" | "PATCH" | "DELETE", ["v1", "key", "device", "presence"]) => devices::presence(a, req),
+        // The designated machine's flag (the chat-first Telegram spec, D17),
+        // signed by it.
+        ("PUT", ["v1", "key", "device", "assistant"]) => chat::flag(a, req),
         // The device's sealed status board (R-STA-5), signed by it.
         ("PUT", ["v1", "key", "device", "status_board"]) => status::put_board(a, req),
         // The host's answer to a command it was delivered (R-HOST-4), signed
@@ -290,7 +294,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -298,7 +302,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
 
 /// What the stand-in serves in place of a person at the dashboard, and the
 /// reads only it has.
-fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
+fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
     let get = m == "GET" || m == "HEAD";
     match (m, segs) {
         ("POST", ["_settings", "devices", id, "revocation"]) => sync::revoke(a, req, id),
@@ -316,6 +320,10 @@ fn stand_in_route(a: &App, req: &Req, m: &str, segs: &[&str]) -> Resp {
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
+        // The chat as the test plays the person (`chat.rs`).
+        (_, ["_chat"]) if get => chat::seen(a),
+        ("POST", ["_chat", "updates"]) => chat::hold(a, req),
+        ("PUT", ["_chat", "outage"]) => chat::outage(a, req),
         _ => no_such_endpoint(),
     }
 }
@@ -347,6 +355,11 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("PUT", ["statistics", id]) => status::put_statistics(a, req, id),
         // A machine's ring, on its key alone (the Telegram spec, D7, D15).
         ("POST", ["rings"]) => rings::create(a, req),
+        // The chat, on the machine's key alone (the chat-first Telegram
+        // spec, RC01, RC02): `chat.rs`.
+        ("POST", ["chat", "sends"]) => chat::send(a, req),
+        (_, ["chat", "updates"]) if get => chat::updates(a, req),
+        ("DELETE", ["chat", "updates", id]) => chat::ack(a, req, id),
         // The person's ring preferences, from the Mini App (D8), signed by
         // one of their devices: a stand-in for the registry train's route.
         ("PUT", ["ring_preferences"]) => sync::signed(a, req, |a, req, _| rings::put_preferences(a, req)),

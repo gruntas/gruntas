@@ -254,6 +254,13 @@ impl BrowserDevice {
         out(&self.0.sign_preferences(user_id, &preferences, millis(now_ms)?).map_err(js)?)
     }
 
+    /// This Telegram account bound to the person (Telegram spec D15):
+    /// Telegram's launch data, signed as the PUT that binds it.
+    #[wasm_bindgen(js_name = signTelegramBinding, unchecked_return_type = "SignedRequest")]
+    pub fn sign_telegram_binding(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = initData)] init_data: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_telegram_binding(user_id, init_data, millis(now_ms)?).map_err(js)?)
+    }
+
     /// A permission prompt's input hash (Telegram spec D12): SHA-256 over
     /// `session`, `tool` and `input`'s RFC 8785 canonical form, lowercase
     /// hex, as the machine computes it. What an Allow approves (`approve`

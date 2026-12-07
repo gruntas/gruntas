@@ -261,7 +261,7 @@ impl Commands {
                 }
                 Ok((from, Ok(HostCommand::Ping { session }))) => {
                     // Answered here and now: nothing to run (D5).
-                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) };
+                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) };
                     let sealed = {
                         let mut s = me.lock();
                         s.keep(&id, Kept::Answer { from, answer });
@@ -332,7 +332,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
         HostAnswer::Lowered { setting, value } => eprintln!("gruntas: device {from} lowered {} to {} on this machine", setting.name(), value.escape_debug()),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) => {}
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -436,15 +436,20 @@ fn sent_at(created_at: &str) -> Instant {
 #[allow(clippy::too_many_arguments)]
 fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, sent: Instant, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
     let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
+    // Gruntas's acts on the chat's word (the chat-first Telegram spec, D14).
+    if super::acts::is_chat_act(&command) {
+        return tell(super::acts::answer(c, host, id, from, command));
+    }
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
-        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)) }),
+        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, host, from, request)),
         // What a ring's nonce names (the Telegram spec, D7): a hint for the
         // Mini App, never authority.
-        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now())),
+        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now(), super::remote::level(&c.sessions))),
+        HostCommand::ShowDecision { decision } => return tell(super::rings::show_answer(c.socket.parent().unwrap_or(Path::new("/")), &decision, jiff::Timestamp::now())),
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),

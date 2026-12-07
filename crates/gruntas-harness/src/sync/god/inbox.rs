@@ -1,12 +1,13 @@
-//! An interactive Claude Code session's steer inbox (GA05, D5).
+//! An interactive Claude Code or pi session's steer inbox (GA05, D5).
 //!
 //! The daemon appends each permitted steer as one JSON line to
 //! `<daemon dir>/inbox/<session id>.jsonl` (`path`), the daemon dir being
 //! its runtime directory (`crate::daemon::dir`, where its socket is). The
-//! plugin's mod reads that file every `POLL` with `$.fs.read` (no process
-//! spawned), delivers each line it has not delivered once, by `id`: a
-//! message with `$.prompt.submit`, framed with its origin; an interrupt
-//! with `$.turn.abort` on the live turn it tracks. It says what came of
+//! Claude Code plugin's mod (hooks/usage.ts) or the pi extension
+//! (npm/pi/src/inbox.ts) reads that file every `POLL` and delivers each
+//! line it has not delivered once, by `id`: a message as a prompt (or, in
+//! pi, a steer of the running turn), framed with its origin; an interrupt
+//! by aborting the running turn. It says what came of
 //! each as one JSON line of `Ack` in `<session id>.acks.jsonl` beside it
 //! (`acks_path`), which the daemon waits on to answer the command:
 //! `delivered`, or `nothingRunning` for an interrupt with no turn.
@@ -108,7 +109,8 @@ pub const ACK_WAIT: Duration = Duration::from_secs(10);
 
 /// How old a line may be and still be delivered; shorter than `ACK_WAIT`,
 /// so the mod never delivers a steer whose command was answered
-/// `cant_steer`. The mod holds the same bound (`STALE_MS`, hooks/usage.ts).
+/// `cant_steer`. The readers hold the same bound (`STALE_MS`, hooks/usage.ts
+/// and npm/pi/src/inbox.ts).
 pub const STALE: Duration = Duration::from_secs(8);
 
 /// How often the daemon looks for the ack.
@@ -120,14 +122,14 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `s` written to `session`'s inbox, then its ack waited for:
 /// `HostAnswer::Delivered`, or refused (`nothing_running`, `cant_steer`
-/// when no mod reads the inbox).
-pub(crate) fn deliver(c: &Config, session: &str, s: &Steer) -> HostAnswer {
+/// saying `unread` when nothing reads the inbox).
+pub(crate) fn deliver(c: &Config, session: &str, s: &Steer, unread: &str) -> HostAnswer {
     let Some(daemon) = c.socket.parent() else { return HostAnswer::refused(refusal::CANT_STEER, "this machine's daemon has no directory to keep an inbox in") };
-    deliver_in(daemon, session, s, ACK_WAIT)
+    deliver_in(daemon, session, s, ACK_WAIT, unread)
 }
 
 /// `deliver` in the daemon dir `daemon`, waiting `wait` for the ack.
-pub(crate) fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration) -> HostAnswer {
+pub fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration, unread: &str) -> HostAnswer {
     if !host_command::session_id_shaped(session) {
         return HostAnswer::refused(refusal::NO_SESSION, format!("{:?} is not a session id", session.escape_debug().to_string()));
     }
@@ -144,7 +146,7 @@ pub(crate) fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration
             };
         }
         if Instant::now() >= deadline {
-            return super::run::cant_steer(super::run::NO_MOD);
+            return super::run::cant_steer(unread);
         }
         std::thread::sleep(ACK_EVERY);
     }
@@ -292,10 +294,10 @@ mod tests {
             assert_eq!(refused, !permitted, "{setting} from {from}: {answer:?}");
             if permitted {
                 // Past the check, the session's kind picks the path (GA06's
-                // `run::target`); a Claude Code session's is the inbox.
+                // `run::target`); a Claude Code or pi session's is the inbox.
                 crate::steer::allow(crate::steer::read(&c.sessions), Some(&agent(from)), TARGET, &c.sessions).unwrap();
                 let s = Steer::Interrupt { id: ID.into(), origin: agent(from), at: jiff::Timestamp::now().to_string() };
-                deliver_in(&home.join("daemon"), TARGET, &s, Duration::ZERO);
+                deliver_in(&home.join("daemon"), TARGET, &s, Duration::ZERO, super::super::run::NO_MOD);
             }
             assert_eq!(inbox.exists(), permitted, "{setting} from {from}");
         }
@@ -326,14 +328,14 @@ mod tests {
         let daemon = home.join("daemon");
         let acker = mod_acks(daemon.clone(), ID, "delivered");
         let m = Steer::Message { id: ID.into(), text: "rebase first".into(), origin: agent(ATTENDED), at: jiff::Timestamp::now().to_string() };
-        assert_eq!(deliver_in(&daemon, TARGET, &m, Duration::from_secs(5)), HostAnswer::Delivered { session: TARGET.into() });
+        assert_eq!(deliver_in(&daemon, TARGET, &m, Duration::from_secs(5), super::super::run::NO_MOD), HostAnswer::Delivered { session: TARGET.into() });
         let Steer::Message { text, .. } = acker.join().unwrap() else { panic!("not the message") };
         assert_eq!(text, format!("<steer from {ATTENDED} on laptop, by an agent>\nrebase first\n</steer>"));
 
         let _ = std::fs::remove_file(acks_path(&daemon, TARGET));
         let acker = mod_acks(daemon.clone(), ID2, "nothingRunning");
         let i = Steer::Interrupt { id: ID2.into(), origin: agent(ATTENDED), at: jiff::Timestamp::now().to_string() };
-        let answer = deliver_in(&daemon, TARGET, &i, Duration::from_secs(5));
+        let answer = deliver_in(&daemon, TARGET, &i, Duration::from_secs(5), super::super::run::NO_MOD);
         acker.join().unwrap();
         assert!(matches!(&answer, HostAnswer::Refused { code, .. } if code == refusal::NOTHING_RUNNING), "{answer:?}");
         // Both lines still fresh: the mod has each, by id.
@@ -341,8 +343,9 @@ mod tests {
 
         let _ = std::fs::remove_file(acks_path(&daemon, TARGET));
         let silent = Steer::Interrupt { id: "0190f3c1-8a2b-4c4d-9e5f-0a1b2c3d4e61".into(), origin: agent(ATTENDED), at: "2026-01-01T00:00:00Z".into() };
-        let answer = deliver_in(&daemon, TARGET, &silent, Duration::ZERO);
-        assert!(matches!(&answer, HostAnswer::Refused { code, .. } if code == refusal::CANT_STEER), "{answer:?}");
+        let answer = deliver_in(&daemon, TARGET, &silent, Duration::ZERO, super::super::run::NO_EXTENSION);
+        // No ack in time: refused with the reason the session's kind gives.
+        assert_eq!(answer, super::super::run::cant_steer(super::super::run::NO_EXTENSION));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

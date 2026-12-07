@@ -6,6 +6,7 @@ use gruntas_client::lists::{Answerer, Choice, ListState, NewDecision};
 use gruntas_client::protocol::OriginKind;
 use gruntas_client::status::{TaskMetadata, TaskStatus};
 use std::cell::{Cell, RefCell};
+use gruntas_client::remote::Remote;
 
 const PROJECT: &str = "github.com/acme/app";
 const HOLDER: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
@@ -59,7 +60,7 @@ fn task(id: &str, state: TaskState) -> Task {
 /// publisher does.
 fn look_at(dir: &Path, watch: &mut changes::Watch, tasks: &[Task], record: Option<&AssistantRecord>, now: Timestamp) {
     watch.observe(dir, tasks, now);
-    observe(dir, tasks, record, &me(), now).unwrap();
+    observe(dir, tasks, record, &me(), false, now).unwrap();
 }
 
 /// A recording stand-in for the registry that can be down.
@@ -110,6 +111,17 @@ fn stand_in() -> (gruntas_devregistry::Running, gruntas_api::Client, DeviceId) {
     (registry, client, device.id())
 }
 
+/// The stand-in as a registry from before the chat: its chat routes answer 404.
+fn without_the_chat(registry: &gruntas_devregistry::Running) {
+    use std::io::{Read, Write};
+    let body = r#"{"gone":true}"#;
+    let mut conn = std::net::TcpStream::connect(registry.addr()).unwrap();
+    write!(conn, "PUT /_chat/outage HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    conn.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+}
+
 fn kept_rings(registry: &gruntas_devregistry::Running) -> serde_json::Value {
     use std::io::{Read, Write};
     let mut conn = std::net::TcpStream::connect(registry.addr()).unwrap();
@@ -156,14 +168,18 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     look_at(d, &mut w, &[], None, t3);
     look_at(d, &mut w, &[], None, plus(t3, 10));
 
+    // A registry without the chat: each ring goes content-free, as before it.
     let (registry, client, device) = stand_in();
+    without_the_chat(&registry);
     flush(d, &client, "Ada’s laptop", &device, plus(t3, 20)).unwrap();
     flush(d, &client, "Ada’s laptop", &device, plus(t3, 30)).unwrap();
     let kept = kept_rings(&registry);
     let got: Vec<(String, u64)> = kept["rings"].as_array().unwrap().iter().map(|r| (r["class"].as_str().unwrap().to_string(), r["count"].as_u64().unwrap())).collect();
     let mut got = got;
     got.sort();
-    let want = [("decision", 2), ("decision", 2), ("holder_gone", 1), ("list_failed", 1), ("list_finished", 1), ("rule_answer", 1)];
+    // dec-1's decision ring was still waiting when the rule answered it, so
+    // it went unsent: the rule's answer's ring says it instead.
+    let want = [("decision", 2), ("holder_gone", 1), ("list_failed", 1), ("list_finished", 1), ("rule_answer", 1)];
     assert_eq!(got, want.map(|(c, n)| (c.to_string(), n)), "{kept}");
     for r in kept["rings"].as_array().unwrap() {
         assert_eq!(r["machine"], "Ada-s-laptop");
@@ -263,11 +279,11 @@ fn tg06_a_nonce_opens_its_item_for_7_days() {
     let rang = Rang::default();
     flush(d, &rang, "laptop", &me(), t0).unwrap();
     let nonce = rang.sent.borrow()[0].nonce.clone();
-    assert_eq!(resolve(d, &nonce, plus(t0, 3600)), HostAnswer::Ring(Box::new(Rang_ { class: Class::Stalled, item, at: t0.to_string() })));
+    assert_eq!(resolve(d, &nonce, plus(t0, 3600), Remote::Answer), HostAnswer::Ring(Box::new(Rang_ { class: Class::Stalled, item, at: t0.to_string(), remote: Some("answer".into()) })));
     let unknown = |a: HostAnswer| matches!(a, HostAnswer::Refused { code, .. } if code == ring::UNKNOWN_RING);
-    assert!(unknown(resolve(d, &ring::nonce(), t0)));
-    assert!(unknown(resolve(d, "../../etc/passwd", t0)));
-    assert!(unknown(resolve(d, &nonce, t0 + ring::NONCE_KEPT + SignedDuration::from_secs(1))), "a week-old nonce");
+    assert!(unknown(resolve(d, &ring::nonce(), t0, Remote::Answer)));
+    assert!(unknown(resolve(d, "../../etc/passwd", t0, Remote::Answer)));
+    assert!(unknown(resolve(d, &nonce, t0 + ring::NONCE_KEPT + SignedDuration::from_secs(1), Remote::Answer)), "a week-old nonce");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -347,7 +363,7 @@ fn tg06_an_unreadable_file_is_not_saved_over() {
     let (outbox, nonces) = (std::fs::read(d.join(FILE)).unwrap(), std::fs::read(d.join(NONCES)).unwrap());
     std::fs::write(d.join(FILE), b"{not json").unwrap();
     assert!(ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "m".into() }, "f", t0).is_err());
-    assert!(observe(d, &[], None, &me(), t0).is_err());
+    assert!(observe(d, &[], None, &me(), false, t0).is_err());
     assert!(flush(d, &Rang::default(), "laptop", &me(), t0).is_err());
     assert_eq!(std::fs::read(d.join(NONCES)).unwrap(), nonces, "the nonces kept");
     std::fs::write(d.join(FILE), &outbox).unwrap();
@@ -397,4 +413,182 @@ fn tg05_a_held_prompt_rings_unattended_at_once_attended_after_2_minutes_once() {
     let items: Vec<Item> = rung.rung.iter().map(|k| k.item.clone()).collect();
     assert!(items.iter().all(|i| matches!(i, Item::Decision { decision, .. } if decision.starts_with("perm-"))), "{items:?}");
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// A stand-in registry that takes chat messages.
+#[derive(Default)]
+struct Chats(RefCell<Vec<gruntas_client::chat::ChatSend>>);
+
+impl Ringer for Chats {
+    fn ring(&self, _: &RingRequest) -> Result<(), Unsent> {
+        panic!("a ring that has content goes through the chat")
+    }
+    fn chat(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), Unsent> {
+        self.0.borrow_mut().push(m.clone());
+        Ok(())
+    }
+}
+
+/// TC03: a ring queued by the watch carries what its event is about: a
+/// reversible decision its question and an option button each, one not
+/// marked reversible one Face ID button, a failed list its title and the
+/// failed task's note; each labelled with machine, project and kind, in the
+/// ring's class. A registry without the chat gets the content-free ring
+/// (the tests above).
+#[test]
+fn tc03_a_ring_carries_its_content_and_buttons() {
+    use gruntas_client::chat::{Button, ChatSend};
+    let dir = scratch("content");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let t1 = plus(t0, 10);
+    lists(d, t1, |s| s.put(PROJECT, "train", claim("Train"), t1).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, t1, || "dec-1".into()).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", ask("cache", false), HOLDER, t1, || "dec-2".into()).map(|_| ()));
+    lists(d, t1, |s| s.put(PROJECT, "broken", claim("Broken"), t1).map(|_| ()));
+    look_at(d, &mut w, &[], None, t1);
+    let t2 = plus(t1, 10);
+    lists(d, t2, |s| s.set_state(PROJECT, "broken", ListState::Failed, t2).map(|_| ()));
+    look_at(d, &mut w, &[], None, t2);
+
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), plus(t2, 5)).unwrap();
+    let sent = chats.0.borrow();
+    let line = |m: &ChatSend| match m {
+        ChatSend::Message { label, .. } => label.as_ref().unwrap().line(),
+        _ => panic!(),
+    };
+    let by_kind = |k: &str| sent.iter().find(|m| line(m).ends_with(k)).unwrap_or_else(|| panic!("no {k}: {sent:?}"));
+    let reversible = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.first(), Some(Button::Press { .. })))).expect("a decision with option buttons");
+    let faceid = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"))).expect("a decision with one Face ID button");
+    assert_eq!(line(reversible), "studio · app · Decision");
+    assert!(matches!(reversible, ChatSend::Message { text, buttons, ring: Some(Class::Decision), .. } if *text == format!("**{LURE}**") && buttons.len() == 2));
+    assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(&format!("**{LURE}**"))));
+    assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
+}
+
+/// TC03: a decision's or a permission prompt's ring still waiting (the
+/// registry down, or backing off) when its decision is answered some other
+/// way, in the Mini App or at the terminal, or withdrawn, never goes out
+/// with buttons for a closed question; one whose decision is still open
+/// does, and so does a rule's answer's ring, which is about an answered
+/// decision. `withdraw`, which the chat's own answer calls, takes a rule's
+/// answer's ring too.
+#[test]
+fn tc03_a_waiting_ring_goes_unsent_once_its_decision_is_closed_however_it_was_answered() {
+    use gruntas_client::chat::ChatSend;
+    let dir = scratch("withdraw");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    lists(d, t0, |s| s.put(PROJECT, "train", claim("Train"), t0).map(|_| ()));
+    for id in ["dec-1", "dec-2", "dec-3", "dec-4"] {
+        lists(d, t0, |s| s.ask(PROJECT, "train", ask(id, true), HOLDER, t0, || id.into()).map(|_| ()));
+    }
+    let item = |id: &str| Item::Decision { decision: id.into(), project: PROJECT.into(), list: "train".into() };
+    let queue = |class: Class, id: &str, kind: &str| {
+        ring_saying(d, class, 1, item(id), &format!("{kind}:{id}"), t0, Some(chat::plain(None, kind, id))).unwrap();
+        rung_for(d, id).into_iter().next().unwrap().nonce
+    };
+    let answered_in_app = queue(Class::Decision, "dec-1", "Decision");
+    let withdrawn = queue(Class::Permission, "dec-2", "Permission");
+    let open = queue(Class::Decision, "dec-3", "Decision");
+    let by_rule = queue(Class::RuleAnswer, "dec-4", "Rule answer");
+
+    // The registry is down: every ring waits its backoff.
+    let rang = Rang::default();
+    rang.down.set(true);
+    assert!(flush(d, &rang, "studio", &me(), t0).is_err());
+
+    let t1 = plus(t0, 5);
+    let person = Answerer { user: "u".into(), device: "d".into(), kind: OriginKind::Person, session: None, via: None, role: None };
+    lists(d, t1, |s| s.answer("dec-1", &Choice::Option("a".into()), person.clone(), t1).map(|_| ()));
+    lists(d, t1, |s| s.resolve("dec-2", gruntas_client::lists::Resolution::Withdrawn, None, t1).map(|_| ()));
+    let by = Answerer { kind: OriginKind::Agent, role: Some(OriginRole::Assistant), ..person };
+    lists(d, t1, |s| s.answer("dec-4", &Choice::Option("a".into()), by, t1).map(|_| ()));
+
+    // Still backing off: nothing is sent, but the closed rings are gone.
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), t1).unwrap();
+    assert!(chats.0.borrow().is_empty());
+    let waiting: Vec<String> = load::<Outbox>(d, FILE).unwrap().waiting.into_iter().map(|w| w.nonce).collect();
+    assert_eq!(waiting, [open.clone(), by_rule.clone()], "{answered_in_app} and {withdrawn} dropped");
+
+    // The backoff over: the open decision's ring and the rule's answer's go.
+    flush(d, &chats, "studio", &me(), plus(t1, 600)).unwrap();
+    let sent: Vec<String> = chats
+        .0
+        .borrow()
+        .iter()
+        .map(|m| match m {
+            ChatSend::Message { text, .. } => text.clone(),
+            m => panic!("{m:?}"),
+        })
+        .collect();
+    assert_eq!(sent, ["dec-3", "dec-4"]);
+
+    // `withdraw` takes a rule's answer's ring, as an override in the chat does.
+    assert!(ring_saying(d, Class::RuleAnswer, 1, item("dec-4"), "rule_answer:dec-4:again", t1, Some(chat::plain(None, "Rule answer", "dec-4"))).unwrap());
+    withdraw(d, &rung_for(d, "dec-4").into_iter().map(|r| r.nonce).collect::<Vec<_>>()).unwrap();
+    assert!(load::<Outbox>(d, FILE).unwrap().waiting.is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// D8 (chat first): a decision's card reads at a glance, as the question in
+/// bold, one sentence of context and the options as buttons, the
+/// recommended one marked ★; and Gruntas shows it again on the person's
+/// word, as an answer (never a ring, so neither silent nor counted), with
+/// a fresh Face ID nonce each time. A closed decision, or an id no
+/// decision has, is refused in words.
+#[test]
+fn tc03_a_card_is_short_marks_the_recommendation_and_is_shown_again_on_asking() {
+    use gruntas_client::chat::{Button, ChatSend};
+    use gruntas_client::lists::Recommendation;
+    let dir = scratch("show");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let t1 = plus(t0, 10);
+    let long = "Stripe charges 2.9% and has the SDK we use. Adyen is cheaper at volume but needs a new contract.\nMore detail follows.".to_string();
+    let card = NewDecision { key: "pay".into(), question: "Which **payment** provider?".into(), context: Some(long), options: vec!["Stripe".into(), "Adyen".into()], reversible: true, recommendation: Some(Recommendation { option: "a".into(), why: "already integrated".into() }), ..NewDecision::default() };
+    let face = NewDecision { key: "drop".into(), question: "Drop the old table?".into(), options: vec!["Drop".into(), "Keep".into()], reversible: false, ..NewDecision::default() };
+    lists(d, t1, |s| s.put(PROJECT, "train", claim("Train"), t1).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", card, HOLDER, t1, || "dec-pay".into()).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", face, HOLDER, t1, || "dec-drop".into()).map(|_| ()));
+
+    // Shown on asking, before any ring went: as an answer, not a ring.
+    let t2 = plus(t1, 5);
+    assert!(matches!(show_answer(d, "dec-pay", t2), HostAnswer::Shown { decision } if decision == "dec-pay"));
+    assert!(matches!(show_answer(d, "dec-drop", t2), HostAnswer::Shown { .. }));
+    assert!(matches!(show_answer(d, "dec-none", t2), HostAnswer::Refused { code, .. } if code == "no_decision"));
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), plus(t2, 1)).unwrap();
+    let sent = chats.0.borrow().clone();
+    let pay = sent.iter().find(|m| matches!(m, ChatSend::Message { item: Some(gruntas_client::chat::ChatItem::Decision { decision }), .. } if decision == "dec-pay")).expect("the payment card");
+    let ChatSend::Message { text, buttons, ring, .. } = pay else { panic!() };
+    assert_eq!(text, "**Which payment provider?**\nStripe charges 2.9% and has the SDK we use.");
+    assert_eq!(*ring, None, "a card shown on asking is an answer, not a ring");
+    let labels: Vec<&str> = buttons.iter().filter_map(|b| if let Button::Press { text, .. } = b { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(labels, ["Stripe ★", "Adyen"]);
+    let drop_card = sent.iter().find(|m| matches!(m, ChatSend::Message { item: Some(gruntas_client::chat::ChatItem::Decision { decision }), .. } if decision == "dec-drop")).expect("the drop card");
+    let ChatSend::Message { text, buttons, .. } = drop_card else { panic!() };
+    assert_eq!(text, "**Drop the old table?**\nCan't be undone, so it takes Face ID. Options: Drop, Keep.");
+    let first = match buttons.as_slice() { [Button::FaceId { nonce, .. }] => nonce.clone(), b => panic!("{b:?}") };
+
+    // Asked again later: shown again, with a fresh nonce.
+    let t3 = plus(t2, 60);
+    assert!(matches!(show_answer(d, "dec-drop", t3), HostAnswer::Shown { .. }));
+    let again = Chats::default();
+    flush(d, &again, "studio", &me(), plus(t3, 1)).unwrap();
+    let second = again.0.borrow().iter().find_map(|m| match m { ChatSend::Message { buttons, .. } => match buttons.as_slice() { [Button::FaceId { nonce, .. }] => Some(nonce.clone()), _ => None }, _ => None }).expect("the card again");
+    assert_ne!(first, second);
+
+    // Once answered, it is no longer shown.
+    let by = Answerer { user: "u".into(), device: "d".into(), kind: OriginKind::Agent, session: None, via: None, role: None };
+    lists(d, t3, |s| s.answer("dec-pay", &Choice::Option("a".into()), by, t3).map(|_| ()));
+    assert!(matches!(show_answer(d, "dec-pay", plus(t3, 1)), HostAnswer::Refused { code, .. } if code == "no_decision"));
 }

@@ -23,7 +23,7 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 const OPERATIONS = [
   "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
-  "sealHostCommand", "approve", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "permissionInputHash",
+  "sealHostCommand", "approve", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "signTelegramBinding", "permissionInputHash",
   "storeOpen", "storeKeys", "storeFeed", "storeView", "storeCache", "storeAnswer", "storeUnsent", "lock",
 ];
 // What wasm-bindgen adds to every class, and to every module.

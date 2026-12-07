@@ -7,16 +7,19 @@
 //! `gruntas_client::relay_link`'s chains, so the relay and the registry only
 //! ever hold ciphertext (R-E2E-1).
 
+pub mod acts;
 pub mod announce;
 pub mod answers;
 pub mod assistant;
 pub mod auto;
 pub mod boards;
+pub mod chat;
 pub mod commands;
 pub mod designated;
 pub mod direct;
 pub mod feed;
 pub mod fleet;
+pub mod follow;
 pub mod god;
 pub mod handoff;
 pub mod host;

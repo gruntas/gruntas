@@ -32,7 +32,7 @@ pub struct Basis {
     pub cites: Cites,
 }
 
-/// The rule or the approved plan step a basis cites.
+/// The rule, the approved plan step or the chat message a basis cites.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cites {
@@ -40,6 +40,15 @@ pub enum Cites {
     Rule { rule: String },
     /// Step `index`, from 0, of the approved plan `plan`.
     Step { plan: String, index: u32 },
+    /// The chat message, by its Telegram id, whose words the act carries
+    /// out (the chat-first Telegram spec, D14): a message, an interrupt or
+    /// an answer to a reversible decision, as far as the message asks.
+    /// Carried by a `planStep` (a message or an interrupt) or a
+    /// `ruleAnswer`, judged by `chat_act` on designation, epoch, reach and
+    /// the `assistant` setting with no lease, rule or plan, then on the
+    /// target's `remote` as the person's act (`chat::ChatAct::admit`).
+    /// `rule_answer` and `plan_step` refuse it as the wrong basis.
+    Chat { message: i64 },
 }
 
 /// The machine's `assistant` setting (D12, R-AST-11), set on a terminal
@@ -184,19 +193,7 @@ impl std::fmt::Display for BasisRefusal {
 /// The checks every action shares (D12, D13): the setting, the origin, the
 /// sender, the epoch, the lease and the reach.
 fn sender(t: &Target<'_>, s: &Sent<'_>) -> Result<(), BasisRefusal> {
-    if t.setting == Setting::Off {
-        return Err(BasisRefusal::SettingOff);
-    }
-    if s.origin.kind != OriginKind::Agent || s.origin.role != Some(OriginRole::Assistant) {
-        return Err(BasisRefusal::NotAssistant);
-    }
-    let d = t.record.current().ok_or(BasisRefusal::Off)?;
-    if d.device != s.from.to_string() {
-        return Err(BasisRefusal::NotDesignated { designated: d.device.clone() });
-    }
-    if s.basis.epoch != t.record.epoch {
-        return Err(BasisRefusal::OldEpoch { sent: s.basis.epoch, current: t.record.epoch });
-    }
+    let d = designated(t, s)?;
     // A lease that does not read has lapsed; one that starts later than
     // this clock allows (the clock difference aside) is refused, so no
     // lease runs past 30 days from now.
@@ -210,10 +207,49 @@ fn sender(t: &Target<'_>, s: &Sent<'_>) -> Result<(), BasisRefusal> {
         Ok(at) => return Err(BasisRefusal::LeaseLapsed { lapsed: at.to_string() }),
         Err(_) => return Err(BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() }),
     }
+    in_reach(t, d)
+}
+
+/// The setting, the origin, the sender and the epoch: the designation the
+/// action came under.
+fn designated<'r>(t: &Target<'r>, s: &Sent<'_>) -> Result<&'r super::Designation, BasisRefusal> {
+    if t.setting == Setting::Off {
+        return Err(BasisRefusal::SettingOff);
+    }
+    if s.origin.kind != OriginKind::Agent || s.origin.role != Some(OriginRole::Assistant) {
+        return Err(BasisRefusal::NotAssistant);
+    }
+    let d = t.record.current().ok_or(BasisRefusal::Off)?;
+    if d.device != s.from.to_string() {
+        return Err(BasisRefusal::NotDesignated { designated: d.device.clone() });
+    }
+    if s.basis.epoch != t.record.epoch {
+        return Err(BasisRefusal::OldEpoch { sent: s.basis.epoch, current: t.record.epoch });
+    }
+    Ok(d)
+}
+
+fn in_reach(t: &Target<'_>, d: &super::Designation) -> Result<(), BasisRefusal> {
     if !d.reach.iter().any(|m| *m == t.machine.to_string()) {
         return Err(BasisRefusal::NotInReach);
     }
     Ok(())
+}
+
+/// An act on a chat message's word (the chat-first Telegram spec, D14): a
+/// message, an interrupt or an answer the person asked Gruntas for in the
+/// chat, judged on the setting, the origin, the sender, the epoch and the
+/// reach, with no lease, rule or plan: the person's word in the chat is
+/// its basis. The chat message's id is returned, for the act to record.
+/// What the act may do is then the target's `remote` level's, as the
+/// person's act (`chat::ChatAct::admit`), never what the command says.
+pub fn chat_act(t: &Target<'_>, s: &Sent<'_>) -> Result<i64, BasisRefusal> {
+    let d = designated(t, s)?;
+    in_reach(t, d)?;
+    match s.basis.cites {
+        Cites::Chat { message } => Ok(message),
+        _ => Err(BasisRefusal::WrongBasis),
+    }
 }
 
 /// An answer under a rule (D9), judged on the machine that owns

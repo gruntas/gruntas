@@ -446,7 +446,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let took = started.elapsed().as_secs_f64();
     let pong = match answer {
-        HostAnswer::Pong { session: s } => s,
+        HostAnswer::Pong { session: s, .. } => s,
         // An older gruntas there knows no ping.
         HostAnswer::Refused { code, message } => return Err(fail(if code == "unknown_command" { "host_outdated" } else { "host_refused" }, printable(&message))),
         _ => return Err(fail("bad_answer", format!("{name} answered the ping as something else"))),

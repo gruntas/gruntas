@@ -34,6 +34,8 @@ export interface Decision {
   openedAt: string;
   state: string;
   kind: string | null;
+  /** Whether the asking agent marked it reversible: one not marked takes Face ID from the chat (the chat-first Telegram spec, D3, D4). */
+  reversible: boolean;
   /** The answer's choice, and whether a rule gave it (the assistant answered). */
   answer: { option: string | null; text: string | null; byRule: boolean } | null;
   /** A permission prompt's tool and input as the machine holds them (D12), uncleaned: `input` null when it can only be denied. */
@@ -129,6 +131,7 @@ function decisionOf(d: unknown): Decision | null {
     openedAt: raw(d.openedAt),
     state: raw(d.state),
     kind: typeof d.kind === "string" ? d.kind : null,
+    reversible: d.reversible === true,
     answer: a ? { option: choice && typeof choice.option === "string" ? choice.option : null, text: choice && typeof choice.text === "string" ? clean(choice.text, 600) : null, byRule: by?.role === "assistant" } : null,
     // The tool and input exactly as the machine holds them: an Allow is approved over their hash. Shown cleaned.
     permission: p ? { tool: raw(p.tool), input: p.denyOnly === true ? null : (p.input ?? null), denyOnly: p.denyOnly === true || p.input === undefined || p.input === null } : null,

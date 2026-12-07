@@ -8,6 +8,9 @@
 // session starts; on Windows, where gruntas's hooks and daemon do not run, it
 // does nothing at all.
 //
+// It reads the session's steer inbox (./inbox.ts), so a message or an
+// interrupt from the phone, the dashboard or the god agent reaches it.
+//
 // It also gives pi the `gruntas` provider (./claude/): Claude turns run through
 // Claude Code on the session's gruntas account.
 
@@ -16,6 +19,7 @@ import { installClaude, installProvider, systemAccounts } from './claude/extensi
 import type { Claude, Runtime } from './claude/extension.ts'
 import { argv, LIMIT_MS, sessionEnd, sessionStart, stop, systemHost, toolEvent } from './hook.ts'
 import type { HookEvent, Host, Session } from './hook.ts'
+import { reader } from './inbox.ts'
 
 /** What the session-start hint says when gruntas is not on the PATH. */
 export const INSTALL_HINT = 'gruntas is not on the PATH, so this session is not registered with it. Install it: curl -fsSL https://gruntas.com/install | bash'
@@ -67,11 +71,44 @@ export function install(pi: ExtensionAPI, host: Host): void {
   /** Runs the hook without waiting on it: the host kills it past the limit, so none outlives it. */
   const fire = (event: HookEvent, payload: string) => void host.run(argv(event), payload, LIMIT_MS)
 
-  on('session_start', (e, ctx) => fire('SessionStart', sessionStart(session(ctx), e.reason)))
+  // The steer inbox, read from the session's start to its shutdown with
+  // that start's ctx. pi runs the factory again for every session it starts
+  // (a reload, a switch), so this instance sees one start and one shutdown.
+  let inbox: ReturnType<typeof reader> | undefined
+  let shut = false
+  // A manual compaction or a move in the tree, from its start until pi
+  // takes prompts again. session_compact comes before pi lets go of the
+  // compaction (its handlers still run), so pi seen idle ends one that
+  // worked; session_compact_failed and session_tree come after. A cancelled
+  // one has no end event: pi seen idle, or a run starting, ends it. (A run
+  // another extension starts mid-compaction ends it early too: rare, and
+  // better than refusing a whole run's steers after a cancelled move.)
+  let held = false
+  on('session_before_compact', e => void (e?.reason === 'manual' && (held = true)))
+  on('session_before_tree', () => void (held = true))
+  for (const end of ['session_compact_failed', 'session_tree', 'agent_start']) on(end, () => void (held = false))
+  on('session_start', (e, ctx) => {
+    const s = session(ctx)
+    fire('SessionStart', sessionStart(s, e.reason))
+    void host.run(argv('inbox'), '', LIMIT_MS).then(out => {
+      const dir = out?.trim()
+      if (shut || !dir?.startsWith('/')) return
+      inbox = reader(dir, s.id, {
+        sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
+        isIdle: () => ctx.isIdle(),
+        held: () => (held &&= !ctx.isIdle()),
+        abort: () => ctx.abort(),
+        notify: text => ctx.ui.notify(text, 'info'),
+      })
+      inbox.start()
+    })
+  })
   // A reload tears the runtime down and starts the same session again: its
   // SessionEnd, not waited on, could land after the new start and
   // deregister the session that is still running.
   on('session_shutdown', (e, ctx) => {
+    shut = true
+    inbox?.stop()
     if (e.reason !== 'reload') fire('SessionEnd', sessionEnd(session(ctx), e.reason))
   })
 

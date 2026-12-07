@@ -868,6 +868,7 @@ dependencies = [
  "gruntas-api",
  "gruntas-client",
  "jiff",
+ "serde",
  "serde_json",
  "sha2",
 ]

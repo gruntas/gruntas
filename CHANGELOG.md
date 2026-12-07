@@ -21,9 +21,9 @@ breaking changes may affect it without notice.
 
 ### Added
 
-- **The inbox and the Telegram Mini App read your decisions from the sealed
-  store.** They draw what this browser last saw at once, then catch up from
-  the registry's feed and follow it. An answer is a signed intent, unlocked
+- **The inbox reads your decisions from the sealed store.** It draws what
+  this browser last saw at once, then catches up from the registry's feed
+  and follows it. An answer is a signed intent, unlocked
   by your passkey or Face ID each time, and shows `Sent`, `Queued for
   <machine>`, then `Accepted by <machine>` or `Refused by <machine>:
   <reason>`. A machine on an older gruntas still shows through its board,
@@ -101,6 +101,194 @@ breaking changes may affect it without notice.
   the moment a command is sent to it; the check-in still delivers anything
   missed, and a command delivered both ways still runs once. Commands stay
   sealed to the machine they are for.
+
+## [2026.12.10] - 2026-12-07
+
+### Added
+
+- **Say how Gruntas's chat replies should read, in a file of your own.** Write
+  it in `~/.gruntas/chat-style.md` on the machine Gruntas runs on, in plain
+  words ("one line unless I ask why", "no bullets"). Gruntas reads it with
+  every message, so a change takes effect on your next message, with no
+  upgrade and no restart. Delete it to go back to Gruntas's own style.
+
+### Changed
+
+- **Gruntas's chat replies are skimmable.** By default a reply starts with
+  one bold line that answers you, then at most five one-line items; reasons
+  and next steps fold into a block you tap open. A greeting gets a greeting,
+  not a status report, and what's waiting is repeated only when you ask or it
+  changed.
+- **Quotes and tap-to-open blocks in the Telegram chat.** Lines starting
+  `> ` show as a quote and lines starting `>> ` as a collapsed block. If
+  Telegram ever refuses a message's formatting, it is sent again as plain
+  text instead of being lost.
+
+## [2026.12.9] - 2026-12-07
+
+### Changed
+
+- **The Telegram chat reads like a chat.** Bold, italics, code and bullets
+  now show as Telegram's own formatting instead of stars and backticks; a
+  link shows its address in plain sight. A decision comes as a short card:
+  the question in bold, one sentence of context, and its options as
+  buttons, the recommended one marked ★. Gruntas keeps its replies to a few
+  short lines and explains more only when you ask why.
+- **Ask Gruntas what needs you, and answer with a tap.** "What's waiting?"
+  now shows the open decisions as cards with their buttons (up to five at a
+  time), instead of a list of options to answer in words. A machine still
+  on an older version says to run `gruntas upgrade` there.
+
+## [2026.12.8] - 2026-12-07
+
+### Fixed
+
+- **@gruntas_bot knows your Telegram account once your phone is paired.**
+  The Gruntas Mini App never told the registry which Telegram account is
+  yours, so the bot answered everything with "This bot only works for the
+  person who paired it." and rang nobody. Now, each time you open the Mini App
+  and unlock it, it links the Telegram account that opened it (Telegram signs
+  which account that is) to you. Open the Mini App once after updating, from
+  the bot's menu button, to link a phone you already paired.
+
+## [2026.12.7] - 2026-12-07
+
+2026.12.6's release stopped before it was published; this is that release,
+with one fix.
+
+### Fixed
+
+- **A machine removed from your device list no longer asks the registry for
+  its keys from the chat.** The chat's threads now wait for the machine's
+  first announcement, as the assistant's does, so a removed machine stops
+  asking at once.
+- **A question a session asks right after your reply comes back as its
+  follow-up.** A session that opened a decision the moment it read your
+  message could ring it as a plain decision instead of answering your reply
+  with it; your message is now remembered before it is delivered.
+
+## [2026.12.6] - 2026-12-07
+
+**Write to @gruntas_bot as you would to a person.** It answers, steers your
+agents, and asks for Face ID only when an act widens what they may do. A ring
+carries the question with a button per answer: tap one, or reply in your own
+words. Anything else you write goes to Gruntas, which answers within seconds
+and can message or stop a session or answer a decision for you. A session you
+message tells you what it did. The Mini App is now only for confirming with
+Face ID, settings and pairing. Restart the server on each machine after
+updating (`gruntas server stop && gruntas server start`).
+
+### Added
+
+- **The Telegram chat now reaches your machines.** Each machine's daemon
+  reads what you did in the chat from the registry, a few seconds apart while
+  you are using it and less often when it is quiet. It hands each tap and
+  reply to the decision or session it is about, and free text to Gruntas on
+  the machine that runs it. Everything a machine says in the chat (rings,
+  "Answered: …", follow-ups, Gruntas's replies) goes out in order. If the
+  registry is down, nothing you wrote and nothing a machine said is lost: it
+  arrives once the registry is back. A message is never acted on twice, even
+  across a restart, and the daemon logs none of the chat's text. Before this,
+  the slices below worked only in tests.
+- **A ring in @gruntas_bot now says what it is about, and you can answer it
+  right there.** A decision arrives with its question and one button per
+  option; tap one, or reply in your own words, and the decision is answered
+  on its machine and the message becomes "Answered: Stripe." A decision its
+  agent didn't mark reversible shows only "Approve with Face ID", so it still
+  takes your phone's biometrics. Failed lists and plan steps give their
+  reason, a finished list its title, a waiting session its last status, and the
+  brief and the evening wrap arrive whole. A machine set to `gruntas remote
+  off` tells you in the chat which command to run to take answers again. Needs
+  a registry that carries the chat; machines on a registry without it ring as
+  before.
+- **Gruntas answers what you write in the Telegram chat.** On the machine that
+  runs Gruntas, free text from the chat starts a request at once, ahead of
+  scheduled runs, with typing shown and "Working on it…" past about 10 seconds.
+  It remembers the last 24 hours of the chat for follow-up questions, caps chat
+  requests at 200 a day (separate from `/gruntas`'s 30), and reads a session's
+  transcript or the ledger only on a machine at `remote full`. The machine
+  announces that it runs Gruntas when you turn it on, and withdraws it on `off`
+  or `move`.
+- **Gruntas acts on what you write in the Telegram chat.** "Tell the checkout
+  one to use Stripe", "stop the migration" or "answer the payment question with
+  Stripe" now messages that session, interrupts it, or answers that decision,
+  and Gruntas replies with what it did and to which session or decision,
+  labelled with its machine and project. If your words fit two sessions it asks
+  which one you mean and does nothing. Each act is checked by the machine it
+  lands on, as your own act from the chat: that machine's `assistant` setting,
+  whether Gruntas reaches it, and its `remote` level (`steer` to message or
+  stop a session, `answer` to answer a decision). A refusal is passed back in
+  words with the command that fixes it. A decision that isn't marked reversible
+  is never answered from the chat: its message comes again with the "Approve
+  with Face ID" button. Each act is in the assistant's ledger under the chat
+  message it came from.
+- **Reply to a session's message in the chat and hear back what it did.** A
+  reply to a bot message about a session reaches that session as a message
+  from you, marked as sent from Telegram, and the session's first outcome
+  after it (finished with its status summary, asking, or failed) comes back
+  in the chat, labelled with its machine and project. A question it asks
+  arrives with its option buttons instead of a separate ring. A session
+  gruntas can't steer (a Codex session) answers in one line why.
+- **The ring relay carries the chat both ways.** What you type to
+  @gruntas_bot, a reply to one of its messages and a tap on its buttons now
+  reach the registry, and the relay can send, edit and acknowledge messages
+  with their labels and buttons, show "typing…" and cut long text with a
+  visible "…". It still logs no message text. Messages that answer you no
+  longer count against the 30 rings an hour; a ring over the budget waits for
+  the next hour. The relay's webhook now takes `callback_query` updates too,
+  so a custodian re-runs the README's webhook step with the new
+  `allowed_updates`.
+
+### Changed
+
+- **Asking Gruntas from your phone works at `remote steer`, the default.**
+  Talking to Gruntas no longer needs `gruntas remote full` on the designated
+  machine; reading a session's transcript or the assistant's ledger still does.
+  This is the first step towards writing to @gruntas_bot as you would to a
+  person.
+- **The Gruntas Mini App is now three screens: Confirm, Settings and Pairing.**
+  The Needs you, Sessions and Gruntas tabs are gone: everyday answers move to
+  the chat. Confirm opens from an "Approve with Face ID" button in the chat on
+  one item (a plan, a rule, a permission's Allow, or a decision that can't be
+  undone), and one Face ID does it. If the machine's `remote` level is too low,
+  Confirm says which `gruntas remote` command to run there before asking for
+  Face ID; on a machine that's not up to date, it says to run `gruntas upgrade`.
+  Settings, from the bot's menu, holds what rings you, quiet hours, the sound
+  limit, and what your phone may do on each machine, which it can only lower.
+  Pairing completes as you type the code's last character, or you can scan the
+  QR code with Telegram instead. Light and dark follow Telegram's theme. The
+  desktop inbox at keys.gruntas.com/inbox is unchanged.
+
+## [2026.12.5] - 2026-12-06
+
+**Steer pi sessions too.** A message or an interrupt from your phone, the
+dashboard or another agent now reaches a pi session, as it does a Claude Code
+session. Restart pi after updating so it loads the new extension.
+
+### Added
+
+- **Steer pi sessions from your phone, the dashboard or the god agent.** A
+  message to a pi session now reaches it: a running turn takes it as a
+  steer, and an idle session starts a turn with it. An interrupt stops the
+  running turn, or says nothing is running. A message sent while you run
+  `/compact` or move in pi's session tree is refused with a reason, since
+  pi takes none then. Before, gruntas refused both
+  ("gruntas delivers nothing to pi yet"). The gruntas extension in pi reads
+  the session's steer inbox, as the Claude Code plugin does; restart pi
+  after updating gruntas so it loads the new extension. A pi still on the
+  old one is refused with a reason that says so.
+
+## [2026.12.4] - 2026-12-05
+
+**`gruntas telegram` opens the real bot.** Pairing a phone now opens
+@gruntas_bot, Gruntas's bot in Telegram.
+
+### Fixed
+
+- **`gruntas telegram`'s QR opens @gruntas_bot.** In 2026.12.3 it opened
+  t.me/GruntasBot, which isn't Gruntas's bot. If you scanned it, the pairing
+  went nowhere: run `gruntas telegram` again after upgrading. The Mini App
+  opened outside Telegram now names @gruntas_bot too.
 
 ## [2026.12.3] - 2026-12-04
 
