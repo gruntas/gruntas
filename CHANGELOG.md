@@ -102,6 +102,13 @@ breaking changes may affect it without notice.
   missed, and a command delivered both ways still runs once. Commands stay
   sealed to the machine they are for.
 
+### Security
+
+- **The JSON library is patched (RUSTSEC-2026-0649, RUSTSEC-2026-0650).**
+  `serde_json` before 1.0.157 could overflow the stack parsing deeply nested
+  input, and skipped validating a raw value deserialized from a map; 1.0.157
+  fixes both. Nothing else changes.
+
 ## [2026.12.10] - 2026-12-07
 
 ### Added
