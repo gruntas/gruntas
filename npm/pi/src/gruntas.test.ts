@@ -287,11 +287,20 @@ function inboxDir() {
   return { dir, put, acks, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
-/** The inbox's poll ticked until `until` holds (a poll still writing its last ack skips a tick), or 50 ticks. */
+/**
+ * The inbox's poll ticked until `until` holds (a poll still writing its last
+ * ack skips a tick), or 50 ticks. Between ticks it waits for the poll's file
+ * reads and writes, which finish on libuv's thread pool, not the event loop:
+ * a few milliseconds of real time each (setTimeout is not mocked), so a busy
+ * machine's slow disk can't make it give up early.
+ */
 async function tick(until: () => boolean) {
   for (let n = 0; n < 50 && !until(); n++) {
     mock.timers.tick(POLL_MS)
-    for (let i = 0; i < 20 && !until(); i++) await new Promise(r => setImmediate(r))
+    for (let i = 0; i < 20 && !until(); i++) {
+      await new Promise(r => setImmediate(r))
+      if (i % 4 === 3) await new Promise(r => setTimeout(r, 5))
+    }
   }
 }
 
