@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.8] - 2026-12-07
+
+### Fixed
+
+- **@gruntas_bot knows your Telegram account once your phone is paired.**
+  The Gruntas Mini App never told the registry which Telegram account is
+  yours, so the bot answered everything with "This bot only works for the
+  person who paired it." and rang nobody. Now, each time you open the Mini App
+  and unlock it, it links the Telegram account that opened it (Telegram signs
+  which account that is) to you. Open the Mini App once after updating, from
+  the bot's menu button, to link a phone you already paired.
+
 ## [2026.12.7] - 2026-12-07
 
 2026.12.6's release stopped before it was published; this is that release,

@@ -611,6 +611,20 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     assert.equal(s.tg.native.auths, 3);
     await again.close();
 
+    // Opened by Telegram with its launch data: once unlocked, this Telegram
+    // account is bound to the person (D15), by one PUT this device signed,
+    // carrying the launch data whole; without launch data, nothing is bound.
+    assert.ok(!s.urls.some((u) => u.includes("/telegram_binding")), "no launch data, no binding");
+    const initData = "query_id=AAH&user=%7B%22id%22%3A4242%7D&auth_date=1800000000&signature=sig&hash=0";
+    const bindings = [];
+    s.context.on("request", (r) => { if (r.url().endsWith("/telegram_binding")) bindings.push({ method: r.method(), body: r.postData(), signed: r.headers()["x-krowk-signature"] !== undefined }); });
+    const launched = await s.open(`tgWebAppData=${encodeURIComponent(initData)}&${opened}`);
+    await s.said(launched, "Ring me when");
+    await launched.waitForFunction(() => true);
+    for (let i = 0; i < 50 && !bindings.length; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(bindings.map((b) => ({ ...b, body: JSON.parse(b.body) })), [{ method: "PUT", body: { telegram_binding: { init_data: initData } }, signed: true }]);
+    await launched.close();
+
     // The blob without the token: another token (a swapped page's, or none) unwraps nothing.
     const kept = s.tg.native.token;
     for (const token of ["ab".repeat(32), ""]) {

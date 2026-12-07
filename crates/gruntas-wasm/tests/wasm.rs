@@ -89,6 +89,9 @@ impl Api for Wasm {
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String> {
         self.0.sign_request(method, target, now as f64).map(json).map_err(words)
     }
+    fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_telegram_binding(user, init_data, now as f64).map(json).map_err(words)
+    }
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
     }
@@ -142,6 +145,7 @@ scenarios!(
     a_paired_browser_does_not_pair_again,
     lock_wipes_and_the_slots_restore,
     signs_only_the_allowed_requests_over_the_registrys_lines,
+    signs_a_telegram_binding_as_the_put_that_binds_it,
     host_commands_are_built_sealed_and_signed_here,
     a_rotation_is_taken_up_only_as_the_list_commits_to_it,
     a_removed_browser_is_told_so,

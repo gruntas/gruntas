@@ -77,9 +77,11 @@ test("the device is named from Telegram's platform; Desktop and Web are not devi
 
 test("the launch fragment gives the platform and the pairing session, from either place Telegram puts it", () => {
   const s = "0123456789abcdef0123456789abcdef";
-  assert.deepEqual(launchParams(`#tgWebAppStartParam=${s}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`), { platform: "ios", session: s, theme: null });
+  assert.deepEqual(launchParams(`#tgWebAppStartParam=${s}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`), { platform: "ios", session: s, theme: null, initData: "" });
   const data = new URLSearchParams({ start_param: s, auth_date: "1", signature: "x" }).toString();
-  assert.deepEqual(launchParams(`#tgWebAppData=${encodeURIComponent(data)}&tgWebAppPlatform=android`), { platform: "android", session: s, theme: null });
+  assert.deepEqual(launchParams(`#tgWebAppData=${encodeURIComponent(data)}&tgWebAppPlatform=android`), { platform: "android", session: s, theme: null, initData: data });
+  // The launch data is kept whole, as Telegram signed it, for the binding (D15).
+  assert.equal(launchParams(`#tgWebAppData=${encodeURIComponent(data)}`).initData, data);
   assert.equal(launchParams(`#tgWebAppStartParam=ABCD-1234&tgWebAppPlatform=ios`).session, null, "a session id is 32 hex digits");
   assert.equal(secretFromToken("ab".repeat(32))?.length, 32);
   assert.equal(secretFromToken("ab".repeat(31)), null);

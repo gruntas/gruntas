@@ -238,6 +238,10 @@ pub enum CommandRequest {
 /// The ring preferences' route under the person (D8, the registry train's
 /// RT04; the development registry stands in).
 pub const PREFERENCES: &str = "ring_preferences";
+/// The person's Telegram binding (D15), PUT by `sign_telegram_binding` alone.
+pub const TELEGRAM_BINDING: &str = "telegram_binding";
+/// The longest launch data taken: Telegram's runs to a few hundred bytes.
+const TELEGRAM_LAUNCH_MAX: usize = 4096;
 
 /// The assistant as the Gruntas tab shows it (`Browser::open_assistant`).
 #[derive(Debug, Default, Serialize)]
@@ -833,6 +837,22 @@ impl Browser {
         preferences.check()?;
         let body = serde_json::json!({ "preferences": preferences }).to_string();
         self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{PREFERENCES}"), Some(body), now_ms)
+    }
+
+    /// This Telegram account bound to the person (the Telegram spec, D7,
+    /// D15): Telegram's launch data (`Telegram.WebApp.initData`, as Telegram
+    /// gave it to the Mini App) signed as the PUT that binds it. The registry
+    /// checks Telegram's own signature on it, and that it is fresh; this
+    /// device's signature says it is the person's.
+    pub fn sign_telegram_binding(&mut self, user_id: &str, init_data: &str, now_ms: i64) -> Result<SignedRequest, String> {
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        if init_data.is_empty() || init_data.len() > TELEGRAM_LAUNCH_MAX || init_data.chars().any(char::is_control) {
+            return Err("that is not Telegram's launch data".into());
+        }
+        let body = serde_json::json!({ "telegram_binding": { "init_data": init_data } }).to_string();
+        self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{TELEGRAM_BINDING}"), Some(body), now_ms)
     }
 
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
