@@ -19,6 +19,26 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Say how Gruntas's chat replies should read, in a file of your own.** Write
+  it in `~/.gruntas/chat-style.md` on the machine Gruntas runs on, in plain
+  words ("one line unless I ask why", "no bullets"). Gruntas reads it with
+  every message, so a change takes effect on your next message, with no
+  upgrade and no restart. Delete it to go back to Gruntas's own style.
+
+### Changed
+
+- **Gruntas's chat replies are skimmable.** By default a reply starts with
+  one bold line that answers you, then at most five one-line items; reasons
+  and next steps fold into a block you tap open. A greeting gets a greeting,
+  not a status report, and what's waiting is repeated only when you ask or it
+  changed.
+- **Quotes and tap-to-open blocks in the Telegram chat.** Lines starting
+  `> ` show as a quote and lines starting `>> ` as a collapsed block. If
+  Telegram ever refuses a message's formatting, it is sent again as plain
+  text instead of being lost.
+
 ## [2026.12.9] - 2026-12-07
 
 ### Changed
