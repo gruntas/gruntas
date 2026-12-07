@@ -127,6 +127,7 @@ async function unlock(): Promise<void> {
   const person = remembered();
   if (!person) return say("Gruntas", "Unlocked, but this phone doesn't know your account yet: pair it again with gruntas telegram.");
   republish(person.userId, stepUp);
+  bindTelegram(person.userId);
   if (outcome) {
     // A pairing's trouble a lock covered, said once.
     const said = outcome;
@@ -134,6 +135,28 @@ async function unlock(): Promise<void> {
     return say("This phone is paired", said, [button("secondary", "Continue", () => route(person.userId, person.fingerprint, person.pairedAt ?? null), { id: "continue" })]);
   }
   await route(person.userId, person.fingerprint, person.pairedAt ?? null);
+}
+
+/**
+ * This Telegram account bound to the person (D7, D15), once an unlock:
+ * Telegram's launch data, signed by this device, which the registry checks
+ * and binds; it replaces an earlier binding, so each open may do it. Until it
+ * is bound, the bot treats the person as a stranger and rings nobody. Not
+ * waited on: a refusal or a registry that can't be reached is tried again at
+ * the next unlock.
+ */
+let bound = false;
+function bindTelegram(userId: string): void {
+  if (bound || !launch.initData) return;
+  bound = true;
+  void (async () => {
+    try {
+      const signed = await vault.call<SignedRequest>("gruntasBindTelegram", { userId, initData: launch.initData });
+      await new Registry(registryOrigin()).send(signed);
+    } catch {
+      bound = false;
+    }
+  })();
 }
 
 /** The screen the launch asks for: Confirm on a ring's item, else Settings. */

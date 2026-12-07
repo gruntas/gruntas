@@ -8,6 +8,7 @@
 //   gruntasOpen {userId, record, recordRevision, notebook, notebookRevision}  the assistant, opened
 //   gruntasWrite {userId, sealed, revision, write, seed}  the assistant record changed, signed
 //   gruntasPreferences {userId, preferences}  the ring preferences, signed
+//   gruntasBindTelegram {userId, initData}    this Telegram account bound to the person (D15), signed
 //
 // A step-up write (a plan approved, a rule accepted or deleted, the lease
 // renewed, resume) is refused here without the approval seed a second Face
@@ -62,6 +63,11 @@ export function gruntasOp(k: Keys, m: Record<string, unknown>): Promise<unknown>
       const { userId, preferences } = m;
       if (!text(userId) || typeof preferences !== "object" || preferences === null) bad("gruntasPreferences takes a user and the preferences");
       return k.use((d) => d.signPreferences(userId, preferences as never, Date.now()));
+    }
+    case "gruntasBindTelegram": {
+      const { userId, initData } = m;
+      if (!text(userId) || !text(initData)) bad("gruntasBindTelegram takes a user and Telegram's launch data");
+      return k.use((d) => d.signTelegramBinding(userId, initData, Date.now()));
     }
     default:
       return undefined;

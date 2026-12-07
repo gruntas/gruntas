@@ -15,6 +15,13 @@ export interface Launch {
   session: string | null;
   /** Telegram's theme (`tgWebAppThemeParams`), as it sent it: the Mini App's light or dark follows it. */
   theme: unknown;
+  /**
+   * Telegram's launch data (`tgWebAppData`, what `Telegram.WebApp.initData`
+   * is), signed by Telegram, naming the Telegram user who opened the Mini App;
+   * empty outside Telegram. The registry binds that user to the person with
+   * it (D15).
+   */
+  initData: string;
 }
 
 const SESSION = /^[0-9a-f]{32}$/;
@@ -33,7 +40,7 @@ export function launchParams(hash: string): Launch {
   } catch {
     // No theme: the system's scheme stands.
   }
-  return { platform, session: start !== null && SESSION.test(start) ? start : null, theme };
+  return { platform, session: start !== null && SESSION.test(start) ? start : null, theme, initData: p.get("tgWebAppData") ?? "" };
 }
 
 /** The device Telegram on `platform` pairs as (D2), or null where it can't be one. */

@@ -479,6 +479,11 @@ export class BrowserDevice {
      */
     signRequest(method: string, target: string, nowMs: number): SignedRequest;
     /**
+     * This Telegram account bound to the person (Telegram spec D15):
+     * Telegram's launch data, signed as the PUT that binds it.
+     */
+    signTelegramBinding(userId: string, initData: string, nowMs: number): SignedRequest;
+    /**
      * What is held: public values only.
      */
     state(): State;
@@ -516,6 +521,7 @@ export interface InitOutput {
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_signTelegramBinding: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
     readonly browserdevice_takeWrites: (a: number, b: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
