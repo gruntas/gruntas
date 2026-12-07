@@ -319,10 +319,115 @@ export function cut(s: string, max: number): string {
   return `${s.slice(0, end)}…`;
 }
 
-/** A message's text as the relay sends it: its label's line, a line break, the text; cut. */
-function chatText(label: Label | undefined, text: string): string {
+/** A message's text as the relay sends it: its label's line, a line break, the text; drawn, and cut. */
+function chatText(label: Label | undefined, text: string): Drawn {
   const line = label ? [label.machine, label.project, label.session, label.kind].filter((p) => p !== undefined).join(" · ") : null;
-  return cut(line === null ? text : `${line}\n${text}`, TEXT_MAX);
+  return draw(line === null ? text : `${line}\n${text}`, TEXT_MAX);
+}
+
+/** A Telegram MessageEntity of the kinds the relay draws: presentation only, never a link. */
+export interface Entity {
+  type: "bold" | "italic" | "code" | "pre";
+  offset: number;
+  length: number;
+}
+
+/** A message's text with its formatting as Telegram's entities, offsets in UTF-16 code units. */
+export interface Drawn {
+  text: string;
+  entities: Entity[];
+}
+
+/** Telegram draws at most this many entities in a message. */
+const ENTITIES_MAX = 100;
+
+/**
+ * The few markdown marks Gruntas and the agents write, drawn as Telegram's own
+ * formatting rather than shown as symbols: `**bold**`, `*italic*`,
+ * `` `code` ``, ``` fenced blocks ```, and a line's leading `- ` or `* ` as a
+ * bullet. Only presentation: no link, no mention, nothing that acts; a mark
+ * without its pair stays as it was written. `[text](url)` becomes
+ * "text (url)", so a link's target is always in sight. Then cut to `max`,
+ * dropping or shortening what the cut reaches.
+ */
+export function draw(source: string, max: number): Drawn {
+  let out = "";
+  const entities: Entity[] = [];
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]!;
+    if (i > 0) out += "\n";
+    // A fenced block: its lines whole, as code.
+    if (/^\s*```/.test(line)) {
+      let j = i + 1;
+      while (j < lines.length && !/^\s*```\s*$/.test(lines[j]!)) j++;
+      if (j < lines.length) {
+        const block = lines.slice(i + 1, j).join("\n");
+        if (block.length) entities.push({ type: "pre", offset: out.length, length: block.length });
+        out += block;
+        i = j;
+        continue;
+      }
+    }
+    line = line.replace(/^(\s*)[-*] (?=\S)/, "$1• ").replace(/^#{1,6} (.+)$/, "**$1**");
+    line = line.replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,500})\)/g, "$1 ($2)");
+    out += inline(line, out.length, entities);
+  }
+  return fit({ text: out, entities: entities.slice(0, ENTITIES_MAX) }, max);
+}
+
+/** One line's inline marks drawn: its text, with each mark's entity pushed at `base` onwards. */
+function inline(line: string, base: number, entities: Entity[]): string {
+  let out = "";
+  let i = 0;
+  const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  while (i < line.length) {
+    const rest = line.slice(i);
+    // `code`: nothing inside it is a mark.
+    let m = /^`([^`\n]+)`/.exec(rest);
+    if (m) {
+      entities.push({ type: "code", offset: base + out.length, length: m[1]!.length });
+      out += m[1];
+      i += m[0].length;
+      continue;
+    }
+    // **bold**, its inside drawn too.
+    m = /^\*\*(?=\S)([^\n]*?\S)\*\*/.exec(rest);
+    if (m) {
+      const start = out.length;
+      out += inline(m[1]!, base + start, entities);
+      entities.push({ type: "bold", offset: base + start, length: out.length - start });
+      i += m[0].length;
+      continue;
+    }
+    // *italic*: not inside a word (2 * 3 * 4 stays as it is).
+    m = /^\*(?=[^\s*])([^*\n]*?[^\s*])\*/.exec(rest);
+    if (m && !word(line[i - 1]) && !word(line[i + m[0].length])) {
+      const start = out.length;
+      out += inline(m[1]!, base + start, entities);
+      entities.push({ type: "italic", offset: base + start, length: out.length - start });
+      i += m[0].length;
+      continue;
+    }
+    out += line[i];
+    i++;
+  }
+  return out;
+}
+
+/** `d` cut to `max` code units with a visible "…"; entities past the cut dropped, those across it shortened. */
+function fit(d: Drawn, max: number): Drawn {
+  const text = cut(d.text, max);
+  if (text === d.text) return d;
+  const end = text.length - 1;
+  const entities = d.entities.filter((e) => e.offset < end).map((e) => ({ ...e, length: Math.min(e.length, end - e.offset) })).filter((e) => e.length > 0);
+  return { text, entities };
+}
+
+/** A message's `text` and its `entities`, as the Bot API takes them: no parse mode, so nothing in the text is read as markup. */
+function said(label: Label | undefined, text: string): { text: string; entities?: Entity[] } {
+  const d = chatText(label, text);
+  return d.entities.length ? { text: d.text, entities: d.entities } : { text: d.text };
 }
 
 /** The inline keyboard: a pair of buttons side by side, more one to a row. */
@@ -352,7 +457,7 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
       }
       sent = await call(env, "sendMessage", {
         chat_id: r.chat,
-        text: chatText(r.label, r.text),
+        ...said(r.label, r.text),
         link_preview_options: { is_disabled: true },
         disable_notification: r.silent,
         ...(r.buttons.length ? { reply_markup: { inline_keyboard: keyboard(r.buttons, r.fingerprint) } } : {}),
@@ -365,7 +470,7 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
       sent = await call(env, "editMessageText", {
         chat_id: r.chat,
         message_id: r.message,
-        text: chatText(r.label, r.text),
+        ...said(r.label, r.text),
         link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [] },
       });

@@ -28,7 +28,7 @@ log "provider-only ${GRUNTAS_PI_PROVIDER_ONLY:-} account ${GRUNTAS_PI_ACCOUNT:-}
 log "pid $$"
 
 ALLOWED=""
-for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up message interrupt decide; do
+for t in status changes transcript lists decisions ledger records repository recommend propose_rule propose_plan answer follow_up message interrupt decide show_decisions; do
   ALLOWED="$ALLOWED${ALLOWED:+,}\"assistant_$t\""
 done
 TOOLS="${FAKE_PI_TOOLS-$ALLOWED}"

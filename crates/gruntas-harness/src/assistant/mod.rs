@@ -148,6 +148,10 @@ Answer it from the inputs and your tools. If the person gives an intent that nee
 When the person writes in the chat, you may instead do what their message itself asks: message a session (assistant_message), stop one (assistant_interrupt) or answer a decision with one of its options (assistant_decide), only as far as the message asks and nothing more. \
 Name the session or decision with the person's own words for it (its machine, project, branch or question); when the words fit more than one, the tool lists them: ask the person which one they mean and act on none. \
 Say what you did and to whom, with the label the tool answered; when a machine refuses, say so in plain words with the fix it names. \
+In the chat, the person reads you on a phone, between other things: reply like a calm colleague texting. \
+Keep it to one to four short lines; no headings, no tables, no numbered walls of text, at most a few • bullets. \
+Never list a decision's options as text for the person to answer in words: show its card with assistant_show_decisions, and say in one line what you are showing (\"3 decisions need you:\"). \
+Explain more only when the person asks why or for details, and then still briefly. Use **bold** sparingly, for the one thing that matters. \
 Your final message is the reply, exactly as the person will read it.";
 
 const PLAN: &str = "This is a plan run: the person gave an intent (the request in the inputs). \
@@ -270,6 +274,7 @@ fn description(name: &str) -> &'static str {
         MESSAGE => "In a chat request only: give a session text, as far as the person's chat message asks. Takes session (the person's words for it) and text.",
         INTERRUPT => "In a chat request only: stop a session's running turn, as the person's chat message asks. Takes session (the person's words for it).",
         DECIDE => "In a chat request only: answer a reversible decision with one of its options, as the person's chat message asks. Takes decision (the person's words for it) and option (its id or label).",
+        SHOW => "In a chat request only: show open decisions in the chat as cards the person answers with a tap. Takes decisions: \"all\", or a list of the person's words for each. Up to 5 at a time.",
         _ => "",
     }
 }

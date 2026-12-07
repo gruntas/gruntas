@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 
 /// The person's chat requests to Gruntas a day (D20).
 pub const CHAT_REQUESTS: u32 = 200;
+/// The most decision cards one reply shows: a phone's screenful.
+pub const MAX_SHOWN: usize = 5;
 /// How much of the chat a follow-up question has as context (D14).
 pub const CONTEXT: SignedDuration = SignedDuration::from_hours(24);
 /// The most of the chat's text handed to a run as context, newest kept.
@@ -218,7 +220,7 @@ impl Tools for Gated<'_> {
                     self.full("A transcript")?;
                     (self.read)(session, s("page"))
                 }
-                tool::MESSAGE | tool::INTERRUPT | tool::DECIDE => self.acts.call(name, arguments),
+                tool::MESSAGE | tool::INTERRUPT | tool::DECIDE | tool::SHOW => self.acts.call(name, arguments),
                 other => self.inner.call(other, arguments).await,
             }
         })
@@ -421,6 +423,35 @@ impl<'a> Acts<'a> {
                 let command = HostCommand::RuleAnswer(RuleAnswerRequest { decision: d.id.clone(), choice: Choice::Option(chosen.id.clone()), origin, basis: self.basis() });
                 self.asked(&o.machine, &command)?;
                 Ok(json!({ "answered": clean(&chosen.label), "decision": clean(&d.question), "to": label(o), "chatMessage": self.message }))
+            }
+            tool::SHOW => {
+                // Each decision's card, with its buttons, sent again by the
+                // machine that owns it, so the person answers with a tap.
+                let label = |o: &OpenDecision| Label { machine: self.name(&o.machine), project: Some(short(&o.decision.project)), session: None, kind: "Decision".into() }.line();
+                let text = |o: &OpenDecision| format!("{} {} {} {}", self.name(&o.machine), o.decision.project, o.decision.list, o.decision.question);
+                let wanted: Vec<&OpenDecision> = match arguments.get("decisions") {
+                    None => self.decisions.iter().collect(),
+                    Some(Value::String(w)) if w.trim().eq_ignore_ascii_case("all") => self.decisions.iter().collect(),
+                    Some(Value::Array(words)) => {
+                        let mut picked = Vec::new();
+                        for w in words.iter().filter_map(Value::as_str) {
+                            picked.push(self.one(&self.decisions, w, "decision", |o| &o.decision.id, text, label)?);
+                        }
+                        picked
+                    }
+                    _ => return Err(format!("{} takes decisions: \"all\", or a list of the person's words for each", tool::SHOW)),
+                };
+                if wanted.is_empty() {
+                    return Ok(json!({ "shown": [], "note": "no open decision waits on the person" }));
+                }
+                let (mut shown, mut not) = (Vec::new(), Vec::new());
+                for o in wanted.iter().take(MAX_SHOWN) {
+                    match self.asked(&o.machine, &HostCommand::ShowDecision { decision: o.decision.id.clone() }) {
+                        Ok(_) => shown.push(label(o)),
+                        Err(why) => not.push(json!({ "decision": label(o), "why": why })),
+                    }
+                }
+                Ok(json!({ "shown": shown, "notShown": not, "more": wanted.len().saturating_sub(MAX_SHOWN) }))
             }
             other => Err(format!("{other} is not one of the chat's acts")),
         }

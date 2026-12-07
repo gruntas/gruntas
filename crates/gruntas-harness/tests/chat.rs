@@ -181,7 +181,7 @@ fn tc03_a_tapped_option_answers_a_reversible_decision_and_the_ring_shows_the_ans
         label.as_ref().unwrap().line(),
         "studio · storefront · Decision"
     );
-    assert_eq!(text, "Which payment provider?");
+    assert_eq!(text, "**Which payment provider?**");
     assert_eq!(
         buttons
             .iter()
@@ -450,16 +450,16 @@ fn tc03_a_digest_has_one_button_per_folded_item_that_sends_it_in_full() {
     let (a, b) = (line(&one[0]), line(&two[0]));
     assert_eq!(
         a,
-        "studio · storefront · Decision — Which payment provider?"
+        "studio · storefront · Decision — **Which payment provider?**"
     );
     assert!(
-        b.starts_with("studio · storefront · Decision — Which payment provider?"),
+        b.starts_with("studio · storefront · Decision — **Which payment provider?**"),
         "{b}"
     );
     let ChatSend::Message { text, .. } = &one[0] else {
         panic!()
     };
-    assert_eq!(text, "Which payment provider?", "the ring in full");
+    assert!(text.starts_with("**Which payment provider?**"), "the ring in full: {text}");
 
     let long: String = (0..1200).map(|i| format!("line {i}\n")).collect();
     let spoken = gruntas_harness::sync::chat::plain(None, "Brief", &long);

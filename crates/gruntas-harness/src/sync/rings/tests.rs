@@ -465,8 +465,8 @@ fn tc03_a_ring_carries_its_content_and_buttons() {
     let reversible = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.first(), Some(Button::Press { .. })))).expect("a decision with option buttons");
     let faceid = sent.iter().find(|m| matches!(m, ChatSend::Message { buttons, .. } if matches!(buttons.as_slice(), [Button::FaceId { text, .. }] if text == "Approve with Face ID"))).expect("a decision with one Face ID button");
     assert_eq!(line(reversible), "studio · app · Decision");
-    assert!(matches!(reversible, ChatSend::Message { text, buttons, ring: Some(Class::Decision), .. } if text == LURE && buttons.len() == 2));
-    assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(LURE)));
+    assert!(matches!(reversible, ChatSend::Message { text, buttons, ring: Some(Class::Decision), .. } if *text == format!("**{LURE}**") && buttons.len() == 2));
+    assert!(matches!(faceid, ChatSend::Message { text, .. } if text.starts_with(&format!("**{LURE}**"))));
     assert_eq!(line(by_kind("· List failed")), "studio · app · List failed");
 }
 
@@ -534,4 +534,61 @@ fn tc03_a_waiting_ring_goes_unsent_once_its_decision_is_closed_however_it_was_an
     withdraw(d, &rung_for(d, "dec-4").into_iter().map(|r| r.nonce).collect::<Vec<_>>()).unwrap();
     assert!(load::<Outbox>(d, FILE).unwrap().waiting.is_empty());
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// D8 (chat first): a decision's card reads at a glance, as the question in
+/// bold, one sentence of context and the options as buttons, the
+/// recommended one marked ★; and Gruntas shows it again on the person's
+/// word, as an answer (never a ring, so neither silent nor counted), with
+/// a fresh Face ID nonce each time. A closed decision, or an id no
+/// decision has, is refused in words.
+#[test]
+fn tc03_a_card_is_short_marks_the_recommendation_and_is_shown_again_on_asking() {
+    use gruntas_client::chat::{Button, ChatSend};
+    use gruntas_client::lists::Recommendation;
+    let dir = scratch("show");
+    let d = dir.as_path();
+    let t0 = t("2026-12-02T10:00:00Z");
+    registered(d, &[HOLDER]);
+    let mut w = changes::Watch::default();
+    look_at(d, &mut w, &[], None, t0);
+    let t1 = plus(t0, 10);
+    let long = "Stripe charges 2.9% and has the SDK we use. Adyen is cheaper at volume but needs a new contract.\nMore detail follows.".to_string();
+    let card = NewDecision { key: "pay".into(), question: "Which **payment** provider?".into(), context: Some(long), options: vec!["Stripe".into(), "Adyen".into()], reversible: true, recommendation: Some(Recommendation { option: "a".into(), why: "already integrated".into() }), ..NewDecision::default() };
+    let face = NewDecision { key: "drop".into(), question: "Drop the old table?".into(), options: vec!["Drop".into(), "Keep".into()], reversible: false, ..NewDecision::default() };
+    lists(d, t1, |s| s.put(PROJECT, "train", claim("Train"), t1).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", card, HOLDER, t1, || "dec-pay".into()).map(|_| ()));
+    lists(d, t1, |s| s.ask(PROJECT, "train", face, HOLDER, t1, || "dec-drop".into()).map(|_| ()));
+
+    // Shown on asking, before any ring went: as an answer, not a ring.
+    let t2 = plus(t1, 5);
+    assert!(matches!(show_answer(d, "dec-pay", t2), HostAnswer::Shown { decision } if decision == "dec-pay"));
+    assert!(matches!(show_answer(d, "dec-drop", t2), HostAnswer::Shown { .. }));
+    assert!(matches!(show_answer(d, "dec-none", t2), HostAnswer::Refused { code, .. } if code == "no_decision"));
+    let chats = Chats::default();
+    flush(d, &chats, "studio", &me(), plus(t2, 1)).unwrap();
+    let sent = chats.0.borrow().clone();
+    let pay = sent.iter().find(|m| matches!(m, ChatSend::Message { item: Some(gruntas_client::chat::ChatItem::Decision { decision }), .. } if decision == "dec-pay")).expect("the payment card");
+    let ChatSend::Message { text, buttons, ring, .. } = pay else { panic!() };
+    assert_eq!(text, "**Which payment provider?**\nStripe charges 2.9% and has the SDK we use.");
+    assert_eq!(*ring, None, "a card shown on asking is an answer, not a ring");
+    let labels: Vec<&str> = buttons.iter().filter_map(|b| if let Button::Press { text, .. } = b { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(labels, ["Stripe ★", "Adyen"]);
+    let drop_card = sent.iter().find(|m| matches!(m, ChatSend::Message { item: Some(gruntas_client::chat::ChatItem::Decision { decision }), .. } if decision == "dec-drop")).expect("the drop card");
+    let ChatSend::Message { text, buttons, .. } = drop_card else { panic!() };
+    assert_eq!(text, "**Drop the old table?**\nCan't be undone, so it takes Face ID. Options: Drop, Keep.");
+    let first = match buttons.as_slice() { [Button::FaceId { nonce, .. }] => nonce.clone(), b => panic!("{b:?}") };
+
+    // Asked again later: shown again, with a fresh nonce.
+    let t3 = plus(t2, 60);
+    assert!(matches!(show_answer(d, "dec-drop", t3), HostAnswer::Shown { .. }));
+    let again = Chats::default();
+    flush(d, &again, "studio", &me(), plus(t3, 1)).unwrap();
+    let second = again.0.borrow().iter().find_map(|m| match m { ChatSend::Message { buttons, .. } => match buttons.as_slice() { [Button::FaceId { nonce, .. }] => Some(nonce.clone()), _ => None }, _ => None }).expect("the card again");
+    assert_ne!(first, second);
+
+    // Once answered, it is no longer shown.
+    let by = Answerer { user: "u".into(), device: "d".into(), kind: OriginKind::Agent, session: None, via: None, role: None };
+    lists(d, t3, |s| s.answer("dec-pay", &Choice::Option("a".into()), by, t3).map(|_| ()));
+    assert!(matches!(show_answer(d, "dec-pay", plus(t3, 1)), HostAnswer::Refused { code, .. } if code == "no_decision"));
 }

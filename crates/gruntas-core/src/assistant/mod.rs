@@ -827,10 +827,12 @@ pub mod tool {
     pub const INTERRUPT: &str = "assistant_interrupt";
     /// Answer a reversible decision on the chat message's word (D14).
     pub const DECIDE: &str = "assistant_decide";
+    /// Show decisions' cards in the chat, with their buttons (chat-first D8).
+    pub const SHOW: &str = "assistant_show_decisions";
 }
 
 /// The allow-list (D5): a run's tools equal this set exactly.
-pub const TOOLS: [&str; 16] = [
+pub const TOOLS: [&str; 17] = [
     tool::STATUS,
     tool::CHANGES,
     tool::TRANSCRIPT,
@@ -847,6 +849,7 @@ pub const TOOLS: [&str; 16] = [
     tool::MESSAGE,
     tool::INTERRUPT,
     tool::DECIDE,
+    tool::SHOW,
 ];
 
 /// Whether `tools`, the names a run reports, are the allow-list exactly:

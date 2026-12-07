@@ -59,6 +59,23 @@
       ]
     },
     {
+      "description": "A decision's card is on its way to the person's chat (`showDecision`).",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "shown"
+        }
+      },
+      "required": [
+        "type",
+        "decision"
+      ]
+    },
+    {
       "description": "The answer to a `ping`: empty for a machine, a session's status for\na session.",
       "type": "object",
       "properties": {

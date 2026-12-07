@@ -7,6 +7,7 @@
     {"type": "message", "command": {"type": "message", "session": "0190f3c2-0000-7000-8000-0000000000aa", "text": "rebase first", "origin": {"kind": "person"}}, "remote": "steer"},
     {"type": "interrupt", "command": {"type": "interrupt", "session": "0190f3c2-0000-7000-8000-0000000000aa", "origin": {"kind": "person"}}, "remote": "steer"},
     {"type": "ring", "command": {"type": "ring", "nonce": "0123456789abcdef0123456789abcdef"}, "remote": "answer"},
+    {"type": "showDecision", "command": {"type": "showDecision", "decision": "0190f3c2-0000-7000-8000-0000000000bb"}, "remote": "answer"},
     {"type": "lower", "command": {"type": "lower", "setting": "remote", "value": "off"}, "remote": "off"},
     {"type": "start", "command": {"type": "start", "cwd": "/w", "model": {"instance": "anthropic", "model": "m"}, "prompt": "hi"}, "remote": null},
     {"type": "take", "command": {"type": "take", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "cwd": "/w"}, "remote": null},
