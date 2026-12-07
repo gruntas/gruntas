@@ -400,7 +400,12 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         }
     }
     let notebook = d.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default();
-    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), ..Inputs::default() };
+    // A chat request reads as the person's chat style says (D8).
+    let style = match lane {
+        Lane::Chat(..) => c.gruntas_home.as_deref().map(crate::assistant::chat_style),
+        Lane::Person => None,
+    };
+    let inputs = Inputs { decisions: decisions.clone(), record: Some(d.record.clone()), notebook: Some(notebook.clone()), request: Some(asked::words(text)), style, ..Inputs::default() };
     let id = || gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>());
     let tools = asked::Asked::new(d.record.clone(), notebook, decisions, dir.to_path_buf(), format!("plan-{}", id()));
     // A chat run's tools are held to this machine's `remote` (R-TC-5, D6).

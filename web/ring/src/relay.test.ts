@@ -734,8 +734,45 @@ test("the relay logs no message bodies", async () => {
 
 test("the relay calls only the Bot API methods the chat needs, each through one call site", () => {
   const src = readFileSync(new URL("./relay.ts", import.meta.url), "utf8");
-  assert.deepEqual([...src.matchAll(/call\(env, "(\w+)"/g)].map((m) => m[1]).sort(), ["answerCallbackQuery", "editMessageText", "sendChatAction", "sendMessage", "sendMessage"]);
+  assert.deepEqual([...src.matchAll(/(?:call|plainIfRefused)\(env, "(\w+)"/g)].map((m) => m[1]).sort(), ["answerCallbackQuery", "editMessageText", "sendChatAction", "sendMessage", "sendMessage"]);
+  // The one call by a method's name is the formatting's fallback, which sends the method it was given.
+  assert.equal([...src.matchAll(/call\(env, method,/g)].length, 2);
   // The Bot API is reached in one place, and the registry in one.
   assert.equal([...src.matchAll(/fetch\(`/g)].length, 1);
   assert.equal([...src.matchAll(/fetch\(env\.CHAT_URL/g)].length, 1);
+});
+
+test("lines starting > are a quote and >> a collapsed one, each run of lines one entity, its inside still drawn", () => {
+  const d = draw("**2 things need you**\n- mintis: credentials\n>> Why: the first ship\n>> needs **them** now.\n> said before\nend\n>>\n>> again", 4096);
+  assert.equal(d.text, "2 things need you\n• mintis: credentials\nWhy: the first ship\nneeds them now.\nsaid before\nend\n\nagain");
+  const of = (type: string) => d.entities.filter((e) => e.type === type).map((e) => d.text.slice(e.offset, e.offset + e.length));
+  assert.deepEqual(of("expandable_blockquote"), ["Why: the first ship\nneeds them now.", "\nagain"]);
+  assert.deepEqual(of("blockquote"), ["said before"]);
+  assert.deepEqual(of("bold"), ["2 things need you", "them"]);
+  // A > inside a line, or with no space after it, is text.
+  assert.deepEqual(draw("a > b\n>x", 4096), { text: "a > b\n>x", entities: [] });
+});
+
+test("a formatting Telegram refuses is sent again as the same text with none: the message is never lost", async () => {
+  const seen: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    seen.push(body);
+    return "entities" in body
+      ? Response.json({ ok: false, description: "Bad Request: can't parse entities: wrong offset" }, { status: 400 })
+      : Response.json({ ok: true, result: { message_id: 7 } });
+  }) as typeof fetch;
+  const res = await send({ kind: "message", chat: 4242, text: "**Nothing needs you.**" });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { message: 7 });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1]!.text, "Nothing needs you.");
+  // Any other refusal is not retried.
+  seen.length = 0;
+  globalThis.fetch = (async (_: string, init?: RequestInit) => {
+    seen.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return Response.json({ ok: false, description: "Forbidden: bot was blocked by the user" }, { status: 403 });
+  }) as typeof fetch;
+  assert.notEqual((await send({ kind: "message", chat: 4242, text: "**x**" })).status, 200);
+  assert.equal(seen.length, 1);
 });

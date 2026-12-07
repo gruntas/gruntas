@@ -327,7 +327,7 @@ function chatText(label: Label | undefined, text: string): Drawn {
 
 /** A Telegram MessageEntity of the kinds the relay draws: presentation only, never a link. */
 export interface Entity {
-  type: "bold" | "italic" | "code" | "pre";
+  type: "bold" | "italic" | "code" | "pre" | "blockquote" | "expandable_blockquote";
   offset: number;
   length: number;
 }
@@ -344,8 +344,9 @@ const ENTITIES_MAX = 100;
 /**
  * The few markdown marks Gruntas and the agents write, drawn as Telegram's own
  * formatting rather than shown as symbols: `**bold**`, `*italic*`,
- * `` `code` ``, ``` fenced blocks ```, and a line's leading `- ` or `* ` as a
- * bullet. Only presentation: no link, no mention, nothing that acts; a mark
+ * `` `code` ``, ``` fenced blocks ```, a line's leading `- ` or `* ` as a
+ * bullet, lines starting `> ` as a quote and lines starting `>> ` as a
+ * collapsed quote the person taps open. Only presentation: no link, no mention, nothing that acts; a mark
  * without its pair stays as it was written. `[text](url)` becomes
  * "text (url)", so a link's target is always in sight. Then cut to `max`,
  * dropping or shortening what the cut reaches.
@@ -354,9 +355,15 @@ export function draw(source: string, max: number): Drawn {
   let out = "";
   const entities: Entity[] = [];
   const lines = source.split("\n");
+  // The quote the line before was in, if any: the next line of the same kind joins it.
+  let quote = null as Entity | null;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]!;
     if (i > 0) out += "\n";
+    const q = /^(>>?)(?: |$)/.exec(line);
+    const type = q ? (q[1] === ">>" ? "expandable_blockquote" : "blockquote") : null;
+    if (q) line = line.slice(q[0].length);
+    if (type === null || quote?.type !== type) quote = null;
     // A fenced block: its lines whole, as code.
     if (/^\s*```/.test(line)) {
       let j = i + 1;
@@ -371,8 +378,15 @@ export function draw(source: string, max: number): Drawn {
     }
     line = line.replace(/^(\s*)[-*] (?=\S)/, "$1• ").replace(/^#{1,6} (.+)$/, "**$1**");
     line = line.replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,500})\)/g, "$1 ($2)");
-    out += inline(line, out.length, entities);
+    const start = out.length;
+    out += inline(line, start, entities);
+    if (type !== null) {
+      if (quote) quote.length = out.length - quote.offset;
+      else entities.push((quote = { type, offset: start, length: out.length - start }));
+    }
   }
+  // A quote of nothing draws nothing.
+  for (let k = entities.length - 1; k >= 0; k--) if (entities[k]!.length === 0) entities.splice(k, 1);
   return fit({ text: out, entities: entities.slice(0, ENTITIES_MAX) }, max);
 }
 
@@ -440,6 +454,17 @@ function keyboard(buttons: Button[], fingerprint: string | undefined): unknown[]
   return rows.length <= 2 ? (rows.length ? [rows] : []) : rows.map((r) => [r]);
 }
 
+/**
+ * Sent with its formatting; sent again as the same text with none when
+ * Telegram refuses the formatting, so a drawing the relay got wrong costs
+ * the person the bold, never the message.
+ */
+async function plainIfRefused(env: Env, method: string, text: { text: string; entities?: Entity[] }, rest: Record<string, unknown>): Promise<Called> {
+  const sent = await call(env, method, { ...rest, ...text });
+  if (sent.status === 400 && text.entities && /entit/i.test(sent.description ?? "")) return call(env, method, { ...rest, text: text.text });
+  return sent;
+}
+
 async function chatSend(req: Request, env: Env): Promise<Response> {
   const refused = await registry(req, env);
   if (refused) return refused;
@@ -455,9 +480,8 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
         const retry = await take(env, r.chat);
         if (retry > 0) return held(retry);
       }
-      sent = await call(env, "sendMessage", {
+      sent = await plainIfRefused(env, "sendMessage", said(r.label, r.text), {
         chat_id: r.chat,
-        ...said(r.label, r.text),
         link_preview_options: { is_disabled: true },
         disable_notification: r.silent,
         ...(r.buttons.length ? { reply_markup: { inline_keyboard: keyboard(r.buttons, r.fingerprint) } } : {}),
@@ -467,10 +491,9 @@ async function chatSend(req: Request, env: Env): Promise<Response> {
     }
     case "edit":
       // An edit with an empty keyboard drops the message's buttons.
-      sent = await call(env, "editMessageText", {
+      sent = await plainIfRefused(env, "editMessageText", said(r.label, r.text), {
         chat_id: r.chat,
         message_id: r.message,
-        ...said(r.label, r.text),
         link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [] },
       });
