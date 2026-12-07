@@ -19,6 +19,19 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Changed
+
+- **The Telegram chat reads like a chat.** Bold, italics, code and bullets
+  now show as Telegram's own formatting instead of stars and backticks; a
+  link shows its address in plain sight. A decision comes as a short card:
+  the question in bold, one sentence of context, and its options as
+  buttons, the recommended one marked ★. Gruntas keeps its replies to a few
+  short lines and explains more only when you ask why.
+- **Ask Gruntas what needs you, and answer with a tap.** "What's waiting?"
+  now shows the open decisions as cards with their buttons (up to five at a
+  time), instead of a list of options to answer in words. A machine still
+  on an older version says to run `gruntas upgrade` there.
+
 ## [2026.12.8] - 2026-12-07
 
 ### Fixed

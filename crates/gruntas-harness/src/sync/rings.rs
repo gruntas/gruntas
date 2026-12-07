@@ -288,6 +288,45 @@ fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, e
     true
 }
 
+/// What showing a decision's card again came to.
+#[derive(Debug, PartialEq)]
+pub enum Shown {
+    /// Queued: it goes out with the next flush, as an answer to the person.
+    Queued,
+    /// No open decision by that id on this machine.
+    NotOpen,
+}
+
+/// The card of the open decision `decision` sent to the chat again (the
+/// chat-first spec, D8): when Gruntas is asked what waits, so the person
+/// answers with a tap rather than in words, and for a decision whose first
+/// card never reached them (one that opened before their Telegram was bound).
+/// A new nonce each time, so its Face ID button opens it; never silent and
+/// never counted as a ring, since it answers the person.
+pub fn show(dir: &Path, store: &Store, decision: &str, now: Timestamp) -> std::io::Result<Shown> {
+    let Some(d) = store.decisions().iter().find(|d| d.id == decision && d.state == DecisionState::Open) else { return Ok(Shown::NotOpen) };
+    let spoken = match d.permission {
+        Some(_) => return Ok(Shown::NotOpen),
+        None => Spoken { answer: true, ..chat::decision(d) },
+    };
+    with(dir, |n, o| queue(n, o, Class::Decision, 1, decision_item(d), &format!("shown:{}:{now}", d.id), now, Some(spoken)))?;
+    Ok(Shown::Queued)
+}
+
+/// `showDecision` answered (the chat-first spec, D8): `shown` once the card
+/// is queued, refused `no_decision` when no open decision here has that id.
+pub fn show_answer(dir: &Path, decision: &str, now: Timestamp) -> HostAnswer {
+    let store = match Store::read(dir, now) {
+        Ok(s) => s,
+        Err(e) => return HostAnswer::refused("host_failed", format!("this machine's lists could not be read: {e}")),
+    };
+    match show(dir, &store, decision, now) {
+        Ok(Shown::Queued) => HostAnswer::Shown { decision: decision.to_string() },
+        Ok(Shown::NotOpen) => HostAnswer::refused("no_decision", format!("no open decision {decision} on this machine")),
+        Err(e) => HostAnswer::refused("host_failed", format!("the card could not be kept to send: {e}")),
+    }
+}
+
 /// A nonce kept for `item` without a ring (a chat message's Face ID button
 /// opens the Mini App by it, D4): one per `event`, as a ring's is.
 pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timestamp) -> std::io::Result<String> {

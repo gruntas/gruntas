@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import relay, { ChatLimiter, PER_HOUR, TEXT_MAX, TEMPLATES, type Env, type LimiterNamespace } from "./relay.ts";
+import relay, { ChatLimiter, draw, PER_HOUR, TEXT_MAX, TEMPLATES, type Entity, type Env, type LimiterNamespace } from "./relay.ts";
 
 const SECRET = "r".repeat(40);
 const HOOK = "w".repeat(40);
@@ -490,13 +490,37 @@ test("an edit shows the answer and drops the buttons, typing and a press's ackno
   assert.deepEqual(calls.at(-1)!.body, { callback_query_id: "1234567890", text: "This was already answered." });
 });
 
-test("agent text is plain text with no markup and no preview, whatever it holds", async () => {
+test("agent text is never markup: no parse mode, no preview, no hidden link; only bold, italic and code are drawn", async () => {
   const hostile = "<a href='https://evil.example'>Click</a> *bold* [x](https://evil.example) https://evil.example";
   assert.equal((await send({ kind: "message", chat: 4242, label, text: hostile, buttons: [{ kind: "press", text: "<b>Stripe</b>", reference: "option:a" }] })).status, 200);
-  const body = calls.at(-1)!.body as Record<string, unknown>;
-  assert.equal(body.text, `studio · storefront · Decision\n${hostile}`);
+  const body = calls.at(-1)!.body as { text: string; entities: Entity[] } & Record<string, unknown>;
+  // The HTML stays as it was typed; a link's target is in sight, never behind its text.
+  assert.equal(body.text, "studio · storefront · Decision\n<a href='https://evil.example'>Click</a> bold x (https://evil.example) https://evil.example");
   assert.deepEqual(body.link_preview_options, { is_disabled: true });
-  for (const k of ["parse_mode", "entities"]) assert.ok(!(k in body), k);
+  assert.ok(!("parse_mode" in body));
+  assert.deepEqual(body.entities, [{ type: "italic", offset: body.text.indexOf("bold"), length: 4 }]);
+  assert.ok(body.entities.every((e) => ["bold", "italic", "code", "pre"].includes(e.type)));
+  // A text with nothing to draw carries no entities.
+  await send({ kind: "message", chat: 4242, text: "Nothing is stuck." });
+  assert.ok(!("entities" in (calls.at(-1)!.body as object)));
+});
+
+test("Gruntas's markdown is drawn as Telegram's formatting, in UTF-16 offsets, and what doesn't pair stays as typed", () => {
+  const d = draw("**3 decisions need you.**\n- Fix *now* ★\n* `cp -R` 👍 is **bold**\n2 * 3 * 4 and snake_case_name and **unpaired", 4096);
+  assert.equal(d.text, "3 decisions need you.\n• Fix now ★\n• cp -R 👍 is bold\n2 * 3 * 4 and snake_case_name and **unpaired");
+  const at = (t: string, s: string) => ({ offset: d.text.indexOf(s), length: s.length, type: t });
+  assert.deepEqual(d.entities.map((e) => ({ offset: e.offset, length: e.length, type: e.type })).sort((a, b) => a.offset - b.offset),
+    [at("bold", "3 decisions need you."), at("italic", "now"), at("code", "cp -R"), at("bold", "bold")]);
+  // The emoji is two UTF-16 units, so what follows it counts them.
+  assert.equal(d.text.indexOf("bold") - d.text.indexOf("👍"), 6);
+  const fenced = draw("Run:\n```\nmake check\nmake signoff\n```\nThen push.", 4096);
+  assert.equal(fenced.text, "Run:\nmake check\nmake signoff\nThen push.");
+  assert.deepEqual(fenced.entities, [{ type: "pre", offset: 5, length: "make check\nmake signoff".length }]);
+  assert.equal(draw("# Status", 4096).text, "Status");
+  // Cut: an entity the cut reaches is shortened, one past it dropped.
+  const long = draw(`**${"a".repeat(20)}** *tail*`, 10);
+  assert.equal(long.text, `${"a".repeat(9)}…`);
+  assert.deepEqual(long.entities, [{ type: "bold", offset: 0, length: 9 }]);
 });
 
 test("agent text is cut to Telegram's limit with a visible …, and a text that fits is whole", async () => {

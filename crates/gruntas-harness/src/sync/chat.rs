@@ -97,6 +97,10 @@ pub struct Spoken {
     /// goes to Gruntas with (D8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ChatItem>,
+    /// Sent in answer to the person (a card Gruntas showed again), not as a
+    /// ring: never silent, never counted against the ring budget (D18, D20).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
 }
 
 /// A button as a ring's content names it.
@@ -126,6 +130,12 @@ fn body(s: &str) -> String {
     cut(&lists::clean(s), chat::MAX_BODY)
 }
 
+/// Lines, each cleaned on its own, kept on lines of their own: a card reads
+/// as its question, its context and its note, not one run-on line.
+fn lines(ls: &[String]) -> String {
+    cut(&ls.iter().map(|l| lists::clean(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), chat::MAX_BODY)
+}
+
 fn label_of(d: &Decision) -> String {
     d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
 }
@@ -138,23 +148,52 @@ fn said(d: &Decision, choice: &Choice) -> String {
     }
 }
 
+/// The mark on the button of the option the agent recommends.
+pub const RECOMMENDED: &str = " ★";
+
 fn option_buttons(d: &Decision) -> Vec<Btn> {
-    d.options.iter().map(|o| Btn::Option { id: o.id.clone(), text: cut(&lists::clean(&o.label), chat::MAX_SHORT) }).collect()
+    let recommended = d.recommendation.as_ref().map(|r| r.option.as_str());
+    d.options
+        .iter()
+        .map(|o| {
+            let mark = if recommended == Some(o.id.as_str()) { RECOMMENDED } else { "" };
+            let room = chat::MAX_SHORT - mark.chars().count();
+            Btn::Option { id: o.id.clone(), text: format!("{}{mark}", cut(&lists::clean(&o.label), room)) }
+        })
+        .collect()
 }
 
-/// A decision's ring (D8): the question; its options as buttons when it
-/// is marked reversible, one Face ID button when it is not.
+/// The longest line of a decision's context shown on its card.
+const CONTEXT_LINE: usize = 160;
+
+/// A card's one line of context: the first sentence of what the agent said,
+/// on one line, cut short; none when it said nothing.
+fn context_line(d: &Decision) -> Option<String> {
+    let c = lists::clean(d.context.as_deref()?);
+    let line = c.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let first = line.find(". ").map_or(line, |i| &line[..=i]);
+    Some(cut(first, CONTEXT_LINE))
+}
+
+/// A decision's card (D8): the question, bold; one line of context; its
+/// options as buttons, the recommended one marked ★, when it is marked
+/// reversible, and one Face ID button when it is not. Bold is the relay's
+/// to draw (`**`), as Telegram's own formatting.
 pub fn decision(d: &Decision) -> Spoken {
     let buttons = if d.reversible { option_buttons(d) } else { vec![Btn::FaceId { text: "Approve with Face ID".into() }] };
-    let text = if d.reversible { body(&d.question) } else { body(&format!("{}\nOptions: {}", d.question, label_of(d))) };
-    Spoken { project: project_name(&d.project), kind: "Decision".into(), text, buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+    let mut card = vec![format!("**{}**", lists::clean(&d.question).replace("**", ""))];
+    card.extend(context_line(d).filter(|c| *c != lists::clean(&d.question)));
+    if !d.reversible {
+        card.push(format!("Can't be undone, so it takes Face ID. Options: {}.", label_of(d)));
+    }
+    Spoken { project: project_name(&d.project), kind: "Decision".into(), text: lines(&card), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false }
 }
 
 /// A rule's answer's ring: the answer, and the options to override it with.
 pub fn rule_answer(d: &Decision) -> Spoken {
     let given = d.answer.as_ref().map_or_else(|| "an answer".to_string(), |a| said(d, &a.choice));
     let text = body(&format!("Answered under your rule: {given}.\n{}", d.question));
-    Spoken { project: project_name(&d.project), kind: "Rule answer".into(), text, buttons: option_buttons(d), item: Some(ChatItem::Decision { decision: d.id.clone() }) }
+    Spoken { project: project_name(&d.project), kind: "Rule answer".into(), text, buttons: option_buttons(d), item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false }
 }
 
 /// A permission prompt's ring: the tool and its input; Deny, and Allow with
@@ -167,12 +206,12 @@ pub fn permission_prompt(d: &Decision, allow: bool) -> Option<Spoken> {
     if allow && !p.deny_only {
         buttons.push(Btn::FaceId { text: "Allow with Face ID".into() });
     }
-    Some(Spoken { project: project_name(&d.project), kind: "Permission".into(), text: body(&format!("{}: {input}", p.tool)), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }) })
+    Some(Spoken { project: project_name(&d.project), kind: "Permission".into(), text: body(&format!("{}: {input}", p.tool)), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false })
 }
 
 /// A message with no buttons and no item.
 pub fn plain(project: Option<String>, kind: &str, text: &str) -> Spoken {
-    Spoken { project, kind: kind.into(), text: text.to_string(), buttons: Vec::new(), item: None }
+    Spoken { project, kind: kind.into(), text: text.to_string(), buttons: Vec::new(), item: None, answer: false }
 }
 
 /// What the machine's `Label` is for a ring's `Spoken`.
@@ -210,7 +249,7 @@ pub fn messages(machine: &str, class: Class, nonce: &str, s: &Spoken) -> Vec<Cha
             } else {
                 Vec::new()
             };
-            ChatSend::Message { id: message_id(nonce, i), label: Some(label(machine, s)), text, buttons, item: if first { s.item.clone() } else { None }, ring: Some(class) }
+            ChatSend::Message { id: message_id(nonce, i), label: Some(label(machine, s)), text, buttons, item: if first { s.item.clone() } else { None }, ring: (!s.answer).then_some(class) }
         })
         .collect()
 }

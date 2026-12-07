@@ -135,6 +135,10 @@ pub enum HostCommand {
     /// `lists::Refusal`'s code. Who answered is the device that sent it, as
     /// this host opened it, never what the command says.
     Decide(DecideRequest),
+    /// The card of this machine's open decision `decision` sent to the
+    /// person's chat again (the chat-first Telegram spec, D8): so they
+    /// answer with a tap. Answered `shown`, or refused `no_decision`.
+    ShowDecision { decision: String },
     /// A file, the log or a diff of a list's repository (the assistant's
     /// D6), served by the list's owning daemon within D6's limits. Answered
     /// `repository`, or refused naming the limit.
@@ -580,7 +584,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 17] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring"];
+const KNOWN: [&str; 18] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -596,6 +600,8 @@ pub enum HostAnswer {
     Taken { session_id: String },
     /// Nothing started, or nothing moved. `message` is the fix line.
     Refused { code: String, message: String },
+    /// A decision's card is on its way to the person's chat (`showDecision`).
+    Shown { decision: String },
     /// The answer to a `ping`: empty for a machine, a session's status for
     /// a session.
     Pong {
@@ -782,6 +788,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Message { session: s, text, origin } => session(s).or_else(|| (text.trim().is_empty() || text.len() > MAX_STEER_TEXT).then(|| format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"))).or_else(|| agent_origin(origin, browser)),
         HostCommand::Interrupt { session: s, origin } => session(s).or_else(|| agent_origin(origin, browser)),
         HostCommand::Lists(q) => lists_unfit(q),
+        HostCommand::ShowDecision { decision } => (!session_id_shaped(decision)).then(|| format!("{:?} is not a decision id", decision.escape_debug().to_string())),
         HostCommand::Decide(d) => decide_unfit(d, browser),
         HostCommand::RepoRead(r) => repo_unfit(r),
         HostCommand::Ledger(q) => q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the ledger command names no page cursor this host takes".into()),

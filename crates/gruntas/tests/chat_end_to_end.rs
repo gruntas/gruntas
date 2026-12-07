@@ -352,7 +352,7 @@ fn tc08_the_chat_end_to_end_on_the_registry() {
     let ring = w.message(LAPTOP, "the decision's ring", |s| matches!(s, ChatSend::Message { item, .. } if is_item(item, &d1)));
     let ChatSend::Message { id: ring_id, label, text, buttons, ring: class, .. } = ring else { unreachable!() };
     assert_eq!(label.unwrap().line(), "laptop · app · Decision");
-    assert_eq!(text, "Merge the checkout branch first?");
+    assert_eq!(text, "**Merge the checkout branch first?**");
     assert_eq!(presses(&buttons), ["option:a", "option:b"]);
     assert!(class.is_some(), "a ring, held to the person's ring preferences");
 

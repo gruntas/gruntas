@@ -487,8 +487,8 @@ fn as01_decisions_take_a_kind_and_older_peers_read_the_new_fields() {
 /// reporting one more, one fewer or one twice is not.
 #[test]
 fn as01_the_allow_list_is_exactly_the_assistants_tools() {
-    assert_eq!(TOOLS.len(), 16);
-    assert_eq!(TOOLS.iter().collect::<std::collections::BTreeSet<_>>().len(), 16);
+    assert_eq!(TOOLS.len(), 17);
+    assert_eq!(TOOLS.iter().collect::<std::collections::BTreeSet<_>>().len(), 17);
     assert!(TOOLS.iter().all(|t| t.starts_with("assistant_")));
     assistant::exactly_allowed(TOOLS).unwrap();
     let mut more = TOOLS.to_vec();
