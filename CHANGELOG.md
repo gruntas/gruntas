@@ -19,16 +19,23 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.11] - 2026-12-07
+
+**Your sessions, lists and decisions live in one sealed store.** Every
+surface reads them from the registry instead of asking each machine, a list
+is one list across your machines, and an answer reaches a list whose machine
+is asleep. The registry sees only sealed bytes. Upgrade every machine: one on
+an older gruntas still shows, through its board, until it is.
+
 ### Added
 
 - **The inbox reads your decisions from the sealed store.** It draws what
   this browser last saw at once, then catches up from the registry's feed
-  and follows it. An answer is a signed intent, unlocked
-  by your passkey or Face ID each time, and shows `Sent`, `Queued for
-  <machine>`, then `Accepted by <machine>` or `Refused by <machine>:
-  <reason>`. A machine on an older gruntas still shows through its board,
-  marked `<machine> needs updating to show here live.` A push names only
-  `A decision needs you` or `An agent finished`, never what the record holds.
+  and follows it. An answer is a signed intent, unlocked by your passkey or
+  Face ID each time, and shows `Sent`, `Queued for <machine>`, then
+  `Accepted by <machine>` or `Refused by <machine>: <reason>`. A machine on
+  an older gruntas still shows through its board, marked `<machine> needs
+  updating to show here live.`
 - **Continue a session on another machine while its machine is off.** When
   the machine holding a session has been offline for ten minutes, the inbox
   offers to continue it on another of your machines, which picks the
