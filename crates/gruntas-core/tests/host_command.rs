@@ -738,11 +738,12 @@ fn tg02_a_host_takes_from_a_browser_what_its_remote_level_takes() {
 /// TG02 (D10): the default is steer, which takes what a browser took
 /// before the setting: ping, lists, decide, message and interrupt, and
 /// `lower`, taken at every level; and since the chat (chat-first spec,
-/// D6, TC01), a request to the assistant.
+/// D6, TC01), a request to the assistant; and a decision's card shown
+/// again in the person's own chat (D8), which answers nothing.
 #[test]
 fn tg02_the_default_is_steer_and_takes_what_a_browser_took_before() {
     assert_eq!(Remote::default(), Remote::Steer);
-    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "message", "interrupt", "assistantRequest"]);
+    assert_eq!(Remote::Steer.commands(), ["ping", "lower", "lists", "decide", "ring", "showDecision", "message", "interrupt", "assistantRequest"]);
     assert_eq!(Remote::Off.commands(), ["ping", "lower"]);
 }
 

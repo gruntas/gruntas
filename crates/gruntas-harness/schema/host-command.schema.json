@@ -213,6 +213,23 @@
       ]
     },
     {
+      "description": "The card of this machine's open decision `decision` sent to the\nperson's chat again (the chat-first Telegram spec, D8): so they\nanswer with a tap. Answered `shown`, or refused `no_decision`.",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "showDecision"
+        }
+      },
+      "required": [
+        "type",
+        "decision"
+      ]
+    },
+    {
       "description": "A file, the log or a diff of a list's repository (the assistant's\nD6), served by the list's owning daemon within D6's limits. Answered\n`repository`, or refused naming the limit.",
       "type": "object",
       "properties": {
