@@ -19,6 +19,8 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.10] - 2026-12-07
+
 ### Added
 
 - **Say how Gruntas's chat replies should read, in a file of your own.** Write
