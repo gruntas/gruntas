@@ -11,6 +11,7 @@ pub mod login;
 pub mod migrate;
 pub mod slug;
 pub mod spec;
+pub mod state;
 pub mod sync;
 pub mod tempfile;
 pub mod types;

@@ -19,6 +19,96 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **The inbox reads your decisions from the sealed store.** It draws what
+  this browser last saw at once, then catches up from the registry's feed
+  and follows it. An answer is a signed intent, unlocked
+  by your passkey or Face ID each time, and shows `Sent`, `Queued for
+  <machine>`, then `Accepted by <machine>` or `Refused by <machine>:
+  <reason>`. A machine on an older gruntas still shows through its board,
+  marked `<machine> needs updating to show here live.` A push names only
+  `A decision needs you` or `An agent finished`, never what the record holds.
+- **Continue a session on another machine while its machine is off.** When
+  the machine holding a session has been offline for ten minutes, the inbox
+  offers to continue it on another of your machines, which picks the
+  session up from its synced log (`gruntas sync take <id> --from-log`) on
+  the project's default branch. Uncommitted work on the sleeping machine
+  stays there.
+- **Answer a decision while its machine sleeps.** `gruntas decide` and the
+  `gruntas_decide` tool now write your answer as a signed, end-to-end
+  sealed intent to the store instead of asking the machine that holds the
+  list, and say where it stands: `Sent`, `Queued for <machine>`, then
+  `Accepted by <machine>` or `Refused by <machine>: <reason>`. The machine
+  hosting the list's holder judges an agent's answer exactly as before
+  (its `decide` and `steer` settings; never the asker or a session it
+  started, now also on another machine) and applies the answer that
+  stands the moment it is back. A person's answer replaces an agent's
+  until it is applied, and of two, the later wins; a person answers from
+  a terminal on the holder's own machine, or from the phone. Answers
+  expire after 7 days. Machines on an older gruntas are answered as
+  before.
+
+- **A list is one list across your machines.** With sync set up, a list
+  (`gruntas_list`) lives in your sealed store on the registry, one per
+  repository and key, instead of only on the machine that made it: the same
+  repository cloned over ssh on one machine and https on another names the
+  same list, two machines creating one key at once end with one list holding
+  both sets of tasks, a session moved to another machine keeps holding its
+  list, and a new session after a rollover takes it over. `gruntas_lists`
+  reads every machine's lists from the store without asking each machine. A
+  holder counts as live while its machine is online; one whose machine went
+  quiet can be taken over. The unfinished-list cap of 32 is now a project's,
+  not a machine's, and a list too large for the store (256 KiB sealed) is
+  refused saying so.
+
+- **`gruntas status` and `gruntas_status` read your sessions from one sealed
+  store.** Each machine now publishes every session's status as its own
+  signed, end-to-end sealed record, with a signed summary of what it holds
+  on each refresh; `gruntas status` and the `gruntas_status` tool read them
+  all at once and keep a sealed copy on this machine, instead of fetching
+  each machine's board in turn. A machine that stopped shows its sessions
+  as `Last known <age> ago`, health unknown and never working. If the
+  registry leaves out or rolls back a session record, status says so. A
+  machine on an older gruntas still shows, through its board, with
+  `<machine> needs updating to show here live`. Machines keep publishing
+  their boards for one more release.
+
+- **`gruntas_changes` and the assistant read your machines' change logs from
+  the same store.** Each machine publishes its last 24 hours of session
+  transitions, reports and list events as sealed segments its signed summary
+  names, so a session that went working → input-required → working between
+  two looks shows all three steps, and nothing is asked of any machine that
+  publishes there. A machine that is offline still lists its changes, up to
+  what it last published, marked `last known <age> ago`.
+
+- **List changes made while the registry is unreachable are sent when it is
+  back.** An agent keeps working on its list offline; its changes are kept
+  in an outbox beside `lists.json` (it survives a restart) and merged into
+  the one list on reconnect, task by task, so nothing becomes a duplicate.
+  If the list was taken over by another session meanwhile, the offline
+  changes are dropped and that session's next `gruntas_list` call says so.
+  On the first start with the store, the lists each machine already keeps
+  upload once: the same list on several machines becomes one, its tasks
+  merged and every open decision kept.
+
+### Changed
+
+- **Steering a session on another machine takes effect within a second or
+  two.** A message, interrupt, start, take or run sent to another of your
+  machines used to wait for that machine's next check-in with the registry,
+  up to 10 seconds away. Its daemon now holds a long-poll the registry answers
+  the moment a command is sent to it; the check-in still delivers anything
+  missed, and a command delivered both ways still runs once. Commands stay
+  sealed to the machine they are for.
+
+### Security
+
+- **The JSON library is patched (RUSTSEC-2026-0649, RUSTSEC-2026-0650).**
+  `serde_json` before 1.0.157 could overflow the stack parsing deeply nested
+  input, and skipped validating a raw value deserialized from a map; 1.0.157
+  fixes both. Nothing else changes.
+
 ## [2026.12.10] - 2026-12-07
 
 ### Added

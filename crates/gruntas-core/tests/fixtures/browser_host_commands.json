@@ -11,6 +11,7 @@
     {"type": "lower", "command": {"type": "lower", "setting": "remote", "value": "off"}, "remote": "off"},
     {"type": "start", "command": {"type": "start", "cwd": "/w", "model": {"instance": "anthropic", "model": "m"}, "prompt": "hi"}, "remote": null},
     {"type": "take", "command": {"type": "take", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "cwd": "/w"}, "remote": null},
+    {"type": "continue", "command": {"type": "take", "sessionId": "0190f3c2-0000-7000-8000-0000000000aa", "cwd": "", "fromLog": "github.com/acme/app"}, "remote": "steer"},
     {"type": "run", "command": {"type": "run"}, "remote": null},
     {"type": "read", "command": {"type": "read", "session": "0190f3c2-0000-7000-8000-0000000000aa"}, "remote": "full"},
     {"type": "changes", "command": {"type": "changes", "since": "2026-11-24T10:00:00Z"}, "remote": "full"},

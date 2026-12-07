@@ -23,7 +23,8 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 const OPERATIONS = [
   "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
-  "sealHostCommand", "approve", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "signTelegramBinding", "permissionInputHash", "lock",
+  "sealHostCommand", "approve", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "signTelegramBinding", "permissionInputHash",
+  "storeOpen", "storeKeys", "storeFeed", "storeView", "storeCache", "storeAnswer", "storeUnsent", "lock",
 ];
 // What wasm-bindgen adds to every class, and to every module.
 const GENERATED = ["free", "[Symbol.dispose]"];
@@ -68,7 +69,8 @@ if (/^    (get|set|readonly|static) /m.test(body) || /^    \w+:/m.test(body)) fa
 // What no operation may hand back: a key. The only bytes out are a slot's, a
 // pairing message, an ack and ciphertext-derived plaintext.
 const bytesOut = [...body.matchAll(/^    (\w+)\([^)]*\): (?:Uint8Array|[^;]*Key[^;]*)/gm)].map((m) => m[1]).sort();
-const expectedBytes = ["pairAcknowledge", "pairReceiveSpake", "pairStart"];
+// The store's cache: sealed records, pins and the sealed id key, nothing that opens without the user keys (central state D20).
+const expectedBytes = ["pairAcknowledge", "pairReceiveSpake", "pairStart", "storeCache"];
 if (bytesOut.join() !== expectedBytes.sort().join()) fail(`operations returning bytes: ${bytesOut} — expected ${expectedBytes}`);
 
 const wasmDts = fs.readFileSync(path.join(pkg, "gruntas_wasm_bg.wasm.d.ts"), "utf8");

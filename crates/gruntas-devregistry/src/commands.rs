@@ -2,7 +2,9 @@
 //! registry's HostCommand and its two controllers have them: bytes sealed
 //! to the target, delivered in the target's presence refresh until it
 //! answers, and the answer, sealed to the sender, read back by the sender
-//! alone. Ten minutes from sending, on the stand-in's clock, a command is
+//! alone. Each takes the next sequence of the person's state feed and wakes
+//! it, so the target's long-poll carries it at once (central state D20,
+//! R-CST-18; `state::feed`). Ten minutes from sending, on the stand-in's clock, a command is
 //! neither delivered nor answered; an hour past that it is gone.
 //!
 //! An answer too big for an answer goes in the command's answer record
@@ -60,9 +62,12 @@ pub fn send(app: &App, req: &mut Req, target: &str, by: &str) -> Resp {
             }
             return Err(error(409, "command_id_taken", &format!("command {id} was already sent with other bytes — send a new command with a fresh id"), None));
         }
-        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None };
+        let seq = s.sync.state.entry(who.person).or_default().advance();
+        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None, seq };
         let answer = created(&id, &command);
         s.sync.host_commands.insert(id, command);
+        drop(s);
+        app.woken.notify_all();
         Ok(Resp::json(201, &answer))
     };
     run().unwrap_or_else(|r| r)
@@ -181,14 +186,20 @@ pub fn show_record(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Re
 pub fn waiting(s: &SyncStore, device: &str, now: Timestamp) -> Json {
     let mut waiting: Vec<(&String, &HostCommand)> = s.host_commands.iter().filter(|(_, c)| c.target == device && c.answer.is_none() && c.expires_at > now).collect();
     waiting.sort_by_key(|(id, c)| (c.created_at, (*id).clone()));
-    let waiting = waiting
-        .into_iter()
-        .take(DELIVERED)
-        .map(|(id, c)| {
-            Json::map([("id", Json::str(id)), ("from", Json::str(&c.sender)), ("sealed", Json::str(hex(&c.sealed))), ("created_at", Json::str(rfc3339_nano(c.created_at)))])
-        })
-        .collect();
-    Json::Arr(waiting)
+    Json::Arr(waiting.into_iter().take(DELIVERED).map(|(id, c)| delivered(id, c)).collect())
+}
+
+/// A command as it is delivered to its target, in a presence refresh or
+/// the state feed.
+pub fn delivered(id: &str, c: &HostCommand) -> Json {
+    Json::map([("id", Json::str(id)), ("from", Json::str(&c.sender)), ("sealed", Json::str(hex(&c.sealed))), ("created_at", Json::str(rfc3339_nano(c.created_at)))])
+}
+
+/// What the state feed carries `device` past the cursor `since`: the
+/// commands sent it after it (every one waiting, from 0), unanswered and
+/// live.
+pub fn after<'a>(s: &'a SyncStore, device: &str, since: u64, now: Timestamp) -> impl Iterator<Item = (&'a String, &'a HostCommand)> {
+    s.host_commands.iter().filter(move |(_, c)| c.target == device && c.seq > since && c.answer.is_none() && c.expires_at > now)
 }
 
 /// The commands a device sent or was sent go when it stops acting.

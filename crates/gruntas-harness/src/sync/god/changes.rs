@@ -96,6 +96,14 @@ pub struct Watch {
     store: Option<(Stamp, Store)>,
 }
 
+impl Watch {
+    /// The changes logged, oldest first, as of the last look: what the
+    /// daemon publishes as its change log's segments (central state D21).
+    pub fn log(&self) -> &[Change] {
+        self.log.as_ref().map_or(&[], |l| &l.changes)
+    }
+}
+
 /// Which `lists.json` was read: each save puts a new file in place, so its
 /// inode tells one from the next, its time as well.
 type Stamp = (u64, std::time::SystemTime);
@@ -245,10 +253,17 @@ pub(crate) fn answer(c: &Config, since: &str) -> HostAnswer {
 /// record holds; `at`, the next `since`, the last of them (`since` itself
 /// when there are none).
 pub fn since_in(dir: &Path, since: &str) -> ChangesSince {
+    after(Log::load(dir).changes, since)
+}
+
+/// `log`'s changes (oldest first) after `since`, as many as an answer
+/// record holds, as `since_in` gives them: what a daemon's change log in
+/// the store reads as (central state D21).
+pub fn after(log: impl IntoIterator<Item = Change>, since: &str) -> ChangesSince {
     let from = since.parse::<jiff::Timestamp>().ok();
     let mut changes: Vec<Change> = Vec::new();
     let mut size = 0;
-    for change in Log::load(dir).changes {
+    for change in log {
         if from.is_some_and(|f| change.at.parse::<jiff::Timestamp>().is_ok_and(|t| t <= f)) {
             continue;
         }

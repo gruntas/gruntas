@@ -135,7 +135,7 @@ impl World {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: Some(presence::Form::Laptop),
+            form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 0,
         }
     }
@@ -168,7 +168,7 @@ impl Kept {
     }
 }
 
-fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
+pub fn paired<A: Api>(w: &mut World) -> (A, Kept, String) {
     let mut b = A::new(ORIGIN).unwrap();
     let mut kept = Kept::default();
     let id = w.pair(&mut b, None, &mut kept).unwrap();

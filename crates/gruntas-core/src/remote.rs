@@ -43,7 +43,9 @@ pub enum Remote {
 const ADDS: [(Remote, &[&str]); 4] = [
     (Remote::Off, &["ping", "lower"]),
     (Remote::Answer, &["lists", "decide", "ring", "showDecision"]),
-    (Remote::Steer, &["message", "interrupt", "assistantRequest"]),
+    // `continue`: a `take` from the synced log, its host asleep (central
+    // state D18).
+    (Remote::Steer, &["message", "interrupt", "continue", "assistantRequest"]),
     (Remote::Full, &["read", "changes", "ledger"]),
 ];
 

@@ -5,7 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// The registry's own max_upload_bytes.
 pub const DEFAULT_LIMIT_BYTES: i64 = 100 << 20;
@@ -167,6 +167,9 @@ pub struct Store {
 /// flags the process was started with.
 pub struct App {
     pub store: Mutex<Store>,
+    /// Notified on every write a long-poll waits for (the state feed,
+    /// R-CST-5); waited on with `store`'s guard.
+    pub woken: Condvar,
     pub limit_bytes: i64,
     pub site: String,
 }
@@ -185,6 +188,7 @@ impl App {
                 runs_open: 0,
                 clock,
             }),
+            woken: Condvar::new(),
             limit_bytes: if limit_bytes <= 0 { DEFAULT_LIMIT_BYTES } else { limit_bytes },
             site: site.to_owned(),
         }

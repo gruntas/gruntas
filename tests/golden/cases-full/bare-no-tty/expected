@@ -984,6 +984,14 @@ stdout:
               "required": true
             }
           ],
+          "flags": [
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
           "hidden": false
         },
         {
@@ -2060,6 +2068,14 @@ stdout:
           "name": "take",
           "usage": "gruntas sync take SESSION",
           "summary": "Move a live session here, uncommitted work and all",
+          "flags": [
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
           "hidden": true
         },
         {
@@ -3567,6 +3583,14 @@ tty:
               "required": true
             }
           ],
+          "flags": [
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
           "hidden": false
         },
         {
@@ -4643,6 +4667,14 @@ tty:
           "name": "take",
           "usage": "gruntas sync take SESSION",
           "summary": "Move a live session here, uncommitted work and all",
+          "flags": [
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
           "hidden": true
         },
         {

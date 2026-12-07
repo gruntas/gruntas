@@ -89,11 +89,20 @@ pub enum HostCommand {
     /// one of the directories the host announced and a clone of the
     /// session's repository: what `gruntas sync take` there does.
     /// `origin` is where the take came from (D7).
+    ///
+    /// With `from_log`, the canonical origin of the session's repository
+    /// (`presence::normalise_origin`), the host continues the session from
+    /// its synced log and pushed commits instead (central state D18): for
+    /// a session whose host is asleep, so no handoff can bundle its
+    /// uncommitted work, which stays there. `cwd` is then empty: the host
+    /// picks its own clone of that repository.
     Take {
         session_id: String,
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<Origin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_log: Option<String>,
     },
     /// A task a supervisor hands this host (R-ALLOC-3, D8–D14): run once,
     /// in a fresh worktree of the host's own clone of `origin`, from the
@@ -724,10 +733,13 @@ pub struct Browser<'a> {
 /// person's origin.
 pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<'_>>) -> Result<HostCommand, HostAnswer> {
     let kind = typed.get("type").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+    // A take from the synced log (central state D18) is what a browser may
+    // ask, as `continue`: a handoff's take it never sends.
+    let asked = if kind == "take" && typed.get("fromLog").is_some_and(|p| !p.is_null()) { "continue".to_string() } else { kind.clone() };
     if let Some(b) = browser
-        && !b.remote.takes(&kind)
+        && !b.remote.takes(&asked)
     {
-        return Err(match Remote::needed(&kind) {
+        return Err(match Remote::needed(&asked) {
             Some(needed) => HostAnswer::refused(refusal::REMOTE_TOO_LOW, format!("{0} doesn't take this from a phone. On {0}, run gruntas remote {1}.", b.machine, needed.name())),
             None => HostAnswer::refused(refusal::NOT_FOR_BROWSER, format!("a browser may send only {}, not {:?}", Remote::Full.commands().join(", "), kind.escape_debug().to_string())),
         });
@@ -768,6 +780,11 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
         && !session_id_shaped(session_id)
     {
         return Err(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string())));
+    }
+    if let HostCommand::Take { from_log: Some(project), .. } = &c
+        && (project.is_empty() || project.chars().count() > crate::lists::MAX_NOTE || crate::lists::clean(project) != *project)
+    {
+        return Err(HostAnswer::refused("bad_command", "a continue names no repository this host takes"));
     }
     if let Some(why) = god_unfit(&c, browser) {
         return Err(HostAnswer::refused("bad_command", why));

@@ -490,8 +490,8 @@ impl std::fmt::Display for Refusal {
                 Choice::Text(t) => write!(f, "already answered: {}", q(t)),
             },
             Refusal::AlreadyApplied { answer } => match answer {
-                Choice::Option(o) => write!(f, "already applied: the answer under a rule (option {}) was applied, so it can't be replaced", q(o)),
-                Choice::Text(t) => write!(f, "already applied: the answer under a rule ({}) was applied, so it can't be replaced", q(t)),
+                Choice::Option(o) => write!(f, "already applied: the answer the holder applied (option {}) can't be replaced", q(o)),
+                Choice::Text(t) => write!(f, "already applied: the answer the holder applied ({}) can't be replaced", q(t)),
             },
             Refusal::Closed { state, asked_again } => match asked_again {
                 Some(again) => write!(f, "the decision is {}; decision {again} asks again", if *state == DecisionState::Applied { "applied" } else { "withdrawn" }),

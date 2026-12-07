@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 26] = [
+const OPERATIONS: [&str; 33] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -33,6 +33,13 @@ const OPERATIONS: [&str; 26] = [
     "sign_preferences", // the ring preferences (Telegram D8)
     "sign_telegram_binding", // this Telegram account bound to the person (Telegram D15)
     "permission_input_hash", // what a permission prompt's Allow approves (Telegram D12)
+    "store_open",      // the central store from the browser's cache (central state D20)…
+    "store_keys",      // …its id key and the approval keys it takes…
+    "store_feed",      // …caught up from the feed…
+    "store_view",      // …drawn as it is now…
+    "store_cache",     // …and kept
+    "store_answer",    // a person's answer as a signed intent (central state D12, D15)
+    "store_unsent",    // …not shown Sent when the registry did not take it
     "lock",
 ];
 
@@ -57,8 +64,10 @@ fn brd_2_the_module_exports_exactly_the_listed_operations() {
         .collect();
     let device = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/device.rs")).unwrap();
     assert!(!device.contains("wasm_bindgen"), "src/device.rs exports nothing: only lib.rs says wasm_bindgen");
+    let store = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/store.rs")).unwrap();
+    assert!(!store.contains("wasm_bindgen"), "src/store.rs exports nothing: only lib.rs says wasm_bindgen");
     let sources: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert_eq!({ let mut s = sources.clone(); s.sort(); s }, ["device.rs", "lib.rs"], "a new source file is read by this test first: {sources:?}");
+    assert_eq!({ let mut s = sources.clone(); s.sort(); s }, ["device.rs", "lib.rs", "store.rs"], "a new source file is read by this test first: {sources:?}");
     assert_eq!(public, OPERATIONS, "the exported methods, in order");
     // The one exported type is the class.
     let structs: Vec<&str> = code.iter().filter_map(|l| l.trim().strip_prefix("pub struct ")).collect();

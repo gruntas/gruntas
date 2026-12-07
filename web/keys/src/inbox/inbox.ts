@@ -12,10 +12,11 @@
 // sets markup through any HTML sink. A button arms 800 ms after it shows while
 // the page is visible, and again from zero after the page was hidden (D2).
 
-import type { AssistantView, Board, CommandPost, HostAnswer, ListEntry, SignedRequest, State, StoredRecommendation } from "gruntas-wasm";
+import type { AnswerPut, AssistantView, Board, CommandPost, HostAnswer, ListEntry, SignedRequest, State, StoredRecommendation, StoreView } from "gruntas-wasm";
 import { ARM_AFTER_MS } from "../popup/popup.ts";
 import { clean, visible } from "../popup/confirmations.ts";
-import { asked, listsOf, needsYou, optionLabel, outcome, sessionsOf, shortSession, type Card, type Decision, type Machine, type Opened, type Session } from "./model.ts";
+import { asked, fromStore, listsOf, needsYou, optionLabel, outcome, sessionsOf, shortSession, storeLines, type Card, type Decision, type Machine, type Opened, type Session } from "./model.ts";
+import { Store, type StoreCache } from "./store.ts";
 
 export interface InboxDeps {
   /** Where the inbox draws: its tabs and panels go in here. */
@@ -32,9 +33,14 @@ export interface InboxDeps {
   gruntas?: HTMLElement;
   /** What a step-up asks for on this device: "Face ID", or "your passkey" at /inbox. */
   proof?: string;
+  /** Where the central store's cache is kept (central state D20): none keeps none, and each open reads it afresh. */
+  cache?: StoreCache;
   fetch?: typeof fetch;
   now?: () => number;
 }
+
+/** How often the store's view is drawn again with no news: an offline holder's age moves on. */
+const REDRAW_MS = 60_000;
 
 /** How long an act waits for the machine's answer. */
 const ANSWER_MS = 30_000;
@@ -139,6 +145,14 @@ export class Inbox {
   private tab: "needs" | "sessions" | "gruntas" | null = null;
   /** Why the device list was not brought up to date, if it was not. */
   private listProblem: string | null = null;
+  /** The central store, followed while the inbox is open (central state D20). */
+  private readonly store: Store;
+  /** The store's view as last drawn, and the machines read from it. */
+  private storeView: StoreView | null = null;
+  private storeOpened: Opened[] = [];
+  /** The machines read through their boards and `lists` answers (D22). */
+  private legacy: Opened[] = [];
+  private redrawTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(deps: InboxDeps) {
     this.d = deps;
@@ -153,6 +167,7 @@ export class Inbox {
     sessions.addEventListener("click", () => this.show("sessions"));
     gruntas.addEventListener("click", () => this.showGruntas());
     this.tabs = { needs, sessions, gruntas };
+    this.store = new Store({ call: deps.call, send: (r, signal) => this.send(r, signal), userId: deps.userId, cache: deps.cache });
     this.panel = el("section", { class: "panel" });
     this.panel.id = "panel";
     deps.root.replaceChildren(el("nav", { class: "tabs" }, needs, sessions, gruntas), this.panel);
@@ -161,6 +176,8 @@ export class Inbox {
 
   /** The inbox is put away (the keys locked): it stops listening. */
   close(): void {
+    this.store.close();
+    clearInterval(this.redrawTimer);
     clearTimeout(this.armTimer);
     document.removeEventListener("visibilitychange", this.visibility);
   }
@@ -169,6 +186,10 @@ export class Inbox {
 
   private get(target: string): Promise<Response> {
     return signedGet(this.link, target);
+  }
+
+  private send(r: SignedRequest, signal?: AbortSignal): Promise<Response> {
+    return this.fetcher(this.d.api + r.target, { method: r.method, headers: r.headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store", signal });
   }
 
   private get link(): Link {
@@ -228,17 +249,38 @@ export class Inbox {
   // ---------------------------------------------------------------- opening
 
   /** Everything read again, and drawn; on a ring (`?m=&r=`), its item opened if the machine names one this inbox holds (D7). */
-  async open(ring: { machine: string; nonce: string } | null = null): Promise<void> {
+  async open(ring: { machine: string; nonce: string } | null = null, item: string | null = null): Promise<void> {
+    this.store.close();
+    clearInterval(this.redrawTimer);
     this.panel.replaceChildren(el("p", { class: "hint" }, "Reading your machines…"));
+    // The store as the cache keeps it, drawn before the network answers (central state D20).
+    const cached = await this.store.cached().catch(() => null);
+    if (cached) {
+      this.useStore(cached);
+      this.machines = this.storeOpened;
+      this.show(this.tab === "sessions" ? "sessions" : "needs");
+    }
     const machines = await this.machinesListed();
     await this.assistant();
-    this.machines = await Promise.all(
-      machines.map(async (machine): Promise<Opened> => {
-        const [board, read] = await Promise.all([this.board(machine).catch(() => null), this.lists(machine)]);
-        return { machine, sessions: sessionsOf(board), ...read };
-      }),
+    const view = await this.store.catchUp().catch(() => null);
+    if (view) this.useStore(view);
+    else this.storeView = null;
+    const capable = new Set(this.storeView?.machines.filter((m) => m.capable).map((m) => m.device) ?? []);
+    if (!this.storeView) this.storeOpened = [];
+    // A machine with no head in the store is read as before, and marked as needing an update once others write there (D22).
+    this.legacy = await Promise.all(
+      machines
+        .filter((m) => !capable.has(m.id))
+        .map(async (machine): Promise<Opened> => {
+          const [board, read] = await Promise.all([this.board(machine).catch(() => null), this.lists(machine)]);
+          return { machine, sessions: sessionsOf(board), ...read, problem: read.problem ?? (capable.size > 0 ? `${machine.name} needs updating to show here live.` : null) };
+        }),
     );
+    this.machines = [...this.storeOpened, ...this.legacy];
     this.ringed = null;
+    // A push's link names a list's record: its open decision comes first (D10), a hint, never authority.
+    const pushed = item ? this.machines.flatMap((o) => o.decisions.filter((d) => d.store?.list === item && d.state === "open").map((d) => ({ machine: o.machine.id, decision: d.id }))) : [];
+    if (pushed[0]) this.ringed = pushed[0];
     if (ring) {
       // A hint, never authority: the item opens only if it is among what this inbox opened from that machine.
       const m = this.machines.find((o) => o.machine.id === ring.machine);
@@ -253,6 +295,28 @@ export class Inbox {
     const chosen = this.tab;
     this.show(this.ringed?.session ? "sessions" : "needs");
     if (chosen === "gruntas") this.showGruntas();
+    if (view) {
+      this.store.follow(view.cursor, (v) => this.storeChanged(v));
+      this.redrawTimer = setInterval(() => void this.store.view().then((v) => this.storeChanged(v), () => {}), REDRAW_MS);
+    }
+  }
+
+  /** The store's view taken: its machines and decisions, in place of the last view's. */
+  private useStore(v: StoreView): void {
+    this.storeView = v;
+    this.storeOpened = fromStore(v).opened;
+  }
+
+  /** A newer view of the store: drawn again, unless the person is writing or a card waits on its act. */
+  private storeChanged(v: StoreView): void {
+    this.useStore(v);
+    this.machines = [...this.storeOpened, ...this.legacy];
+    if (this.tab === "gruntas" || this.tab === null) return;
+    if (this.panel.querySelector("textarea, article[data-busy], .continue")) {
+      this.tabs.needs.textContent = `Needs you · ${needsYou(this.machines, this.recommendations).length}`;
+      return;
+    }
+    this.show(this.tab);
   }
 
   // ---------------------------------------------------------------- drawing
@@ -304,7 +368,11 @@ export class Inbox {
         if (d.id === this.ringed?.decision) card.dataset.ringed = "";
         if (c.recommendation) card.append(el("p", { class: "gruntas" }, `Gruntas recommends ${c.recommendation.option}. ${clean(c.recommendation.why, 600)}`));
         if (d.suggests) card.append(el("p", { class: "agent" }, `The agent suggests ${d.suggests.option}. ${d.suggests.why}`));
-        card.append(this.options(c.machine, d, card), this.ownWords(c.machine, d, card));
+        for (const line of storeLines(d)) card.append(el("p", { class: "progress" }, line));
+        // This browser's answer on its way: no second one from here until the holder rules (D19).
+        const pending = d.store?.answers.some((a) => a.mine && (a.state === "sent" || a.state === "queued"));
+        if (!pending) card.append(this.options(c.machine, d, card), this.ownWords(c.machine, d, card));
+        if (d.store?.continueOffered) card.append(this.continuing(d, card));
         return card;
       }
       case "override": {
@@ -378,7 +446,7 @@ export class Inbox {
   }
 
   private sessionCard(m: Machine, s: Session): HTMLElement {
-    const card = el("article", { class: "card", data: { kind: "session", session: s.id } }, el("p", { class: "kind" }, `${stateWord(s.state)} · ${shortSession(s.id)}`), el("p", {}, s.summary || "No word from it yet."));
+    const card = el("article", { class: "card", data: { kind: "session", session: s.id } }, el("p", { class: "kind" }, `${s.lastKnown ? `Last known ${s.lastKnown} ago` : stateWord(s.state)} · ${shortSession(s.id)}`), el("p", {}, s.summary || "No word from it yet."));
     if (s.id === this.ringed?.session && m.id === this.ringed.machine) card.dataset.ringed = "";
     card.append(el("p", { class: "actions" }, this.button("Read", () => this.read(m, s.id, card)), this.button("Message", () => this.compose(m, s.id, card)), this.button("Interrupt", () => this.steer(m, card, { type: "interrupt", session: s.id }, "Interrupted."))));
     return card;
@@ -426,7 +494,7 @@ export class Inbox {
     // The card it was sent from, and the one drawn in its place since (a tab switched meanwhile).
     const now = key ? [...this.panel.querySelectorAll<HTMLElement>("article[data-busy]")].find((c) => waitKey(c) === key) : undefined;
     for (const c of new Set([card, ...(now ? [now] : [])])) {
-      c.querySelectorAll(".actions, .own, .reply").forEach((n) => n.remove());
+      c.querySelectorAll(".actions, .own, .reply, .continue").forEach((n) => n.remove());
       delete c.dataset.busy;
       c.append(el("p", { class: ok ? "done" : "refused" }, line));
     }
@@ -439,10 +507,60 @@ export class Inbox {
   }
 
   private async decide(m: Machine, d: Decision, card: HTMLElement, choice: { option: string } | { text: string }, label: string): Promise<void> {
+    if (d.store) return this.storeDecide(d, card, choice, label);
     this.busy(card);
     const a = await this.command(m.id, { type: "decide", decision: d.id, choice }).catch((e) => ({ type: "refused", code: "failed", message: errorWords(e) }) as HostAnswer);
     this.decided(m, a);
     this.settle(card, a, label);
+  }
+
+  /**
+   * An answer to a decision in the store (central state D12, D15, D19): a fresh passkey or Face ID ceremony, its
+   * approval key's signature over the intent the worker seals, the intent written once, and Sent; the feed then
+   * shows it Queued for the holder's machine, then Accepted or Refused by it.
+   */
+  private async storeDecide(d: Decision, card: HTMLElement, choice: { option: string } | { text: string }, label: string): Promise<void> {
+    this.busy(card);
+    let a: HostAnswer;
+    let put: AnswerPut | null = null;
+    try {
+      const seed = await this.d.stepUp(`Answer ${clean(label, 60)} for ${d.store?.holder ?? "your machine"}`);
+      put = await this.d.call<AnswerPut>("inboxStoreAnswer", { userId: this.d.userId, list: d.store!.list, decision: d.id, choice, seed }, [seed.buffer as ArrayBuffer]);
+      const sent = await this.send(put.request);
+      a = sent.ok ? { type: "delivered", session: "" } : { type: "refused", code: "registry", message: `The registry didn't take it (${sent.status}).` };
+    } catch (e) {
+      a = { type: "refused", code: "failed", message: `It wasn't sent: ${errorWords(e)}` };
+    }
+    // Not taken: not shown Sent, so the person can answer again.
+    if (put && a.type === "refused") await this.d.call("inboxStoreUnsent", { answer: put.answer }).catch(() => {});
+    this.settle(card, a, "Sent");
+    const v = await this.store.view().catch(() => null);
+    if (v) this.useStore(v);
+  }
+
+  /**
+   * An offline holder's session continued on another machine (central state D18): with its machine asleep no
+   * handoff can bundle its uncommitted work, so the confirmation says it stays there; the session goes on from
+   * its synced log and pushed commits, in the chosen machine's clone, and its list follows it.
+   */
+  private continuing(d: Decision, card: HTMLElement): HTMLElement {
+    const s = d.store!;
+    const wrap = el("div", { class: "continue" });
+    const open = this.button("Continue on another machine", () => {
+      const targets = (this.storeView?.machines ?? []).filter((m) => m.capable && m.fresh && m.device !== s.holderDevice);
+      const confirm = el("p", { class: "meta" }, `Uncommitted work on ${s.holder ?? "that machine"} stays there.`);
+      const picks = targets.map((t) => this.button(`Continue on ${clean(t.name, 64)}`, () => this.continueOn({ id: t.device, name: clean(t.name, 64) }, s.session, s.project, card)));
+      wrap.replaceChildren(confirm, picks.length ? el("p", { class: "actions" }, ...picks) : el("p", { class: "hint" }, "None of your other machines is online to continue it."));
+      this.rearm();
+    });
+    wrap.append(el("p", { class: "actions" }, open));
+    return wrap;
+  }
+
+  private async continueOn(m: Machine, session: string, project: string, card: HTMLElement): Promise<void> {
+    this.busy(card);
+    const a = await this.command(m.id, { type: "continue", session, project }).catch((e) => ({ type: "refused", code: "failed", message: errorWords(e) }) as HostAnswer);
+    this.settle(card, a, `Continued on ${m.name}: its list follows it there.`);
   }
 
   /** The decision as the machine answered it, kept, so it shows answered from now on. */

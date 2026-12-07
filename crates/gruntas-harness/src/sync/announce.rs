@@ -17,6 +17,10 @@
 //! bridge it is a background client of the daemon, so never keeps it up,
 //! and a daemon that has gone is not announced.
 //!
+//! Beside it, its own thread holds the registry's feed (`feed`, central
+//! state D20), taking each command sent this machine as it is sent; the
+//! commands each refresh's answer carries are the fallback.
+//!
 //! The same thread publishes the machine's status board (`boards`, R-STA-5):
 //! checked every `boards::POLL` between refreshes, put on change and with
 //! every refresh, at most once every `boards::COALESCE`, and only while
@@ -144,10 +148,12 @@ pub struct Options {
 /// The host's default permission mode for a directory.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
 
-/// Starts `gruntas sync take <session>` in `cwd`, detached from the daemon
-/// (it hosts the session once moved, so outlives it), stdin closed, its
-/// stdout and stderr to a file of its own: the child, and that file.
-pub type TakeUp = Box<dyn Fn(&str, &Path) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
+/// Starts `gruntas sync take <session>` in `cwd` (with `--from-log` when
+/// the third argument says so: continued from the synced log, its host
+/// asleep), detached from the daemon (it hosts the session once moved, so
+/// outlives it), stdin closed, its stdout and stderr to a file of its own:
+/// the child, and that file.
+pub type TakeUp = Box<dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
 
 /// The models announced for an instance of `kind` under models.dev's
 /// `provider`: its own default first (`default`, else its kind's), then the
@@ -555,6 +561,8 @@ struct Ticks {
     load: super::load::History,
     /// `Options::announced`.
     announced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    /// The announcement is up: the feed's thread polls while it is.
+    live: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Ticks {
@@ -571,11 +579,15 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
         return false;
     };
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone() };
+    let live: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    // The commands sent this machine, taken over the registry's feed as
+    // they are sent (D20); its own thread, ending with this one.
+    super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id) };
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: super::status_store::Publisher::new(c.gruntas_home.clone()) };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -593,6 +605,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
+                board.store.refreshed();
                 if let Some(a) = &last {
                     records.refresh(c, a);
                 }
@@ -673,7 +686,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()] };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
@@ -705,6 +718,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
                 at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
             }
             t.published = true;
+            t.live.store(true, std::sync::atomic::Ordering::SeqCst);
             t.refreshes += 1;
             t.said.clear();
             Next::After(t.responsive.every(o.every, Instant::now()))
@@ -755,13 +769,16 @@ struct Boards {
     /// The error codes said since the last publish.
     said: HashSet<String>,
     statistics_id: String,
+    /// The sessions' records and the head in the central store (central
+    /// state D3, D8), published beside the board for one release (D22).
+    store: super::status_store::Publisher,
 }
 
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
@@ -891,6 +908,7 @@ impl Records {
 
 /// The announcement taken down, if one is up.
 fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
+    t.live.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(at) = &t.announced {
         at.store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -963,7 +981,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0 }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

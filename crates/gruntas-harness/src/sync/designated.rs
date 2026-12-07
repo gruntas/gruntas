@@ -53,7 +53,7 @@ use gruntas_client::assistant::{plans, tool, AssistantRecord, Designation, Follo
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
-use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, MAX_NAME, MAX_NOTE};
+use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, ListsPage, MAX_NAME, MAX_NOTE};
 use gruntas_client::ring::Class;
 use gruntas_client::user_key::UserKeys;
 use jiff::tz::TimeZone;
@@ -80,6 +80,9 @@ pub const FOLLOW_UPS_ROOM: usize = 32 * 1024;
 const ANSWERED: &str = "step_answered";
 const OFFLINE: &str = "host_offline";
 const NOT_IN_REACH: &str = "not_in_reach";
+
+/// What a page of the store's lists starts with, in the lists tool.
+const STORE_PAGE: &str = "store/";
 
 /// The most pages of one machine's lists read for one look.
 const LIST_PAGES: usize = 16;
@@ -130,6 +133,27 @@ pub trait Fleet: Sync {
     /// `command` asked of the machine `to` (this one included), and its
     /// answer; `Err` is `(code, message)`.
     fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)>;
+    /// `machine`'s changes after `since`, read from its change log in the
+    /// store, when its state is read there (central state D21, D22: it
+    /// announces the `state` capability, or the store holds its records),
+    /// online or not; none: it is asked.
+    fn stored_changes(&self, _machine: &str, _since: &str) -> Option<Result<ChangesSince, String>> {
+        None
+    }
+    /// Whether `machine`'s lists are read from the store (central state
+    /// D4, D22): it is never asked for them.
+    fn in_store(&self, _machine: &str) -> bool {
+        false
+    }
+    /// Every decision in the store's lists, each with the machine hosting
+    /// its list's holder; none: the store's lists are not read.
+    fn stored_decisions(&self) -> Option<Vec<OpenDecision>> {
+        None
+    }
+    /// The store's lists as `q` asks, one page; none: not read.
+    fn stored_lists(&self, _q: &ListsQuery) -> Option<Result<ListsPage, String>> {
+        None
+    }
 }
 
 /// How a run's adapter is made for the designation (`account_adapter`).
@@ -620,12 +644,18 @@ impl Reach<'_> {
     /// Every decision, open and answered, on the machines in reach that
     /// answer, each with its machine; one that doesn't is left out.
     fn decisions(&self) -> Vec<OpenDecision> {
-        let mut all = Vec::new();
-        for m in self.reach.iter().filter(|m| self.up(m)) {
+        // The store's, of the machines in reach; then each machine whose
+        // lists are not in the store, asked (D22).
+        let stored = self.fleet.stored_decisions();
+        let read = stored.is_some();
+        let mut all: Vec<OpenDecision> = stored.unwrap_or_default().into_iter().filter(|d| self.reach.iter().any(|r| r.eq_ignore_ascii_case(&d.machine))).collect();
+        for m in self.reach.iter().filter(|m| self.up(m) && !(read && self.fleet.in_store(m))) {
             let mut page = None;
             for _ in 0..LIST_PAGES {
                 let Ok(HostAnswer::Lists(p)) = self.ask(m, &HostCommand::Lists(ListsQuery { page: page.take(), ..ListsQuery::default() })) else { break };
-                all.extend(p.decisions.into_iter().map(|decision| OpenDecision { machine: m.to_ascii_lowercase(), decision }));
+                // One the store holds is the store's, not a copy's.
+                let fresh: Vec<_> = p.decisions.into_iter().filter(|d| !all.iter().any(|o: &OpenDecision| o.decision.id == d.id)).collect();
+                all.extend(fresh.into_iter().map(|decision| OpenDecision { machine: m.to_ascii_lowercase(), decision }));
                 match p.next {
                     Some(n) => page = Some(n),
                     None => break,
@@ -655,6 +685,9 @@ impl Machines for Reach<'_> {
     }
 
     fn changes(&self, machine: &str, since: &str) -> Result<ChangesSince, String> {
+        if let Some(c) = self.fleet.stored_changes(machine, since) {
+            return c;
+        }
         match self.ask(machine, &HostCommand::Changes { since: since.into() })? {
             HostAnswer::Changes(c) => Ok(c),
             other => Err(format!("machine {} answered something else: {}", clean(machine), tag(&other))),
@@ -795,7 +828,8 @@ impl Reads<'_> {
             }
             tool::CHANGES => {
                 let since = s("since").ok_or_else(|| format!("{} takes since, an RFC 3339 time", tool::CHANGES))?;
-                Ok(Value::Array(self.each(s("machine").as_deref(), &HostCommand::Changes { since })?))
+                let stored = |m: &str| self.reach.fleet.stored_changes(m, &since).map(|c| c.map(HostAnswer::Changes));
+                Ok(Value::Array(self.each_or(s("machine").as_deref(), &stored, &HostCommand::Changes { since: since.clone() })?))
             }
             tool::TRANSCRIPT => {
                 let (Some(machine), Some(session)) = (s("machine"), s("session")) else { return Err(format!("{} takes machine, session and page", tool::TRANSCRIPT)) };
@@ -803,8 +837,42 @@ impl Reads<'_> {
                 answered(self.reach.ask(&machine, &HostCommand::Read { session, page: s("page") }))
             }
             tool::LISTS => {
-                let q = ListsQuery { project: s("project"), key: s("key"), page: s("page") };
-                Ok(Value::Array(self.each(s("machine").as_deref(), &HostCommand::Lists(q))?))
+                // The store's lists once, for the machines whose lists are
+                // there; each other machine asked. A page names where it
+                // came from: the store's start `store/`, and goes only there.
+                let page = s("page");
+                let store_page = page.as_deref().and_then(|p| p.strip_prefix(STORE_PAGE)).map(str::to_string);
+                let named = self.reach.named(s("machine").as_deref())?;
+                let fleet = self.reach.fleet;
+                let mut out = Vec::new();
+                // A store that does not read: every machine asked.
+                let mut stored = false;
+                if (page.is_none() || store_page.is_some())
+                    && named.iter().any(|m| fleet.in_store(m))
+                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone() })
+                {
+                    let page = page.map(|mut p| {
+                        p.next = p.next.map(|n| format!("{STORE_PAGE}{n}"));
+                        p
+                    });
+                    out.push(match page.and_then(|p| answered(Ok(HostAnswer::Lists(Box::new(p))))) {
+                        Ok(v) => {
+                            stored = true;
+                            json!({ "machine": "store", "answer": v })
+                        }
+                        Err(e) => json!({ "machine": "store", "error": e }),
+                    });
+                }
+                if store_page.is_none() {
+                    // Another machine's page is that machine's, never the
+                    // store's machines'.
+                    let skip = stored || page.is_some();
+                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page });
+                    for m in named.iter().filter(|m| !(skip && fleet.in_store(m))) {
+                        out.extend(self.each(Some(m), &command)?);
+                    }
+                }
+                Ok(Value::Array(out))
             }
             tool::DECISIONS => Ok(json!({ "decisions": self.decisions })),
             tool::LEDGER => {
@@ -819,11 +887,16 @@ impl Reads<'_> {
     /// `command` asked of the machine named, or of each in reach: each
     /// machine's answer, or why it gave none.
     fn each(&self, machine: Option<&str>, command: &HostCommand) -> Result<Vec<Value>, String> {
+        self.each_or(machine, &|_| None, command)
+    }
+
+    /// `each`, a machine `stored` answers for from the store left unasked.
+    fn each_or(&self, machine: Option<&str>, stored: &dyn Fn(&str) -> Option<Result<HostAnswer, String>>, command: &HostCommand) -> Result<Vec<Value>, String> {
         Ok(self
             .reach
             .named(machine)?
             .iter()
-            .map(|m| match self.reach.ask(m, command).and_then(|a| answered(Ok(a))) {
+            .map(|m| match stored(m).unwrap_or_else(|| self.reach.ask(m, command)).and_then(|a| answered(Ok(a))) {
                 Ok(v) => json!({ "machine": m, "answer": v }),
                 Err(e) => json!({ "machine": m, "error": e }),
             })
@@ -846,6 +919,76 @@ fn answered(a: Result<HostAnswer, String>) -> Result<Value, String> {
 struct Daemon<'a> {
     c: &'a super::auto::Config,
     a: &'a super::announce::Announcer,
+}
+
+/// The file under gruntas's home the designated daemon's store cache is
+/// kept in: its own, beside the one `gruntas status` keeps.
+pub const DAEMON_CACHE_FILE: &str = "state-cache-daemon.json";
+
+/// The machines as the designated daemon reaches them for state (central
+/// state D21, D22): a machine that publishes to the store (it announces
+/// the `state` capability, or the store holds its records) is read from
+/// there, online or not, and never asked for its changes; `fleet` is asked
+/// everything else. The store is read once, when first needed: one per
+/// look.
+pub struct FromStore<'a> {
+    pub fleet: &'a dyn Fleet,
+    pub reader: super::status_store::Reader<'a>,
+    /// The store's lists (`shared_lists`); none: every machine is asked
+    /// for its lists.
+    pub lists: Option<std::sync::Arc<super::shared_lists::Shared>>,
+    reading: std::sync::OnceLock<Option<super::status_store::Reading>>,
+}
+
+impl<'a> FromStore<'a> {
+    pub fn new(fleet: &'a dyn Fleet, reader: super::status_store::Reader<'a>, lists: Option<std::sync::Arc<super::shared_lists::Shared>>) -> FromStore<'a> {
+        FromStore { fleet, reader, lists, reading: std::sync::OnceLock::new() }
+    }
+
+    fn reading(&self) -> Option<&super::status_store::Reading> {
+        self.reading.get_or_init(|| super::status_store::read(&self.reader).ok()).as_ref()
+    }
+}
+
+impl Fleet for FromStore<'_> {
+    fn online(&self) -> Vec<String> {
+        self.fleet.online()
+    }
+
+    fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)> {
+        self.fleet.ask(to, command)
+    }
+
+    fn stored_changes(&self, machine: &str, since: &str) -> Option<Result<ChangesSince, String>> {
+        let reading = self.reading()?;
+        match reading.machines.iter().find(|r| r.device.eq_ignore_ascii_case(machine)).and_then(|r| r.changes.clone()) {
+            Some(log) => Some(Ok(super::god::changes::after(log, since))),
+            // It publishes to the store, which was read whole, and holds
+            // none of it: not asked, and said.
+            None => reading.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)).then(|| Err(format!("machine {} publishes to the store, but the store served none of its records", clean(machine)))),
+        }
+    }
+
+    fn in_store(&self, machine: &str) -> bool {
+        self.lists.is_some() && self.reading().is_some_and(|r| r.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)) || r.machines.iter().any(|m| m.live.is_some() && m.device.eq_ignore_ascii_case(machine)))
+    }
+
+    fn stored_decisions(&self) -> Option<Vec<OpenDecision>> {
+        let held = self.lists.as_ref()?.lists(None).ok()?;
+        let reading = self.reading();
+        // The machine whose store-read sessions hold the list's holder,
+        // else the list's last writer.
+        let host = |session: &str| reading.and_then(|r| r.machines.iter().find(|m| m.live.is_some() && m.board.as_ref().is_ok_and(|b| b.tasks.iter().any(|t| t.id == session))).map(|m| m.device.to_ascii_lowercase()));
+        Some(held.into_iter().flat_map(|h| {
+            let machine = host(&h.record.list.holder.session).unwrap_or_else(|| h.signer.to_string());
+            h.record.decisions.into_iter().map(move |decision| OpenDecision { machine: machine.clone(), decision })
+        }).collect())
+    }
+
+    fn stored_lists(&self, q: &ListsQuery) -> Option<Result<ListsPage, String>> {
+        let shared = self.lists.as_ref()?;
+        Some(super::shared_lists::page(shared, q, Timestamp::now(), None).and_then(|p| p.map_err(|r| r.to_string())))
+    }
 }
 
 impl Fleet for Daemon<'_> {
@@ -915,7 +1058,9 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
         };
         let store = super::records::Registry(&a.api);
         let adapter = |des: &Designation| account_adapter(&home, dir, des);
-        let fleet = Daemon { c, a: &a };
+        let daemon = Daemon { c, a: &a };
+        let cache = home.join(DAEMON_CACHE_FILE);
+        let fleet = FromStore::new(&daemon, super::status_store::Reader { api: &a.api, keys: &a.keys, chain: &a.chain, cache: Some(&cache) }, super::shared_lists::installed());
         let w = World { me: a.device, person: p, keys: &a.keys, chain: &a.chain, signing: &signing, store: &store, fleet: &fleet, dir, adapter: &adapter };
         for r in d.look(&w, Timestamp::now()) {
             if let Err(why) = &r.ended {

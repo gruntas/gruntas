@@ -16,10 +16,14 @@
 //! gruntas_decisions, gruntas_resolve) are a session's calls on its own
 //! machine's daemon, as `lists` frames on its unix socket (`LocalCall`).
 //!
-//! gruntas_decide (D8–D10) sends a `decide`, this session's origin on it,
-//! to every machine at once: the one that owns the decision answers it, and
-//! is the only place it is authorised; the others don't hold it. The first
-//! answer wins there, so the tool says the answer that won, or the refusal.
+//! gruntas_decide (D8–D10) writes the answer as a signed intent to the
+//! central store when the store holds the decision (central state D11,
+//! D13; `sync::answers`), asking no machine anything: the daemon hosting
+//! the list's holder rules on it, so the tool says where it stands (Queued
+//! for <machine>, Accepted or Refused by it). A decision the store does
+//! not hold (a machine too old to keep lists there) is answered as before:
+//! a `decide`, this session's origin on it, sent to every machine at once;
+//! the one that owns the decision answers it, the first answer winning.
 
 use super::{arguments, Outcome};
 use crate::cli::Asked;
@@ -166,10 +170,55 @@ fn decide(args: &Value) -> Outcome {
     let Some(here) = super::this_session(&|k| std::env::var(k).unwrap_or_default()) else {
         return Err(fail("no_session", "gruntas_decide answers as this session, and gruntas has no session registered here to answer as"));
     };
+    // Through the store when it holds the decision: no machine is asked.
+    // A store reached but not read sends no command either: a capable
+    // machine takes none (central state R-CST-17).
+    let shared = crate::cli::store_lists();
+    let found = shared.as_ref().map(|sh| gruntas_harness::sync::answers::find(sh, &decision));
+    if let Some(Err(why)) = &found {
+        return Err(fail("store_unreachable", format!("the store's decisions could not be read: {why}")));
+    }
+    if let (Some(shared), Some(Ok(Some(_)))) = (shared, found) {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let sessions = gruntas_harness::log::sessions_dir(&env)?;
+        let attended = here.attendance != Some(gruntas_client::protocol::Attendance::Unattended);
+        let origin = gruntas_harness::sync::answers::origin_of(OriginKind::Agent, Some(&here.session_id), attended, None, &sessions);
+        let a = gruntas_harness::sync::answers::Answering { decision: decision.clone(), choice, origin, verified: false };
+        return match gruntas_harness::sync::answers::send(&shared, &a, None, jiff::Timestamp::now()) {
+            Ok(Ok(st)) => {
+                // A machine online rules within a few seconds: its word.
+                let st = gruntas_harness::sync::answers::settle(&shared, st, SETTLE);
+                match gruntas_harness::sync::answers::refusal_code(&st.progress) {
+                    Some(code) => Err(fail(code, clean(&st.line()))),
+                    None => Ok(sent(&st)),
+                }
+            }
+            Ok(Err(r)) => Err(fail(r.code(), r.to_string())),
+            Err(why) => Err(fail("store_unreachable", format!("the answer could not be written to the store: {why}"))),
+        };
+    }
     let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(here.session_id), device: crate::cli::this_machine(), attendance: here.attendance, via: None };
     let request = DecideRequest { decision: decision.clone(), choice, origin, approval: None };
     let asked = crate::cli::ask_every(|_| HostCommand::Decide(request.clone()))?;
     decided(&decision, asked)
+}
+
+/// How long gruntas_decide waits for the holder's machine to rule on an
+/// answer, when it is not known to be offline.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// An answer written to the store as the tool says it (central state D19):
+/// where it stands, and who gave the answer applied, an agent's marked so.
+pub(crate) fn sent(st: &gruntas_harness::sync::answers::Status) -> (String, Value) {
+    let id = clean(&st.decision.id);
+    let line = st.line();
+    let mut text = format!("Your answer to decision {id} is in: {line}. The machine holding its list rules on it and applies it; gruntas_decide answers again only while it is open.");
+    let by = gruntas_harness::sync::answers::answered_by(&st.decision);
+    if let Some(by) = &by {
+        text.push_str(&format!(" {by}."));
+    }
+    let answer = st.decision.answer.as_ref().map(|a| json!({ "choice": a.choice, "at": a.at, "by": { "user": a.by.user, "device": a.by.device, "kind": a.by.kind, "session": a.by.session, "via": a.by.via } }));
+    (text, cleaned(json!({ "decision": id, "intent": clean(&st.answer), "progress": st.progress, "line": line, "machine": st.machine, "online": st.online, "state": st.decision.state, "answer": answer, "answeredBy": by })))
 }
 
 /// Every machine's answer to a `decide` as the tool says it: the owning
@@ -272,9 +321,13 @@ struct ReadArgs {
 pub(crate) fn list(env: &dyn Fn(&str) -> String, version: &str, r: &Registration, args: &Value) -> Outcome {
     let a: ListArgs = arguments(args, "gruntas_list takes a key and a title, and optionally a reference, state, pr and tasks (id, title, reference, depends_on, estimate_minutes)")?;
     let activity = Activity::List { session_id: r.session_id.clone(), key: a.key, title: a.title, reference: a.reference, tasks: a.tasks, state: a.state, pr: a.pr };
-    let answer = tell(env, version, r, activity)?;
+    // Before the call, and after it too: its own replay may drop one.
+    let mut dropped = dropped(env, &r.session_id);
+    let answer = tell(env, version, r, activity);
+    dropped.extend(self::dropped(env, &r.session_id));
+    let answer = answer.map_err(|e| telling(e, &dropped))?;
     let l = answer.list.ok_or_else(|| fail("bad_answer", "the gruntas daemon answered no list (a gruntas too old to keep them)"))?;
-    let mut text = written(&l, &r.session_id);
+    let mut text = before(&dropped, written(&l, &r.session_id));
     if !answer.answered.is_empty() {
         text.push_str(&format!("\n\n{} answered decision(s) to apply; mark each applied with gruntas_resolve once you have:\n", answer.answered.len()));
         // Who answered goes with each, as at a turn's end (D14).
@@ -289,9 +342,38 @@ pub(crate) fn list(env: &dyn Fn(&str) -> String, version: &str, r: &Registration
 pub(crate) fn list_task(env: &dyn Fn(&str) -> String, version: &str, r: &Registration, args: &Value) -> Outcome {
     let a: TaskArgs = arguments(args, "gruntas_list_task takes a list and a task, and optionally a state, pr, note and evidence")?;
     let activity = Activity::ListTask { session_id: r.session_id.clone(), key: a.list, task: a.task, state: a.state, pr: a.pr, note: a.note, evidence: a.evidence };
-    let answer = tell(env, version, r, activity)?;
+    // Before the call, and after it too: its own replay may drop one.
+    let mut dropped = dropped(env, &r.session_id);
+    let answer = tell(env, version, r, activity);
+    dropped.extend(self::dropped(env, &r.session_id));
+    let answer = answer.map_err(|e| telling(e, &dropped))?;
     let l = answer.list.ok_or_else(|| fail("bad_answer", "the gruntas daemon answered no list (a gruntas too old to keep them)"))?;
-    Ok((written(&l, &r.session_id), cleaned(json!({ "list": l }))))
+    Ok((before(&dropped, written(&l, &r.session_id)), cleaned(json!({ "list": l }))))
+}
+
+/// The changes `session` made while this machine could not reach the
+/// registry that were dropped since its last list call, the list claimed
+/// elsewhere meanwhile (central state D17): each told once.
+fn dropped(env: &dyn Fn(&str) -> String, session: &str) -> Vec<String> {
+    let Ok(socket) = gruntas_harness::daemon::socket(env) else { return Vec::new() };
+    socket.parent().map(|dir| gruntas_harness::sync::list_outbox::told(dir, session)).unwrap_or_default()
+}
+
+/// `text` after the `dropped` notices.
+fn before(dropped: &[String], text: String) -> String {
+    if dropped.is_empty() {
+        return text;
+    }
+    format!("{}\n\n{text}", dropped.join("\n"))
+}
+
+/// A refused call's `e`, saying the `dropped` notices too.
+fn telling(mut e: gruntas_api::Error, dropped: &[String]) -> gruntas_api::Error {
+    if !dropped.is_empty() {
+        let fix = before(dropped, e.fix());
+        e.body.insert("fix".into(), Value::String(fix));
+    }
+    e
 }
 
 /// `activity` told to this machine's daemon, its refusal under its own
@@ -325,8 +407,42 @@ fn written(l: &List, me: &str) -> String {
 /// machine it reads on: `<device>/<cursor>`. The agents' text is framed as
 /// theirs when `frame` (for an agent), as it is (on a terminal) when not.
 pub(crate) fn read(env: &dyn Fn(&str) -> String, args: &Value, frame: bool) -> Outcome {
+    // The store, when this machine reaches it: every machine's lists from
+    // one snapshot, no machine asked (central state R-CST-17).
+    if let Some(shared) = crate::cli::store_lists()
+        && let Some(done) = read_store(&shared, env, args, frame)
+    {
+        return done;
+    }
     let others = |want: &dyn Fn(&str, bool) -> bool, q: &ListsQuery| crate::cli::ask_some(want, |_| HostCommand::Lists(q.clone())).map(|(me, asked)| (me, crate::cli::this_machine(), asked));
     read_from(env, args, frame, &others, crate::cli::this_device())
+}
+
+/// The device a page of the store's names (`<STORE>/<cursor>`).
+const STORE: &str = "store";
+
+/// gruntas_lists read from the store `shared` alone: none when the store
+/// is not read, or the page asked for is a machine's (then `read` asks the
+/// machines, as before the store).
+pub(crate) fn read_store(shared: &gruntas_harness::sync::shared_lists::Shared, env: &dyn Fn(&str) -> String, args: &Value, frame: bool) -> Option<Outcome> {
+    let a: ReadArgs = match arguments(args, "gruntas_lists takes optionally a project, a list (its key) and a page") {
+        Ok(a) => a,
+        Err(e) => return Some(Err(e)),
+    };
+    let page = match a.page.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(p.strip_prefix(STORE).and_then(|c| c.strip_prefix('/'))?.to_string()),
+        None => None,
+    };
+    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let q = ListsQuery { project, key: a.list.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()), page };
+    // This machine's own lists not in the store yet show too.
+    let local = gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok());
+    let answer = match gruntas_harness::sync::shared_lists::page(shared, &q, jiff::Timestamp::now(), local) {
+        Ok(Ok(p)) => HostAnswer::Lists(Box::new(p)),
+        Ok(Err(r)) => HostAnswer::refused(r.code(), r.to_string()),
+        Err(_) => return None,
+    };
+    Some(Ok(told(vec![("all your machines".into(), STORE.into(), Ok(answer))], &q, frame)))
 }
 
 /// What `read` asks of the other machines, given which it wants and the

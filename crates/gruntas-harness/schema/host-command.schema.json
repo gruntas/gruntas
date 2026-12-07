@@ -35,7 +35,7 @@
       ]
     },
     {
-      "description": "Session `session_id`, held by another host, moved here into `cwd`,\none of the directories the host announced and a clone of the\nsession's repository: what `gruntas sync take` there does.\n`origin` is where the take came from (D7).",
+      "description": "Session `session_id`, held by another host, moved here into `cwd`,\none of the directories the host announced and a clone of the\nsession's repository: what `gruntas sync take` there does.\n`origin` is where the take came from (D7).\n\nWith `from_log`, the canonical origin of the session's repository\n(`presence::normalise_origin`), the host continues the session from\nits synced log and pushed commits instead (central state D18): for\na session whose host is asleep, so no handoff can bundle its\nuncommitted work, which stays there. `cwd` is then empty: the host\npicks its own clone of that repository.",
       "type": "object",
       "properties": {
         "sessionId": {
@@ -52,6 +52,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "fromLog": {
+          "type": [
+            "string",
+            "null"
           ]
         },
         "type": {
