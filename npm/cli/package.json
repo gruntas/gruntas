@@ -1,7 +1,7 @@
 {
   "name": "@gruntas/cli",
   "version": "0.0.0-unpublished",
-  "description": "Orchestration for autonomous agents. Runs Claude Code, Codex, pi and its own agent across all your machines and accounts as one pool, on the plans you already pay for, and publishes evidence of the work as permalinks.",
+  "description": "Gruntas is a coding agent orchestrator: it runs the agents you already use across every machine and account you have, as one pool, on the plans you already pay for. Works underneath Claude Code, Codex and pi, and publishes evidence of the work as permalinks.",
   "keywords": [
     "gruntas",
     "coding-agent",
