@@ -2,14 +2,14 @@
 
 # Gruntas
 
-Run Claude Code and Codex across every machine and account you have, and keep them working while you're away.
+Gruntas is a coding agent orchestrator: it runs the agents you already use across every machine and account you have, as one pool, on the plans you already pay for.
 
 <a href="https://github.com/gruntas/gruntas/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/gruntas/gruntas?color=1a1a19"></a>
 <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1a1a19"></a>
 
 ---
 
-Gruntas sits underneath the agents you already run. Keep your harness, subscription, permissions, skills and hooks; gruntas adds machines, accounts and evidence of the work.
+It works underneath Claude Code, Codex and pi. Keep your harness, subscription, permissions, skills and hooks; gruntas adds machines, accounts and evidence of the work.
 
 - **Every machine.** Pair your machines and they share the work. Sessions follow you between them, end-to-end encrypted.
 - **Every account.** When an account hits its limit, a session started with `gruntas run` moves to the next one, on Claude Code or Codex, and carries on.
