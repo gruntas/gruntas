@@ -40,7 +40,8 @@ pub const MAX_LIFETIME_SECS: u64 = 15 * 60;
 const MAX_PAIRING_ID: usize = 64;
 const MAX_CODE: usize = 16;
 /// The largest record `seal` makes: what a relay needs to hold at most.
-pub const MAX_RECORD: usize = 2 + 32 + 1 + 16 + 16 + 8 + 4 + MAX_PAIRING_ID + 4 * MAX_NAME + 4 * MAX_OS + MAX_CODE + 64 + 16;
+/// Each of its four texts is at most 255 bytes (`fits`).
+pub const MAX_RECORD: usize = 2 + 32 + 1 + 16 + 16 + 8 + 4 * (1 + 255) + 64 + 16;
 
 /// What a receiver shows: `<name> (<os>) wants to join — code <code>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
