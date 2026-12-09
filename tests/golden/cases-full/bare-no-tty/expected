@@ -763,6 +763,12 @@ stdout:
           "type": "bool",
           "default": "false",
           "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        },
+        {
+          "name": "force",
+          "type": "bool",
+          "default": "false",
+          "usage": "Move a removed machine's keys aside and enrol with new ones"
         }
       ],
       "hidden": true
@@ -1553,8 +1559,15 @@ stdout:
         },
         {
           "name": "add",
-          "usage": "gruntas machines add",
-          "summary": "Show a code that adds another machine",
+          "usage": "gruntas machines add [<host>]",
+          "summary": "Add a machine over ssh, or show a code that adds one",
+          "args": [
+            {
+              "name": "host",
+              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "required": false
+            }
+          ],
           "hidden": false
         },
         {
@@ -3382,6 +3395,12 @@ tty:
           "type": "bool",
           "default": "false",
           "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        },
+        {
+          "name": "force",
+          "type": "bool",
+          "default": "false",
+          "usage": "Move a removed machine's keys aside and enrol with new ones"
         }
       ],
       "hidden": true
@@ -4172,8 +4191,15 @@ tty:
         },
         {
           "name": "add",
-          "usage": "gruntas machines add",
-          "summary": "Show a code that adds another machine",
+          "usage": "gruntas machines add [<host>]",
+          "summary": "Add a machine over ssh, or show a code that adds one",
+          "args": [
+            {
+              "name": "host",
+              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "required": false
+            }
+          ],
           "hidden": false
         },
         {

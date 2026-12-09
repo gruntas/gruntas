@@ -54,6 +54,8 @@ mod launcher;
 pub mod account;
 #[cfg(feature = "harness")]
 mod enrol;
+#[cfg(all(feature = "harness", unix))]
+mod way_a;
 #[cfg(feature = "harness")]
 mod pairing;
 #[cfg(feature = "harness")]

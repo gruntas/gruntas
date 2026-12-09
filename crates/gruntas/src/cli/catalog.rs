@@ -512,7 +512,7 @@ pub fn catalog(version: &str) -> Catalog {
             cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands"),
             #[cfg(feature = "harness")]
             Command {
-                flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it")],
+                flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"), flag("force", BOOL, "Move a removed machine's keys aside and enrol with new ones")],
                 ..cmd("enrol", "gruntas enrol --stdio", "The new machine's side of `gruntas machines add <host>`")
             },
             Command {
@@ -977,7 +977,7 @@ fn machines_subcommands() -> Vec<Command> {
     vec![
         cmd("list", "gruntas machines [list]", "Your machines, and what each can take"),
         machines_accept(),
-        cmd("add", "gruntas machines add", "Show a code that adds another machine"),
+        Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {

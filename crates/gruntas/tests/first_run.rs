@@ -1069,7 +1069,346 @@ pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
 pending!("OB08": connect_one_harness);
 pending!("OB09": way_b_one_code, way_b_wrong_code_new_code, pairing_name_mismatch_aborts, browser_pairing_still_asks);
-pending!("OB12": way_a_add, way_a_rerun_idempotent, way_a_windows_refused, way_a_unknown_host_key_no_tty);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);
 pending!("OB15": journey_budgets);
+
+// ---------------------------------------------------------------------------
+// Way A (OB12; D15, R-ONB-24..29): `gruntas machines add <host>` on a machine
+// already listed ("first", in `home`) adds the one at the host over the fake
+// ssh, which runs it in `home2` ("studio").
+// ---------------------------------------------------------------------------
+
+const WAY_A_KEY: &str = "krowk_sk_waya#first";
+
+/// `home` signed in and listed as `sync init` lists a machine: its keys, the
+/// chain's seq 0 with a recovery kit, the user key and the pin.
+fn listed_first(b: &Sandbox, api: &str) {
+    use gruntas_client::device_chain::{Chain, Kind, Subject};
+    use gruntas_client::e2e::{self, DeviceSigner};
+    let login = b
+        .command(api, &["login", "--token", WAY_A_KEY])
+        .output()
+        .unwrap();
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let store = b.keystore();
+    let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+    let kit = gruntas_client::recovery::RecoveryKit::generate().device();
+    let me = Subject {
+        kind: Kind::Device,
+        name: "first".into(),
+        os: "Linux".into(),
+        device: device.public(),
+        signing: signing.public(),
+    };
+    let recovery = Subject {
+        kind: Kind::Recovery,
+        name: "recovery kit".into(),
+        os: String::new(),
+        device: kit.key.public(),
+        signing: kit.signing.public(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (_, batch) = Chain::start(me, &signing, Some((recovery, &kit.signing)), now).unwrap();
+    let post = gruntas_api::sync::ListPost {
+        entries: batch
+            .entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
+        links: vec![],
+        wraps: batch
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+            .collect(),
+        start_over: false,
+    };
+    let signer = DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared();
+    gruntas_api::Client::new(api, WAY_A_KEY)
+        .signed_by(signer)
+        .init_device_list(&post)
+        .unwrap();
+    store
+        .save_user_keys(&gruntas_client::user_key::UserKeys::new(batch.newest.clone(), []).unwrap())
+        .unwrap();
+    store.save_device_list(&batch.entries).unwrap();
+}
+
+/// `gruntas machines add <host>` on `home`, off a terminal, through the fake
+/// ssh into `home2`, at a stand-in release version.
+fn add_over_ssh(b: &Sandbox, api: &str, host: &str) -> Command {
+    way_a(b, api, &["machines", "add", host, "--format", "human"])
+}
+
+fn way_a(b: &Sandbox, api: &str, args: &[&str]) -> Command {
+    std::fs::create_dir_all(b.root.join("home2")).unwrap();
+    std::fs::create_dir_all(b.root.join("run")).unwrap();
+    let mut c = b.without_terminal(api, args);
+    c.env("FAKE_SSH_LOG", b.root.join("ssh.log"))
+        .env("FAKE_SSH_REMOTE_HOME", b.root.join("home2"))
+        .env("FAKE_SSH_REMOTE_NAME", "studio")
+        .env("XDG_RUNTIME_DIR", b.root.join("run"))
+        .env("GRUNTAS_TEST_VERSION", "2026.12.14");
+    c
+}
+
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The registry's list: each device's name and kind.
+fn served_names(api: &str) -> Vec<(String, gruntas_client::device_chain::Kind)> {
+    use gruntas_client::device_chain::{Chain, SignedEntry};
+    use gruntas_client::e2e;
+    let list = gruntas_api::Client::new(api, WAY_A_KEY)
+        .device_list_all()
+        .unwrap();
+    let entries: Vec<SignedEntry> = list
+        .entries
+        .iter()
+        .map(|e| {
+            SignedEntry::from_parts(
+                e2e::unhex(&e.entry).unwrap(),
+                &e2e::unhex(&e.signatures).unwrap(),
+            )
+            .unwrap()
+        })
+        .collect();
+    Chain::verify(&entries, None)
+        .unwrap()
+        .devices()
+        .iter()
+        .map(|d| (d.name.clone(), d.kind))
+        .collect()
+}
+
+/// B is listed once, as a machine, signed in and set up: `gruntas setup` there
+/// says ready.
+fn studio_ready(b: &Sandbox, api: &str) {
+    let names = served_names(api);
+    assert_eq!(
+        names
+            .iter()
+            .filter(|(n, k)| n.starts_with("studio")
+                && *k == gruntas_client::device_chain::Kind::Device)
+            .count(),
+        1,
+        "{names:?}"
+    );
+    assert!(names.iter().any(|(n, _)| n == "studio"), "{names:?}");
+    let mut setup = b.second_home(api, &["setup", "--json"]);
+    setup.stdin(std::process::Stdio::null());
+    let out = setup.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("\"state\":\"ready\""),
+        "{}",
+        said(&out)
+    );
+    assert!(b.root.join("home2/.gruntas/user-keys.json").exists());
+}
+
+/// R-ONB-24..28: one command, and B is listed and ready — with no link, no
+/// code and no question on the way. ssh never forwards, and the host comes
+/// after `--`; B's profile gets the installer's PATH line.
+#[test]
+fn way_a_add() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-add");
+    listed_first(&b, &api);
+    let mut c = add_over_ssh(&b, &api, "studio");
+    let log = b.journey_log(&mut c);
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let text = said(&out);
+    assert!(text.contains("✓ gruntas 2026.12.14 installed"), "{text}");
+    assert!(
+        text.contains("Joined as 'studio'. No code needed: it came through ssh."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Remove: gruntas machines remove studio"),
+        "{text}"
+    );
+    let journey = std::fs::read_to_string(&log).unwrap_or_default();
+    for kind in ["link", "code", "question"] {
+        assert_eq!(
+            journey
+                .lines()
+                .filter(|l| l.split('\t').next() == Some(kind))
+                .count(),
+            0,
+            "{kind} in {journey}"
+        );
+    }
+    studio_ready(&b, &api);
+    assert!(b.root.join("home2/.local/bin/gruntas").is_file());
+    // The profile the installer would pick for the remote shell.
+    let profile: String = [".profile", ".bashrc", ".zshrc"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(b.root.join("home2").join(f)).ok())
+        .collect();
+    assert!(
+        profile.contains(&format!(
+            "export PATH=\"{}:$PATH\"",
+            b.root.join("home2/.local/bin").display()
+        )),
+        "{profile}"
+    );
+    let ssh = std::fs::read_to_string(b.root.join("ssh.log")).unwrap();
+    assert!(
+        ssh.contains("option -o ForwardAgent=no")
+            && ssh.contains("option -o ClearAllForwardings=yes"),
+        "{ssh}"
+    );
+    assert!(ssh.contains("-- studio"), "the host after --: {ssh}");
+    assert!(
+        ssh.contains(&format!(
+            "ControlPath={}",
+            b.root.join("run/gruntas").display()
+        )),
+        "{ssh}"
+    );
+    assert!(
+        ssh.contains("control exit"),
+        "the shared connection is closed: {ssh}"
+    );
+}
+
+/// R-ONB-27: way A broken at each step, then run again, completes; a break
+/// before B is listed takes back what was pushed.
+#[test]
+fn way_a_rerun_idempotent() {
+    for drop in ["hello", "confirm_code", "signed_in", "joined"] {
+        let (_r, api) = registry(Default::default());
+        let b = Sandbox::new(&format!("way-a-rerun-{drop}"));
+        listed_first(&b, &api);
+        let mut broken = way_a(&b, &api, &["machines", "add", "studio"]);
+        broken.env("GRUNTAS_TEST_ENROL_DROP", drop);
+        let out = broken.output().unwrap();
+        assert!(!out.status.success(), "{drop}: {}", said(&out));
+        if drop == "hello" {
+            assert!(
+                said(&out).contains("Nothing was added; gruntas was removed from studio."),
+                "{drop}: {}",
+                said(&out)
+            );
+            assert!(
+                !b.root.join("home2/.local/bin/gruntas").exists(),
+                "{drop}: the push was taken back"
+            );
+        } else {
+            assert!(
+                said(&out).contains("Run gruntas machines add studio again to finish it."),
+                "{drop}: {}",
+                said(&out)
+            );
+        }
+        let again = add_over_ssh(&b, &api, "studio").output().unwrap();
+        assert!(
+            again.status.success(),
+            "{drop}, run again: {}",
+            said(&again)
+        );
+        studio_ready(&b, &api);
+        // And once more, with nothing left to do.
+        let third = add_over_ssh(&b, &api, "studio").output().unwrap();
+        assert!(
+            third.status.success(),
+            "{drop}, a third time: {}",
+            said(&third)
+        );
+        assert!(
+            said(&third).contains("is on your machines already"),
+            "{}",
+            said(&third)
+        );
+        studio_ready(&b, &api);
+    }
+}
+
+/// R-ONB-24: a native Windows host is refused before anything is installed.
+#[test]
+fn way_a_windows_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-windows");
+    listed_first(&b, &api);
+    let bin = b.root.join("windows-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("uname"),
+        "#!/bin/sh\necho 'MINGW64_NT-10.0-19045 x86_64'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("uname"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = way_a(&b, &api, &["machines", "add", "studio"]);
+    c.env(
+        "FAKE_SSH_REMOTE_PATH",
+        format!("{}:/usr/bin:/bin", bin.display()),
+    );
+    let out = c.output().unwrap();
+    assert!(!out.status.success());
+    assert!(said(&out).contains("studio runs Windows"), "{}", said(&out));
+    assert!(
+        said(&out).contains("Nothing was installed on studio."),
+        "{}",
+        said(&out)
+    );
+    assert!(!b.root.join("home2/.local").exists());
+}
+
+/// R-ONB-24, D17: off a terminal ssh runs in batch mode with strict host
+/// keys, so a host never connected to is refused, not asked about.
+#[test]
+fn way_a_unknown_host_key_no_tty() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-hostkey");
+    listed_first(&b, &api);
+    let mut c = way_a(&b, &api, &["machines", "add", "studio"]);
+    c.env("FAKE_SSH_UNKNOWN_HOST", "1");
+    let out = c.output().unwrap();
+    assert!(!out.status.success());
+    assert!(said(&out).contains("This machine has never connected to studio, so its identity is unchecked. Run ssh studio once yourself, then try again. Nothing was installed on studio."), "{}", said(&out));
+    let ssh = std::fs::read_to_string(b.root.join("ssh.log")).unwrap();
+    assert!(
+        ssh.contains("option -o BatchMode=yes")
+            && ssh.contains("option -o StrictHostKeyChecking=yes"),
+        "{ssh}"
+    );
+    assert!(!b.root.join("home2/.local").exists());
+}
+
+/// R-ONB-24: a host that ssh would read as an option is refused, and ssh
+/// never runs.
+#[test]
+fn way_a_host_starting_with_a_dash_is_refused() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-dash");
+    listed_first(&b, &api);
+    for args in [
+        &["machines", "add", "-oProxyCommand=touch pwned"][..],
+        &["machines", "add", "--", "-oProxyCommand=touch pwned"],
+    ] {
+        let out = way_a(&b, &api, args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(
+            !b.root.join("ssh.log").exists(),
+            "{args:?}: ssh ran: {}",
+            said(&out)
+        );
+        assert!(!b.root.join("repo/pwned").exists());
+    }
+}
