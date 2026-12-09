@@ -319,7 +319,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "\n{}", super::recovery::REMINDER);
     }
     if hosts.is_empty() {
-        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas server` on one hosts it");
+        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas server start` on one hosts it");
     }
     // A new machine that signed in, and the code to type on it: last, as it
     // waits on a person.
@@ -665,7 +665,7 @@ fn local_log(ctx: &Ctx, session: &str) -> Result<String, Error> {
         return Ok(session.to_string());
     }
     log_id_for(ctx, session).filter(|id| has_log(id)).ok_or_else(|| {
-        fail("no_session", format!("this machine has no session {session} to host — start one here (`gruntas`, or `gruntas -p \"...\"`), then `gruntas server`; `gruntas sessions` lists this machine's"))
+        fail("no_session", format!("this machine has no session {session} to host — start one here (`gruntas`, or `gruntas -p \"...\"`), then `gruntas server start`; `gruntas sessions` lists this machine's"))
     })
 }
 
@@ -714,7 +714,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sessions take {session}` without --from-log"))),
         Some(_) => {}
         None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas server` on the machine that has it, then take it again — or `gruntas sessions take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas server start` on the machine that has it, then take it again — or `gruntas sessions take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -731,7 +731,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         // The host may have handed the lease over with an answer that never
         // came: said as it is, not as a refusal.
         Err(e) if api.show_sync_session(&session).ok().and_then(|s| s.lease).is_some_and(|l| l.device == me) => {
-            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas server` on the machine whose work it is")));
+            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas server start` on the machine whose work it is")));
         }
         // This machine is over its machine limit: the host said why, and
         // the session stays there (R-SYNC-17).

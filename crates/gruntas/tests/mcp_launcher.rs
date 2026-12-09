@@ -66,3 +66,26 @@ fn the_launcher_runs_gruntas_mcp_when_it_is_on_the_path() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "stub");
 }
+
+/// Without `gruntas-mcp` on the PATH, the launcher runs `npx -y @gruntas/mcp`.
+#[test]
+fn the_launcher_falls_back_to_npx_without_gruntas_mcp() {
+    let dir = std::env::temp_dir().join(format!("gruntas-npx-launcher-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stub = dir.join("npx");
+    std::fs::write(&stub, "#!/bin/sh\necho \"npx $*\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script(&server(MANIFESTS[0])))
+        .arg("sh")
+        .env_clear()
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "npx -y @gruntas/mcp");
+}

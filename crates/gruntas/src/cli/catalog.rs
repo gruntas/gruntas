@@ -1151,7 +1151,7 @@ fn providers_command() -> Command {
                 ],
                 ..cmd(
                     "add",
-                    "gruntas connect [vendor] [--method subscription|api-key|device] [--name N]",
+                    "gruntas providers add <provider> [--name N] [--api-key-env VAR] [--base-url URL] [--device] [--binary PATH] [--config-dir DIR]",
                     "Add an instance, or sign one in",
                 )
             },
@@ -1911,7 +1911,6 @@ mod tests {
         ("sync host", "gruntas server"),
         ("sync recovery", "gruntas machines recovery"),
         ("sync", "gruntas, gruntas machines or gruntas sessions"),
-        ("sessions sync", "gruntas sessions"),
         ("devices", "gruntas machines"),
         ("hosts", "gruntas machines"),
         ("host", "gruntas server"),
@@ -1921,11 +1920,13 @@ mod tests {
         ("providers add", "gruntas connect"),
     ];
 
-    /// Hints a visible command cannot replace, as (the words typed after
-    /// `gruntas`, why). A phrase covers a fix's name when it is at least as long.
+    /// Hints a visible command cannot replace, and a hidden command's own usage,
+    /// as (the words typed after `gruntas`, why). A phrase covers a fix's name
+    /// when it is at least as long.
     const HIDDEN_HINTS_KEPT: &[(&str, &str)] = &[
         ("sync recover", "the twelve words of the recovery kit, on a new machine, have no visible command in this build"),
         ("sync init --start-over", "starting over, when every device and the kit are lost, has no visible command in this build"),
+        ("providers add <provider>", "the usage line of the hidden `providers add` entry itself, which still takes these flags"),
     ];
 
     /// The hidden names in `text`, after `gruntas`, that have a visible fix and

@@ -827,7 +827,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         ("older-than", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
         ("weekly", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
         ("yes", "`gruntas sessions rebuild`", rebuild),
-        ("no-network", "`gruntas sessions`", sync),
+        ("no-network", "`gruntas sessions sync`", sync),
     ];
     #[cfg(feature = "harness")]
     {
@@ -952,7 +952,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
     } else if rebuild {
         "`gruntas sessions rebuild` re-imports everything"
     } else if sync {
-        "`gruntas sessions` reads everything that changed"
+        "`gruntas sessions sync` reads everything that changed"
     } else {
         return Ok(());
     };

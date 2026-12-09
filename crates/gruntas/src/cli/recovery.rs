@@ -165,7 +165,7 @@ fn post_init(client: Client, me: &Me, batch: &Batch, start_over: bool) -> Result
 }
 
 pub(super) fn init(ctx: &mut Ctx) -> Result<(), Error> {
-    need_person(ctx, "`gruntas` shows your recovery kit", false)?;
+    need_person(ctx, "`gruntas machines recovery` shows your recovery kit", false)?;
     let home = chain::home(ctx)?;
     if !ctx.f.start_over {
         refuse_if_set_up(ctx, "sync is set up on this machine already — `gruntas machines` shows its device list. Only if every device and the kit are lost, or the kit alone: `gruntas sync init --start-over`")?;

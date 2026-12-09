@@ -276,7 +276,7 @@ Agent flags (gruntas, gruntas -p)
                               terminal says yes
   --daemon                    With -p: run the turn in the host daemon (started
                               when none runs) instead of this process, so it
-                              goes on if this process ends — `gruntas host
+                              goes on if this process ends — `gruntas sessions
                               attach <session>` follows it
 exit: 0
 
