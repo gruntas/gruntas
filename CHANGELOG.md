@@ -33,7 +33,6 @@ breaking changes may affect it without notice.
   registry, which hands it only to that listed machine — no key travels over
   the connection. The command that uses it, `gruntas machines add <host>`,
   comes in a following release.
-
 - **The plugin's MCP server runs without Node.** The Claude Code, Codex and
   Gemini plugins start the server through one launcher: `gruntas-mcp` when it
   is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
