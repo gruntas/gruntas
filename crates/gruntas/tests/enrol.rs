@@ -349,8 +349,9 @@ fn ureq_post(api: &str, code: &str, device: &str) -> String {
 }
 
 /// stdout is the channel: a run that fails puts its failure on stderr and
-/// nothing but protocol lines on stdout; and a machine signed in already is
-/// refused before it says anything, so the key it holds is never replaced.
+/// nothing but protocol lines on stdout; and a machine signed in already
+/// says so in its hello (a re-run, R-ONB-27, which holds that sign-in to
+/// A's person and collects none), so the key it holds is never replaced.
 #[test]
 fn enrol_failure_stays_off_the_channel() {
     let r = root("stdout");
@@ -368,7 +369,8 @@ fn enrol_failure_stays_off_the_channel() {
     std::fs::write(desktop.join(".gruntas/credentials.json"), signed_in.to_string()).unwrap();
     let out = gruntas(&desktop, api, &["enrol", "--stdio"]).output().unwrap();
     assert!(!out.status.success());
-    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("signed in already"), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stdout.starts_with("{\"t\":\"hello\"") && stdout.contains("\"state\":\"signed_in\""), "{stdout}");
     assert!(std::fs::read_to_string(desktop.join(".gruntas/credentials.json")).unwrap().contains("krowk_sk_enrol#old"));
 }

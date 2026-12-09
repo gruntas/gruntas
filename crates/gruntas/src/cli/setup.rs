@@ -192,6 +192,16 @@ fn harnesses(ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
+/// What setup says of this machine, one line each, for way A to stream
+/// back to the machine that added it (R-ONB-28): the harnesses it found,
+/// then where it stands. Run with no sign-in step: a machine way A added
+/// holds its key already.
+pub(super) fn lines(ctx: &Ctx) -> Vec<String> {
+    let mut lines: Vec<String> = harnesses(ctx).into_iter().map(|h| format!("✓ {h} found")).collect();
+    lines.push(say(state(ctx)).0.to_string());
+    lines
+}
+
 /// Today's steps, when a person is at the terminal: bare `gruntas` and
 /// `gruntas setup` both run them here.
 pub(super) fn steps(ctx: &mut Ctx) {

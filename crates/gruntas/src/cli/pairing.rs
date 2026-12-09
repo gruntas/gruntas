@@ -195,8 +195,13 @@ const ADD_OFF_TERMINAL: &str = "`gruntas machines add` hands your key to another
 /// the pairing and fails `pairing_unconfirmed`, the machine listed. A
 /// pairing that ends before the reply posts nothing.
 pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas machines add` takes no arguments — it shows a code for the new machine to type"));
+    match args {
+        [] => {}
+        #[cfg(unix)]
+        [host] => return super::way_a::add(ctx, host),
+        #[cfg(not(unix))]
+        [_] => return Err(fail("unsupported_os", "gruntas machines add <host> runs on Linux and macOS — on Windows, run it in WSL")),
+        _ => return Err(fail("bad_argument", "`gruntas machines add` takes one host at most — `gruntas machines add <host>` adds the machine there over ssh; with none it shows a code")),
     }
     let Added { name, os, next, .. } = add_with(ctx, None)?;
     let seq = next.head().seq;
@@ -299,6 +304,36 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     }
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
     Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
+}
+
+/// What a listed machine adds another with: its keys, its keyed and
+/// signed client, and the registry's current list, verified from its pin,
+/// with the user keys at the generation it leaves current (way A).
+pub(super) struct Adder {
+    pub store: Keystore,
+    pub client: Client,
+    pub device: DeviceKey,
+    pub signing: SigningKey,
+    pub entries: Vec<SignedEntry>,
+    pub chain: Chain,
+    pub keys: UserKeys,
+}
+
+/// This machine as an `Adder`, or why it cannot add anyone.
+pub(super) fn adder(ctx: &Ctx) -> Result<Adder, Error> {
+    let store = keystore(ctx)?;
+    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas`, or add it from one of your machines, then run this again");
+    let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
+    if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_none() || store.device_list().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
+        return Err(setup_first());
+    }
+    let (signing, shared) = signer(&store, &device)?;
+    let client = keyed_client(ctx, "`gruntas machines add <host>`")?.signed_by(shared);
+    let (entries, chain, keys) = current_list(&store, &client, &device)?;
+    if !chain.devices().iter().any(|d| d.id() == device.id() && d.kind == Kind::Device) {
+        return Err(fail("device_removed", "this machine is not on your device list — it was removed; run `gruntas` here to pair it again"));
+    }
+    Ok(Adder { store, client, device, signing, entries, chain, keys })
 }
 
 const TELEGRAM_OFF_TERMINAL: &str = "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one";
@@ -425,7 +460,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
             let _ = writeln!(ctx.io.stderr, "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…", t.qr, t.link, a.code());
         }
         None => {
-            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas\nWaiting…", a.code());
+            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas\nOr add a machine over ssh: gruntas machines add <host>\nWaiting…", a.code());
         }
     }
     let _ = ctx.io.stderr.flush();

@@ -54,6 +54,8 @@ mod launcher;
 pub mod account;
 #[cfg(feature = "harness")]
 mod enrol;
+#[cfg(all(feature = "harness", unix))]
+mod way_a;
 #[cfg(feature = "harness")]
 mod pairing;
 #[cfg(feature = "harness")]
@@ -600,6 +602,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["worktrees", "prune", ..] => worktrees::prune(ctx),
         #[cfg(feature = "harness")]
         ["devices"] | ["devices", "list", ..] => devices::list(ctx),
+        #[cfg(feature = "harness")]
+        ["devices", "add", _, ..] => Err(fail("bad_argument", "this takes no arguments — `gruntas machines add` shows a code, and `gruntas machines add <host>` adds a machine over ssh")),
         #[cfg(feature = "harness")]
         ["devices", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(feature = "harness")]

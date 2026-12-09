@@ -220,6 +220,14 @@ fn kept_keys(text: &str, registry: &str, now_ms: i64) -> Option<gruntas_harness:
 /// its repositories and whether it accepts handed-over tasks, and under the
 /// table, when the current directory is a clone with an origin, whether each
 /// machine is `ready` for that repository or the fix.
+/// How many synced sessions this machine can open: way A's count of what
+/// a machine it adds will see (R-ONB-28). None when it cannot tell.
+pub(super) fn synced_count(ctx: &Ctx) -> Option<usize> {
+    let k = keys(ctx).ok()?;
+    let api = signed(ctx, &k, "gruntas machines add").ok()?;
+    viewer::list(&api, &k.user, &k.chain).ok().map(|(listed, _)| listed.len())
+}
+
 pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     use gruntas_harness::sync::{hosts::Announced, tailscale};
     let k = keys(ctx)?;

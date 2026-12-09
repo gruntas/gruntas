@@ -79,7 +79,7 @@ Work
   sessions new        Start a session on another machine of yours and follow it
   machines list       Your machines, and what each can take
   machines accept     The same as gruntas server accept
-  machines add        Show a code that adds another machine
+  machines add        Add a machine over ssh, or show a code that adds one
   machines remove     Take a machine off your list and rotate your key
   machines always-on  The same as gruntas server install, or uninstall
   machines recovery   Your recovery kit: see it, make a new one, test it

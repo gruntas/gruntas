@@ -31,8 +31,18 @@ breaking changes may affect it without notice.
   code to read or type. The new machine proves it holds its new keys, is
   added to your list first, and then collects its own sign-in key from the
   registry, which hands it only to that listed machine — no key travels over
-  the connection. The command that uses it, `gruntas machines add <host>`,
-  comes in a following release.
+  the connection.
+- **Add a machine over ssh with one command: `gruntas machines add <host>`.**
+  Run it on a machine you already have, naming the new one as ssh does (an
+  alias or `user@host`). It checks the host first (reachable, Linux or macOS,
+  no newer gruntas there), installs this machine's gruntas release into its
+  `~/.local/bin` (its own binaries, or the release download checked against
+  its signature), adds it to your machines and signs it in — no link, no
+  code, no question. Run it again after anything breaks and it finishes the
+  rest; a failure before the machine is added takes back what it installed.
+  ssh never forwards your agent, and off a terminal it refuses a host it has
+  never seen rather than asking. Native Windows hosts are refused (WSL
+  works). `gruntas machines add` with no host still shows a code.
 - **The plugin's MCP server runs without Node.** The Claude Code, Codex and
   Gemini plugins start the server through one launcher: `gruntas-mcp` when it
   is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
