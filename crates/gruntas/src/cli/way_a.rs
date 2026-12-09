@@ -14,6 +14,11 @@
 //!    (gruntas-client's `enrol`): B proves its keys, A lists it and B
 //!    collects its own key, then streams its setup's lines back.
 //!
+//! 0. D17's gate, first: a script or an unattended agent is refused
+//!    (`origin`, R-ONB-30/31). The command lives only in this CLI process;
+//!    no MCP tool, daemon frame or host command reaches it (the route test
+//!    in `mcp.rs` holds that).
+//!
 //! A failure after the push and before B is listed removes what A pushed
 //! there. Every step is idempotent: a re-run completes what is left.
 //!
@@ -43,6 +48,19 @@ fn version(ctx: &Ctx) -> String {
         tested
     } else {
         super::VERSION.to_string()
+    }
+}
+
+/// D17 (2), R-ONB-31: a person, or an agent in a session someone watches,
+/// may add a machine; an unattended agent or a script may not. Checked
+/// before anything touches the keys or the host.
+fn gate(origin: Origin, host: &str) -> Result<(), Error> {
+    match origin {
+        Origin::Person | Origin::AttendedAgent => Ok(()),
+        Origin::UnattendedAgent | Origin::Script => Err(fail(
+            "needs_a_person",
+            format!("Adding a machine needs you: run gruntas machines add {host} in a terminal, or from a session you're watching."),
+        )),
     }
 }
 
@@ -82,7 +100,7 @@ struct Ssh {
 }
 
 impl Ssh {
-    fn open(ctx: &Ctx, host: &str) -> Result<Ssh, Error> {
+    fn open(ctx: &Ctx, host: &str, origin: Origin) -> Result<Ssh, Error> {
         let runtime = runtime_dir(ctx)?;
         let mut options: Vec<String> = [
             "ForwardAgent=no",
@@ -100,7 +118,7 @@ impl Ssh {
         options.push(format!("ControlPath={}", socket.display()));
         // Anything but a person at a terminal answers no prompt: a host key
         // never seen is a refusal, not a question (D17).
-        if origin::of(ctx) != Origin::Person {
+        if origin != Origin::Person {
             options.push("BatchMode=yes".into());
             options.push("StrictHostKeyChecking=yes".into());
         }
@@ -240,8 +258,7 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
             return Err(fail(
                 "ssh_host_unknown",
                 format!(
-                    "This machine has never connected to {host}, so its identity is unchecked. Run ssh {host} once yourself, then try again. {}",
-                    nothing_installed(host)
+                    "This machine has never connected to {host}, so its identity is unchecked. Run ssh {host} once yourself, then try again. Nothing was installed."
                 ),
             ));
         }
@@ -434,6 +451,8 @@ esac"#;
 /// `gruntas machines add <host>`.
 pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     check_host(host)?;
+    let origin = origin::of(ctx);
+    gate(origin, host)?;
     if !(cfg!(target_os = "linux") || cfg!(target_os = "macos")) {
         return Err(fail(
             "unsupported_os",
@@ -453,7 +472,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     // touches nothing on B.
     drop(super::pairing::adder(ctx)?);
 
-    let ssh = Ssh::open(ctx, host)?;
+    let ssh = Ssh::open(ctx, host, origin)?;
     let found = preflight(&ssh, host)?;
     let human = ctx.format == Format::Human;
     let say = |ctx: &mut Ctx, line: &str| {

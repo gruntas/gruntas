@@ -66,6 +66,15 @@ breaking changes may affect it without notice.
   ssh never forwards your agent, and off a terminal it refuses a host it has
   never seen rather than asking. Native Windows hosts are refused (WSL
   works). `gruntas machines add` with no host still shows a code.
+- **`gruntas machines add <host>` needs you, or an agent you're watching.**
+  Run from a script, or by an agent in a session nobody watches (a headless
+  or scheduled run), it stops before touching anything with "Adding a
+  machine needs you: run gruntas machines add <host> in a terminal, or from a
+  session you're watching." An agent in a Claude Code or Codex session you
+  have open may still run it, and gruntas tells the two apart by the session
+  the plugin registered, not by the agent's word. For anyone but a person at
+  a terminal, ssh refuses a host it has never connected to, with the fix. It
+  can't be started from an MCP tool, the server or another machine.
 - **The plugin's MCP server runs without Node.** The Claude Code, Codex and
   Gemini plugins start the server through one launcher: `gruntas-mcp` when it
   is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine

@@ -1262,7 +1262,41 @@ fn headless_vendor_not_signed_in_is_attention() {
 }
 
 pending!("OB06": server_ladder, server_path_from_login_shell);
-pending!("OB13": breaker_unattended_refused, machine_added_announced);
+pending!("OB13b": machine_added_announced);
+
+/// R-ONB-31, D17 (2): an agent in a session nobody watches, an agent known
+/// only by its marker, and a script are each refused with the line, before
+/// ssh runs or anything is installed. The same command from an attended
+/// session goes ahead (`way_a_add`).
+#[test]
+fn breaker_unattended_refused() {
+    use gruntas_harness::protocol::Attendance;
+    for who in ["unattended harness", "marker only", "script", "attended and unattended"] {
+        let (_r, api) = registry(Default::default());
+        let b = Sandbox::new(&format!("breaker-{}", who.replace(' ', "-")));
+        listed_first(&b, &api);
+        let mut c = way_a_as_is(&b, &api, &["machines", "add", "studio"]);
+        match who {
+            "unattended harness" => registered_session(&b, Attendance::Unattended),
+            "marker only" => drop(c.env("CLAUDECODE", "1")),
+            // The most restricted on the line wins.
+            "attended and unattended" => {
+                registered_session(&b, Attendance::Attended);
+                registered_session(&b, Attendance::Unattended);
+            }
+            _ => {}
+        }
+        let out = c.output().unwrap();
+        assert!(!out.status.success(), "{who}: {}", said(&out));
+        assert!(
+            said(&out).contains("Adding a machine needs you: run gruntas machines add studio in a terminal, or from a session you're watching."),
+            "{who}: {}",
+            said(&out)
+        );
+        assert!(!b.root.join("ssh.log").exists(), "{who}: ssh ran");
+        assert!(!b.root.join("home2/.local").exists(), "{who}");
+    }
+}
 pending!("OB14": teammate_join_line);
 pending!("OB15": journey_budgets);
 
@@ -1450,7 +1484,15 @@ fn add_over_ssh(b: &Sandbox, api: &str, host: &str) -> Command {
     way_a(b, api, &["machines", "add", host, "--format", "human"])
 }
 
+/// Way A off a terminal, run from the shell of a session the plugin
+/// registered as attended (R-ONB-30): what lets an agent past D17's gate.
 fn way_a(b: &Sandbox, api: &str, args: &[&str]) -> Command {
+    registered_session(b, gruntas_harness::protocol::Attendance::Attended);
+    way_a_as_is(b, api, args)
+}
+
+/// Way A off a terminal, with no session registered: a script.
+fn way_a_as_is(b: &Sandbox, api: &str, args: &[&str]) -> Command {
     std::fs::create_dir_all(b.root.join("home2")).unwrap();
     std::fs::create_dir_all(b.root.join("run")).unwrap();
     let mut c = b.without_terminal(api, args);
@@ -1460,6 +1502,25 @@ fn way_a(b: &Sandbox, api: &str, args: &[&str]) -> Command {
         .env("XDG_RUNTIME_DIR", b.root.join("run"))
         .env("GRUNTAS_TEST_VERSION", "2026.12.14");
     c
+}
+
+/// The plugin's registration of a session, `attendance` as the harness
+/// registered it, whose harness process is this test: the parent of every
+/// command it runs, as a harness is of the commands its agent runs.
+fn registered_session(b: &Sandbox, attendance: gruntas_harness::protocol::Attendance) {
+    use gruntas_harness::daemon::registry::Registry;
+    use gruntas_harness::protocol::{Activity, PluginHarness, Registration};
+    let (home, run) = (b.root.join("home"), b.root.join("run"));
+    std::fs::create_dir_all(&run).unwrap();
+    let env = move |k: &str| match k {
+        "HOME" => home.display().to_string(),
+        "XDG_RUNTIME_DIR" => run.display().to_string(),
+        _ => String::new(),
+    };
+    let dir = gruntas_harness::daemon::dir(&env).unwrap();
+    let mut registry = Registry::read(&dir);
+    registry.apply(&Activity::Register(Registration { session_id: format!("s-{attendance:?}"), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: None, repository: None, transcript_path: None, attendance: Some(attendance) }));
+    registry.save(&dir).unwrap();
 }
 
 fn said(out: &std::process::Output) -> String {
@@ -1672,8 +1733,9 @@ fn way_a_windows_refused() {
     assert!(!b.root.join("home2/.local").exists());
 }
 
-/// R-ONB-24, D17: off a terminal ssh runs in batch mode with strict host
-/// keys, so a host never connected to is refused, not asked about.
+/// R-ONB-24, R-ONB-31, D17: run by an agent (attended, so let through),
+/// ssh runs in batch mode with strict host keys, so a host never connected
+/// to is refused, not asked about.
 #[test]
 fn way_a_unknown_host_key_no_tty() {
     let (_r, api) = registry(Default::default());
@@ -1683,7 +1745,7 @@ fn way_a_unknown_host_key_no_tty() {
     c.env("FAKE_SSH_UNKNOWN_HOST", "1");
     let out = c.output().unwrap();
     assert!(!out.status.success());
-    assert!(said(&out).contains("This machine has never connected to studio, so its identity is unchecked. Run ssh studio once yourself, then try again. Nothing was installed on studio."), "{}", said(&out));
+    assert!(said(&out).contains("This machine has never connected to studio, so its identity is unchecked. Run ssh studio once yourself, then try again. Nothing was installed."), "{}", said(&out));
     let ssh = std::fs::read_to_string(b.root.join("ssh.log")).unwrap();
     assert!(
         ssh.contains("option -o BatchMode=yes")
