@@ -509,6 +509,8 @@ pub fn catalog(version: &str) -> Catalog {
                 ..cmd("config", "", "Show or set configuration")
             },
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
+            #[cfg(feature = "harness")]
+            cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands"),
             Command {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
@@ -1318,6 +1320,8 @@ pub fn about(name: &str) -> &'static str {
         "workspaces" => WORKSPACES_ABOUT,
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
+        #[cfg(feature = "harness")]
+        "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
         "upgrade" => "Upgrades gruntas to the latest release.",
@@ -1614,6 +1618,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "artifacts",
             "claim",
             #[cfg(feature = "harness")]
+            "setup",
+            #[cfg(feature = "harness")]
             "providers",
             #[cfg(feature = "harness")]
             "sync",
@@ -1672,6 +1678,8 @@ pub const ALL_ONLY: &[&str] = &[
     "runs",
     "artifacts",
     "claim",
+    #[cfg(feature = "harness")]
+    "setup",
     #[cfg(feature = "harness")]
     "providers",
     #[cfg(feature = "harness")]

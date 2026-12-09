@@ -162,6 +162,7 @@ fn interrupted() -> bool {
 /// window closes. B's wait, which ends at any failure, is
 /// `gruntas_client::pairing_join`'s.
 fn wait_for(client: &Client, id: &str, field: Field, failed: &dyn Fn(Option<Error>) -> Error) -> Result<Vec<u8>, Error> {
+    let _waited = super::journey::waiting();
     let deadline = Instant::now() + WAIT;
     loop {
         let p = match client.show_pairing(id) {
@@ -511,6 +512,7 @@ fn post_add(client: &Client, batch: &gruntas_client::device_chain::Batch) -> Res
 /// The one `[Y/n]` naming the new device. Off a terminal only a debug
 /// build's test stand-in answers, and it says yes.
 fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
+    super::journey::record(super::journey::Event::Question(question));
     if unattended(ctx) {
         let _ = writeln!(ctx.io.stderr, "{question} [Y/n] y");
         return Ok(());
@@ -553,6 +555,7 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 said_code = true;
                 // The person walks to the new machine and types it: the
                 // question comes when its checks have passed.
+                let _waited = super::journey::waiting();
                 loop {
                     std::thread::sleep(POLL);
                     match gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION) {
@@ -574,6 +577,7 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 }
                 // The answer is carried out on the daemon's side: its
                 // outcome follows.
+                let _waited = super::journey::waiting();
                 for _ in 0..40 {
                     std::thread::sleep(POLL);
                     if let Ok(Some(o)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)
@@ -616,6 +620,7 @@ fn b_failed(from: &str) -> Error {
 /// The code, typed at a prompt: never an argument, so it stays out of shell
 /// history and process lists. A debug build's tests type it on stdin.
 fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
+    super::journey::record(super::journey::Event::Code);
     let typed = if unattended(ctx) {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?;
@@ -692,7 +697,9 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     // One client for the whole join, signed by this device for the claim;
     // B's steps still go with the key alone (`pairing_step` signs only A's).
     let mailbox = ClientMailbox { client: client.signed_by(shared), id: open.id.clone() };
+    let waited = super::journey::waiting();
     let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &pairing_join::Timing::default());
+    drop(waited);
     let pairing_join::Joined { seq, name } = match joined {
         Ok(joined) => joined,
         Err(JoinFailed::CodeUsedUp) => return Err(b_failed(&from)),
@@ -764,6 +771,7 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
     // reaches it in that refresh: a few refreshes with no pairing opened
     // means none is. (The new machine is no device yet, so it cannot read
     // which are online.)
+    let _waited = super::journey::waiting();
     let deadline = Instant::now() + no_host_after(ctx);
     loop {
         // The state is a hint that stays after its pairing ends: the pairing
@@ -787,6 +795,7 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
 fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
     terminal(ctx, JOIN_OFF_TERMINAL)?;
     let question = "This machine was removed from your devices. Start it over as a new machine?";
+    super::journey::record(super::journey::Event::Question(question));
     if unattended(ctx) {
         let _ = writeln!(ctx.io.stderr, "{question} [Y/n] y");
     } else {

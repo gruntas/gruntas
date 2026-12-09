@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- `gruntas setup` says where this machine's setup stands and does the steps a
+  terminal asks about today. It exits 0 when ready, 3 while it waits on you,
+  and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
+  a program can read. Bare `gruntas` on a terminal runs it. More of setup
+  moves behind it in the releases that follow.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every

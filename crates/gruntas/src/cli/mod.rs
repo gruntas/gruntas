@@ -18,12 +18,17 @@ pub mod flags;
 pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
+pub(crate) mod journey;
+#[cfg(feature = "harness")]
+pub(crate) mod origin;
 #[cfg(feature = "harness")]
 mod chain;
 #[cfg(feature = "harness")]
 mod devices;
 #[cfg(feature = "harness")]
 mod first_run;
+#[cfg(feature = "harness")]
+mod setup;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
@@ -292,6 +297,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     let mut ctx = Ctx { io, f, format, colour, filter };
+    // `gruntas setup` answers with its own exit code (0 ready, 3 waiting on a
+    // person, 1 failed), which no failure maps to.
+    #[cfg(feature = "harness")]
+    if !ctx.f.help && positionals.first().is_some_and(|p| p == "setup") {
+        return setup::run(&mut ctx, &positionals[1..]);
+    }
     let result = if ctx.f.help || positionals.is_empty() || positionals[0] == "help" {
         let topic = if positionals.first().is_some_and(|p| p == "help") { &positionals[1..] } else { &positionals[..] };
         // Bare `gruntas`: the first machine's setup, with a person at the
@@ -300,7 +311,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         let bare = positionals.is_empty() && !ctx.f.help;
         #[cfg(feature = "harness")]
         if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty {
-            first_run::bare(&mut ctx);
+            setup::bare(&mut ctx);
         }
         let shown = show_help(&mut ctx, topic);
         #[cfg(feature = "harness")]
@@ -377,6 +388,9 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["billing", ..] => billing::billing(ctx, rest(1)),
         ["upgrade", ..] => upgrade::upgrade(ctx),
         ["doctor", ..] => doctor::doctor(ctx),
+        // Answered in `run`, before this: setup's exit code (0, 3, 1) is its own.
+        #[cfg(feature = "harness")]
+        ["setup", ..] => Ok(()),
         ["config", "show", ..] => workspace::config_show(ctx),
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),

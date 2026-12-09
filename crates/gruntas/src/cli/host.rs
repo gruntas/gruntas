@@ -370,6 +370,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let said = |ctx: &mut Ctx, c: &[String]| {
+        super::journey::record(super::journey::Event::Command(&c.join(" ")));
         if say {
             let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
             let _ = writeln!(out, "$ {}", c.join(" "));
@@ -480,6 +481,7 @@ fn ran(c: &[String]) -> bool {
 /// again up to three seconds in, since a unit that cannot run is started,
 /// then fails.
 fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(), Error> {
+    let _waited = super::journey::waiting();
     let c = service::active(platform, uid);
     let mut last = String::new();
     for _ in 0..3 {

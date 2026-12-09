@@ -76,6 +76,7 @@ fn test_answer(ctx: &Ctx) -> Option<String> {
 /// A yes or no from the person, with no default: Enter alone is not an
 /// answer.
 pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
+    super::journey::record(super::journey::Event::Question(question));
     if let Some(a) = test_answer(ctx) {
         return Ok(matches!(a.trim(), "y" | "yes"));
     }
@@ -90,6 +91,7 @@ pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
 /// instead.
 pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> String {
     use std::io::BufRead as _;
+    super::journey::record(super::journey::Event::Question(title));
     if let Some(a) = test_answer(ctx) {
         return a;
     }
@@ -114,6 +116,7 @@ pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> S
 
 /// A line from the person.
 pub(super) fn ask_line(ctx: &mut Ctx, prompt: &str) -> Result<String, Error> {
+    super::journey::record(super::journey::Event::Question(prompt));
     if let Some(a) = test_answer(ctx) {
         return Ok(a);
     }
@@ -124,6 +127,7 @@ pub(super) fn ask_line(ctx: &mut Ctx, prompt: &str) -> Result<String, Error> {
 /// as an argument, which a shell keeps in its history and every process
 /// list shows. Empty when the person just pressed Enter.
 pub(super) fn ask_words(ctx: &mut Ctx, prompt: &str) -> Result<gruntas_client::Zeroizing<String>, Error> {
+    super::journey::record(super::journey::Event::Question(prompt));
     // Piped words are read from stdin below, and take no stand-in answer.
     if let Some(a) = ctx.io.stdin_tty.then(|| test_answer(ctx)).flatten() {
         return Ok(gruntas_client::Zeroizing::new(a));
