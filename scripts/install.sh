@@ -13,18 +13,23 @@
 # containers run: a few megabytes, no SQLite, nothing to fail on. CI is read
 # from the variables CI systems set (CI, GITHUB_ACTIONS, GITLAB_CI, …) and a
 # container from the markers container runtimes leave (/.dockerenv,
-# /run/.containerenv, $container, a Kubernetes service host), or from there
-# being no controlling terminal at all — a Dockerfile RUN, a provisioning
-# script. `--lean` or
+# /run/.containerenv, $container, a Kubernetes service host); both always give
+# the lean build. Otherwise a person is behind the install, and gets the full
+# build, when a terminal is attached, when ssh left its markers
+# (SSH_CONNECTION, SSH_CLIENT, SSH_TTY), or when a coding agent's harness left
+# its own (HARNESS_MARKERS below). With none of those — a Dockerfile RUN, a
+# provisioning script — it is the lean build, as ever. `--lean` or
 # GRUNTAS_LEAN=1 asks for the lean build anywhere; `--full` or GRUNTAS_LEAN=0 for
 # the full one:
 #
 #   curl -fsSL https://gruntas.com/install | bash -s -- --lean
 #
-# There is no wizard at the end and nothing to log into. A keyless push works the
-# moment the binary lands, so the last thing this script does is say what to run,
-# not ask a question nobody is there to answer — the common caller is `curl |
-# bash` inside a container build, where stdin is not a terminal.
+# The full build ends in `gruntas setup`, run by absolute path with the
+# terminal attached when there is one: the installer exits 1 when setup failed
+# and 0 otherwise, including when setup exits 3 (waiting on a person).
+# GRUNTAS_NO_SETUP=1 skips it. The lean build has nothing to set up: a keyless
+# push works the moment the binary lands, so the last thing this script does
+# is say what to run, not ask a question nobody is there to answer.
 #
 # Options, all through the environment because a piped script has no argv:
 #   GRUNTAS_BIN_DIR     Where the binaries go (default: ~/bin if it is on PATH,
@@ -33,7 +38,9 @@
 #   GRUNTAS_VERSION     A version to install, e.g. 0.1.0 (default: the latest release)
 #   GRUNTAS_SKIP_SKILL  1 to leave the agent skill alone
 #   GRUNTAS_LEAN        1 for the lean build, 0 for the full one (default: lean in
-#                       CI and containers, full everywhere else)
+#                       CI and containers, full when a person is behind the
+#                       install, lean when nothing says so)
+#   GRUNTAS_NO_SETUP    1 to end without running `gruntas setup`
 #   GRUNTAS_REQUIRE_SIGNATURE
 #                       1 to refuse an install whose signature cannot be checked:
 #                       no cosign here, or a release from before 0.12.0 (default:
@@ -69,6 +76,20 @@ TTY_DEVICE="${GRUNTAS_INSTALL_TTY:-/dev/tty}"
 # what this machine is, before anything is downloaded.
 BUILD=""
 BUILD_REASON=""
+# 1 under --dry-run: every action is printed, none is taken.
+DRY_RUN=""
+# The variables a coding agent's harness sets for its own shell: a person is
+# behind an install run from one. Claude Code sets CLAUDECODE, Codex sets
+# CODEX_THREAD_ID (and CODEX_SANDBOX under its sandbox), pi sets
+# PI_CODING_AGENT. The CLI's own list of harness variables
+# (HARNESS_ENV, crates/gruntas-harness/src/hook.rs) holds each of these, and
+# scripts/install_test.sh holds the two to it.
+HARNESS_MARKERS="CLAUDECODE CODEX_THREAD_ID CODEX_SANDBOX PI_CODING_AGENT"
+# The note setup_path leaves for the end when setup is about to run.
+PATH_NOTE=""
+# yes when the install ends in `gruntas setup`; SETUP_RC is what setup exited with.
+WANT_SETUP=""
+SETUP_RC=""
 # yes once the installed gruntas is found to carry the agent (`gruntas -p`).
 HAS_AGENT=""
 CURL_SCHANNEL_FALLBACK_FLAG=""
@@ -405,16 +426,10 @@ ci_name() {
 
 # container_name names the container marker this machine carries, or prints
 # nothing. Only markers a runtime leaves on purpose: guessing from cgroup paths
-# misreads a systemd desktop as a container.
+# misreads a systemd desktop as a container. Toolbox and distrobox are
+# containers too, and say so; their users pass --full.
 container_name() {
-  # BuildKit, which runs every `docker build` now, leaves no /.dockerenv
-  # during a RUN step, so a Dockerfile `RUN curl … | bash` is found here: no
-  # controlling terminal means no person, and a script or an image build
-  # wants the lean build. Toolbox and distrobox are containers too, and say
-  # so; their users pass --full.
-  if ! { : <"$TTY_DEVICE"; } 2>/dev/null; then
-    echo "no terminal"
-  elif [[ -e "${FS_ROOT}/.dockerenv" ]]; then
+  if [[ -e "${FS_ROOT}/.dockerenv" ]]; then
     echo "/.dockerenv"
   elif [[ -e "${FS_ROOT}/run/.containerenv" ]]; then
     echo "/run/.containerenv"
@@ -423,6 +438,30 @@ container_name() {
   elif [[ -n "${KUBERNETES_SERVICE_HOST:-}" ]]; then
     echo "KUBERNETES_SERVICE_HOST"
   fi
+}
+
+# person_name names what says a person is behind this install, or prints
+# nothing: a terminal, ssh, or an agent's harness. BuildKit, which runs every
+# `docker build` now, leaves no /.dockerenv during a RUN step, so a Dockerfile
+# `RUN curl … | bash` carries none of these and is lean.
+person_name() {
+  local var
+  if { : <"$TTY_DEVICE"; } 2>/dev/null; then
+    echo "a terminal is attached"
+    return
+  fi
+  for var in SSH_CONNECTION SSH_CLIENT SSH_TTY; do
+    if [[ -n "${!var:-}" ]]; then
+      echo "ssh (${var})"
+      return
+    fi
+  done
+  for var in $HARNESS_MARKERS; do
+    if [[ -n "${!var:-}" ]]; then
+      echo "a coding agent's shell (${var})"
+      return
+    fi
+  done
 }
 
 # choose_build settles BUILD and BUILD_REASON: an explicit ask first (the
@@ -455,17 +494,19 @@ choose_build() {
     return
   fi
   found=$(container_name)
-  if [[ "$found" == "no terminal" ]]; then
-    BUILD=lean
-    BUILD_REASON="no terminal, so no person (a Dockerfile RUN, a script)"
-    return
-  elif [[ -n "$found" ]]; then
+  if [[ -n "$found" ]]; then
     BUILD=lean
     BUILD_REASON="a container detected (${found})"
     return
   fi
-  BUILD=full
-  BUILD_REASON=""
+  found=$(person_name)
+  if [[ -n "$found" ]]; then
+    BUILD=full
+    BUILD_REASON="a person is behind this install: ${found}"
+    return
+  fi
+  BUILD=lean
+  BUILD_REASON="no terminal, ssh or agent behind it, so no person (a Dockerfile RUN, a script)"
 }
 
 # archive_for is the name scripts/dist.sh gives the archive: gruntas_… for the
@@ -567,7 +608,7 @@ setup_path() {
 
   if [[ -f "$shell_rc" ]] && grep -qxF "$export_line" "$shell_rc" 2>/dev/null; then
     info "$BIN_DIR is already exported in $shell_rc"
-    note "This shell has not read that yet: source $shell_rc"
+    path_note "This shell has not read that yet: source $shell_rc"
     return 0
   fi
 
@@ -577,7 +618,73 @@ setup_path() {
     echo "$export_line"
   } >>"$shell_rc"
   info "Added $BIN_DIR to PATH in $shell_rc"
-  note "This shell has not read that yet: source $shell_rc"
+  path_note "This shell has not read that yet: source $shell_rc"
+}
+
+# path_note says the profile change has not reached this shell. When setup is
+# about to run it is kept for the end, and said only if setup did not finish.
+path_note() {
+  if [[ "$(setup_will_run)" == yes ]]; then
+    PATH_NOTE="$1"
+  else
+    note "$1"
+  fi
+}
+
+# setup_will_run says whether the install ends in `gruntas setup`: the full
+# build as chosen (not as a release that predates the lean build may swap it),
+# unless GRUNTAS_NO_SETUP=1. main settles WANT_SETUP.
+setup_will_run() {
+  echo "$WANT_SETUP"
+}
+
+# run_setup is the hand-off: the installed gruntas, by absolute path, with the
+# terminal attached when there is one, since a piped script's stdin is the
+# script.
+# Returns what the installer should exit with: setup's 3 (waiting on a person)
+# is a 0, anything else that is not 0 is a 1.
+run_setup() {
+  local platform="$1" suffix="" bin rc=0
+  [[ "$platform" == windows_* ]] && suffix=".exe"
+  bin="${BIN_DIR}/gruntas${suffix}"
+  echo ""
+  if { : <"$TTY_DEVICE"; } 2>/dev/null; then
+    "$bin" setup <"$TTY_DEVICE" || rc=$?
+  else
+    "$bin" setup </dev/null || rc=$?
+  fi
+  SETUP_RC=$rc
+  case "$rc" in
+    0 | 3) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# dry_run_report prints what this run would do, step by step, and does none of it.
+dry_run_report() {
+  local platform="$1" version="$2" archive="$3" suffix=""
+  [[ "$platform" == windows_* ]] && suffix=".exe"
+  step "Dry run: nothing below is done"
+  note "Would choose the ${BUILD} build${BUILD_REASON:+ (${BUILD_REASON})}"
+  note "Would download ${archive} for ${platform//_/ } at ${version}, and check its checksum and signature"
+  note "Would install gruntas${suffix} and gruntas-mcp${suffix} into ${BIN_DIR}"
+  if path_contains_dir "$BIN_DIR"; then
+    note "${BIN_DIR} is on PATH: no profile would change"
+  else
+    note "Would add ${BIN_DIR} to PATH in your shell profile"
+  fi
+  if [[ "${GRUNTAS_SKIP_SKILL:-}" == "1" ]]; then
+    note "Would leave the agent skill alone (GRUNTAS_SKIP_SKILL=1)"
+  elif [[ -n "$(skills_dirs)" ]]; then
+    note "Would write the agent skill into: $(skills_dirs | tr '\n' ' ')"
+  else
+    note "Would write no agent skill: no skills directory here"
+  fi
+  if [[ "$(setup_will_run)" == yes ]]; then
+    note "Would run ${BIN_DIR}/gruntas${suffix} setup"
+  elif [[ "$BUILD" == full ]]; then
+    note "Would not run setup (GRUNTAS_NO_SETUP=1)"
+  fi
 }
 
 # verify_install runs the thing that was just installed. A binary that landed but
@@ -1001,7 +1108,7 @@ next_steps() {
 }
 
 usage() {
-  echo "usage: install.sh [--lean | --full]    (piped: curl -fsSL https://gruntas.com/install | bash -s -- --lean)"
+  echo "usage: install.sh [--lean | --full] [--dry-run]    (piped: curl -fsSL https://gruntas.com/install | bash -s -- --lean)"
 }
 
 main() {
@@ -1010,6 +1117,7 @@ main() {
     case "$1" in
       --lean) asked=lean ;;
       --full) asked=full ;;
+      --dry-run) DRY_RUN=1 ;;
       -h | --help)
         usage
         return 0
@@ -1033,6 +1141,9 @@ main() {
 
   local platform version tmp_dir
   choose_build "$asked"
+  if [[ "$BUILD" == full && "${GRUNTAS_NO_SETUP:-}" != "1" ]]; then
+    WANT_SETUP=yes
+  fi
   platform=$(detect_platform)
   detect_curl_fallback
 
@@ -1059,11 +1170,25 @@ main() {
     version=$(latest_version)
   fi
 
+  if [[ -n "$DRY_RUN" ]]; then
+    dry_run_report "$platform" "$version" "$(archive_for "$version" "$platform" "$BUILD")"
+    return 0
+  fi
+
   download_binaries "$version" "$platform" "$tmp_dir"
   setup_path
   verify_install "$platform"
   warn_shadowed "$platform"
   install_skill "$version"
+  if [[ "$WANT_SETUP" == yes ]]; then
+    local rc=0
+    run_setup "$platform" || rc=$?
+    # Said only when this shell would not find gruntas and setup did not finish.
+    if [[ -n "$PATH_NOTE" && "$SETUP_RC" != 0 ]]; then
+      note "$PATH_NOTE"
+    fi
+    return "$rc"
+  fi
   next_steps
 }
 

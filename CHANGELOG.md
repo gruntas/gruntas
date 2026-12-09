@@ -62,6 +62,19 @@ breaking changes may affect it without notice.
   code. Wake one, or run gruntas on it. Then: gruntas setup`, and it names
   `gruntas machines add <this host>` for a machine that can reach it.
 
+### Changed
+
+- **The installer gives you the full build whenever a person is behind it, and
+  ends in `gruntas setup`.** Over `ssh box 'curl … | bash'` and from a coding
+  agent's shell (Claude Code, Codex, pi) the install used to pick the lean
+  build, which can only publish. Now a terminal, ssh's variables or a
+  harness's variable mean the full build; CI and containers still get the lean
+  one, and with no sign of a person at all it stays lean. The full build's
+  install finishes by running the installed `gruntas setup` instead of printing a list of commands: the
+  installer exits 1 if setup failed and 0 otherwise, including when setup is
+  waiting on a person. `GRUNTAS_NO_SETUP=1` restores the old ending, and
+  `--dry-run` prints what the installer would do and does none of it.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every
