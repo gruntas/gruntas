@@ -491,7 +491,7 @@ fn login_shell_path(shell: &str) -> Option<String> {
         }
     };
     let text = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
-    status.success().then(|| text.trim().to_string()).filter(|p| p.starts_with('/'))
+    status.success().then(|| text.lines().last().unwrap_or("").trim().to_string()).filter(|p| p.starts_with('/'))
 }
 
 /// Setup's server step (D2, R-ONB-9): climbs `service::climb`'s ladder,

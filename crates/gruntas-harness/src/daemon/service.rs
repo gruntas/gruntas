@@ -466,8 +466,7 @@ fn harness_dirs(home: &str) -> Vec<String> {
 /// by the caller within 5 seconds) when it said one, else the current
 /// `PATH`, then the harness directories not already in it.
 pub fn merged_path(login_shell: Option<&str>, current: &str, home: &str) -> String {
-    // A shell that prints its PATH as a list (fish) is no colon-joined path.
-    let base = login_shell.map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).unwrap_or(current);
+    let base = login_shell.map(str::trim).filter(|p| !p.is_empty()).unwrap_or(current);
     let mut out: Vec<String> = base.split(':').map(str::to_string).collect();
     out.extend(harness_dirs(home));
     absolute_path(&out.join(":"))
