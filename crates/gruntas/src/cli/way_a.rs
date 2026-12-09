@@ -590,6 +590,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             ));
         }
     };
+    announce(ctx, &done, origin);
     let name = super::sync::printable(&done.device.name);
     if done.relisted {
         say(
@@ -626,6 +627,22 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
         json!({ "name": done.device.name, "os": done.device.os, "host": host, "seq": done.seq, "relisted": done.relisted, "lines": lines }),
         summary,
     )
+}
+
+/// B's announcement (R-ONB-32): added over ssh, by whom this command's
+/// origin says, written beside the entry, under the list as it is now. A
+/// re-run writes one a dropped run left unwritten; one written already is
+/// left. A failure is said, never fatal: B is added, and its line reads
+/// "how unknown".
+fn announce(ctx: &mut Ctx, done: &enrol::Enrolled, origin: Origin) {
+    let by = origin::by(ctx, origin);
+    let written = super::pairing::adder(ctx).map_err(|e| e.to_string()).and_then(|a| {
+        let b = a.chain.devices().iter().find(|d| d.id() == done.device.id()).map(|d| (d.id(), d.added)).ok_or("the new machine is not on the list read back")?;
+        gruntas_harness::sync::joins::announce(&a.client, &a.keys, &a.chain, a.device.id(), &a.signing, b, gruntas_client::store::joined::How::Ssh, by)
+    });
+    if let Err(e) = written {
+        let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown — its announcement was not written: {e}");
+    }
 }
 
 type Enrolment = Result<(enrol::Enrolled, Vec<String>), (enrol::Failed, bool)>;

@@ -229,6 +229,19 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         [p] => Some(gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.trim().to_string())),
         _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
     };
+    // The machines that joined, until seen here (R-ONB-32): shown first, so
+    // a status that cannot read the store still shows them.
+    let home = gruntas_api::home::dir(ctx.io.env).ok();
+    let joined = home.as_deref().map(gruntas_harness::sync::joins::unseen).unwrap_or_default();
+    if ctx.format == Format::Human && !joined.is_empty() {
+        for line in &joined {
+            let _ = writeln!(ctx.io.stdout, "{line}");
+        }
+        let _ = writeln!(ctx.io.stdout);
+        if let Some(home) = &home {
+            gruntas_harness::sync::joins::seen(home);
+        }
+    }
     let k = keys(ctx)?;
     let (_, (machines, unopened, notes)) = read(ctx, &k, "gruntas status")?;
     let (tree, n) = tree(&machines, only.as_deref(), jiff::Timestamp::now());
@@ -236,7 +249,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&machines, &notes);
     if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v)}), format!("{n} agents"));
+        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined}), format!("{n} agents"));
     }
     let out = &mut *ctx.io.stdout;
     for p in &tree {

@@ -698,3 +698,38 @@ mod native {
         }
     }
 }
+
+/// R-ONB-32: a machine's announcement opens only at its device's id, naming
+/// it and its add entry, signed by another machine on the list; anything
+/// else is refused, and the reader shows "how unknown".
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ob13b_a_machine_announcement_opens_only_as_its_device_s() {
+    use gruntas_core::assistant::fake::Person;
+    use gruntas_core::store::joined::{open_machine_added, seal_machine_added, By, How, MachineAdded};
+    use gruntas_core::store::Writer;
+    let p = Person::new("user-1", &["alpha", "bravo", "charlie"]);
+    let ids = IdKey::from_bytes([7; 32]);
+    let r = Reader { keys: &p.keys, chain: &p.chain };
+    let listed = |name: &str| p.chain.devices().iter().find(|d| d.name == name).unwrap().clone();
+    let writer = |name: &str| {
+        let d = p.device(name);
+        Writer { device: d.id(), signing: &d.signing, keys: &p.keys, current_generation: p.chain.generation() }
+    };
+    let bravo = listed("bravo");
+    let body = MachineAdded { device: bravo.id().to_string(), added: bravo.added, how: How::Ssh, by: By::Agent { harness: "claude".into(), session: "s-1".into() } };
+    let (id, sealed) = seal_machine_added(&body, &ids, &writer("alpha")).unwrap();
+    assert_eq!(id, ids.machine_added(&bravo.id()));
+    let stored = Stored { id, kind: Kind::MachineAdded, version: 1, sealed: sealed.bytes };
+    assert_eq!(open_machine_added(&stored, &ids, &r, &bravo).unwrap(), body);
+    // Read as another device's: the id is bravo's.
+    assert!(open_machine_added(&stored, &ids, &r, &listed("charlie")).is_err());
+    // Written by the added machine itself.
+    let (_, own) = seal_machine_added(&body, &ids, &writer("bravo")).unwrap();
+    assert!(open_machine_added(&Stored { sealed: own.bytes, ..stored.clone() }, &ids, &r, &bravo).is_err());
+    // Naming another entry.
+    let (_, other) = seal_machine_added(&MachineAdded { added: bravo.added + 9, ..body.clone() }, &ids, &writer("alpha")).unwrap();
+    assert!(open_machine_added(&Stored { sealed: other.bytes, ..stored.clone() }, &ids, &r, &bravo).is_err());
+    // Bytes the registry made up.
+    assert!(open_machine_added(&Stored { sealed: vec![0; 1024], ..stored }, &ids, &r, &bravo).is_err());
+}
