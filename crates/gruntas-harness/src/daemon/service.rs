@@ -444,16 +444,16 @@ fn shell_quote(s: &str) -> String {
 fn harness_dirs(home: &str) -> Vec<String> {
     let mut dirs = vec![format!("{home}/.local/bin"), format!("{home}/.cargo/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into(), "/home/linuxbrew/.linuxbrew/bin".into()];
     // The nvm default alias names a version directory, when one is installed.
-    if let Ok(v) = std::fs::read_to_string(format!("{home}/.nvm/alias/default")) {
-        let v = v.trim().trim_start_matches('v');
-        if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            if let Ok(rd) = std::fs::read_dir(format!("{home}/.nvm/versions/node")) {
-                let mut found: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.trim_start_matches('v').starts_with(v)).collect();
-                found.sort();
-                if let Some(n) = found.pop() {
-                    dirs.push(format!("{home}/.nvm/versions/node/{n}/bin"));
-                }
-            }
+    if let Ok(v) = std::fs::read_to_string(format!("{home}/.nvm/alias/default"))
+        && let v = v.trim().trim_start_matches('v')
+        && !v.is_empty()
+        && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && let Ok(rd) = std::fs::read_dir(format!("{home}/.nvm/versions/node"))
+    {
+        let mut found: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.trim_start_matches('v').starts_with(v)).collect();
+        found.sort();
+        if let Some(n) = found.pop() {
+            dirs.push(format!("{home}/.nvm/versions/node/{n}/bin"));
         }
     }
     dirs
