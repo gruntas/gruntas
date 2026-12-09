@@ -1208,7 +1208,60 @@ macro_rules! pending {
     };
 }
 
-pending!("OB08": connect_one_harness);
+/// D8, R-ONB-11: with one harness installed and not signed in, setup's model
+/// step opens its login directly: no question of gruntas's is asked (the
+/// fake's own "Press Enter" is the vendor's). With two there is a real
+/// choice, and the pickers stay.
+#[test]
+fn connect_one_harness() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("one-harness");
+    std::fs::remove_file(b.root.join("bin/codex")).unwrap();
+    b.begun("{\"always_on_asked\": true}\n");
+    let mut c = b.command(&api, &[]);
+    // The machine's own `/usr/bin` may hold a codex: only the sandbox's bin
+    // is on the PATH, with the few tools the fakes call.
+    for tool in ["sh", "mkdir", "cat", "rm", "dirname", "date", "env", "pwd"] {
+        let _ = std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), b.root.join("bin").join(tool));
+    }
+    c.env("PATH", b.root.join("bin"));
+    let log = b.journey_log(&mut c);
+    let mut t = wide(c);
+    says(&t, "Connect a model");
+    says(&t, "Press Enter to sign in to Claude");
+    types(&mut t, b"\r");
+    says(&t, "Connected claude");
+    signs_in(&r, &t);
+    says(&t, "Signed in. 'first' is set up to sync.");
+    types(&mut t, b"s\r");
+    ends(&mut t);
+    assert!(!t.text().contains("Connect which provider?") && !t.text().contains("Name the new account"), "{:?}", t.text());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with("question\t") && !l.contains("Saved the words")).count(), 0, "{text}");
+
+    // Two harnesses: the picker.
+    let b = Sandbox::new("two-harnesses");
+    b.begun("{\"always_on_asked\": true}\n");
+    let t = wide(b.command(&api, &[]));
+    says(&t, "Connect which provider?");
+}
+
+/// Off a terminal a vendor that is not signed in is one human step, said
+/// once, and setup still ends ready (R-ONB-11).
+#[test]
+fn headless_vendor_not_signed_in_is_attention() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("attention");
+    b.begun("{\"local\": true}\n");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("→ Claude Code isn't signed in here. Once, in a terminal on this machine: claude"), "{said}");
+    assert!(said.contains("→ Codex isn't signed in here. Once, in a terminal on this machine: codex"), "{said}");
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "--json"], &[]);
+    assert!(said.contains("\"event\":\"attention\"") && said.contains("login:claude"), "{said}");
+}
+
+pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);
 pending!("OB15": journey_budgets);
