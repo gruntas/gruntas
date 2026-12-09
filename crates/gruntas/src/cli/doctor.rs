@@ -97,7 +97,25 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
     let at = out.iter().position(|c| c["name"] == "trust").unwrap_or(out.len());
     out.splice(at..at, older.next());
     out.extend(older);
+    #[cfg(feature = "harness")]
+    out.extend(plugin_checks(ctx));
     out
+}
+
+/// One line per harness here: whether its own plugin list holds the gruntas
+/// plugin (R-ONB-7). A missing plugin is a warning, never a failure.
+#[cfg(feature = "harness")]
+fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
+    use super::plugins::{Standing, HARNESSES};
+    HARNESSES
+        .iter()
+        .filter_map(|h| match h.standing(ctx) {
+            Standing::NoHarness => None,
+            Standing::Current => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "pass", "message": format!("{} has the gruntas plugin", h.name) })),
+            Standing::Missing => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "warn", "message": format!("{} has no gruntas plugin", h.name), "fix": "gruntas setup" })),
+            Standing::Unknown => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "warn", "message": format!("{} did not list its plugins, so whether it has the gruntas plugin is not known", h.name), "fix": "gruntas setup status" })),
+        })
+        .collect()
 }
 
 /// The report for a person: the facts as a table, then each check with a

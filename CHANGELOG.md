@@ -26,6 +26,15 @@ breaking changes may affect it without notice.
   and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
   a program can read. Bare `gruntas` on a terminal runs it. More of setup
   moves behind it in the releases that follow.
+- `gruntas setup` adds the gruntas plugin to every harness it finds (Claude
+  Code, Codex and pi) through each one's own CLI, one line per harness: new
+  sessions pick it up, and Codex asks you to approve it once in `/hooks`. A
+  harness that refuses gets a line with the command to run by hand, and setup
+  carries on; `--no-plugins` skips the step. `gruntas setup status` (or
+  `--dry-run`) shows each plugin, the server and the account as current or
+  missing without changing anything, `gruntas setup remove` takes away the
+  plugins setup added, `gruntas upgrade` updates the plugin where it is
+  installed, and `gruntas doctor` has a line per harness for it.
 - The groundwork for adding a machine over your own ssh: a machine already on
   your device list can now enrol a new one over a channel you trust, with no
   code to read or type. The new machine proves it holds its new keys, is

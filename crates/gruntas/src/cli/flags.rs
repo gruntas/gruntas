@@ -180,6 +180,9 @@ pub struct Flags {
     /// `setup`: the pairing code, one line on stdin.
     #[cfg(feature = "harness")]
     pub code_stdin: bool,
+    /// `setup`: leave the harnesses' plugins as they are.
+    #[cfg(feature = "harness")]
+    pub no_plugins: bool,
     #[cfg(feature = "harness")]
     pub key_ref: String,
     /// `relay serve`: where it listens, whom it trusts, and the origin
@@ -489,6 +492,8 @@ impl Flags {
                     "key-stdin" => &mut self.key_stdin,
                     #[cfg(feature = "harness")]
                     "code-stdin" => &mut self.code_stdin,
+                    #[cfg(feature = "harness")]
+                    "no-plugins" => &mut self.no_plugins,
                     #[cfg(feature = "harness")]
                     "no-sandbox" => &mut self.no_sandbox,
                     #[cfg(feature = "harness")]

@@ -1059,6 +1059,156 @@ fn no_machine_online_fast() {
     assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(3), "still waiting on a person");
 }
 
+/// `gruntas setup` off a terminal, with each fake harness logging its
+/// arguments where `fake_log` reads them: the exit code and what it printed.
+fn setup_off_terminal(b: &Sandbox, api: &str, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
+    // Human lines unless `--json` is asked for: off a terminal the default is JSON.
+    let mut args = args.to_vec();
+    if !args.contains(&"--json") {
+        args.extend(["--format", "human"]);
+    }
+    let mut c = b.without_terminal(api, &args);
+    c.env("FAKE_CLAUDE_LOG", b.root.join("claude.log")).env("FAKE_CODEX_LOG", b.root.join("codex.log")).env("FAKE_PI_SETUP_LOG", b.root.join("pi.log"));
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let out = c.output().unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+}
+
+/// How many times `needle` is in the fake's log `name`.
+fn fake_log(b: &Sandbox, name: &str, needle: &str) -> usize {
+    std::fs::read_to_string(b.root.join(name)).unwrap_or_default().lines().filter(|l| l.contains(needle)).count()
+}
+
+/// The install commands each fake was given, counted.
+fn installs(b: &Sandbox) -> [usize; 4] {
+    [
+        fake_log(b, "claude.log", "argv plugin marketplace add gruntas/gruntas") + fake_log(b, "codex.log", "argv plugin marketplace add gruntas/gruntas"),
+        fake_log(b, "claude.log", "argv plugin install gruntas@gruntas"),
+        fake_log(b, "codex.log", "argv plugin add gruntas@gruntas"),
+        fake_log(b, "pi.log", "argv install npm:@gruntas/pi"),
+    ]
+}
+
+/// R-ONB-6, D1: setup adds the plugin to every harness here through its own
+/// CLI, one line each, Codex's saying to approve it in /hooks; a re-run
+/// finds it in each harness's list and runs no install.
+#[test]
+fn journey_plugins_every_harness() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("plugins-every");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
+    assert_eq!(code, Some(3), "waiting on the sign-in: {said}");
+    assert!(said.contains("Claude Code   plugin added · new sessions pick it up"), "{said}");
+    assert!(said.contains("Codex         plugin added · approve once: type /hooks in Codex"), "{said}");
+    assert!(said.contains("pi            plugin added · new sessions pick it up"), "{said}");
+    assert!(!said.contains("restart"), "no restart is demanded: {said}");
+    assert_eq!(installs(&b), [2, 1, 1, 1], "each fake asked once");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
+    assert_eq!(code, Some(3), "{said}");
+    assert_eq!(installs(&b), [2, 1, 1, 1], "a re-run installs nothing: {said}");
+    for h in ["Claude Code  ", "Codex        ", "pi           "] {
+        assert!(said.contains(&format!("{h} plugin current")), "{said}");
+    }
+    // --json: a step event for each, and Codex's approval as attention.
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "--json"], &[]);
+    let events: Vec<serde_json::Value> = said.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let steps: Vec<_> = events.iter().filter(|e| e["event"] == "step").map(|e| (e["item"].as_str().unwrap().to_string(), e["result"].as_str().unwrap().to_string())).collect();
+    assert_eq!(steps, [("plugin:claude".into(), "unchanged".into()), ("plugin:codex".into(), "unchanged".into()), ("plugin:pi".into(), "unchanged".into())], "{said}");
+}
+
+/// D1: `--no-plugins` skips the step: no harness is asked to install.
+#[test]
+fn journey_no_plugins() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("no-plugins");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "--no-plugins"], &[]);
+    assert_eq!(code, Some(3), "{said}");
+    assert_eq!(installs(&b), [0, 0, 0, 0], "{said}");
+    assert!(!said.contains("plugin"), "{said}");
+    // And it is setup's flag alone.
+    let (code, said) = setup_off_terminal(&b, &api, &["doctor", "--no-plugins"], &[]);
+    assert_ne!(code, Some(0));
+    assert!(said.contains("`--no-plugins` is only a flag of") && said.contains("gruntas setup"), "{said}");
+}
+
+/// R-ONB-23, D12: `setup status` and `--dry-run` say each item and change
+/// nothing; a harness whose CLI fails gets the failure line with the command
+/// by hand, and setup goes on; status exits 0 once every plugin and the
+/// server are current, whatever the account.
+#[test]
+fn setup_status_and_dry_run() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("status-dry-run");
+    for args in [&["setup", "status"][..], &["setup", "--dry-run"]] {
+        let (code, said) = setup_off_terminal(&b, &api, args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {said}");
+        assert!(said.contains("Claude Code   plugin missing   (gruntas setup adds it)"), "{said}");
+        assert!(said.contains("Codex         plugin missing"), "{said}");
+        assert!(said.contains("pi            plugin missing"), "{said}");
+        assert!(said.contains("Server        missing"), "{said}");
+        assert!(said.contains("Account       missing   (gruntas setup signs you in)"), "{said}");
+        assert_eq!(args.len() == 2 && args[1] == "--dry-run", said.contains("Dry run: nothing was changed."), "{said}");
+    }
+    assert_eq!(installs(&b), [0, 0, 0, 0], "status and --dry-run change nothing");
+    assert!(!b.root.join("home/.gruntas/setup-installed.json").exists());
+
+    // pi's install fails: its line says why and how, and setup goes on.
+    let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[("FAKE_PI_INSTALL_FAIL", "1")]);
+    assert_eq!(code, Some(3), "setup went on to where it stands: {said}");
+    assert!(said.contains("Couldn't add the plugin to pi: npm error 404 Not Found - GET https://registry.npmjs.org/@gruntas%2fpi. Try: pi install npm:@gruntas/pi"), "{said}");
+    assert!(said.contains("Claude Code   plugin added") && said.contains("Codex         plugin added"), "{said}");
+    assert!(said.contains("Sign in to see these from every machine"), "{said}");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "status"], &[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("Claude Code   plugin current") && said.contains("pi            plugin missing"), "{said}");
+
+    // Every plugin and the server current: 0, though nobody is signed in.
+    let (_, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
+    assert!(said.contains("pi            plugin added"), "{said}");
+    let unit = b.root.join("home/.config/systemd/user");
+    std::fs::create_dir_all(&unit).unwrap();
+    std::fs::write(unit.join("gruntas-host.service"), "[Unit]\n").unwrap();
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "status"], &[]);
+    if cfg!(target_os = "linux") {
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("Server        current") && said.contains("Account       missing"), "{said}");
+    }
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "status", "--json"], &[]);
+    let status: serde_json::Value = serde_json::from_str(said.trim()).unwrap();
+    assert_eq!(status["v"], 1);
+    assert_eq!(status["items"][0], serde_json::json!({ "item": "plugin:claude", "state": "current", "fix": null }));
+}
+
+/// R-ONB-23: `setup remove` takes away the plugins setup added, through
+/// each harness's CLI, leaves one the person added, and says what it left
+/// alone.
+#[test]
+fn setup_remove() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("remove");
+    // pi's plugin, added by the person before setup ran.
+    std::fs::create_dir_all(b.root.join("home/.pi/agent")).unwrap();
+    std::fs::write(b.root.join("home/.pi/agent/fake-packages"), "npm:@gruntas/pi\n").unwrap();
+    let (_, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
+    assert!(said.contains("pi            plugin current") && said.contains("Claude Code   plugin added"), "{said}");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "remove"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Claude Code   plugin removed") && said.contains("Codex         plugin removed"), "{said}");
+    assert!(!said.contains("pi            plugin removed"), "{said}");
+    assert!(said.contains("Left alone: your account, keys, sessions and linger."), "{said}");
+    assert_eq!(fake_log(&b, "claude.log", "argv plugin uninstall gruntas@gruntas"), 1);
+    assert_eq!(fake_log(&b, "codex.log", "argv plugin remove gruntas@gruntas"), 1);
+    assert_eq!(fake_log(&b, "pi.log", "argv remove"), 0, "the person's plugin stays");
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "status"], &[]);
+    assert!(said.contains("Claude Code   plugin missing") && said.contains("pi            plugin current"), "{said}");
+    // Again: nothing of setup's is left.
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "remove"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Setup installed nothing here that is still here to remove."), "{said}");
+}
+
 // The pending tests: each is built by the ticket named, which removes its
 // `#[ignore]` and fills the body in.
 
@@ -1074,7 +1224,6 @@ macro_rules! pending {
     };
 }
 
-pending!("OB05": journey_plugins_every_harness, journey_no_plugins, setup_status_and_dry_run, setup_remove);
 pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
 pending!("OB08": connect_one_harness);

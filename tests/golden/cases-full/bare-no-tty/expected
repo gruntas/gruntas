@@ -749,14 +749,33 @@ stdout:
     },
     {
       "name": "setup",
-      "usage": "gruntas setup",
+      "usage": "gruntas setup [status|remove] [--dry-run] [--no-plugins]",
       "summary": "Set this machine up, or say where setup stands",
+      "args": [
+        {
+          "name": "status|remove",
+          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "required": false
+        }
+      ],
       "flags": [
         {
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
           "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "no-plugins",
+          "type": "bool",
+          "default": "false",
+          "usage": "Leave the harnesses' plugins as they are: no gruntas plugin is added"
+        },
+        {
+          "name": "dry-run",
+          "type": "bool",
+          "default": "false",
+          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
         }
       ],
       "hidden": true
@@ -3389,14 +3408,33 @@ tty:
     },
     {
       "name": "setup",
-      "usage": "gruntas setup",
+      "usage": "gruntas setup [status|remove] [--dry-run] [--no-plugins]",
       "summary": "Set this machine up, or say where setup stands",
+      "args": [
+        {
+          "name": "status|remove",
+          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "required": false
+        }
+      ],
       "flags": [
         {
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
           "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "no-plugins",
+          "type": "bool",
+          "default": "false",
+          "usage": "Leave the harnesses' plugins as they are: no gruntas plugin is added"
+        },
+        {
+          "name": "dry-run",
+          "type": "bool",
+          "default": "false",
+          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
         }
       ],
       "hidden": true
