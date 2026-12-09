@@ -705,10 +705,9 @@ pub(super) enum OffTerminal {
 /// a new one.
 pub(super) fn join_off_terminal(ctx: &mut Ctx, client: Client, code: Option<PairingCode>) -> Result<OffTerminal, Error> {
     let Some(code) = code else {
-        let open = match client.find_open_pairing() {
-            Ok(open) => open,
-            Err(e) if e.code() == "no_pairing" => ask_hosts(ctx, &client, None)?,
-            Err(e) => return Err(e),
+        let open = match open_now(&client, None)? {
+            Some(open) => open,
+            None => ask_hosts(ctx, &client, None)?,
         };
         return Ok(OffTerminal::Showing(printable(&open.initiator_device.name)));
     };
@@ -802,12 +801,11 @@ fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Key
     let (open, code, asked) = match piped {
         // The code the person read off the pairing open now: with none open,
         // it is for nothing, and a new one is needed.
-        Some(code) => match client.find_open_pairing() {
-            Ok(open) => (open, code, false),
-            Err(e) if e.code() == "no_pairing" => {
+        Some(code) => match open_now(client, None)? {
+            Some(open) => (open, code, false),
+            None => {
                 return Err(fail("no_pairing", "no pairing is open for that code any more — it was used or it lapsed; run gruntas setup again for a new one").into());
             }
-            Err(e) => return Err(e.into()),
         },
         None => open_pairing_and_code(ctx, client, spent)?,
     };
@@ -848,22 +846,28 @@ fn no_host() -> Error {
     fail("no_host_online", format!("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup. Or, on a machine that can reach this one: gruntas machines add {host}"))
 }
 
+/// The pairing open for this machine to join now, if any. The registry
+/// shows a party its own latest pairing, ended or not (`pairing_gone`), and
+/// anyone else the one still waiting for a joiner (`no_pairing` when
+/// none): one already joined, ended, or `spent` by this run is none, so a
+/// later run is never stuck on a pairing a wrong code ended.
+fn open_now(client: &Client, spent: Option<&str>) -> Result<Option<Pairing>, Error> {
+    match client.find_open_pairing() {
+        Ok(open) if open.state == "open" && Field::JoinerMessage.blob(&open).is_none() && Some(open.id.as_str()) != spent => Ok(Some(open)),
+        Ok(_) => Ok(None),
+        Err(e) if matches!(e.code().as_str(), "no_pairing" | "pairing_gone") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// A pairing a person already has open (a `gruntas machines add` or `gruntas
 /// devices add` on another machine) is joined as it stands. With none, the
 /// new machine asks the person's hosts for one and waits for it, then asks
 /// for the code the host shows. Whether the hosts were asked.
 fn open_pairing_and_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
-    let mut asked = true;
-    let open = match client.find_open_pairing() {
-        Ok(open) if Some(open.id.as_str()) != spent => {
-            asked = false;
-            open
-        }
-        // The person's latest pairing is the one just spent (the registry
-        // shows a party its own pairing, ended or not): a new one is asked for.
-        Ok(_) => ask_hosts(ctx, client, spent)?,
-        Err(e) if e.code() == "no_pairing" || (spent.is_some() && e.code() == "pairing_gone") => ask_hosts(ctx, client, spent)?,
-        Err(e) => return Err(e),
+    let (open, asked) = match open_now(client, spent)? {
+        Some(open) => (open, false),
+        None => (ask_hosts(ctx, client, spent)?, true),
     };
     let _ = writeln!(ctx.io.stderr, "{}", showing(&printable(&open.initiator_device.name)));
     let code = typed_code(ctx)?;
@@ -909,11 +913,9 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<Pair
     loop {
         // The state is a hint that stays after its pairing ends: the pairing
         // itself says whether there is one to join.
-        match client.find_open_pairing() {
-            Ok(open) if Some(open.id.as_str()) != spent => return Ok(open),
-            Ok(_) => {}
-            Err(e) if spent.is_some() && e.code() == "pairing_gone" => {}
-            Err(e) if e.code() == "no_pairing" => {}
+        match open_now(client, spent) {
+            Ok(Some(open)) => return Ok(open),
+            Ok(None) => {}
             Err(e) if e.status == 0 => {}
             Err(e) => return Err(e),
         }

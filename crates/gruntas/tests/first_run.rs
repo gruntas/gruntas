@@ -1530,6 +1530,49 @@ fn way_b_one_code() {
     assert_eq!((count("code"), count("question")), (1, 0), "{text}");
 }
 
+/// The same code, its first symbol changed.
+fn wrong(code: &str) -> String {
+    match code.strip_prefix('K') {
+        Some(rest) => format!("7{rest}"),
+        None => format!("K{}", &code[1..]),
+    }
+}
+
+/// R-ONB-12, D16: a wrong code piped in is spent, and setup waits on the
+/// person again; the next run asks the laptop for a new code, and gets one.
+#[test]
+fn a_wrong_piped_code_is_spent_and_the_next_run_asks_again() {
+    let laptop = laptop("wrongpiped");
+    let b = signed_in_owing("wrongpiped", &laptop.api);
+    let run = |code: Option<&str>| {
+        let mut c = b.command(&laptop.api, &["setup", "--format", "human"]);
+        if code.is_some() {
+            c.arg("--code-stdin");
+        }
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if let Some(code) = code {
+            stdin.write_all(format!("{code}\n").as_bytes()).unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (status, said) = run(None);
+    assert!(status == Some(3) && said.contains(SHOWING), "{said}");
+    let mut stages = Vec::new();
+    let (pairing, code) = laptop.code(None, &mut stages);
+    let (status, said) = run(Some(&wrong(&code)));
+    assert_eq!(status, Some(3), "a spent code waits on the person: {said}");
+    let (status, said) = run(None);
+    assert!(status == Some(3) && said.contains(SHOWING), "the next run asks again: {said}");
+    let (_, again) = laptop.code(Some(&pairing), &mut stages);
+    let (status, said) = run(Some(&again));
+    assert_eq!(status, Some(0), "{said}");
+    assert!(laptop.listed().iter().any(|n| n == "first"));
+}
+
 /// R-ONB-12: a wrong code is spent. The new machine asks again, the laptop
 /// opens a new pairing with a new code, and that one joins.
 #[test]
@@ -1540,8 +1583,7 @@ fn way_b_wrong_code_new_code() {
     says(&t, SHOWING);
     let mut stages = Vec::new();
     let (pairing, code) = laptop.code(None, &mut stages);
-    let wrong = if code.starts_with('K') { format!("7{}", &code[1..]) } else { format!("K{}", &code[1..]) };
-    types(&mut t, format!("{wrong}\r").as_bytes());
+    types(&mut t, format!("{}\r", wrong(&code)).as_bytes());
     says(&t, "That code didn't work, and a code works once. Asking laptop for a new one…");
     let (_, again) = laptop.code(Some(&pairing), &mut stages);
     assert_ne!(again, code, "a new code");
@@ -1565,9 +1607,10 @@ fn pairing_name_mismatch_aborts() {
     // The request the laptop shows names 'studio'; the machine that types
     // the code is 'first'.
     gruntas_api::Client::new(&laptop.api, "krowk_sk_first#second").request_pairing("studio", os_shown()).unwrap();
-    let mut t = wide(b.command(&laptop.api, &[]));
+    // The laptop's pairing is open before the new machine looks for one.
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
+    let mut t = wide(b.command(&laptop.api, &[]));
     notified(&laptop.sandbox, &format!("studio ({}) wants to join — code {code}", os_shown()));
     says(&t, SHOWING);
     types(&mut t, format!("{code}\r").as_bytes());
@@ -1575,7 +1618,7 @@ fn pairing_name_mismatch_aborts() {
     let over = laptop.over(&mut stages);
     assert_eq!(over.note, stopped, "{over:?}");
     notified(&laptop.sandbox, &stopped);
-    says(&t, "That code didn't work");
+    says(&t, "a code works once");
     assert!(!t.text().contains("Pairing stopped") && !t.text().contains("studio"), "the new machine hears only that it failed: {:?}", t.text());
     assert!(!laptop.listed().iter().any(|n| n == "first" || n == "studio"), "nothing added");
     assert!(b.keystore().device_list().unwrap().is_none());
