@@ -206,6 +206,14 @@ impl Client {
         self
     }
 
+    /// This client, giving each call up after `within` in all: for a read
+    /// that must not hold a screen up (the end screen's `Running now`).
+    pub fn deadline(mut self, within: Duration) -> Client {
+        self.limits = Limits { global: within, connect: self.limits.connect.min(within), quiet: self.limits.quiet.min(within) };
+        self.agent = agent(&self.base_url, self.limits);
+        self
+    }
+
     /// This client, signing the calls that act as a device with `signer`.
     pub fn signed_by(mut self, signer: Arc<dyn RequestSigner>) -> Client {
         self.signer = Some(signer);

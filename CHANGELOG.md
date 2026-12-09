@@ -21,6 +21,11 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- Setup, and bare `gruntas` once setup has run, end on a short screen of your
+  own sessions instead of the command catalog: who is signed in and this
+  machine's name, up to five agents running now across your machines (project,
+  tool, summary, machine, age) or "No agents running yet", anything that needs
+  attention, and the two next commands. `gruntas help` still shows the catalog.
 - `gruntas setup` says where this machine's setup stands and does the steps a
   terminal asks about today. It exits 0 when ready, 3 while it waits on you,
   and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
@@ -64,6 +69,10 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- Setup no longer shows the recovery kit before there is anything to lose.
+  `gruntas machines recovery` still makes one, and the reminder to make it
+  appears only once this machine has synced a session and while you have fewer
+  than two machines.
 - **Setup works locally first and asks you to sign in last — and never
   blocks an agent.** `gruntas setup` (and bare `gruntas` on a terminal, until
   setup has once run to its end) first shows what it found on this machine —

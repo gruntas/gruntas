@@ -325,10 +325,19 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty {
             setup::bare(&mut ctx);
         }
+        // Once setup has run, bare `gruntas` is the end screen, not the
+        // catalog (R-ONB-16); `gruntas help` is the catalog.
+        #[cfg(feature = "harness")]
+        if bare && help_is_human(&ctx) && first_run::completed(&ctx) {
+            let _ = writeln!(ctx.io.stdout, "{}", first_run::end_screen(&ctx).join("\n"));
+            return exit::OK;
+        }
         let shown = show_help(&mut ctx, topic);
+        // Setup not run to its end (a pipe, a stop): the catalog, and what
+        // needs attention under it.
         #[cfg(feature = "harness")]
         if bare && shown.is_ok() && help_is_human(&ctx) {
-            for line in first_run::overview_lines(&ctx) {
+            for line in first_run::attention(&ctx) {
                 let _ = writeln!(ctx.io.stdout, "\n{}", output::warning(ctx.colour, &line));
             }
         }
