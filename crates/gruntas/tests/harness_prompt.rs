@@ -496,6 +496,8 @@ fn r_cut_8_bare_gruntas_on_a_terminal_prints_the_overview_and_the_old_tui_flags_
     // bare `gruntas` has no first-machine setup to ask.
     std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
     std::fs::write(b.root.join("home/.gruntas/config.json"), serde_json::json!({"instances": {"claude:console": {"kind": "claude-code", "apiKeyEnv": "ANTHROPIC_API_KEY"}}}).to_string()).unwrap();
+    // Set up once already: bare `gruntas` is the overview from then on (R-ONB-20).
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"completed\": true}\n").unwrap();
     let on_a_tty = |args: &[&str]| {
         let mut c = b.command(args);
         c.env("NO_COLOR", "1").env("TERM", "xterm-256color").env("ANTHROPIC_API_KEY", "sk-test");
