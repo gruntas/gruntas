@@ -510,8 +510,13 @@ pub fn catalog(version: &str) -> Catalog {
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
             #[cfg(feature = "harness")]
             Command {
-                flags: vec![flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it")],
-                ..cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands")
+                args: vec![arg("status|remove", "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed", false)],
+                flags: vec![
+                    flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"),
+                    flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
+                    flag("dry-run", BOOL, "Show what setup would change, as `gruntas setup status` does, and change nothing"),
+                ],
+                ..cmd("setup", "gruntas setup [status|remove] [--dry-run] [--no-plugins]", "Set this machine up, or say where setup stands")
             },
             #[cfg(feature = "harness")]
             Command {
@@ -1328,7 +1333,7 @@ pub fn about(name: &str) -> &'static str {
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
         #[cfg(feature = "harness")]
-        "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events.",
+        "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events. Safe to\nrun again: `status` and --dry-run show what it would change, `remove` takes\naway what it installed.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
         "upgrade" => "Upgrades gruntas to the latest release.",

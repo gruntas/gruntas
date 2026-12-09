@@ -253,7 +253,14 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     // No account, and not chosen to go without: it fails, and says how to sign in.
     let out = b.gruntas(&["doctor", "--json"], &[]);
     let d = stdout_json(&out);
-    assert_eq!(names(&d), ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox"], "{d}");
+    // Then one line per harness on the PATH for its plugin (R-ONB-7): the
+    // fake claude and codex here, and a pi wherever /usr/bin has one.
+    let ours: Vec<String> = names(&d).into_iter().filter(|n| !n.starts_with("plugin_")).collect();
+    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox"], "{d}");
+    for harness in ["claude", "codex"] {
+        let plugin = check(&d, &format!("plugin_{harness}"));
+        assert_eq!((plugin["status"].as_str(), plugin["fix"].as_str()), (Some("warn"), Some("gruntas setup")), "a missing plugin warns, never fails: {d}");
+    }
     assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "account")["fix"].as_str()), (Some("fail"), Some("gruntas login")), "{d}");
     assert!(!out.status.success(), "a failed check is a non-zero exit");
     let human = b.gruntas(&["doctor", "--format", "human"], &[]);

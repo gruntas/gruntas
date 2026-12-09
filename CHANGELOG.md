@@ -28,12 +28,22 @@ breaking changes may affect it without notice.
   "Server on, but it stops when you log out. Keep it on: sudo loginctl
   enable-linger <you>". The server's `PATH` now comes from your login shell
   (plus `~/.local/bin`, Homebrew and the nvm default), so it finds `claude`
-  and `codex` even when started over ssh.
+  and `codex` even when started over ssh. `gruntas setup remove` also takes
+  out the crontab line and the detached server.
 - `gruntas setup` says where this machine's setup stands and does the steps a
   terminal asks about today. It exits 0 when ready, 3 while it waits on you,
   and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
   a program can read. Bare `gruntas` on a terminal runs it. More of setup
   moves behind it in the releases that follow.
+- `gruntas setup` adds the gruntas plugin to every harness it finds (Claude
+  Code, Codex and pi) through each one's own CLI, one line per harness: new
+  sessions pick it up, and Codex asks you to approve it once in `/hooks`. A
+  harness that refuses gets a line with the command to run by hand, and setup
+  carries on; `--no-plugins` skips the step. `gruntas setup status` (or
+  `--dry-run`) shows each plugin, the server and the account as current or
+  missing without changing anything, `gruntas setup remove` takes away the
+  plugins setup added, `gruntas upgrade` updates the plugin where it is
+  installed, and `gruntas doctor` has a line per harness for it.
 - The groundwork for adding a machine over your own ssh: a machine already on
   your device list can now enrol a new one over a channel you trust, with no
   code to read or type. The new machine proves it holds its new keys, is

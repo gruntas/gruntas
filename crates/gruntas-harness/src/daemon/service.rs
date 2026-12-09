@@ -430,6 +430,12 @@ pub fn cron_with(existing: &str, line: &str) -> Option<String> {
     Some(out)
 }
 
+/// `crontab` text without setup's line; None when it was not there.
+pub fn cron_without(existing: &str) -> Option<String> {
+    let kept: Vec<&str> = existing.lines().filter(|l| !l.trim_end().ends_with(CRON_MARK)).collect();
+    (kept.len() != existing.lines().count()).then(|| if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" })
+}
+
 /// The arguments of `/usr/bin/env` that start the detached server: the
 /// service's variables, then the server.
 pub fn detached(exe: &Path, env: &dyn Fn(&str) -> String) -> Vec<String> {
@@ -684,6 +690,8 @@ mod tests {
         let once = cron_with("MAILTO=\"\"", &line).unwrap();
         assert_eq!(once, format!("MAILTO=\"\"\n{line}\n"));
         assert_eq!(cron_with(&once, &line), None);
+        assert_eq!(cron_without(&once).as_deref(), Some("MAILTO=\"\"\n"));
+        assert_eq!(cron_without("MAILTO=\"\"\n"), None);
         let d = detached(Path::new("/x/gruntas"), &env);
         assert_eq!(d[d.len() - 3..], ["/x/gruntas", "server", "run"]);
         assert!(d.contains(&"GRUNTAS_HOST_IDLE=0".to_string()));

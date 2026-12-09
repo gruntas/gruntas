@@ -520,6 +520,27 @@ pub(super) fn keep_on(ctx: &mut Ctx) -> service::Reached {
     })
 }
 
+/// `setup remove`: the `@reboot` line setup added, and the detached server it
+/// started. Nothing to do where there is neither.
+pub(super) fn remove_detached(ctx: &Ctx) {
+    use std::io::Write;
+    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    if let Ok(o) = list
+        && o.status.success()
+        && let Some(text) = service::cron_without(&String::from_utf8_lossy(&o.stdout))
+        && let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+    {
+        if let Some(mut i) = child.stdin.take() {
+            let _ = i.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    }
+    // Only a server that was left running outside a service is stopped here.
+    if !ran(&service::active(service::Platform::here(), unsafe { libc::getuid() })) {
+        let _ = daemon::stop(ctx.io.env, super::VERSION, false);
+    }
+}
+
 /// The last rung: the service (when one is up) taken away, one `@reboot`
 /// line in the person's crontab, and a server started `setsid`.
 fn detach(ctx: &mut Ctx, service_up: bool) -> bool {

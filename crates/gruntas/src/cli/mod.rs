@@ -29,6 +29,8 @@ mod devices;
 mod first_run;
 #[cfg(feature = "harness")]
 mod setup;
+#[cfg(feature = "harness")]
+mod plugins;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
@@ -816,6 +818,12 @@ const WORKTREE_OWNERS: &str = "`gruntas sessions` (`--worktree <path>`) and `gru
 #[cfg(not(feature = "harness"))]
 const WORKTREE_OWNERS: &str = "`gruntas sessions`";
 
+/// Who takes `--dry-run`.
+#[cfg(feature = "harness")]
+const DRY_RUN_OWNERS: &str = "`gruntas sessions import` and `gruntas setup`";
+#[cfg(not(feature = "harness"))]
+const DRY_RUN_OWNERS: &str = "`gruntas sessions import`";
+
 /// Each sessions flag is refused anywhere it does not belong: a flag that
 /// means nothing where it was typed was misunderstood by whoever typed it.
 fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error> {
@@ -828,7 +836,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         words.starts_with(&["sessions", "sync"]),
     );
     let owners = [
-        ("dry-run", "`gruntas sessions import`", import),
+        ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
@@ -945,7 +953,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [("device", "`gruntas connect` (`--method device` instead)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("code-stdin", "`gruntas setup`", words.first() == Some(&"setup")), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
+        let owners = [("device", "`gruntas connect` (`--method device` instead)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("code-stdin", "`gruntas setup`", words.first() == Some(&"setup")), ("no-plugins", "`gruntas setup`", words.first() == Some(&"setup")), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));

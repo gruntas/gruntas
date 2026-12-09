@@ -280,6 +280,7 @@ fn server(ctx: &mut Ctx) {
         return;
     }
     let reached = super::host::keep_on(ctx);
+    super::plugins::note_installed(ctx, "server", true);
     let _ = writeln!(ctx.io.stderr, "{}", reached.line());
 }
 

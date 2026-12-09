@@ -15,7 +15,7 @@
 // the later tickets (OB05..) fill in; until they do, the tests are what use them.
 #![allow(dead_code)]
 
-use super::{Ctx, auth, first_run, origin};
+use super::{Ctx, auth, first_run, origin, plugins};
 use crate::output::Format;
 use gruntas_api::{CliAuthorization, Error, LoginAction, creds};
 use serde::{Deserialize, Serialize};
@@ -660,12 +660,15 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
     let _ = ctx.io.stdout.flush();
 }
 
-/// The steps, in order (R-ONB-20): found, plugins (OB05), server and model
+/// The steps, in order (R-ONB-20): found, plugins, server and model
 /// (asked only with a person at the terminal), then sign-in, then pairing
 /// and what follows it. A model cancelled at the terminal stops here, said.
 /// Whether the steps ran to their end, and how the sign-in ended.
 fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
     found_step(ctx);
+    if !ctx.f.no_plugins {
+        add_plugins(ctx);
+    }
     if person {
         first_run::server_step(ctx);
         if !first_run::model_step(ctx) {
@@ -697,11 +700,17 @@ pub(super) fn bare(ctx: &mut Ctx) {
 /// `gruntas setup`: the steps, then where setup stands. Answers with the
 /// exit code.
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
-    if let Some(extra) = args.first() {
-        let e = gruntas_api::fail(
-            "bad_flag",
-            format!("`gruntas setup {extra}` is not a setup command — run `gruntas setup`"),
-        );
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let refused = match words.as_slice() {
+        [] if ctx.f.dry_run => return status(ctx),
+        [] => None,
+        ["status"] => return status(ctx),
+        ["remove"] if !ctx.f.dry_run && !ctx.f.no_plugins => return remove(ctx),
+        ["remove"] => Some("`gruntas setup remove` takes neither --dry-run nor --no-plugins — `gruntas setup status` shows what is there".to_string()),
+        [extra, ..] => Some(format!("`gruntas setup {extra}` is not a setup command — run `gruntas setup`, `gruntas setup status` or `gruntas setup remove`")),
+    };
+    if let Some(said) = refused {
+        let e = gruntas_api::fail("bad_flag", said);
         let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
         // Printed as any failure is, but answered with setup's own code:
         // the installer branches on 0, 3 and 1 only.
@@ -748,6 +757,112 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         }
     }
     now.exit_code()
+}
+
+/// Setup's plugin step (D1, R-ONB-6): one line per harness here, or a
+/// `step` event each with `--json` (and Codex's approval as `attention`).
+fn add_plugins(ctx: &mut Ctx) {
+    let outcomes = plugins::add(ctx);
+    for o in &outcomes {
+        let h = o.harness;
+        if ctx.format == Format::Json {
+            let item = format!("plugin:{}", h.bin);
+            emit(ctx, &Event::Step { v: 1, item: item.clone(), result: o.result, fix: o.fix.clone() });
+            if h.bin == "codex" && o.result == StepResult::Created {
+                emit(ctx, &Event::Attention { v: 1, item, human: Human { say: "approve the gruntas plugin once: type /hooks in Codex".into() } });
+            }
+        } else if o.result == StepResult::Failed {
+            let _ = writeln!(ctx.io.stdout, "  {}", o.line);
+        } else {
+            let _ = writeln!(ctx.io.stdout, "  {:<13} {}", h.name, o.line);
+        }
+    }
+    if ctx.format != Format::Json && !outcomes.is_empty() {
+        let _ = writeln!(ctx.io.stdout);
+        let _ = ctx.io.stdout.flush();
+    }
+}
+
+/// `gruntas setup status`, and `gruntas setup --dry-run` through the same
+/// path (D12, R-ONB-23): each harness's plugin, the server and the account
+/// as current or missing, changing nothing. Exits 0 only when every plugin
+/// and the server are current; the account is reported, never failed.
+fn status(ctx: &mut Ctx) -> i32 {
+    let mut items: Vec<(String, &str, &str, &str)> = Vec::new();
+    let mut ready = true;
+    for h in &plugins::HARNESSES {
+        let (state, fix) = match h.standing(ctx) {
+            plugins::Standing::NoHarness => {
+                items.push((format!("plugin:{}", h.bin), h.name, "not installed", ""));
+                continue;
+            }
+            plugins::Standing::Current => ("current", ""),
+            plugins::Standing::Missing if ctx.f.no_plugins => ("missing", "--no-plugins leaves it"),
+            plugins::Standing::Missing => ("missing", "gruntas setup adds it"),
+            // Not known to be there, so not current; and not guessed at.
+            plugins::Standing::Unknown => ("missing", "its plugin list could not be read; gruntas setup tries again"),
+        };
+        ready &= state == "current";
+        items.push((format!("plugin:{}", h.bin), h.name, state, fix));
+    }
+    #[cfg(unix)]
+    {
+        let platform = gruntas_harness::daemon::service::Platform::here();
+        let on = gruntas_harness::daemon::service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
+        ready &= on;
+        items.push(("server".into(), "Server", if on { "current" } else { "missing" }, if on { "" } else { "gruntas server install starts it" }));
+    }
+    let signed_in = first_run::account(ctx).signed_in;
+    items.push(("account".into(), "Account", if signed_in { "current" } else { "missing" }, if signed_in { "" } else { "gruntas setup signs you in" }));
+    if ctx.format == Format::Json {
+        let items: Vec<_> = items.iter().map(|(item, _, state, fix)| serde_json::json!({ "item": item, "state": state.replace(' ', "_"), "fix": (!fix.is_empty()).then_some(fix) })).collect();
+        let said = serde_json::json!({ "v": 1, "event": "status", "dryRun": ctx.f.dry_run, "ready": ready, "items": items });
+        let _ = writeln!(ctx.io.stdout, "{said}");
+    } else {
+        if ctx.f.dry_run {
+            let _ = writeln!(ctx.io.stdout, "Dry run: nothing was changed. gruntas setup would do what each line says in brackets.");
+        }
+        for (item, name, state, fix) in &items {
+            let label = if item.starts_with("plugin:") && *state != "not installed" { format!("plugin {state}") } else { state.to_string() };
+            let fix = if fix.is_empty() { String::new() } else { format!("   ({fix})") };
+            let _ = writeln!(ctx.io.stdout, "{name:<13} {label}{fix}");
+        }
+    }
+    if ready { 0 } else { EXIT_FAILED }
+}
+
+/// `gruntas setup remove` (R-ONB-23): what setup installed, removed; what
+/// it leaves, said.
+fn remove(ctx: &mut Ctx) -> i32 {
+    let mut lines = plugins::remove(ctx);
+    let mut failed = lines.iter().any(|l| l.starts_with("Couldn't"));
+    #[cfg(unix)]
+    if plugins::installed_by_setup(ctx, "server") {
+        super::host::remove_detached(ctx);
+        match super::host::apply_service(ctx, false, false, false) {
+            Ok(_) => {
+                plugins::note_installed(ctx, "server", false);
+                lines.push(format!("{:<13} removed", "Server"));
+            }
+            Err(e) => {
+                failed = true;
+                lines.push(format!("Couldn't remove the server: {}. Try: gruntas server uninstall", e.fix().trim_end_matches('.')));
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push("Setup installed nothing here that is still here to remove.".into());
+    }
+    lines.push("Left alone: your account, keys, sessions and linger.".into());
+    if ctx.format == Format::Json {
+        let said = serde_json::json!({ "v": 1, "event": "removed", "lines": lines, "failed": failed });
+        let _ = writeln!(ctx.io.stdout, "{said}");
+    } else {
+        for l in &lines {
+            let _ = writeln!(ctx.io.stdout, "{l}");
+        }
+    }
+    if failed { EXIT_FAILED } else { 0 }
 }
 
 #[cfg(test)]
