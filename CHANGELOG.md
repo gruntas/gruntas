@@ -55,6 +55,21 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **Setup works locally first and asks you to sign in last — and never
+  blocks an agent.** `gruntas setup` (and bare `gruntas` on a terminal, until
+  setup has once run to its end) first shows what it found on this machine —
+  your harnesses, signed in or not, and how many sessions and projects —
+  before it contacts the gruntas registry, then the server and the model, and
+  only then sign-in. Everything before sign-in works on a machine that never
+  signs in. There is no "use gruntas locally" choice any more, and Ctrl-C
+  only stops; a home that chose it before keeps it until `gruntas login`.
+  Without a terminal, setup prints the one link for you to open and a line
+  telling an agent what to run next, then returns — at once under an agent,
+  after at most 90 seconds otherwise — with exit 3. The link is kept (0600)
+  so every run shows the same one until you confirm it, and an expired one
+  is replaced. A first machine whose registration was cut short is now
+  finished by the next `gruntas setup`, terminal or not.
+
 - **Errors and hints point at commands you can see.** Where a visible command
   does the job, no error names a hidden one: `gruntas sync init` and
   `gruntas sync join` become `gruntas` (on the new machine), `gruntas sync

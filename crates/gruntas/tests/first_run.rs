@@ -1,10 +1,11 @@
-//! The first machine's setup from bare `gruntas` (D4, D5, R-EASE-1..6), the
-//! built binary on a pseudo-terminal against the in-process stand-in
-//! registry and the fake `claude`: sign in or use gruntas locally, connect a
-//! model with `gruntas connect`'s pickers, the server question and the
-//! recovery kit, each as plain prompts; resumed by running `gruntas` again;
-//! an account that already has machines joining them with a code; and the
-//! lines the overview adds (D9, D5).
+//! The first machine's setup from bare `gruntas` and `gruntas setup` (D4,
+//! D5, D13, D14, R-EASE-1..6, R-ONB-20..22), the built binary on a
+//! pseudo-terminal or on pipes against the in-process stand-in registry and
+//! the fake `claude`: what is found first, the server question, a model
+//! connected with `gruntas connect`'s pickers, then sign-in last — live at a
+//! terminal, printed and returned from off one — and the recovery kit;
+//! resumed by running setup again; an account that already has machines
+//! joining them with a code; and the lines the overview adds (D9, D5).
 
 #![cfg(all(feature = "harness", unix))]
 
@@ -75,6 +76,8 @@ impl Sandbox {
             .env("GRUNTAS_API_URL", api)
             .env("SSH_CONNECTION", "x 1 y 2")
             .env("GRUNTAS_DEVICE_NAME", "first")
+            // Off a terminal, setup waits on a sign-in for a second, not 90.
+            .env("GRUNTAS_TEST_SETUP_WAIT_SECS", "1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))
             // The fake's login waits for a line on the terminal, as the
             // real one waits on a person.
@@ -129,6 +132,17 @@ impl Sandbox {
         serde_json::from_str(&std::fs::read_to_string(self.root.join("home/.gruntas/first-run.json")).unwrap_or_else(|_| "{}".into())).unwrap()
     }
 
+    /// Setup begun under an earlier flow: `first-run.json` as it left it.
+    fn begun(&self, state: &str) {
+        std::fs::create_dir_all(self.root.join("home/.gruntas")).unwrap();
+        std::fs::write(self.root.join("home/.gruntas/first-run.json"), state).unwrap();
+    }
+
+    /// The kept sign-in, if any.
+    fn pending(&self) -> Option<serde_json::Value> {
+        std::fs::read_to_string(self.root.join("home/.gruntas/setup-pending.json")).ok().map(|t| serde_json::from_str(&t).unwrap())
+    }
+
     fn keystore(&self) -> gruntas_client::keystore::Keystore {
         gruntas_client::keystore::Keystore::new(&self.root.join("home/.gruntas"))
     }
@@ -150,6 +164,22 @@ fn registry(config: gruntas_devregistry::Config) -> (gruntas_devregistry::Runnin
 /// shows.
 fn signs_in(r: &gruntas_devregistry::Running, t: &pty::Pty) {
     decides(r, t, "approval");
+}
+
+/// The person at the browser, approving the sign-in whose page shows `code`.
+fn approves(r: &gruntas_devregistry::Running, code: &str) {
+    let mut s = TcpStream::connect(r.addr()).unwrap();
+    write!(s, "POST /_approve/cli/authorizations/{code}/approval HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+/// Stops a run at a terminal as a person does: Ctrl-C.
+fn interrupts(t: &mut pty::Pty) {
+    types(t, b"\x03");
+    let status = t.wait(WAIT).expect("gruntas stopped");
+    assert!(!status.success(), "{:?}", t.text());
 }
 
 /// Answers the login whose page the terminal shows: `approval` or `denial`.
@@ -202,39 +232,26 @@ fn wide(c: Command) -> pty::Pty {
     pty::Pty::spawn(c, 200, 40)
 }
 
-/// A fresh home goes sign-in, registered for sync with a workspace key, then
-/// the model, with no other prompt. Cancelled at the model step, the next
-/// `gruntas` goes straight back to it; then the server question, declined
-/// and recorded, and the recovery kit, saved; an earlier answer is kept.
+/// A fresh home goes found, the server question (declined and recorded),
+/// the model, then sign-in last — registered for sync with a workspace key —
+/// then the recovery kit, saved. Setup has then run to its end: the next
+/// `gruntas` is the overview alone; an earlier answer is kept.
 #[test]
-fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
+fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("fresh");
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    says(&t, "[Enter] open the browser   [l] use gruntas locally, without an account");
-    types(&mut t, b"\r");
-    signs_in(&r, &t);
-    says(&t, "Signed in. 'first' is set up to sync.");
-    says(&t, "Connect which provider?");
-    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
-    assert_eq!(b.state()["pending"], false);
-    // Cancelled at the model step: said, and the overview follows.
-    types(&mut t, b"\x1b");
-    says(&t, "run gruntas again to connect one");
-    says(&t, "gruntas help agents");
-    ends(&mut t);
-    assert_eq!(b.state()["always_on_asked"], false, "nothing past the model step was asked");
-
-    // Run again: no account question, the model step.
-    let mut t = wide(b.command(&api, &[]));
-    connects_claude(&mut t);
-    assert!(!t.text().contains("Sign in to gruntas"), "{:?}", t.text());
-    says(&t, "Keep this machine available while you're away?");
+    says(&t, "Found on this machine");
+    says(&t, "0 sessions in 0 projects");
     // `[Y/n]` on every machine, with a battery or without (R-SRV-11).
     says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
     types(&mut t, b"n\r");
     says(&t, "Not installed. `gruntas server install` does it later.");
+    connects_claude(&mut t);
+    says(&t, "→ Sign in to see these from every machine:");
+    signs_in(&r, &t);
+    says(&t, "Signed in. 'first' is set up to sync.");
+    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
     says(&t, "12 words that stand in for a device of yours");
     says(&t, "Nobody else can do this for you, gruntas included.");
     says(&t, "[Enter] saved   [s] later");
@@ -243,28 +260,31 @@ fn a_fresh_home_signs_in_registers_for_sync_and_then_connects_a_model() {
     says(&t, "Your recovery kit is on your device list.");
     says(&t, "gruntas help agents");
     ends(&mut t);
+    let text = t.text();
+    assert!(text.find("Found on this machine") < text.find("Keep this machine available") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_some()), "the kit is on the list");
     let state = b.state();
-    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["kit_offered"] == true, "{state}");
+    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["kit_offered"] == true && state["completed"] == true && state["pending"] == false, "{state}");
+    assert!(b.pending().is_none(), "the sign-in is not kept once done");
     assert!(!b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "declined: nothing installed");
     let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
     assert!(config.contains("\"declined\": true"), "the no is recorded as `server uninstall` records it: {config}");
     assert!(!t.text().contains(REMINDER), "a kit: no reminder");
 
+    // Set up: the overview alone.
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "gruntas help agents");
+    ends(&mut t);
+    assert!(!t.text().contains("Found on this machine") && !t.text().contains("Sign in to see"), "{:?}", t.text());
+
     // The answer is kept where `server uninstall` keeps it: a setup that
     // forgot it asked does not ask again.
-    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"kit_offered\": true}\n").unwrap();
+    b.begun("{\"kit_offered\": true}\n");
     let mut t = wide(b.command(&api, &[]));
     says(&t, "gruntas help agents");
     ends(&mut t);
     assert!(!t.text().contains("Keep this machine"), "{:?}", t.text());
     assert_eq!(b.state()["always_on_asked"], true);
-
-    // Set up: the overview alone.
-    let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas help agents");
-    ends(&mut t);
-    assert!(!t.text().contains("Connect which provider?") && !t.text().contains("Keep this machine"), "{:?}", t.text());
 }
 
 /// "Later" at the kit leaves the list without one, and the overview reminds
@@ -278,14 +298,12 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("later");
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"\r");
-    signs_in(&r, &t);
-    connects_claude(&mut t);
     // Enter alone is yes, on this machine whether it has a battery or not.
     says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
     types(&mut t, b"\r");
     says(&t, "This machine stays available");
+    connects_claude(&mut t);
+    signs_in(&r, &t);
     says(&t, "[Enter] saved   [s] later");
     types(&mut t, b"s\r");
     says(&t, "Later: `gruntas machines recovery` makes one when you want it.");
@@ -305,6 +323,7 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     let path = b.root.join("home/.gruntas/first-run.json");
     let mut state = b.state();
     state["always_on_asked"] = false.into();
+    state["completed"] = false.into();
     std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     let mut t = wide(b.command(&api, &[]));
     says(&t, REMINDER);
@@ -322,26 +341,21 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER));
 }
 
-/// "Use locally" goes to the model step and is not offered again;
-/// `gruntas login` afterwards runs the account step: signed in, and
-/// registered.
+/// There is no "use locally" choice any more (D13), but a home that
+/// recorded it keeps it: setup is ready there and offers no sign-in, until
+/// `gruntas login` runs the account step: signed in, and registered.
 #[test]
-fn using_gruntas_locally_is_not_offered_again_and_gruntas_login_runs_the_account_step() {
+fn a_home_that_chose_local_keeps_it_until_gruntas_login() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("locally");
+    b.begun("{\"local\": true, \"always_on_asked\": true}\n");
+    b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"l\r");
-    says(&t, "Connect which provider?");
-    assert!(!t.text().contains("Waiting for approval"), "{:?}", t.text());
-    assert_eq!(b.state()["local"], true);
-    types(&mut t, b"\x1b");
+    says(&t, "Found on this machine");
+    says(&t, "gruntas help agents");
     ends(&mut t);
-    let mut t = wide(b.command(&api, &[]));
-    says(&t, "Connect which provider?");
-    assert!(!t.text().contains("Sign in to gruntas"), "{:?}", t.text());
-    types(&mut t, b"\x1b");
-    ends(&mut t);
+    assert!(!t.text().contains("Sign in to see") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
+    assert_eq!(b.without_terminal(&api, &["setup"]).output().unwrap().status.code(), Some(0));
     // `gruntas login`: the account step from the top.
     let mut t = wide(b.command(&api, &["login"]));
     signs_in(&r, &t);
@@ -380,7 +394,9 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
     let b = Sandbox::new(name);
     let login = b.command(api, &["login", "--token", "krowk_sk_first#second"]).output().unwrap();
     assert!(login.status.success(), "{}", String::from_utf8_lossy(&login.stderr));
-    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"pending\": true}\n").unwrap();
+    // The steps before sign-in done: the server answered, a model ready.
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"pending\": true, \"always_on_asked\": true}\n").unwrap();
+    b.claude_signed_in();
     b
 }
 
@@ -390,8 +406,7 @@ const SHOWING: &str = "→ laptop is showing a code for this machine. Look for i
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
 /// laptop's host opens it and shows the code, the code is typed here, the
-/// laptop adds it with nothing asked (D5), and the model step follows.
-/// Nothing is owed after.
+/// laptop adds it with nothing asked (D5). Nothing is owed after.
 #[test]
 fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     use gruntas_client::device_chain::SignedEntry;
@@ -452,17 +467,15 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     };
     types(&mut t, format!("{code}\r").as_bytes());
     says(&t, "Joined as 'first'");
-    says(&t, "Connect which provider?");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| ["laptop", "first"].iter().all(|n| c.devices().iter().any(|d| d.name == *n))), "on the laptop's list, not one of its own");
     assert_eq!(b.state()["pending"], false, "nothing owed once joined");
-    types(&mut t, b"\x1b");
     ends(&mut t);
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = refresher.join();
 }
 
-/// No machine of the person's answers: the new machine says so, still owes
-/// the join (it asks again at the next `gruntas`), and the model step follows.
+/// No machine of the person's answers: the new machine says so, and still
+/// owes the join (`gruntas setup` asks again).
 #[test]
 fn a_new_machine_with_no_host_online_says_so_and_keeps_the_join_owed() {
     let (_r, api) = registry(Default::default());
@@ -472,61 +485,69 @@ fn a_new_machine_with_no_host_online_says_so_and_keeps_the_join_owed() {
     cmd.env("GRUNTAS_TEST_NO_HOST_SECS", "2");
     let mut t = wide(cmd);
     assert!(t.wait_for("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup", Duration::from_secs(60)).is_some(), "{:?}", t.text());
-    says(&t, "Connect which provider?");
+    ends(&mut t);
     assert_eq!(b.state()["pending"], true, "still owed");
     assert!(b.keystore().device_list().unwrap().is_none(), "no list of its own");
-    types(&mut t, b"\x1b");
-    ends(&mut t);
 }
 
-/// Any answer but Enter or `l` at the sign-in question is "not now": nothing
-/// is kept, and the overview follows. A registration left owed — signed in,
-/// then stopped or failed — is taken up by the next `gruntas`, even on a
-/// machine that can run a model by now.
+/// A registration left owed — signed in, then stopped or failed — is taken
+/// up by the next `gruntas` at a terminal, and by the next `gruntas setup`
+/// off one: a first machine needs no person to register.
 #[test]
-fn a_registration_left_owed_is_finished_by_the_next_gruntas_and_any_other_answer_is_not_now() {
+fn a_registration_left_owed_is_finished_by_the_next_run_on_a_terminal_or_off_one() {
     let (_r, api) = registry(Default::default());
-    let b = Sandbox::new("owed");
-    let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"x\r");
-    says(&t, "gruntas help agents");
-    ends(&mut t);
-    assert!(!t.text().contains("Connect which provider?"), "{:?}", t.text());
-    assert_eq!(b.state(), serde_json::json!({}));
-    // A key stored, the registration owed, and a model ready.
-    let login = b.command(&api, &["login", "--token", "krowk_sk_owed#a"]).output().unwrap();
-    assert!(login.status.success(), "{}", String::from_utf8_lossy(&login.stderr));
-    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"pending\": true, \"always_on_asked\": true, \"kit_offered\": true}\n").unwrap();
-    assert!(b.keystore().device_list().unwrap().is_none());
-    b.claude_signed_in();
+    let owing = |name: &str| {
+        let b = Sandbox::new(name);
+        let login = b.command(&api, &["login", "--token", &format!("krowk_sk_{name}#a")]).output().unwrap();
+        assert!(login.status.success(), "{}", String::from_utf8_lossy(&login.stderr));
+        b.begun("{\"pending\": true, \"always_on_asked\": true, \"kit_offered\": true}\n");
+        assert!(b.keystore().device_list().unwrap().is_none());
+        b.claude_signed_in();
+        b
+    };
+    let b = owing("owed");
     let mut t = wide(b.command(&api, &[]));
     says(&t, "is set up to sync");
     says(&t, "gruntas help agents");
     ends(&mut t);
-    assert!(!t.text().contains("Sign in to gruntas"), "{:?}", t.text());
+    assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
+    assert!(b.keystore().device_list().unwrap().is_some());
+    assert_eq!(b.state()["pending"], false);
+
+    let b = owing("owedpiped");
+    let out = b.under_a_harness(&api, &["setup", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"state\":\"ready\""));
     assert!(b.keystore().device_list().unwrap().is_some());
     assert_eq!(b.state()["pending"], false);
 }
 
-/// A sign-in that fails is said, and nothing after it is asked: the next
-/// `gruntas` asks to sign in again rather than going on without an account.
+/// A sign-in denied in the browser is said, and nothing after it is
+/// offered. Setup has run to its end, so bare `gruntas` shows the overview
+/// from then on, never sign-in again (R-ONB-20); `gruntas setup` opens a
+/// new link.
 #[test]
-fn a_failed_sign_in_is_asked_again_and_nothing_after_it_is() {
+fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("denied");
+    b.begun("{\"always_on_asked\": true}\n");
+    b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"\r");
+    says(&t, "→ Sign in to see these from every machine:");
     decides(&r, &t, "denial");
-    says(&t, "run gruntas again to retry");
+    says(&t, "run gruntas setup again to retry");
     says(&t, "gruntas help agents");
     ends(&mut t);
-    assert!(!t.text().contains("Connect which provider?"), "{:?}", t.text());
+    assert!(!t.text().contains("12 words"), "{:?}", t.text());
+    assert!(b.pending().is_none(), "a denied link is not resumed");
+    assert_eq!(b.state()["completed"], true);
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"x\r");
+    says(&t, "gruntas help agents");
     ends(&mut t);
+    assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
+    let mut t = wide(b.command(&api, &["setup"]));
+    says(&t, "→ Sign in to see these from every machine:");
+    interrupts(&mut t);
 }
 
 /// D9, R-EASE-8: the overview bare `gruntas` prints names the most important
@@ -627,8 +648,8 @@ fn setup_with_no_account_waits_on_a_person_with_exit_3() {
     let out = b.without_terminal(&api, &["setup", "--format", "human"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("→ Sign in to gruntas"), "{said}");
-    assert!(said.contains("Agent: run: gruntas setup"), "{said}");
+    assert!(said.contains("→ Sign in to see these from every machine:"), "{said}");
+    assert!(said.contains("Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup"), "{said}");
     let json = b.without_terminal(&api, &["setup", "--json"]).output().unwrap();
     assert_eq!(json.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&json.stdout).contains("\"state\":\"needs_sign_in\""));
@@ -662,25 +683,26 @@ fn two_homes_keep_their_own_setup() {
     assert!(b.root.join("home2/.gruntas").is_dir() && !b.root.join("home2/.gruntas/first-run.json").exists());
 }
 
-/// Today's first run, counted: a person signs in and is asked which provider: two questions, one link,
-/// no browser (headless over ssh) and one wait; no value is in the log.
+/// A first run with a model ready and the server answered, counted: no
+/// question, one link, no browser (headless over ssh) and one wait; no
+/// value is in the log.
 #[test]
-fn the_journey_log_counts_todays_first_run() {
+fn the_journey_log_counts_a_first_run() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("journey-log");
+    b.begun("{\"always_on_asked\": true}\n");
+    b.claude_signed_in();
     let mut c = b.command(&api, &[]);
     let log = b.journey_log(&mut c);
     let mut t = wide(c);
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"\r");
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
-    says(&t, "Connect which provider?");
-    types(&mut t, b"\x1b");
+    says(&t, "[Enter] saved   [s] later");
+    types(&mut t, b"s\r");
     ends(&mut t);
     let text = std::fs::read_to_string(&log).unwrap();
     let count = |kind: &str| text.lines().filter(|l| l.split('\t').next() == Some(kind)).count();
-    assert_eq!((count("question"), count("link"), count("browser"), count("wait")), (2, 1, 0, 1), "{text}");
+    assert_eq!((count("link"), count("browser"), count("wait")), (1, 0, 1), "{text}");
     assert!(!text.contains("authorizations") && !text.contains("http"), "no link in the log: {text}");
 }
 
@@ -689,13 +711,12 @@ fn the_journey_log_counts_todays_first_run() {
 fn the_journey_log_is_off_unless_named() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("journey-off");
-    let c = b.command(&api, &[]);
-    let mut t = wide(c);
-    says(&t, "Sign in to gruntas");
-    types(&mut t, b"\r");
+    b.begun("{\"always_on_asked\": true}\n");
+    b.claude_signed_in();
+    let mut t = wide(b.command(&api, &[]));
     signs_in(&r, &t);
-    says(&t, "Connect which provider?");
-    types(&mut t, b"\x1b");
+    says(&t, "Signed in. 'first' is set up to sync.");
+    types(&mut t, b"s\r");
     ends(&mut t);
     assert!(!b.root.join("journey.log").exists());
 }
@@ -1021,8 +1042,6 @@ fn no_machine_online_fast() {
     assert!(asked.elapsed() < Duration::from_secs(5));
     says(&t, "gruntas machines add ");
     assert!(!t.text().contains("Asking your other machines"), "{:?}", t.text());
-    says(&t, "Connect which provider?");
-    types(&mut t, b"\x1b");
     ends(&mut t);
     assert_eq!(b.state()["pending"], true, "still owed");
 
@@ -1030,14 +1049,14 @@ fn no_machine_online_fast() {
     let store = laptop.keystore();
     let machine = Machine { token: "krowk_sk_first#laptop".into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
     machine.client(&api).put_presence(b"laptop", 60).unwrap();
-    let mut cmd = b.command(&api, &[]);
+    // Setup ran to its end: bare `gruntas` is the overview now, and
+    // `gruntas setup`, as the line says, asks again.
+    let mut cmd = b.command(&api, &["setup"]);
     cmd.env("GRUNTAS_TEST_NO_HOST_SECS", "2");
     let mut t = wide(cmd);
     says(&t, "Asking your other machines to show a code");
     says(&t, NONE);
-    says(&t, "Connect which provider?");
-    types(&mut t, b"\x1b");
-    ends(&mut t);
+    assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(3), "still waiting on a person");
 }
 
 // The pending tests: each is built by the ticket named, which removes its
@@ -1055,7 +1074,6 @@ macro_rules! pending {
     };
 }
 
-pending!("OB04": journey_found_first, journey_no_tty_print_and_return, journey_rerun_waits_90, journey_link_resumes, journey_ctrl_c_records_nothing, journey_local_only_works);
 pending!("OB05": journey_plugins_every_harness, journey_no_plugins, setup_status_and_dry_run, setup_remove);
 pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
@@ -1589,8 +1607,6 @@ fn way_b_wrong_code_new_code() {
     assert_ne!(again, code, "a new code");
     types(&mut t, format!("{again}\r").as_bytes());
     says(&t, "Joined as 'first'");
-    says(&t, "Connect which provider?");
-    types(&mut t, b"\x1b");
     ends(&mut t);
     assert!(laptop.listed().iter().any(|n| n == "first"));
     assert_eq!(b.state()["pending"], false);
@@ -1695,4 +1711,230 @@ fn browser_pairing_still_asks() {
     let text = std::fs::read_to_string(&log).unwrap();
     let questions: Vec<&str> = text.lines().filter(|l| l.starts_with("question\t")).collect();
     assert_eq!(questions, ["question\tAdd the browser 'Firefox on Linux' (Linux) to your devices?"], "{text}");
+}
+
+// OB04: set up locally first, sign in last, and never block an agent (D13,
+// D14, R-ONB-3, R-ONB-20..22).
+
+/// What a run off a terminal printed, how it ended, and how long it took.
+fn piped(mut c: Command) -> (String, String, Option<i32>, Duration) {
+    let start = Instant::now();
+    let out = c.output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into(), out.status.code(), start.elapsed())
+}
+
+/// The confirm code a printed sign-in names: `(the page shows K7QF)`.
+fn page_code(said: &str) -> String {
+    let at = said.find("(the page shows ").unwrap_or_else(|| panic!("no sign-in shown: {said}")) + "(the page shows ".len();
+    said[at..].chars().take_while(|c| *c != ')').collect()
+}
+
+/// The sign-in's link, as printed under its → line.
+fn link_of(said: &str) -> String {
+    let at = said.find("from every machine:\n").unwrap_or_else(|| panic!("no sign-in shown: {said}")) + "from every machine:\n".len();
+    said[at..].split_whitespace().next().unwrap().to_string()
+}
+
+/// R-ONB-3: what is found is shown before anything asks the registry. The
+/// stand-in here holds its first request unanswered: setup, waiting on it,
+/// can only have shown what it shows by then before asking.
+#[test]
+fn journey_found_first() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}/v1", listener.local_addr().unwrap());
+    let b = Sandbox::new("found-first");
+    b.claude_signed_in();
+    let mut c = b.under_a_harness(&api, &["setup"]);
+    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let said = Arc::new(std::sync::Mutex::new(String::new()));
+    let reader = {
+        let (said, mut out) = (said.clone(), child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                said.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+    };
+    let (held, _) = listener.accept().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !said.lock().unwrap().contains("sessions in") {
+        assert!(Instant::now() < deadline, "nothing found was shown before the registry was asked: {:?}", said.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shown = said.lock().unwrap().clone();
+    assert!(shown.starts_with("Found on this machine\n"), "{shown}");
+    for line in ["Claude Code", "Codex", "pi"] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    assert!(shown.lines().any(|l| l.contains("Claude Code") && l.ends_with(" signed in") && !l.contains("not")), "{shown}");
+    assert!(shown.lines().any(|l| l.contains("Codex") && l.ends_with("not signed in")), "{shown}");
+    assert!(shown.contains("0 sessions in 0 projects"), "{shown}");
+    assert!(!shown.contains('@'), "no email: {shown}");
+    drop(held);
+    drop(listener);
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    // No sign-in could be opened against a registry that hung up: failed.
+    assert_eq!(status.code(), Some(1));
+}
+
+/// D14, R-ONB-21: off a terminal under an agent marker, the first run prints
+/// the one human step and the `Agent:` line, and returns at once with exit
+/// 3; the sign-in is kept 0600 and its slug is never printed. `--json` says
+/// the same in a `state` event. With no marker it waits — at most 90
+/// seconds, here the test's two — then returns the same way.
+#[test]
+fn journey_no_tty_print_and_return() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("no-tty");
+    let mut c = b.under_a_harness(&api, &["setup"]);
+    c.env("GRUNTAS_TEST_SETUP_WAIT_SECS", "60");
+    let (out, err, code, took) = piped(c);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert!(took < Duration::from_secs(10), "returned at once: {took:?}");
+    let code = page_code(&out);
+    assert!(out.contains(&format!("  → Sign in to see these from every machine:\n    {}     (the page shows {code})\n\n  Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup\n", link_of(&out))), "{out}");
+    let pending = b.pending().expect("the sign-in is kept");
+    let slug = pending["slug"].as_str().unwrap();
+    assert!(!slug.is_empty() && !out.contains(slug) && !err.contains(slug), "the slug is never printed");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(b.root.join("home/.gruntas/setup-pending.json")).unwrap().permissions().mode() & 0o777, 0o600);
+
+    let b = Sandbox::new("no-tty-json");
+    let (out, _, code, _) = piped(b.under_a_harness(&api, &["setup", "--json"]));
+    assert_eq!(code, Some(3));
+    let state: serde_json::Value = out.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|l| l["event"] == "state").unwrap();
+    assert_eq!(state["state"], "needs_sign_in");
+    assert_eq!(state["next"]["run"], "gruntas setup");
+    let pending = b.pending().unwrap();
+    assert_eq!(state["url"], pending["url"]);
+    assert_eq!(state["signInCode"], pending["confirm_code"]);
+    assert_eq!(state["expiresAt"], pending["expires_at"]);
+    assert!(state["human"]["say"].as_str().unwrap().contains(pending["url"].as_str().unwrap()));
+    assert!(!out.contains(pending["slug"].as_str().unwrap()) && !out.contains("slug"), "{out}");
+
+    // No marker: an ssh stream someone may be watching, waited on.
+    let b = Sandbox::new("no-tty-nomarker");
+    let mut c = b.without_terminal(&api, &["setup"]);
+    c.env("GRUNTAS_TEST_SETUP_WAIT_SECS", "2");
+    let (out, _, code, took) = piped(c);
+    assert_eq!(code, Some(3), "{out}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(30), "{took:?}");
+    assert!(out.contains("→ Sign in to see these from every machine:"), "{out}");
+}
+
+/// D14: a run with the sign-in pending waits — at most 90 seconds (the cap
+/// is `setup::MAX_WAIT`, held by its unit test; here the test's two) — even
+/// under an agent marker, then returns with exit 3 and the same link.
+#[test]
+fn journey_rerun_waits_90() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("rerun");
+    let (first, _, code, _) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(3));
+    let mut c = b.under_a_harness(&api, &["setup"]);
+    c.env("GRUNTAS_TEST_SETUP_WAIT_SECS", "2");
+    let (again, _, code, took) = piped(c);
+    assert_eq!(code, Some(3), "{again}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(30), "{took:?}");
+    assert_eq!(link_of(&again), link_of(&first));
+    assert!(!again.contains("expired"), "{again}");
+}
+
+/// D14: every run resumes the kept sign-in — the same link — and confirming
+/// it completes sign-in: the next run collects the key, registers this
+/// machine and is ready. A link that lapsed is replaced, and said so.
+#[test]
+fn journey_link_resumes() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("resumes");
+    let (first, _, code, _) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(3));
+    let (again, _, code, _) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(3));
+    assert_eq!(link_of(&again), link_of(&first), "the same link");
+    approves(&r, &page_code(&first));
+    // Confirmed: collected at once, and not shown again.
+    let (again, err, code, took) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(0), "{again}{err}");
+    assert!(!again.contains("Sign in to see") && took < Duration::from_secs(10), "{again} {took:?}");
+    assert!(again.contains("This machine is set up."), "{again}");
+    assert!(err.contains("Signed in. 'first' is set up to sync."), "{err}");
+    assert!(b.keystore().device_list().unwrap().is_some(), "registered");
+    assert!(b.pending().is_none(), "nothing left to resume");
+
+    // A kept link past its expiry: a new one, said as such, never an error.
+    let b = Sandbox::new("lapsed");
+    std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
+    std::fs::write(b.root.join("home/.gruntas/setup-pending.json"), r#"{"slug":"old","url":"http://x/old","confirm_code":"OLD1","expires_at":"2020-01-01T00:00:00Z"}"#).unwrap();
+    let (out, err, code, _) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert!(out.contains(&format!("That link expired. New one: {}", link_of(&out))), "{out}");
+    assert!(!out.contains("http://x/old") && !err.contains("error"), "{out}{err}");
+}
+
+/// D13: Ctrl-C at the sign-in only stops — no "local" choice is recorded and
+/// setup has not run to its end — and the next run resumes the same link.
+#[test]
+fn journey_ctrl_c_records_nothing() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("ctrl-c");
+    b.begun("{\"always_on_asked\": true, \"server_asked\": true}\n");
+    b.claude_signed_in();
+    let before = b.state();
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Waiting… (Ctrl-C to stop)");
+    interrupts(&mut t);
+    assert_eq!(b.state(), before, "nothing recorded");
+    let shown = link_of(&t.text().replace("\r\n", "\n"));
+    let (out, _, code, _) = piped(b.under_a_harness(&api, &["setup"]));
+    assert_eq!(code, Some(3));
+    assert_eq!(link_of(&out), shown, "resumed, not started over");
+}
+
+/// D13, R-ONB-20: every step before sign-in completes on a machine that
+/// never signs in — the server answered, a model connected — and is not
+/// asked again: the next run goes straight to the sign-in.
+#[test]
+fn journey_local_only_works() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("local-only");
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "Found on this machine");
+    says(&t, "Keep this machine available while you're away?");
+    types(&mut t, b"n\r");
+    connects_claude(&mut t);
+    says(&t, "→ Sign in to see these from every machine:");
+    interrupts(&mut t);
+    let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
+    assert!(config.contains("\"declined\": true"), "the server's answer is kept: {config}");
+    assert_eq!(b.state()["always_on_asked"], true);
+    assert!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().contains("login"), "the model connected");
+
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "Found on this machine");
+    says(&t, "→ Sign in to see these from every machine:");
+    interrupts(&mut t);
+    assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
+}
+
+/// A home where setup began under the old flow — the server answered, the
+/// account step not yet reached — resumes where it was: no question again,
+/// straight to the sign-in.
+#[test]
+fn a_home_begun_under_the_old_flow_resumes_where_it_was() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("old-flow");
+    b.begun("{\"always_on_asked\": true, \"server_asked\": true, \"kit_offered\": false}\n");
+    b.claude_signed_in();
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "→ Sign in to see these from every machine:");
+    interrupts(&mut t);
+    assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
 }

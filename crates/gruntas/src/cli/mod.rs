@@ -305,6 +305,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // person, 1 failed), which no failure maps to.
     #[cfg(feature = "harness")]
     if !ctx.f.help && positionals.first().is_some_and(|p| p == "setup") {
+        // Setup speaks to a person, piped too — its one human step is for
+        // whoever watches an ssh stream or an agent's output (D14); `--json`
+        // asks for its events.
+        if ctx.f.format.is_empty() && !ctx.f.json && !jq_given {
+            ctx.format = Format::Human;
+        }
         return setup::run(&mut ctx, &positionals[1..]);
     }
     let result = if ctx.f.help || positionals.is_empty() || positionals[0] == "help" {
