@@ -347,3 +347,27 @@ fn ureq_post(api: &str, code: &str, device: &str) -> String {
     s.read_to_string(&mut out).unwrap();
     out
 }
+
+/// stdout is the channel: a run that fails puts its failure on stderr and
+/// nothing but protocol lines on stdout; and a machine signed in already is
+/// refused before it says anything, so the key it holds is never replaced.
+#[test]
+fn enrol_failure_stays_off_the_channel() {
+    let r = root("stdout");
+    let desktop = r.join("desktop");
+    let api = "http://127.0.0.1:9/v1";
+    let out = gruntas(&desktop, api, &["enrol", "--stdio"]).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.lines().all(|l| l.starts_with("{\"t\":\"hello\"")), "only protocol on stdout: {stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("enrol_failed"), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let signed_in = serde_json::json!({"version": 1, "default": "ws_t", "workspaces": {"ws_t": {"token": "krowk_sk_enrol#old", "key_id": "key_t", "workspace": "ws_t"}}});
+    std::fs::create_dir_all(desktop.join(".gruntas")).unwrap();
+    std::fs::write(desktop.join(".gruntas/credentials.json"), signed_in.to_string()).unwrap();
+    let out = gruntas(&desktop, api, &["enrol", "--stdio"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("signed in already"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read_to_string(desktop.join(".gruntas/credentials.json")).unwrap().contains("krowk_sk_enrol#old"));
+}

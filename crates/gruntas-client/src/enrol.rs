@@ -134,6 +134,11 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
 
     let payload = e2e::unhex(&payload).ok_or_else(|| Failed("the payload is not hex".into()))?;
     let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, &device)?;
+    // Checked again: another gruntas run here may have keyed this machine
+    // while it waited on the channel, and those keys are not this run's.
+    if store.user_keys()?.is_some() {
+        return Err(Failed("this machine was given a user key while it waited — it is set up already".into()));
+    }
     store.forget_user_keys()?;
     store.save_user_keys(&checked.keys)?;
     store.save_device_list(&checked.entries)?;

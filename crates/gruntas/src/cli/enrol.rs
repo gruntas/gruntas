@@ -16,6 +16,11 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
         return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
     }
+    // A machine signed in already is set up already (OB12): saving the
+    // sign-in this run collects would orphan the key it holds.
+    if !creds::stored_workspaces().is_empty() {
+        return Err(fail("enrol_failed", "this machine is signed in already — it is set up already"));
+    }
     let store = super::sync::keystore(ctx)?;
     let api = gruntas_api::base_url_for(ctx.f.dev, ctx.io.env);
     let side = enrol::JoinSide {
