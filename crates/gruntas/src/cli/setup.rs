@@ -660,6 +660,34 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
     let _ = ctx.io.stdout.flush();
 }
 
+/// The one model harness on this machine when it is not signed in, as the
+/// vendor `gruntas connect` takes it (D8): with one answer there is nothing
+/// to pick. None with none, two, or one that is signed in already.
+pub(super) fn lone_vendor(ctx: &Ctx) -> Option<&'static str> {
+    let mut unsigned = found(ctx).harnesses.into_iter().filter(|(h, _)| h != "pi");
+    match (unsigned.next(), unsigned.next()) {
+        (Some((h, false)), None) => Some(if h == "codex" { "openai" } else { "anthropic" }),
+        _ => None,
+    }
+}
+
+/// Off a terminal, a vendor that is not signed in is something for the
+/// person to do once, in a terminal here — said, never blocking (D8,
+/// R-ONB-11). Nothing of its login is read or copied.
+fn vendor_attention(ctx: &mut Ctx) {
+    for (h, signed_in) in found(ctx).harnesses.into_iter().filter(|(h, _)| h != "pi") {
+        if signed_in {
+            continue;
+        }
+        let say = format!("{} isn't signed in here. Once, in a terminal on this machine: {h}", harness_name(&h));
+        if ctx.format == Format::Json {
+            emit(ctx, &Event::Attention { v: 1, item: format!("login:{h}"), human: Human { say } });
+        } else {
+            let _ = writeln!(ctx.io.stdout, "  → {say}");
+        }
+    }
+}
+
 /// The steps, in order (R-ONB-20): found, plugins, server and model
 /// (asked only with a person at the terminal), then sign-in, then pairing
 /// and what follows it. A model cancelled at the terminal stops here, said.
@@ -674,6 +702,8 @@ fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
         if !first_run::model_step(ctx) {
             return (false, SignIn::Done);
         }
+    } else {
+        vendor_attention(ctx);
     }
     // A registration owed from an earlier run, then the sign-in, which
     // registers this machine or hands it to the add-a-machine flow.

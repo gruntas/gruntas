@@ -163,6 +163,13 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let opts = options(ctx)?;
     let make_default = ctx.f.default;
+    // One answer is not a question (D8): with a person here and exactly
+    // one harness, not signed in, its own login opens directly.
+    let lone = (args.is_empty() && method.is_none() && opts.name.is_none() && super::interactive(ctx) && ctx.io.stdin_tty).then(|| super::setup::lone_vendor(ctx)).flatten();
+    let (args, method) = match lone {
+        Some(vendor) => (vec![vendor.to_string()], Some(Method::Subscription)),
+        None => (args.to_vec(), method),
+    };
     let done = {
         let (pa, mut ui) = parts(ctx, true)?;
         let mut req = pa.request(args.first().map(String::as_str), method, opts, &mut ui).map_err(engine)?;

@@ -815,6 +815,15 @@ impl ProviderAuth<'_> {
         }
     }
 
+    /// The handle a Claude Code login of the person's own reports (an
+    /// email's local part), asked of the vendor's CLI; none for another kind
+    /// or a login that says nothing.
+    fn own_handle(&self, mine: &[&Resolved]) -> Option<String> {
+        let own = mine.iter().find(|r| r.kind == "claude-code" && self.own_home(r).is_some())?;
+        let backend = own.backend.as_ref()?;
+        claude_auth::status(backend, &self.probe().ok()?).ok().map(|s| s.handle)
+    }
+
     /// What a picker calls an instance: its kind in plain words, and that
     /// it is the person's own login where it is.
     fn label(&self, r: &Resolved) -> String {
@@ -933,11 +942,12 @@ impl ProviderAuth<'_> {
             let to = ask_new_name(ui, &from.name, from.kind)?;
             return Ok(Picked::Rename { from: from.name.clone(), to });
         }
-        let name = ask_text(ui, "Name the new account, e.g. work", "--name, e.g. --name work")?;
-        let instance = new_instance(way.provider, &name)?;
-        if let Some(k) = reg.instances.keys().find(|k| k.to_lowercase() == instance.to_lowercase()) {
-            return Err(bad_flag(format!("{k} is connected already — pick it to reconnect it, or give the new account another name")));
-        }
+        // No name is asked (D8): the email's local part where the vendor's
+        // CLI reports it, else `account`; made unique with -2, -3….
+        let base = self.own_handle(&mine).filter(|h| !h.is_empty()).unwrap_or_else(|| "account".into());
+        let taken = |n: &str| reg.instances.keys().any(|k| k.eq_ignore_ascii_case(n));
+        let instance = (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).map(|n| new_instance(way.provider, &n)).find(|n| n.as_ref().map_or(true, |n| !taken(n))).expect("an unused name")?;
+        ui.notify(Notice::Info(&format!("Naming the new account {instance} — `gruntas connect` renames it.")));
         Ok(Picked::Account(Some(instance)))
     }
 
