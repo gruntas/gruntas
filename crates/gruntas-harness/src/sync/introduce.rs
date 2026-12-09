@@ -131,9 +131,15 @@ struct State {
     /// is due.
     retrying: Option<(String, u8)>,
     retry_at: Option<Instant>,
-    /// The pairings whose relayed code was shown (or refused), so a record
-    /// replayed is not shown again.
+    /// The pairings whose relayed code was shown, so a record replayed is
+    /// not shown again by this running host.
     relayed: VecDeque<String>,
+    /// The records already handled, shown or refused, as relayed: the
+    /// registry delivers one on every refresh until it lapses, and each is
+    /// opened once.
+    records: VecDeque<String>,
+    /// A record is being opened: one at a time.
+    opening: bool,
 }
 
 /// Shows a line on the desktop: `desktop`, or a test's seam.
@@ -157,9 +163,10 @@ pub fn desktop(line: &str) {
     let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
-/// The name or OS a new machine's request gave, if it may be shown.
+/// The name or OS a new machine's request gave, if it may be shown: and
+/// never one a notifier would read as an option.
 fn hint(s: &str, max: usize) -> Option<String> {
-    pairing_code::fits(s, max).then(|| s.to_string())
+    (pairing_code::fits(s, max) && !s.starts_with('-')).then(|| s.to_string())
 }
 
 /// How a run ended.
@@ -253,28 +260,52 @@ impl Introductions {
     /// expiry. Anything else — the registry's forgery, a replay, a record
     /// for another device — is dropped unseen.
     pub fn deliver_codes(self: &Arc<Self>, codes: &[DeliveredPairingCode]) {
-        let records: Vec<Vec<u8>> = codes.iter().filter_map(|c| e2e::unhex(&c.sealed)).collect();
-        if records.is_empty() {
-            return;
-        }
-        let this = self.clone();
-        let _ = std::thread::Builder::new().name("gruntas-pairing-code".into()).spawn(move || {
-            let Ok(i) = (this.build)() else { return };
-            for record in records {
-                let Ok(notice) = pairing_code::open(&record, &i.key, &i.chain, now()) else { continue };
-                {
-                    let mut s = this.lock();
-                    if s.relayed.contains(&notice.pairing) {
-                        continue;
-                    }
-                    s.relayed.push_back(notice.pairing.clone());
-                    while s.relayed.len() > KEEP {
-                        s.relayed.pop_front();
-                    }
-                }
-                (this.notify)(&notice.line());
+        let records: Vec<String> = {
+            let mut s = self.lock();
+            if s.opening {
+                return;
             }
+            let fresh: Vec<String> = codes.iter().filter(|c| !s.records.contains(&c.sealed)).map(|c| c.sealed.clone()).take(4).collect();
+            if fresh.is_empty() {
+                return;
+            }
+            s.opening = true;
+            fresh
+        };
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("gruntas-pairing-code".into()).spawn(move || {
+            this.open_codes(&records);
+            this.lock().opening = false;
         });
+        if spawned.is_err() {
+            self.lock().opening = false;
+        }
+    }
+
+    fn open_codes(&self, records: &[String]) {
+        // A list that could not be read is tried again at the next refresh.
+        let Ok(i) = (self.build)() else { return };
+        {
+            let mut s = self.lock();
+            s.records.extend(records.iter().cloned());
+            while s.records.len() > KEEP {
+                s.records.pop_front();
+            }
+        }
+        for record in records.iter().filter_map(|r| e2e::unhex(r)) {
+            let Ok(notice) = pairing_code::open(&record, &i.key, &i.chain, now()) else { continue };
+            {
+                let mut s = self.lock();
+                if s.relayed.contains(&notice.pairing) {
+                    continue;
+                }
+                s.relayed.push_back(notice.pairing.clone());
+                while s.relayed.len() > KEEP {
+                    s.relayed.pop_front();
+                }
+            }
+            (self.notify)(&notice.line());
+        }
     }
 
     /// Notifies the code of the pairing just opened here, and relays it,
@@ -358,7 +389,8 @@ impl Introductions {
             Err(e) => return Over::Retry(format!("the pairing could not be opened: {}", words(&e))),
         };
         self.set(PairingOffer { pairing: opened.id.clone(), code: a.code().to_string(), stage: OfferStage::Waiting, name: String::new(), os: String::new(), note: String::new() });
-        self.show_code(&i, request, &opened, &a.code().to_string());
+        // Shown and relayed as a courtesy: nothing in it may end this pairing.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_code(&i, request, &opened, &a.code().to_string())));
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.

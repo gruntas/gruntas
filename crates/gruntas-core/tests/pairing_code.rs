@@ -62,7 +62,7 @@ fn ob10_the_vector_opens_to_its_notice_and_only_before_its_expiry() {
     assert_eq!(got.line(), "studio (Linux) wants to join — code K7QF-9M3X");
     assert!(open(&record, &receiver(), &chain, EXPIRES).is_err(), "refused at its expiry");
     assert!(open(&record, &receiver(), &chain, EXPIRES + 60).is_err(), "and after it");
-    assert!(open(&record, &receiver(), &chain, EXPIRES - 12 * 60).is_err(), "an expiry further off than a pairing lives");
+    assert!(open(&record, &receiver(), &chain, EXPIRES - 16 * 60).is_err(), "an expiry further off than a pairing lives");
 }
 
 #[test]

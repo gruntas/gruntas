@@ -990,7 +990,7 @@ fn code_sealed_to_machine_keys_only() {
     };
     let desk = relay.desk_machine.key.public();
     let laptop = relay.laptop_machine.key.id();
-    // The genuine record again: a replay is not shown twice.
+    // The genuine record again, as the stand-in's own: not shown twice.
     plant(&genuine);
     // One the laptop really signed, for a pairing whose time is up.
     let expired = Notice { pairing: "pai_expired".into(), name: "first".into(), os: os_shown().into(), code: "AAAA-BBBB".into(), expires_at: unix_now() - 1 };
@@ -999,7 +999,14 @@ fn code_sealed_to_machine_keys_only() {
     // public key, signed by a key of its own under the laptop's id.
     let forged = Notice { pairing: "pai_forged".into(), name: "first".into(), os: os_shown().into(), code: "CCCC-DDDD".into(), expires_at: unix_now() + 300 };
     plant(&hex(&seal(&forged, (laptop, &SigningKey::generate()), &desk).unwrap()));
-    assert_eq!(relay.desk.notifications(), [line], "only the genuine record, once");
+    // And, the control: a record the laptop really signed for a later
+    // pairing, planted the same way, is shown — so the two above reached
+    // the desk and were refused there.
+    let later = Notice { pairing: "pai_later".into(), name: "first".into(), os: os_shown().into(), code: "EEEE-FFFF".into(), expires_at: unix_now() + 300 };
+    plant(&hex(&seal(&later, (laptop, &relay.laptop_machine.signing()), &desk).unwrap()));
+    let later = format!("first ({}) wants to join — code EEEE-FFFF", os_shown());
+    notified(&relay.desk, &later);
+    assert_eq!(relay.desk.notifications(), [line, later], "the genuine records, each once; never the expired or the forged one");
 }
 
 /// R-ONB-15: with none of the person's machines seen, the new machine says

@@ -34,8 +34,9 @@ pub const LABEL_PAIRING_CODE_V1: &[u8] = b"gruntas/pairing-code/v1";
 pub const LABEL_PAIRING_CODE_SIGNATURE_V1: &[u8] = b"gruntas/pairing-code-signature/v1";
 
 const BODY_V1: u8 = 1;
-/// A pairing lives ten minutes; an expiry further off than this is refused.
-pub const MAX_LIFETIME_SECS: u64 = 11 * 60;
+/// A pairing lives ten minutes; an expiry further off than this is refused
+/// (five minutes' room for the receiver's clock to run behind).
+pub const MAX_LIFETIME_SECS: u64 = 15 * 60;
 const MAX_PAIRING_ID: usize = 64;
 const MAX_CODE: usize = 16;
 /// The largest record `seal` makes: what a relay needs to hold at most.
@@ -71,7 +72,7 @@ fn refused() -> Error {
 /// a device list refuses in a name (they are shown on a person's screen).
 /// A sender checks a new machine's name and OS with it before sealing.
 pub fn fits(s: &str, max_chars: usize) -> bool {
-    !s.is_empty() && s.chars().count() <= max_chars && !s.chars().any(|c| c.is_control() || refused_in_name(c))
+    !s.is_empty() && s.len() <= usize::from(u8::MAX) && s.chars().count() <= max_chars && !s.chars().any(|c| c.is_control() || refused_in_name(c))
 }
 
 fn put(v: &mut Vec<u8>, s: &str) {
@@ -176,6 +177,16 @@ pub fn open(record: &[u8], me: &DeviceKey, chain: &Chain, now: u64) -> Result<No
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_too_long_in_bytes_is_refused_not_a_panic() {
+        let k = SigningKey::generate();
+        let to = DeviceKey::generate().public();
+        let n = Notice { pairing: "pai_1".into(), name: "😀".repeat(MAX_NAME), os: "Linux".into(), code: "K7QF-9M3X".into(), expires_at: 1 };
+        assert!(seal(&n, (DeviceId([1; 16]), &k), &to).is_err());
+        let n = Notice { name: "desk".into(), pairing: "😀".repeat(MAX_PAIRING_ID), ..n };
+        assert!(seal(&n, (DeviceId([1; 16]), &k), &to).is_err());
+    }
 
     #[test]
     fn a_body_longer_than_its_fields_allow_is_refused_before_sealing() {
