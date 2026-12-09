@@ -464,7 +464,7 @@ fn server_path(ctx: &Ctx) -> String {
     service::merged_path(said.as_deref(), &ctx.env("PATH"), &ctx.env("HOME"))
 }
 
-/// `$SHELL -lc 'echo $PATH'`, its last line; None when it fails or takes
+/// `$SHELL -lc 'printf %s "$PATH"'`, its last line; None when it fails or takes
 /// more than 5 seconds (it is then killed).
 fn login_shell_path(shell: &str) -> Option<String> {
     use std::io::Read;
