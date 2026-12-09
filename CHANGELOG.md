@@ -21,6 +21,15 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- Setup keeps the server running after you log out, without asking and
+  without sudo. It tries the user service with linger, then a passwordless
+  `sudo -n` for linger, then a detached server with one `@reboot` crontab
+  line, and says which is true: "Server on. It stays on after you log out." or
+  "Server on, but it stops when you log out. Keep it on: sudo loginctl
+  enable-linger <you>". The server's `PATH` now comes from your login shell
+  (plus `~/.local/bin`, Homebrew and the nvm default), so it finds `claude`
+  and `codex` even when started over ssh. `gruntas setup remove` also takes
+  out the crontab line and the detached server.
 - Setup, and bare `gruntas` once setup has run, end on a short screen of your
   own sessions instead of the command catalog: who is signed in and this
   machine's name, up to five agents running now across your machines (project,

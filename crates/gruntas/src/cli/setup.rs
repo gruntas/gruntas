@@ -839,6 +839,7 @@ fn remove(ctx: &mut Ctx) -> i32 {
     let mut failed = lines.iter().any(|l| l.starts_with("Couldn't"));
     #[cfg(unix)]
     if plugins::installed_by_setup(ctx, "server") {
+        super::host::remove_detached(ctx);
         match super::host::apply_service(ctx, false, false, false) {
             Ok(_) => {
                 plugins::note_installed(ctx, "server", false);

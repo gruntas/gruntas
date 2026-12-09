@@ -319,57 +319,21 @@ pub(super) fn server_step(ctx: &mut Ctx) {
     }
 }
 
-/// The server step (R-SRV-11, D6): install the server, yes by default on
-/// every machine, laptops too, since one on battery takes no one else's
-/// work. A no is recorded as `gruntas server uninstall` records it. A
-/// machine whose person already answered — the server installed, or
-/// declined — is not asked.
+/// The server step (D2, R-ONB-9): no question. The server is installed and
+/// started, and has to survive logout: `host::keep_on` climbs the ladder and
+/// the line says which rung held. A machine whose person already answered
+/// — the server installed, or declined — keeps that answer.
 #[cfg(unix)]
 fn server(ctx: &mut Ctx) {
     use gruntas_harness::daemon::service;
     if super::server::declined() || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
         return;
     }
-    let title = "Keep this machine available while you're away?\nIt syncs your sessions and takes work from your other machines, never on battery. [Y/n]";
-    let key = super::chain::ask_key(ctx, title, &[]);
-    if !said_yes(&key) {
-        // The end of input is no answer: nothing is declined.
-        if key != "esc"
-            && let Err(e) = super::server::decline(true)
-        {
-            ctx.warn(&format!("could not keep your answer: {}", e.fix()));
-        }
-        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
-        return;
-    }
-    match super::host::set_service(ctx, true) {
-        Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "This machine stays available: the server starts on its own ({}).", file.display());
-        }
-        Err(e) => ctx.warn(&format!("the server did not start: {} — `gruntas server install` tries again", e.fix())),
-    }
-}
-
-/// The answer at the server step: Enter is yes on every machine, with a
-/// battery or without (D6).
-fn said_yes(key: &str) -> bool {
-    matches!(key, "" | "y" | "yes")
+    let reached = super::host::keep_on(ctx);
+    super::plugins::note_installed(ctx, "server", true);
+    let _ = writeln!(ctx.io.stderr, "{}", reached.line());
 }
 
 /// No service to run the server in on this platform: nothing to ask.
 #[cfg(not(unix))]
 fn server(_: &mut Ctx) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// R-SRV-11, D6: Enter installs the server on every machine — the rule
-    /// reads no battery, so a laptop's default is a desktop's.
-    #[test]
-    fn r_srv_11_enter_is_yes_with_a_battery_or_without() {
-        assert!(said_yes(""));
-        assert!(said_yes("y") && said_yes("yes"));
-        assert!(!said_yes("n") && !said_yes("no") && !said_yes("esc"));
-    }
-}

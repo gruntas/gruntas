@@ -55,7 +55,10 @@ impl Sandbox {
         let log = root.join("systemctl.log");
         let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled) grep -q -- '--user enable ' {0} ;;\n  is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
         let loginctl = format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n", root.join("loginctl.log").display());
-        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl)] {
+        // No password-free sudo and no crontab, so the ladder stops at its
+        // last line; neither the real sudo nor the real crontab is reached.
+        let refuses = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> ".to_string() + &root.join("refused.log").display().to_string() + "\necho 'cannot' >&2\nexit 1\n";
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("sudo", refuses.clone()), ("crontab", refuses)] {
             let stub = root.join("bin").join(name);
             std::fs::write(&stub, text).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -232,7 +235,7 @@ fn wide(c: Command) -> pty::Pty {
     pty::Pty::spawn(c, 200, 40)
 }
 
-/// A fresh home goes found, the server question (declined and recorded),
+/// A fresh home goes found, the server (installed unasked),
 /// the model, then sign-in last — registered for sync with a workspace key —
 /// and ends on the end screen, with no recovery kit (R-ONB-10). Setup has
 /// then run to its end: the next `gruntas` is the end screen alone.
@@ -243,10 +246,8 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
     says(&t, "0 sessions in 0 projects");
-    // `[Y/n]` on every machine, with a battery or without (R-SRV-11).
-    says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
-    types(&mut t, b"n\r");
-    says(&t, "Not installed. `gruntas server install` does it later.");
+    // D2: no question; the line says what is true (no sudo, no crontab here).
+    says(&t, "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ");
     connects_claude(&mut t);
     says(&t, "→ Sign in to see these from every machine:");
     signs_in(&r, &t);
@@ -255,15 +256,13 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     says(&t, "gruntas machines add <host>");
     ends(&mut t);
     let text = t.text();
-    assert!(text.find("Found on this machine") < text.find("Keep this machine available") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
+    assert!(text.find("Found on this machine") < text.find("Server on") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
     assert!(!t.text().contains("12 words") && !t.text().contains("[s] later"), "setup does not show the kit: {:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit was made");
     let state = b.state();
     assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["completed"] == true && state["pending"] == false, "{state}");
     assert!(b.pending().is_none(), "the sign-in is not kept once done");
-    assert!(!b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "declined: nothing installed");
-    let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
-    assert!(config.contains("\"declined\": true"), "the no is recorded as `server uninstall` records it: {config}");
+    assert!(b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "installed without asking");
     assert!(!t.text().contains(REMINDER), "no reminder before a session is published");
 
     // Set up: the overview alone.
@@ -282,7 +281,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     assert_eq!(b.state()["always_on_asked"], true);
 }
 
-/// A yes at the server question installs the service (the service manager
+/// The server step installs the service unasked (the service manager
 /// here only logs): on Linux only, where that stand-in is `systemctl`. Setup
 /// never offers the kit; the end screen's reminder waits for this machine's
 /// first published session, and then shows while it is the person's only
@@ -293,10 +292,8 @@ fn kit_after_first_publish() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("later");
     let mut t = wide(b.command(&api, &[]));
-    // Enter alone is yes, on this machine whether it has a battery or not.
-    says(&t, "It syncs your sessions and takes work from your other machines, never on battery. [Y/n]");
-    types(&mut t, b"\r");
-    says(&t, "This machine stays available");
+    // No question (D2): the ladder runs, and says what it reached.
+    says(&t, "Server on, but it stops when you log out.");
     connects_claude(&mut t);
     signs_in(&r, &t);
     says(&t, "gruntas machines add <host>");
@@ -307,7 +304,9 @@ fn kit_after_first_publish() {
     let log = std::fs::read_to_string(b.root.join("systemctl.log")).unwrap_or_default();
     assert!(log.contains("--user daemon-reload\n--user enable --now gruntas-host.service\n"), "{log}");
     let linger = std::fs::read_to_string(b.root.join("loginctl.log")).unwrap_or_default();
-    assert!(linger.contains("--no-ask-password enable-linger "), "a yes turns linger on: {linger}");
+    assert!(linger.contains("--no-ask-password enable-linger "), "linger is tried: {linger}");
+    let refused = std::fs::read_to_string(b.root.join("refused.log")).unwrap_or_default();
+    assert!(refused.contains("-n loginctl enable-linger ") && refused.lines().any(|l| l == "-l"), "sudo -n, then the crontab: {refused}");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit");
 
     // Bare `gruntas`, piped too: no reminder while nothing is synced.
@@ -1209,7 +1208,6 @@ macro_rules! pending {
     };
 }
 
-pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB08": connect_one_harness);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);
@@ -2141,7 +2139,7 @@ fn journey_ctrl_c_records_nothing() {
 }
 
 /// D13, R-ONB-20: every step before sign-in completes on a machine that
-/// never signs in — the server answered, a model connected — and is not
+/// never signs in — the server on, a model connected — and is not
 /// asked again: the next run goes straight to the sign-in.
 #[test]
 fn journey_local_only_works() {
@@ -2149,13 +2147,12 @@ fn journey_local_only_works() {
     let b = Sandbox::new("local-only");
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
-    says(&t, "Keep this machine available while you're away?");
-    types(&mut t, b"n\r");
+    // D2: no question; the server is installed, and the line says what is true.
+    says(&t, "Server on, but it stops when you log out.");
     connects_claude(&mut t);
     says(&t, "→ Sign in to see these from every machine:");
     interrupts(&mut t);
-    let config = std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap_or_default();
-    assert!(config.contains("\"declined\": true"), "the server's answer is kept: {config}");
+    assert!(b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "the server is installed");
     assert_eq!(b.state()["always_on_asked"], true);
     assert!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().contains("login"), "the model connected");
 
