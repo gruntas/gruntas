@@ -162,6 +162,7 @@ fn interrupted() -> bool {
 /// window closes. B's wait, which ends at any failure, is
 /// `gruntas_client::pairing_join`'s.
 fn wait_for(client: &Client, id: &str, field: Field, failed: &dyn Fn(Option<Error>) -> Error) -> Result<Vec<u8>, Error> {
+    let _waited = super::journey::waiting();
     let deadline = Instant::now() + WAIT;
     loop {
         let p = match client.show_pairing(id) {
@@ -535,6 +536,7 @@ fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
 pub(super) fn show_offer(ctx: &mut Ctx) {
     use gruntas_client::protocol::OfferStage;
     let ask_here = unattended(ctx) || (ctx.io.tty && ctx.io.stdin_tty && ctx.io.err_tty);
+    let _waited = super::journey::waiting();
     let deadline = Instant::now() + WAIT;
     let mut said_code = false;
     loop {
@@ -694,7 +696,9 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     // One client for the whole join, signed by this device for the claim;
     // B's steps still go with the key alone (`pairing_step` signs only A's).
     let mailbox = ClientMailbox { client: client.signed_by(shared), id: open.id.clone() };
+    let waited = super::journey::waiting();
     let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &pairing_join::Timing::default());
+    drop(waited);
     let pairing_join::Joined { seq, name } = match joined {
         Ok(joined) => joined,
         Err(JoinFailed::CodeUsedUp) => return Err(b_failed(&from)),
@@ -766,6 +770,7 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
     // reaches it in that refresh: a few refreshes with no pairing opened
     // means none is. (The new machine is no device yet, so it cannot read
     // which are online.)
+    let _waited = super::journey::waiting();
     let deadline = Instant::now() + no_host_after(ctx);
     loop {
         // The state is a hint that stays after its pairing ends: the pairing

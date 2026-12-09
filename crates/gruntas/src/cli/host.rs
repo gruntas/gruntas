@@ -481,6 +481,7 @@ fn ran(c: &[String]) -> bool {
 /// again up to three seconds in, since a unit that cannot run is started,
 /// then fails.
 fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(), Error> {
+    let _waited = super::journey::waiting();
     let c = service::active(platform, uid);
     let mut last = String::new();
     for _ in 0..3 {

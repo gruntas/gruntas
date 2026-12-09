@@ -198,22 +198,17 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
 /// Polls until somebody answers or the window closes, at the pace and on
 /// the terms `LoginPoll` keeps; here is only the sleeping and the reading.
 fn await_authorization(client: &Client, auth: &CliAuthorization) -> Result<CliAuthorization, Error> {
-    let started = Instant::now();
-    let mut poll = LoginPoll::new(auth, started, jiff::Timestamp::now());
-    let waited = || super::journey::record(super::journey::Event::Wait(started.elapsed()));
+    let _waited = super::journey::waiting();
+    let mut poll = LoginPoll::new(auth, Instant::now(), jiff::Timestamp::now());
     loop {
         match poll.next(Instant::now()) {
             Next::Sleep(wait) => std::thread::sleep(wait),
             Next::Read => {
                 if let Some(answer) = poll.answer(client.read_cli_authorization(poll.slug())) {
-                    waited();
                     return answer;
                 }
             }
-            Next::Done(answer) => {
-                waited();
-                return answer;
-            }
+            Next::Done(answer) => return answer,
         }
     }
 }

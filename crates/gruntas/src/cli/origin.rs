@@ -63,15 +63,15 @@ pub fn has_agent_marker(env: &dyn Fn(&str) -> String) -> bool {
     AGENT_MARKERS.iter().any(|k| !env(k).trim().is_empty())
 }
 
-/// The origin from the markers and the terminal. A marker alone means an
-/// agent, attended when a terminal is also there (someone is looking at the
-/// session) and unattended otherwise; no marker with a terminal is a person;
-/// neither is a script.
+/// The origin from the markers and the terminal. A marker means an agent;
+/// attended is only as the harness registered it (R-ONB-30), and until that
+/// registration is read (OB12) a terminal is no evidence of it, so a marker
+/// alone is the more restricted unattended agent. No marker with a terminal
+/// is a person; neither is a script.
 pub fn classify(env: &dyn Fn(&str) -> String, stdin_tty: bool, err_tty: bool) -> Origin {
     let terminal = stdin_tty && err_tty;
     match (has_agent_marker(env), terminal) {
-        (true, true) => Origin::AttendedAgent,
-        (true, false) => Origin::UnattendedAgent,
+        (true, _) => Origin::UnattendedAgent,
         (false, true) => Origin::Person,
         (false, false) => Origin::Script,
     }
@@ -111,10 +111,10 @@ mod tests {
             classify(&with(&["CODEX_THREAD_ID"]), false, true),
             Origin::UnattendedAgent
         );
-        assert!(classify(&with(&["CLAUDECODE"]), true, true).is_agent());
+        // A terminal is no evidence the harness registered it as attended.
         assert_eq!(
             classify(&with(&["CLAUDECODE"]), true, true),
-            Origin::AttendedAgent
+            Origin::UnattendedAgent
         );
     }
 

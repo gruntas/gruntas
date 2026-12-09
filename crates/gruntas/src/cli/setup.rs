@@ -109,7 +109,7 @@ pub struct Next {
 /// The pending sign-in and pairing request, kept between runs so every run
 /// resumes them. `0600`, beside `first-run.json`. The slug is a secret of the
 /// sign-in: it is never printed or emitted.
-#[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Pending {
     pub slug: String,
@@ -118,6 +118,17 @@ pub struct Pending {
     pub expires_at: String,
     /// The pairing request, as its kind keeps it; empty when none is open.
     pub pairing: String,
+}
+
+// By hand, so a `{:?}` never prints the slug or the pairing request.
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("url", &self.url)
+            .field("confirm_code", &self.confirm_code)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 fn pending_path(ctx: &Ctx) -> Result<PathBuf, Error> {
@@ -201,7 +212,10 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
             format!("`gruntas setup {extra}` is not a setup command — run `gruntas setup`"),
         );
         let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
-        return super::report(ctx.io, &e, ctx.format, ctx.f.quiet, colour, None);
+        // Printed as any failure is, but answered with setup's own code:
+        // the installer branches on 0, 3 and 1 only.
+        super::report(ctx.io, &e, ctx.format, ctx.f.quiet, colour, None);
+        return EXIT_FAILED;
     }
     if origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) {
         steps(ctx);

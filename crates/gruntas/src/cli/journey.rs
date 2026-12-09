@@ -50,6 +50,22 @@ pub fn target(debug: bool, named: &str) -> Option<PathBuf> {
     (debug && !named.is_empty()).then(|| PathBuf::from(named))
 }
 
+/// A wait, recorded with its length when dropped: held across a loop that
+/// waits on something outside this process, it counts the wait on every way out.
+#[must_use = "the wait is recorded when this is dropped"]
+pub struct Waiting(std::time::Instant);
+
+/// Starts counting a wait.
+pub fn waiting() -> Waiting {
+    Waiting(std::time::Instant::now())
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        record(Event::Wait(self.0.elapsed()));
+    }
+}
+
 /// Records `event`, if the log is on. Failing to write is silent: the log
 /// must never change what the command does.
 pub fn record(event: Event<'_>) {
@@ -59,11 +75,14 @@ pub fn record(event: Event<'_>) {
         &std::env::var(VAR).unwrap_or_default(),
     ) {
         use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
+        let mut open = std::fs::OpenOptions::new();
+        open.create(true).append(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            open.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        if let Ok(mut f) = open.open(path) {
             let _ = writeln!(f, "{}", event.line());
         }
     }

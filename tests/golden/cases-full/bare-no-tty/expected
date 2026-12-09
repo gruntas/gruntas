@@ -748,6 +748,12 @@ stdout:
       "hidden": false
     },
     {
+      "name": "setup",
+      "usage": "gruntas setup",
+      "summary": "Set this machine up, or say where setup stands",
+      "hidden": true
+    },
+    {
       "name": "sessions",
       "usage": "gruntas sessions [--harness <name>] [--worktree <path>] [--limit N] [--all]",
       "summary": "List and read agent sessions on this machine",
@@ -3345,6 +3351,12 @@ tty:
       "usage": "gruntas doctor",
       "summary": "Check this machine's setup",
       "hidden": false
+    },
+    {
+      "name": "setup",
+      "usage": "gruntas setup",
+      "summary": "Set this machine up, or say where setup stands",
+      "hidden": true
     },
     {
       "name": "sessions",

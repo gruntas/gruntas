@@ -691,14 +691,19 @@ fn the_journey_log_counts_todays_first_run() {
     assert!(!text.contains("authorizations") && !text.contains("http"), "no link in the log: {text}");
 }
 
-/// Without the variable nothing is written.
+/// Without the variable nothing is written, on the same run that logs above.
 #[test]
 fn the_journey_log_is_off_unless_named() {
-    let (_r, api) = registry(Default::default());
+    let (r, api) = registry(Default::default());
     let b = Sandbox::new("journey-off");
-    std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
-    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"local\": true}\n").unwrap();
-    assert!(b.without_terminal(&api, &["setup"]).output().unwrap().status.success());
+    let c = b.command(&api, &[]);
+    let mut t = wide(c);
+    says(&t, "Sign in to gruntas");
+    types(&mut t, b"\r");
+    signs_in(&r, &t);
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    ends(&mut t);
     assert!(!b.root.join("journey.log").exists());
 }
 
