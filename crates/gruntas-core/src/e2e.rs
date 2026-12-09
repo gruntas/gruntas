@@ -1389,11 +1389,13 @@ impl SigningKey {
 
     /// Signs way A's enrolment proof or approval (`enrol`), whose messages
     /// start with their own labels, so neither is ever a record's or a
-    /// join's. Panics on any other message: only `enrol` builds them.
-    pub(crate) fn sign_enrol(&self, message: &[u8]) -> [u8; 64] {
+    /// join's.
+    pub(crate) fn sign_enrol(&self, message: &[u8]) -> Result<[u8; 64], Error> {
         use ed25519_dalek::Signer as _;
-        assert!(message.starts_with(crate::enrol::LABEL) || message.starts_with(crate::enrol::APPROVE_LABEL), "an enrolment signature signs its own messages");
-        self.0.sign(message).to_bytes()
+        if !message.starts_with(crate::enrol::LABEL) && !message.starts_with(crate::enrol::APPROVE_LABEL) {
+            return Err(err("an enrolment signature signs its own messages"));
+        }
+        Ok(self.0.sign(message).to_bytes())
     }
 
     /// Signs a browser device's approval key into publication

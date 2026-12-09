@@ -2,8 +2,9 @@
 //! homes enrol over a pipe pair — the new machine as the built `gruntas
 //! enrol --stdio`, the listed one as gruntas-client's `enrol::host` — and
 //! the new machine ends listed, keyed and signed in, with no API key or
-//! user key on the pipe; and the registry, played hostile, cannot approve
-//! or collect a sign-in any way but the one D15 allows.
+//! user key on the pipe; and the stand-in refuses every approval or
+//! collection of a sign-in but the one D15 allows, so a registry that
+//! takes them as it does cannot be used to hand a key to anyone else.
 
 #![cfg(all(feature = "harness", unix))]
 
@@ -216,7 +217,11 @@ impl World {
     /// An approval of the sign-in for `device`, signed by `by`, sent as
     /// `token`'s request signed by `as_device`.
     fn approve(&self, token: &str, as_device: (&DeviceKey, &SigningKey), by: &SigningKey, device: e2e::DeviceId, named: e2e::DeviceId) -> Result<(), gruntas_api::Error> {
-        let expires = now() + enrol::APPROVAL_LIFETIME;
+        self.approve_until(token, as_device, by, device, named, now() + enrol::APPROVAL_LIFETIME)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn approve_until(&self, token: &str, as_device: (&DeviceKey, &SigningKey), by: &SigningKey, device: e2e::DeviceId, named: e2e::DeviceId, expires: u64) -> Result<(), gruntas_api::Error> {
         let signature = enrol::sign_approval(by, &self.code, device, &self.workspace, expires).unwrap();
         let client = signed(&self.api, token, as_device.0, SigningKey::from_secret(&*as_device.1.secret_bytes()).unwrap());
         client.approve_cli_authorization(&self.code, &named.to_string(), expires, &signature).map(|_| ())
@@ -263,6 +268,9 @@ fn enrol_hostile_registry() {
     refused(w.approve(LAPTOP, laptop, &w.laptop.1, w.stranger.id(), w.stranger.id()), "device_not_listed");
     refused(w.approve(LAPTOP, laptop, &w.laptop.1, w.browser.0.id(), w.browser.0.id()), "device_not_a_machine");
     refused(w.approve(LAPTOP, laptop, &w.laptop.1, b_id, w.laptop.0.id()), "approval_invalid");
+    // Expired, or good for longer than ten minutes.
+    refused(w.approve_until(LAPTOP, laptop, &w.laptop.1, b_id, b_id, now() - 1), "invalid");
+    refused(w.approve_until(LAPTOP, laptop, &w.laptop.1, b_id, b_id, now() + 2 * enrol::APPROVAL_LIFETIME), "invalid");
     // Nothing above approved it.
     assert_eq!(w.collect(Some(desktop)).unwrap().state, "pending");
 
@@ -312,7 +320,7 @@ fn enrol_hostile_registry() {
                 let enrol::Message::Hello { nonce: b_nonce, .. } = &hello else { unreachable!() };
                 let arr = |h: &str| <[u8; 32]>::try_from(e2e::unhex(h).unwrap()).unwrap();
                 let me = gruntas_client::pairing::NewDevice { name: name.clone(), ..me };
-                let sig = enrol::proof_signature(&s, e2e::DeviceId::parse(a_device).unwrap(), &me, user_id, &arr(b_nonce), &arr(nonce), &[7; 32]);
+                let sig = enrol::proof_signature(&s, e2e::DeviceId::parse(a_device).unwrap(), &me, user_id, &arr(b_nonce), &arr(nonce), &[7; 32]).unwrap();
                 enrol::Message::Proof { signature: e2e::hex(&sig) }
             };
             b_out.write_all(proof.line().as_bytes()).unwrap();

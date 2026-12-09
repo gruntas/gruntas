@@ -116,7 +116,7 @@ pub fn proof_message(a_device: DeviceId, b: &NewDevice, user_id: &str, b_nonce: 
 }
 
 /// B's signature over `proof_message`.
-pub fn proof_signature(signing: &SigningKey, a_device: DeviceId, b: &NewDevice, user_id: &str, b_nonce: &[u8; NONCE], a_nonce: &[u8; NONCE], challenge: &[u8; CHALLENGE]) -> [u8; 64] {
+pub fn proof_signature(signing: &SigningKey, a_device: DeviceId, b: &NewDevice, user_id: &str, b_nonce: &[u8; NONCE], a_nonce: &[u8; NONCE], challenge: &[u8; CHALLENGE]) -> Result<[u8; 64], Error> {
     signing.sign_enrol(&proof_message(a_device, b, user_id, b_nonce, a_nonce, challenge))
 }
 
@@ -139,7 +139,7 @@ pub fn approval_message(code: &str, b_device: DeviceId, workspace: &str, expires
 /// A's signature approving B's sign-in.
 pub fn sign_approval(key: &SigningKey, code: &str, b_device: DeviceId, workspace: &str, expires_at: u64) -> Result<[u8; 64], Error> {
     let m = approval_message(code, b_device, workspace, expires_at).ok_or_else(|| failed("the code or workspace is too long"))?;
-    Ok(key.sign_enrol(&m))
+    key.sign_enrol(&m)
 }
 
 /// Whether `signature` is `signing`'s approval of exactly this sign-in: the
@@ -170,14 +170,24 @@ pub fn open_challenge(sealed: &[u8], device: &DeviceKey, a_device: DeviceId, a_n
 }
 
 /// The name B is listed under: its own, or, when it reads like a listed
-/// device's other than B's, the first of `name 2`, `name 3`… that does not.
-/// None when no such name fits.
+/// device's other than B's, the first of `name 2`, `name 3`… that does not,
+/// the name cut on a character boundary so the suffix fits. None only when
+/// a hundred are taken.
 pub fn final_name(name: &str, b_device: DeviceId, listed: &[(DeviceId, String)]) -> Option<String> {
     let taken = |n: &str| listed.iter().any(|(id, l)| *id != b_device && confusable_names(l, n));
     if !taken(name) {
         return Some(name.to_owned());
     }
-    (2..100).map(|i| format!("{name} {i}")).find(|n| n.len() <= MAX_NAME && !taken(n))
+    (2..100).map(|i| suffixed(name, i)).find(|n| !taken(n))
+}
+
+fn suffixed(name: &str, i: u32) -> String {
+    let suffix = format!(" {i}");
+    let mut end = name.len().min(MAX_NAME - suffix.len());
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}", name[..end].trim_end())
 }
 
 // ------------------------------------------------------------------ A
@@ -280,7 +290,7 @@ impl Joiner {
         let sealed = e2e::unhex(challenge).ok_or_else(|| failed("the challenge is not hex"))?;
         let opened = open_challenge(&sealed, device, a_device, &a_nonce).ok_or_else(|| failed("the challenge does not open with this machine's key"))?;
         let me = NewDevice { name: name.clone(), ..self.me };
-        let proof = Message::Proof { signature: e2e::hex(&proof_signature(signing, a_device, &me, user_id, &self.nonce, &a_nonce, &opened)) };
+        let proof = Message::Proof { signature: e2e::hex(&proof_signature(signing, a_device, &me, user_id, &self.nonce, &a_nonce, &opened)?) };
         Ok((Accepted { a_device, user_id: user_id.clone(), me }, proof))
     }
 }

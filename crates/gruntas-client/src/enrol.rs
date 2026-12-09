@@ -33,7 +33,6 @@ use crate::user_key::UserKeys;
 use gruntas_api::sync::ListPost;
 use gruntas_api::{CliAuthorization, Client, LoginAction};
 use std::io::{BufRead, Read, Write};
-use std::time::{Duration, Instant};
 
 /// The longest line read: the payload carries the whole chain.
 const MAX_LINE: u64 = 32 << 20;
@@ -84,9 +83,6 @@ pub struct JoinSide<'a> {
     pub os: String,
     /// This gruntas release.
     pub version: &'a str,
-    /// Between reads of the sign-in, and how long to wait for A's approval.
-    pub poll: Duration,
-    pub wait: Duration,
 }
 
 /// A join that finished: listed, keyed and signed in.
@@ -96,12 +92,18 @@ pub struct Joined {
 }
 
 /// B's side. `save` keeps the key the registry handed over — called once,
-/// the moment it is collected, since the registry keeps no copy.
+/// as soon as it is collected and held to A's person, since the registry
+/// keeps no copy. A machine that already holds a user key is refused.
 pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, save: &mut dyn FnMut(&CliAuthorization) -> Result<(), String>) -> Result<Joined, Failed> {
     let store = side.store;
     let device = store.device_key()?;
     let signing = store.signing_key()?;
-    let state = if store.user_keys()?.is_some() { "keyed" } else { "new" };
+    // A machine already set up is another run's to finish or refuse
+    // (OB12): this one never overwrites keys or a sign-in it did not make.
+    if store.user_keys()?.is_some() {
+        return Err(Failed("this machine already holds a user key — it is set up already".into()));
+    }
+    let state = "new";
     let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: side.name.clone(), os: side.os.clone() };
     let (joiner, hi) = hello(me, side.version, state);
     send(output, &hi)?;
@@ -114,17 +116,13 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     let keyless = Client::new(side.api, "").signed_by(signer()?);
     let auth = keyless.start_cli_authorization(LoginAction::Login, &accepted.me.name)?;
     send(output, &Message::ConfirmCode { code: auth.code.clone() })?;
-    let deadline = Instant::now() + side.wait;
-    let granted = loop {
-        let a = keyless.collect_cli_authorization(&auth.slug)?;
-        if a.state == "approved" && !a.token.is_empty() {
-            break a;
-        }
-        if a.state != "pending" || Instant::now() > deadline {
-            return Err(Failed(format!("the sign-in was not approved ({})", a.state)));
-        }
-        std::thread::sleep(side.poll);
-    };
+    // A sends the payload only once it has approved the sign-in, so B
+    // waits on the channel, not the registry: a drop ends this at once.
+    let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
+    let granted = keyless.collect_cli_authorization(&auth.slug)?;
+    if granted.state != "approved" || granted.token.is_empty() {
+        return Err(Failed("the sign-in was not approved".into()));
+    }
     // Held to A's person before it is kept: a key for anyone else is
     // dropped, and whatever this machine held before stays.
     let keyed = Client::new(side.api, &granted.token).signed_by(signer()?);
@@ -134,7 +132,6 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     save(&granted).map_err(Failed)?;
     keyed.claim_key_device()?;
 
-    let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
     let payload = e2e::unhex(&payload).ok_or_else(|| Failed("the payload is not hex".into()))?;
     let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, &device)?;
     store.forget_user_keys()?;
@@ -170,6 +167,9 @@ pub struct Enrolled {
 pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>, on_event: &mut dyn FnMut(&str)) -> Result<Enrolled, Failed> {
     let HostSide { client, device, signing, mut entries, chain, keys } = side;
     let a_device = device.id();
+    if Chain::verify(&entries, None).map(|c| c.head()).ok() != Some(chain.head()) {
+        return Err(Failed("the entries are not the chain this machine verified".into()));
+    }
     if !chain.devices().iter().any(|d| d.id() == a_device && d.kind == Kind::Device) {
         return Err(Failed("this machine is not a machine on your device list".into()));
     }
@@ -209,9 +209,17 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
     if name != new.name || seq != next.head().seq {
         return Err(Failed("the new machine joined a list other than the one sent".into()));
     }
-    while let Some(m) = read(input)? {
-        if let Message::Event { text } = m {
-            on_event(&printable(&text));
+    // The enrolment is done: a line that is not an event is skipped, and
+    // a channel that breaks now only ends the stream.
+    loop {
+        let mut line = String::new();
+        match input.take(MAX_LINE).read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let Some(Message::Event { text }) = Message::parse(&line) {
+                    on_event(&printable(&text));
+                }
+            }
         }
     }
     Ok(Enrolled { device: new, seq })

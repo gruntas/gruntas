@@ -69,7 +69,7 @@ fn enrol_vectors() {
     assert!(matches!(hello, Message::Hello { ref name, .. } if name == "studio"));
 
     let proof = enrol::proof_message(a_device(), &me, USER, &B_NONCE, &A_NONCE, &CHALLENGE);
-    let signature = enrol::proof_signature(&signing, a_device(), &me, USER, &B_NONCE, &A_NONCE, &CHALLENGE);
+    let signature = enrol::proof_signature(&signing, a_device(), &me, USER, &B_NONCE, &A_NONCE, &CHALLENGE).unwrap();
     let approval = enrol::approval_message("BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600).unwrap();
     let approved = enrol::sign_approval(&SigningKey::from_secret(&[3; 32]).unwrap(), "BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600).unwrap();
     assert!(proof.starts_with(b"gruntas/enrol/v1"));
@@ -123,7 +123,7 @@ fn enrol_exchange_and_refusals() {
     let Message::Hello { nonce, .. } = &hello else { unreachable!() };
     let Message::Accept { nonce: a_nonce, .. } = &accept else { unreachable!() };
     let (b_nonce, a_nonce): ([u8; 32], [u8; 32]) = (unhex(nonce).unwrap().try_into().unwrap(), unhex(a_nonce).unwrap().try_into().unwrap());
-    let wrong = enrol::proof_signature(&signing, a_device(), &b("studio"), USER, &b_nonce, &a_nonce, &[0; 32]);
+    let wrong = enrol::proof_signature(&signing, a_device(), &b("studio"), USER, &b_nonce, &a_nonce, &[0; 32]).unwrap();
     assert!(await_proof.receive_proof(&Message::Proof { signature: hex(&wrong) }).is_err());
     drop(joiner);
 
@@ -134,6 +134,10 @@ fn enrol_exchange_and_refusals() {
     assert_eq!(accepted.me.name, "Studio 2");
     assert!(run("stu\u{202e}dio", &[]).is_err());
     assert!(run(&"s".repeat(65), &[]).is_err());
+    // A long name that must be suffixed is cut so the suffix fits.
+    let long = "s".repeat(64);
+    let (_, accepted, _) = run(&long, &[(other, long.clone())]).unwrap();
+    assert_eq!(accepted.me.name, format!("{} 2", "s".repeat(62)));
 
     // A challenge for another machine does not open here.
     let (_, hello) = enrol::hello(b("studio"), "0.60.0", "new");

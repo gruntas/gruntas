@@ -11,12 +11,14 @@ use gruntas_api::creds::{self, Identity};
 use gruntas_api::{fail, Error};
 use gruntas_client::enrol;
 use gruntas_client::pairing;
-use std::time::Duration;
 
 pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
         return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
     }
+    // stdout is the channel: whatever gruntas reports, a failure included,
+    // goes to stderr.
+    std::mem::swap(&mut ctx.io.stdout, &mut ctx.io.stderr);
     let store = super::sync::keystore(ctx)?;
     let api = gruntas_api::base_url_for(ctx.f.dev, ctx.io.env);
     let side = enrol::JoinSide {
@@ -25,8 +27,6 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
         name: super::pairing::clip(&super::sync::device_name(ctx), pairing::MAX_NAME),
         os: super::pairing::os_name().into(),
         version: super::VERSION,
-        poll: Duration::from_millis(500),
-        wait: Duration::from_secs(enrol::APPROVAL_LIFETIME),
     };
     let mut save = |granted: &gruntas_api::CliAuthorization| {
         let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
