@@ -450,8 +450,9 @@ struct Sealed {
     os: String,
 }
 
-/// From the hello to the reply: B's confirmation checked before the person
-/// is asked anything, then the reply sealed and sent.
+/// From the hello to the reply: B's confirmation checked before anything
+/// else, a browser's added only once the person says yes (a machine's with
+/// no question: the code was the consent), then the reply sealed and sent.
 #[allow(clippy::too_many_arguments)]
 fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, keys: &UserKeys, (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
     match tg {
@@ -483,21 +484,18 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if tg.is_some() && new.kind != Kind::Browser {
         return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
     }
-    let question = if new.kind == Kind::Browser {
-        let _ = writeln!(ctx.io.stderr, "{}", browser_warning(chain, device.id()));
-        format!("Add the browser '{name}' ({os}) to your devices?")
-    } else {
-        format!("Add '{name}' ({os}) to your devices?")
-    };
     if tg.is_some() {
         // D6's own words, as a line on the terminal.
         let q = format!("Add the browser \"{name}\" ({os}) to your devices? [Y/n]");
         if !matches!(super::chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
             return Err(fail("selection_cancelled", "not added — your phone was told, and nothing reached your device list"));
         }
-    } else {
-        ask(ctx, &question)?;
+    } else if new.kind == Kind::Browser {
+        let _ = writeln!(ctx.io.stderr, "{}", browser_warning(chain, device.id()));
+        ask(ctx, &format!("Add the browser '{name}' ({os}) to your devices?"))?;
     }
+    // A machine is asked nothing (the onboarding spec, D5): the code this
+    // terminal showed, typed on it, was the person's consent.
     if interrupted() {
         return Err(a_failed(None));
     }
@@ -544,7 +542,7 @@ fn post_add(client: &Client, batch: &gruntas_client::device_chain::Batch) -> Res
     }
 }
 
-/// The one `[Y/n]` naming the new device. Off a terminal only a debug
+/// The one `[Y/n]` naming a new browser. Off a terminal only a debug
 /// build's test stand-in answers, and it says yes.
 fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
     super::journey::record(super::journey::Event::Question(question));
@@ -561,12 +559,11 @@ fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
 // ------------------------------------------- A: the host daemon's offer
 
 /// What the host daemon opened for a new machine that signed in
-/// (R-EASE-5), shown by `gruntas machines`: its code, and once the code was
-/// typed and its confirmation checked, the question `devices add` asks. On
-/// a terminal the question is asked here and the answer sent to the daemon;
-/// off one only the code is shown, since adding a machine hands it every
-/// session and takes a person. Nothing is shown when the daemon holds no
-/// offer, or none runs.
+/// (R-EASE-5), shown by `gruntas machines`: its code beside the new
+/// machine's name and OS (R-ONB-13), then how it ended. A machine is added
+/// with no question once its code checks (D5); the `Confirm` arm is an
+/// older daemon's. Only a person at a terminal is shown the code. Nothing
+/// is shown when the daemon holds no offer, or none runs.
 #[cfg(unix)]
 pub(super) fn show_offer(ctx: &mut Ctx) {
     use gruntas_client::protocol::OfferStage;
@@ -586,7 +583,7 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                     let _ = writeln!(ctx.io.stdout, "A new machine signed in to your account. Run gruntas machines in a terminal to see its code.");
                     return;
                 }
-                let _ = writeln!(ctx.io.stdout, "A new machine signed in to your account. Its code: {}", printable(&offer.code));
+                let _ = writeln!(ctx.io.stdout, "{} ({}) wants to join — code {}", printable(&offer.name), printable(&offer.os), printable(&offer.code));
                 said_code = true;
                 // The person walks to the new machine and types it: the
                 // question comes when its checks have passed.
@@ -681,7 +678,7 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         super::auth::login(ctx, &[])?;
         client = keyed_client(ctx, "`gruntas`")?;
     }
-    join_with(ctx, client, true)
+    join_with(ctx, client, true, None)
 }
 
 /// The first-run flow's hand-off for an account that already has machines
@@ -690,59 +687,77 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// setup flow asks it after the model step.
 pub(super) fn join_new_machine(ctx: &mut Ctx, client: Client) -> Result<(), Error> {
     terminal(ctx, JOIN_OFF_TERMINAL)?;
-    join_with(ctx, client, false)
+    join_with(ctx, client, false, None)
 }
 
-fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
+/// Where `gruntas setup` off a terminal stands on joining (D14, D16).
+pub(super) enum OffTerminal {
+    /// `from` is showing a code for this machine: a person reads it there.
+    Showing(String),
+    Joined,
+}
+
+/// `gruntas setup` with no person at the terminal, for an account that
+/// already has machines. With no code, the person's machines are asked to
+/// show one, and the one that does is named. With the code an agent piped
+/// on stdin (`--code-stdin`, never an argument), the pairing open now is
+/// joined with it, once: a wrong code is spent, and the next run asks for
+/// a new one.
+pub(super) fn join_off_terminal(ctx: &mut Ctx, client: Client, code: Option<PairingCode>) -> Result<OffTerminal, Error> {
+    let Some(code) = code else {
+        let open = match client.find_open_pairing() {
+            Ok(open) => open,
+            Err(e) if e.code() == "no_pairing" => ask_hosts(ctx, &client, None)?,
+            Err(e) => return Err(e),
+        };
+        return Ok(OffTerminal::Showing(printable(&open.initiator_device.name)));
+    };
+    join_with(ctx, client, false, Some(code))?;
+    Ok(OffTerminal::Joined)
+}
+
+/// What one pairing ended in, short of joining.
+enum Spent {
+    /// The code was used up (a wrong one, or one someone else tried): a new
+    /// pairing, with a new code, may follow — when one of the person's
+    /// machines opened it on this machine's request, as it will again. Who
+    /// showed it, the pairing, and whether it was asked for.
+    Code(String, String, bool),
+    Failed(Error),
+}
+
+impl From<Error> for Spent {
+    fn from(e: Error) -> Spent {
+        Spent::Failed(e)
+    }
+}
+
+/// How many codes one run takes (R-ONB-12): a wrong one is spent, and the
+/// person's machine opens a new pairing with a new code.
+const CODES_A_RUN: usize = 3;
+
+fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingCode>) -> Result<(), Error> {
     let key = client.verify_key()?;
     let who = if !key.email.is_empty() { &key.email } else if key.workspace_name.is_empty() { &key.workspace } else { &key.workspace_name };
     let _ = writeln!(ctx.io.stderr, "Signed in as {}", printable(who));
     let store = keystore(ctx)?;
-    let mut device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
-    let (mut signing, mut shared) = signer(&store, &device)?;
-    // Nothing here is forgotten on the registry's word: a user key left by
-    // a pairing A never posted is replaced only once A's own chain says so.
-    match listed(&client, &device.id())? {
-        Listing::Active if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_some() => {
-            return Err(fail("already_joined", "this machine is already on your device list — there is nothing to join"));
-        }
-        // Its keys are in the list's history, so no list takes them again:
-        // the person is offered to start over with new ones, the old moved
-        // aside.
-        Listing::Removed => {
-            let old = device.id();
-            start_over(ctx, &store)?;
-            device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
-            if device.id() == old {
-                return Err(fail("sync_setup_failed", "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas` again"));
+    // A piped code is one try: stdin holds no second line.
+    let tries = if piped.is_some() { 1 } else { CODES_A_RUN };
+    let mut piped = piped;
+    let mut tried = 0;
+    // The pairing a spent code was for, which the registry may still list
+    // a moment after it ended: never joined again.
+    let mut spent = None;
+    let (seq, name, device) = loop {
+        tried += 1;
+        match join_once(ctx, &client, &key, &store, piped.take(), spent.as_deref()) {
+            Ok(joined) => break joined,
+            Err(Spent::Code(from, pairing, true)) if tried < tries => {
+                let _ = writeln!(ctx.io.stderr, "That code didn't work, and a code works once. Asking {from} for a new one…");
+                spent = Some(pairing);
             }
-            (signing, shared) = signer(&store, &device)?;
-        }
-        _ => {}
-    }
-    let (open, code) = open_pairing_and_code(ctx, &client)?;
-    let a_device = DeviceId::parse(&open.initiator_device.id).ok_or_else(|| fail("malformed_response", "the pairing names no device id"))?;
-    // Only the paired device's id is bound by the pairing; its name is the
-    // registry's, shown as a hint.
-    let from = printable(&open.initiator_device.name);
-    let _ = writeln!(ctx.io.stderr, "Waiting for {from}…");
-    let _ = ctx.io.stderr.flush();
-    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: clip(&device_name(ctx), pairing::MAX_NAME), os: os_name().into() };
-    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: key.user_id.clone(), a_device, b_device: device.id(), b_kind: Kind::Device };
-    // One client for the whole join, signed by this device for the claim;
-    // B's steps still go with the key alone (`pairing_step` signs only A's).
-    let mailbox = ClientMailbox { client: client.signed_by(shared), id: open.id.clone() };
-    let waited = super::journey::waiting();
-    let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &pairing_join::Timing::default());
-    drop(waited);
-    let pairing_join::Joined { seq, name } = match joined {
-        Ok(joined) => joined,
-        Err(JoinFailed::CodeUsedUp) => return Err(b_failed(&from)),
-        Err(JoinFailed::NotAdded) => {
-            return Err(fail(
-                "pairing_failed",
-                format!("'{from}' did not add this machine to your device list, or the registry could not be reached to see it — the keys were forgotten and the code is used up; run `gruntas` here again for a new code"),
-            ));
+            Err(Spent::Code(from, ..)) => return Err(b_failed(&from)),
+            Err(Spent::Failed(e)) => return Err(e),
         }
     };
     let summary = format!("Joined as '{name}'. This machine syncs in every workspace you're a member of.");
@@ -757,7 +772,73 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     if ctx.format == Format::Human {
         return Ok(());
     }
-    super::sessions::emit_data(ctx, json!({ "device": device.id().to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
+    super::sessions::emit_data(ctx, json!({ "device": device.to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
+}
+
+/// One pairing: the keys this machine joins with (new ones if a removed
+/// device left them), the pairing and its code, and the join.
+fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Keystore, piped: Option<PairingCode>, spent: Option<&str>) -> Result<(u64, String, DeviceId), Spent> {
+    let mut device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
+    let (mut signing, mut shared) = signer(store, &device)?;
+    // Nothing here is forgotten on the registry's word: a user key left by
+    // a pairing A never posted is replaced only once A's own chain says so.
+    match listed(client, &device.id())? {
+        Listing::Active if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_some() => {
+            return Err(fail("already_joined", "this machine is already on your device list — there is nothing to join").into());
+        }
+        // Its keys are in the list's history, so no list takes them again:
+        // the old are moved aside and it starts over with new ones.
+        Listing::Removed => {
+            let old = device.id();
+            start_over(ctx, store)?;
+            device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
+            if device.id() == old {
+                return Err(fail("sync_setup_failed", "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas` again").into());
+            }
+            (signing, shared) = signer(store, &device)?;
+        }
+        _ => {}
+    }
+    let (open, code, asked) = match piped {
+        // The code the person read off the pairing open now: with none open,
+        // it is for nothing, and a new one is needed.
+        Some(code) => match client.find_open_pairing() {
+            Ok(open) => (open, code, false),
+            Err(e) if e.code() == "no_pairing" => {
+                return Err(fail("no_pairing", "no pairing is open for that code any more — it was used or it lapsed; run gruntas setup again for a new one").into());
+            }
+            Err(e) => return Err(e.into()),
+        },
+        None => open_pairing_and_code(ctx, client, spent)?,
+    };
+    let a_device = DeviceId::parse(&open.initiator_device.id).ok_or_else(|| fail("malformed_response", "the pairing names no device id"))?;
+    // Only the paired device's id is bound by the pairing; its name is the
+    // registry's, shown as a hint.
+    let from = printable(&open.initiator_device.name);
+    let _ = writeln!(ctx.io.stderr, "Waiting for {from}…");
+    let _ = ctx.io.stderr.flush();
+    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: clip(&device_name(ctx), pairing::MAX_NAME), os: os_name().into() };
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: key.user_id.clone(), a_device, b_device: device.id(), b_kind: Kind::Device };
+    // One client for the whole join, signed by this device for the claim;
+    // B's steps still go with the key alone (`pairing_step` signs only A's).
+    let mailbox = ClientMailbox { client: Client::new(&client.base_url, &client.token).signed_by(shared), id: open.id.clone() };
+    let waited = super::journey::waiting();
+    let joined = pairing_join::join(&mailbox, store, &device, binding, code, me, &pairing_join::Timing::default());
+    drop(waited);
+    match joined {
+        Ok(pairing_join::Joined { seq, name }) => Ok((seq, name, device.id())),
+        Err(JoinFailed::CodeUsedUp) => Err(Spent::Code(from, open.id, asked)),
+        Err(JoinFailed::NotAdded) => Err(fail(
+            "pairing_failed",
+            format!("'{from}' did not add this machine to your device list, or the registry could not be reached to see it — the keys were forgotten and the code is used up; run `gruntas` here again for a new code"),
+        )
+        .into()),
+    }
+}
+
+/// The line that tells the person where the code is (R-ONB-12).
+pub(super) fn showing(from: &str) -> String {
+    format!("→ {from} is showing a code for this machine. Look for its notification, or run gruntas machines there.")
 }
 
 /// No machine of the person's to show a code (R-ONB-15): what to do, and
@@ -770,16 +851,23 @@ fn no_host() -> Error {
 /// A pairing a person already has open (a `gruntas machines add` or `gruntas
 /// devices add` on another machine) is joined as it stands. With none, the
 /// new machine asks the person's hosts for one and waits for it, then asks
-/// for the code the host shows.
-fn open_pairing_and_code(ctx: &mut Ctx, client: &Client) -> Result<(Pairing, PairingCode), Error> {
+/// for the code the host shows. Whether the hosts were asked.
+fn open_pairing_and_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
+    let mut asked = true;
     let open = match client.find_open_pairing() {
-        Ok(open) => open,
-        Err(e) if e.code() == "no_pairing" => ask_hosts(ctx, client)?,
+        Ok(open) if Some(open.id.as_str()) != spent => {
+            asked = false;
+            open
+        }
+        // The person's latest pairing is the one just spent (the registry
+        // shows a party its own pairing, ended or not): a new one is asked for.
+        Ok(_) => ask_hosts(ctx, client, spent)?,
+        Err(e) if e.code() == "no_pairing" || (spent.is_some() && e.code() == "pairing_gone") => ask_hosts(ctx, client, spent)?,
         Err(e) => return Err(e),
     };
-    let _ = writeln!(ctx.io.stderr, "Type the code shown on your other machine: ____-____");
+    let _ = writeln!(ctx.io.stderr, "{}", showing(&printable(&open.initiator_device.name)));
     let code = typed_code(ctx)?;
-    Ok((open, code))
+    Ok((open, code, asked))
 }
 
 /// How long the new machine waits for a host to open a pairing before it
@@ -792,7 +880,7 @@ fn no_host_after(ctx: &Ctx) -> Duration {
 
 /// The new machine asks the person's hosts, and waits for the pairing one
 /// of them opens.
-fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
+fn ask_hosts(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<Pairing, Error> {
     let name = clip(&device_name(ctx), pairing::MAX_NAME);
     let request = match client.request_pairing(&name, os_name()) {
         Ok(r) => r,
@@ -822,7 +910,9 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
         // The state is a hint that stays after its pairing ends: the pairing
         // itself says whether there is one to join.
         match client.find_open_pairing() {
-            Ok(open) => return Ok(open),
+            Ok(open) if Some(open.id.as_str()) != spent => return Ok(open),
+            Ok(_) => {}
+            Err(e) if spent.is_some() && e.code() == "pairing_gone" => {}
             Err(e) if e.code() == "no_pairing" => {}
             Err(e) if e.status == 0 => {}
             Err(e) => return Err(e),
@@ -836,14 +926,18 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
 
 /// The offer to start over as a new machine, for a machine whose keys were
 /// removed from the list: yes moves the old device and signing keys aside
-/// (each renamed beside itself, never deleted), and new ones are made.
+/// (each renamed beside itself, never deleted), and new ones are made. Off
+/// a terminal (`gruntas setup` run by an agent) nobody is asked: it starts
+/// over, and says so (R-ONB-12).
 fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
-    terminal(ctx, JOIN_OFF_TERMINAL)?;
     let question = "This machine was removed from your devices. Start it over as a new machine?";
-    super::journey::record(super::journey::Event::Question(question));
-    if unattended(ctx) {
+    if !(ctx.io.stdin_tty && ctx.io.err_tty) && !unattended(ctx) {
+        let _ = writeln!(ctx.io.stderr, "This machine was removed from your devices, so it starts over as a new machine.");
+    } else if unattended(ctx) {
+        super::journey::record(super::journey::Event::Question(question));
         let _ = writeln!(ctx.io.stderr, "{question} [Y/n] y");
     } else {
+        super::journey::record(super::journey::Event::Question(question));
         match inquire::Confirm::new(question).with_default(true).prompt() {
             Ok(true) => {}
             _ => return Err(fail("selection_cancelled", "this machine stays as it was — it can join only with new device keys")),

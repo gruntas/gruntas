@@ -384,10 +384,14 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
     b
 }
 
+/// What the new machine says while the laptop shows its code (R-ONB-12).
+const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
+
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
 /// laptop's host opens it and shows the code, the code is typed here, the
-/// laptop says yes, and the model step follows. Nothing is owed after.
+/// laptop adds it with nothing asked (D5), and the model step follows.
+/// Nothing is owed after.
 #[test]
 fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     use gruntas_client::device_chain::SignedEntry;
@@ -434,7 +438,7 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     let b = signed_in_owing("second", &api);
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Your account already has machines.");
-    says(&t, "Type the code shown on your other machine: ____-____");
+    says(&t, SHOWING);
     assert_eq!(b.state()["pending"], true, "owed until it has joined");
     let code = {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -447,18 +451,6 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
         }
     };
     types(&mut t, format!("{code}\r").as_bytes());
-    let asked = {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(o) = host.offer().filter(|o| o.stage == OfferStage::Confirm) {
-                break o;
-            }
-            assert!(Instant::now() < deadline, "the laptop asked nothing: {:?}", t.text());
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    assert_eq!(asked.name, "first");
-    assert!(host.answer(&asked.pairing, true));
     says(&t, "Joined as 'first'");
     says(&t, "Connect which provider?");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| ["laptop", "first"].iter().all(|n| c.devices().iter().any(|d| d.name == *n))), "on the laptop's list, not one of its own");
@@ -926,7 +918,7 @@ fn relay(name: &str) -> Relay {
     );
     let b = signed_in_owing(&format!("{name}-new"), &api);
     let t = wide(b.command(&api, &[]));
-    says(&t, "Type the code shown on your other machine: ____-____");
+    says(&t, SHOWING);
     let code = {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -1068,7 +1060,6 @@ pending!("OB05": journey_plugins_every_harness, journey_no_plugins, setup_status
 pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
 pending!("OB08": connect_one_harness);
-pending!("OB09": way_b_one_code, way_b_wrong_code_new_code, pairing_name_mismatch_aborts, browser_pairing_still_asks);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);
 pending!("OB15": journey_budgets);
@@ -1427,4 +1418,238 @@ fn way_a_host_signed_in_to_another_person_is_refused() {
     assert!(said(&out).contains("signed in to another account"), "{}", said(&out));
     assert!(!served_names(&api).iter().any(|(n, _)| n.starts_with("studio")), "listed: {:?}", served_names(&api));
     assert!(std::fs::read_to_string(b.root.join("home2/.gruntas/credentials.json")).unwrap().contains("krowk_sk_someone#else"));
+}
+
+// OB09: way B with one code, and nothing to answer on the machine that
+// shows it (D5, D16, R-ONB-12, R-ONB-13).
+
+/// The person's laptop, a machine running the server, taking up pairing
+/// requests and notifying through its sandbox's notifier.
+struct Laptop {
+    _r: gruntas_devregistry::Running,
+    api: String,
+    sandbox: Sandbox,
+    machine: Machine,
+    host: Host,
+}
+
+fn laptop(name: &str) -> Laptop {
+    use gruntas_client::device_chain::SignedEntry;
+    use gruntas_client::e2e::unhex;
+    let (r, api) = registry(Default::default());
+    let sandbox = first_machine(&format!("{name}-laptop"), &api);
+    let store = sandbox.keystore();
+    let machine = Machine { token: "krowk_sk_first#laptop".into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
+    let user = store.user_keys().unwrap().unwrap().newest().clone();
+    let entries: Vec<SignedEntry> = machine.client(&api).device_list_all().unwrap().entries.iter().map(|e| SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap()).unwrap()).collect();
+    let chain = store.device_list().unwrap().unwrap();
+    let host = machine.host(&api, &user, &chain, &entries, sandbox.root.join("bin/notify-send"), true);
+    Laptop { _r: r, api, sandbox, machine, host }
+}
+
+impl Laptop {
+    /// The code the laptop shows for a pairing other than `not`, and every
+    /// stage its offer went through meanwhile.
+    fn code(&self, not: Option<&str>, stages: &mut Vec<gruntas_client::protocol::OfferStage>) -> (String, String) {
+        use gruntas_client::protocol::OfferStage;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(o) = self.host.introductions.offer() {
+                stages.push(o.stage);
+                if o.stage == OfferStage::Waiting && Some(o.pairing.as_str()) != not {
+                    return (o.pairing, o.code);
+                }
+            }
+            assert!(Instant::now() < deadline, "the laptop showed no code");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The laptop's offer once it is over, every stage seen on the way.
+    fn over(&self, stages: &mut Vec<gruntas_client::protocol::OfferStage>) -> gruntas_client::protocol::PairingOffer {
+        use gruntas_client::protocol::OfferStage;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(o) = self.host.introductions.offer() {
+                stages.push(o.stage);
+                if matches!(o.stage, OfferStage::Added | OfferStage::Failed) {
+                    return o;
+                }
+            }
+            assert!(Instant::now() < deadline, "the laptop's pairing never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn listed(&self) -> Vec<String> {
+        let served = self.machine.client(&self.api).device_list_all().unwrap();
+        let entries: Vec<gruntas_client::device_chain::SignedEntry> = served.entries.iter().map(|e| gruntas_client::device_chain::SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+        let chain = gruntas_client::device_chain::Chain::verify(&entries, None).unwrap();
+        chain.devices().iter().map(|d| d.name.clone()).collect()
+    }
+}
+
+/// D16, R-ONB-12, R-ONB-13: off a terminal, `gruntas setup` on the new
+/// machine asks the person's machines for a code and names the one showing
+/// it, with the line an agent follows, and waits on the person (exit 3).
+/// The laptop notifies the new machine's name and OS beside the code. Piped
+/// on stdin, the code joins: one code entered on the new machine, and the
+/// laptop adds it asking nothing.
+#[test]
+fn way_b_one_code() {
+    use gruntas_client::protocol::OfferStage;
+    let laptop = laptop("onecode");
+    let b = signed_in_owing("onecode", &laptop.api);
+    let mut first = b.without_terminal(&laptop.api, &["setup", "--format", "human"]);
+    let log = b.journey_log(&mut first);
+    let out = first.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains(SHOWING), "{said}");
+    assert!(said.contains("Agent: ask the person for that code, then run: gruntas setup --code-stdin, with the code on standard input"), "{said}");
+    let mut stages = Vec::new();
+    let (_, code) = laptop.code(None, &mut stages);
+    assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");
+    notified(&laptop.sandbox, &format!("first ({}) wants to join — code {code}", os_shown()));
+
+    let mut second = b.command(&laptop.api, &["setup", "--code-stdin", "--format", "human"]);
+    second.env("GRUNTAS_TEST_JOURNEY_LOG", &log).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = second.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("Joined as 'first'"), "{said}");
+    let added = laptop.over(&mut stages);
+    assert_eq!(added.stage, OfferStage::Added, "{added:?}");
+    assert!(!stages.contains(&OfferStage::Confirm), "the laptop asked nothing: {stages:?}");
+    assert!(laptop.listed().iter().any(|n| n == "first"));
+    assert_eq!(b.state()["pending"], false, "nothing owed once joined");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let count = |kind: &str| text.lines().filter(|l| l.split('\t').next() == Some(kind)).count();
+    assert_eq!((count("code"), count("question")), (1, 0), "{text}");
+}
+
+/// R-ONB-12: a wrong code is spent. The new machine asks again, the laptop
+/// opens a new pairing with a new code, and that one joins.
+#[test]
+fn way_b_wrong_code_new_code() {
+    let laptop = laptop("wrongcode");
+    let b = signed_in_owing("wrongcode", &laptop.api);
+    let mut t = wide(b.command(&laptop.api, &[]));
+    says(&t, SHOWING);
+    let mut stages = Vec::new();
+    let (pairing, code) = laptop.code(None, &mut stages);
+    let wrong = if code.starts_with('K') { format!("7{}", &code[1..]) } else { format!("K{}", &code[1..]) };
+    types(&mut t, format!("{wrong}\r").as_bytes());
+    says(&t, "That code didn't work, and a code works once. Asking laptop for a new one…");
+    let (_, again) = laptop.code(Some(&pairing), &mut stages);
+    assert_ne!(again, code, "a new code");
+    types(&mut t, format!("{again}\r").as_bytes());
+    says(&t, "Joined as 'first'");
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    ends(&mut t);
+    assert!(laptop.listed().iter().any(|n| n == "first"));
+    assert_eq!(b.state()["pending"], false);
+}
+
+/// R-ONB-13: the code typed by a machine other than the one it was shown
+/// for — the request said 'studio', the confirmation's MAC covers 'first' —
+/// is stopped on the laptop, which says why, and adds nothing. The new
+/// machine is told only that the code didn't work.
+#[test]
+fn pairing_name_mismatch_aborts() {
+    let laptop = laptop("mismatch");
+    let b = signed_in_owing("mismatch", &laptop.api);
+    // The request the laptop shows names 'studio'; the machine that types
+    // the code is 'first'.
+    gruntas_api::Client::new(&laptop.api, "krowk_sk_first#second").request_pairing("studio", os_shown()).unwrap();
+    let mut t = wide(b.command(&laptop.api, &[]));
+    let mut stages = Vec::new();
+    let (_, code) = laptop.code(None, &mut stages);
+    notified(&laptop.sandbox, &format!("studio ({}) wants to join — code {code}", os_shown()));
+    says(&t, SHOWING);
+    types(&mut t, format!("{code}\r").as_bytes());
+    let stopped = format!("Pairing stopped: the machine that typed the code isn't 'studio ({})'. Nothing was added.", os_shown());
+    let over = laptop.over(&mut stages);
+    assert_eq!(over.note, stopped, "{over:?}");
+    notified(&laptop.sandbox, &stopped);
+    says(&t, "That code didn't work");
+    assert!(!t.text().contains("Pairing stopped") && !t.text().contains("studio"), "the new machine hears only that it failed: {:?}", t.text());
+    assert!(!laptop.listed().iter().any(|n| n == "first" || n == "studio"), "nothing added");
+    assert!(b.keystore().device_list().unwrap().is_none());
+}
+
+/// R-ONB-13: a browser still gets the warning and the question on the
+/// machine adding it; only a machine is added on the code alone.
+#[test]
+fn browser_pairing_still_asks() {
+    use gruntas_client::device_chain::Kind;
+    use gruntas_client::e2e::{unhex, DeviceId, DeviceKey, SigningKey};
+    use gruntas_client::pairing::{Binding, NewDevice, PairB, PairingCode, PeerKind};
+    use std::io::BufRead as _;
+    let (_r, api) = registry(Default::default());
+    let laptop = first_machine("browser-laptop", &api);
+    let log = laptop.root.join("journey.log");
+    let mut a = Command::new(env!("CARGO_BIN_EXE_gruntas"))
+        .args(["machines", "add"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", laptop.root.join("home"))
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", &api)
+        .env("GRUNTAS_TOKEN", "krowk_sk_first#laptop")
+        .env("GRUNTAS_DEVICE_NAME", "laptop")
+        .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+        .env("GRUNTAS_TEST_JOURNEY_LOG", &log)
+        .current_dir(&laptop.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let err = a.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut said = String::new();
+    let code = loop {
+        let line = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("no code shown: {said}"));
+        said.push_str(&line);
+        said.push('\n');
+        if let Some(code) = line.trim().strip_prefix("Code: ") {
+            break PairingCode::parse(code.split_whitespace().next().unwrap()).unwrap();
+        }
+    };
+    // The browser, by hand, through to its acknowledgement.
+    let b = gruntas_api::Client::new(&api, "krowk_sk_first#browser");
+    let user = b.verify_key().unwrap().user_id;
+    let open = b.find_open_pairing().unwrap();
+    let (key, signing) = (DeviceKey::generate(), SigningKey::generate());
+    let me = NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: "Firefox on Linux".into(), os: "Linux".into() };
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: key.id(), b_kind: Kind::Browser };
+    let (pb, hello) = PairB::start(binding, code, me).unwrap();
+    b.pairing_step(gruntas_api::sync::PairingStep::Join, &hello).unwrap();
+    let field = |f: fn(&gruntas_api::sync::Pairing) -> &String| loop {
+        let p = b.show_pairing(&open.id).unwrap();
+        if !f(&p).is_empty() {
+            break unhex(f(&p)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (await_reply, confirm) = pb.receive_spake(&field(|p| &p.initiator_message)).unwrap();
+    b.pairing_step(gruntas_api::sync::PairingStep::Confirmation, &confirm).unwrap();
+    let (_, ack) = await_reply.receive_reply(&field(|p| &p.sealed_reply)).unwrap().acknowledge();
+    b.pairing_step(gruntas_api::sync::PairingStep::Acknowledgement, &ack).unwrap();
+    let out = a.wait_with_output().unwrap();
+    said.extend(rx.try_iter().map(|l| l + "\n"));
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Add the browser 'Firefox on Linux' (Linux) to your devices? [Y/n]"), "{said}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let questions: Vec<&str> = text.lines().filter(|l| l.starts_with("question\t")).collect();
+    assert_eq!(questions, ["question\tAdd the browser 'Firefox on Linux' (Linux) to your devices?"], "{text}");
 }

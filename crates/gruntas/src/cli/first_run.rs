@@ -75,6 +75,13 @@ pub(super) fn account(ctx: &Ctx) -> Account {
     Account { signed_in, local: state.local, pending: signed_in && state.pending }
 }
 
+/// This machine joined the person's others: nothing is owed.
+pub(super) fn joined(ctx: &mut Ctx) {
+    let mut state = load(ctx);
+    state.pending = false;
+    save(ctx, &state);
+}
+
 /// Whether the person chose to use gruntas locally, without an account.
 pub(super) fn chose_local(ctx: &Ctx) -> bool {
     load(ctx).local

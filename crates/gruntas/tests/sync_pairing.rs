@@ -173,13 +173,8 @@ fn r_e2e_3_a_device_added_by_its_code_holds_the_user_key_and_a_pin_of_the_chain(
     let a = wait(a, Duration::from_secs(30));
     let said = rest(&a_err);
     assert!(a.status.success(), "{}\n{said}", String::from_utf8_lossy(&a.stdout));
-    // The OS is this machine's own, as the new device names it.
-    let os = match std::env::consts::OS {
-        "macos" => "macOS",
-        "linux" => "Linux",
-        other => other,
-    };
-    assert!(said.contains(&format!("Add 'desktop' ({os}) to your devices? [Y/n]")), "{said}");
+    // A machine is asked nothing: the code was the consent (D5).
+    assert!(!said.contains("to your devices?"), "{said}");
 
     let store = keys(&desktop);
     assert_eq!(*store.user_keys().unwrap().unwrap().newest(), key, "the desktop holds the laptop's user key");
@@ -678,24 +673,13 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
         }
     };
     b.stdin.take().unwrap().write_all(format!("{code}\nn\n").as_bytes()).unwrap();
-    let asked = {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(o) = host.offer().filter(|o| o.stage == OfferStage::Confirm) {
-                break o;
-            }
-            assert!(Instant::now() < deadline, "the host asked nothing: {}", rest(&b_err));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    assert_eq!(asked.name, "desktop");
-    assert!(host.answer(&asked.pairing, true));
+    // The code was the consent: the host adds the desktop asking nothing.
     let b = wait(b, Duration::from_secs(60));
     stop.store(true, Ordering::SeqCst);
     let _ = refresher.join();
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), rest(&b_err));
     assert!(b.status.success(), "{said}");
-    assert!(said.contains("Asking your other machines to show a code") && said.contains("Type the code shown on your other machine: ____-____") && said.contains("Waiting for laptop…"), "{said}");
+    assert!(said.contains("Asking your other machines to show a code") && said.contains("→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.") && said.contains("Waiting for laptop…"), "{said}");
     assert!(said.contains("Joined as 'desktop'"), "{said}");
     assert!(served(&api).devices().iter().any(|d| d.name == "desktop"));
     let _ = std::fs::remove_dir_all(&r);
