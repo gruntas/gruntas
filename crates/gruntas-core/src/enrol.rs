@@ -115,6 +115,11 @@ pub fn proof_message(a_device: DeviceId, b: &NewDevice, user_id: &str, b_nonce: 
     v
 }
 
+/// B's signature over `proof_message`.
+pub fn proof_signature(signing: &SigningKey, a_device: DeviceId, b: &NewDevice, user_id: &str, b_nonce: &[u8; NONCE], a_nonce: &[u8; NONCE], challenge: &[u8; CHALLENGE]) -> [u8; 64] {
+    signing.sign_enrol(&proof_message(a_device, b, user_id, b_nonce, a_nonce, challenge))
+}
+
 /// `APPROVE_LABEL ‖ code ‖ B's id ‖ workspace ‖ expiry` (Unix seconds,
 /// big-endian u64); the strings length-prefixed as in `proof_message`.
 /// None when a string is longer than any the registry hands out.
@@ -150,7 +155,7 @@ fn challenge_info(a_device: DeviceId, b_device: DeviceId, a_nonce: &[u8; NONCE])
 
 /// The challenge sealed to B: `enc (32) ‖ ciphertext + tag`, the version
 /// byte its associated data.
-fn seal_challenge(challenge: &[u8; CHALLENGE], to: &DevicePublic, a_device: DeviceId, a_nonce: &[u8; NONCE]) -> Result<Vec<u8>, Error> {
+pub fn seal_challenge(challenge: &[u8; CHALLENGE], to: &DevicePublic, a_device: DeviceId, a_nonce: &[u8; NONCE]) -> Result<Vec<u8>, Error> {
     let (enc, sealed) = e2e::hpke_seal(challenge, to, &challenge_info(a_device, to.id(), a_nonce), &[VERSION])?;
     Ok([&enc[..], &sealed].concat())
 }
@@ -275,8 +280,7 @@ impl Joiner {
         let sealed = e2e::unhex(challenge).ok_or_else(|| failed("the challenge is not hex"))?;
         let opened = open_challenge(&sealed, device, a_device, &a_nonce).ok_or_else(|| failed("the challenge does not open with this machine's key"))?;
         let me = NewDevice { name: name.clone(), ..self.me };
-        let m = proof_message(a_device, &me, user_id, &self.nonce, &a_nonce, &opened);
-        let proof = Message::Proof { signature: e2e::hex(&signing.sign_enrol(&m)) };
+        let proof = Message::Proof { signature: e2e::hex(&proof_signature(signing, a_device, &me, user_id, &self.nonce, &a_nonce, &opened)) };
         Ok((Accepted { a_device, user_id: user_id.clone(), me }, proof))
     }
 }

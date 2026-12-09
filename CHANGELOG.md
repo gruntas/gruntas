@@ -26,6 +26,13 @@ breaking changes may affect it without notice.
   and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
   a program can read. Bare `gruntas` on a terminal runs it. More of setup
   moves behind it in the releases that follow.
+- The groundwork for adding a machine over your own ssh: a machine already on
+  your device list can now enrol a new one over a channel you trust, with no
+  code to read or type. The new machine proves it holds its new keys, is
+  added to your list first, and then collects its own sign-in key from the
+  registry, which hands it only to that listed machine — no key travels over
+  the connection. The command that uses it, `gruntas machines add <host>`,
+  comes in a following release.
 
 ## [2026.12.11] - 2026-12-07
 

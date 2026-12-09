@@ -802,7 +802,6 @@ pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_project
 pending!("OB08": connect_one_harness);
 pending!("OB09": way_b_one_code, way_b_wrong_code_new_code, pairing_name_mismatch_aborts, browser_pairing_still_asks);
 pending!("OB10": code_notified, code_sealed_to_machine_keys_only, no_machine_online_fast);
-pending!("OB11": enrol_vectors, enrol_hostile_registry);
 pending!("OB12": way_a_add, way_a_rerun_idempotent, way_a_windows_refused, way_a_unknown_host_key_no_tty);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);

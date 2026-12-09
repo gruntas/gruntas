@@ -304,6 +304,18 @@ A checks B's MAC, and that B's X25519 key hashes to the device id in the hello, 
 
 **Revocation binds.** A revoked or removed device is refused on every call that acts as it: every such call is signed by the device's own key (below), so naming a device is not a way to act as it.
 
+### Enrolment over a trusted channel (way A)
+
+`gruntas machines add <host>` (D15, R-ONB-26) adds a machine B from a listed machine A over the person's own ssh, which authenticates both ends, so there is no code (`gruntas_core::enrol`, run by gruntas-client's `enrol`; B's side is the hidden `gruntas enrol --stdio`). The messages are JSON lines with their type in `t`, byte strings as lower-case hex; `crates/gruntas-core/tests/enrol.rs` holds them, both signed messages and a sealed challenge byte for byte, natively and in WebAssembly.
+
+1. B → A `hello`: version, OS, state, B's new X25519 and Ed25519 public keys, name, a 32-byte nonce. A holds the name and OS to the chain's rules (no refused characters, not empty, at most 64 and 32 bytes) and suffixes a name that reads like another listed device's (`name 2`, …).
+2. A → B `accept`: A's device id, the user id, the final name, A's 32-byte nonce, and a random 32-byte challenge HPKE-sealed (Base mode, the X25519/HKDF-SHA256/ChaCha20-Poly1305 suite) to B's X25519 key, with info `"gruntas/enrol/v1 challenge" ‖ A's id ‖ B's id ‖ A's nonce` and associated data `0x01`.
+3. B → A `proof`: B's Ed25519 signature over `"gruntas/enrol/v1" ‖ A's id (16) ‖ B's id (16) ‖ B's X25519 key (32) ‖ B's Ed25519 key (32) ‖ name ‖ OS ‖ user id ‖ B's nonce (32) ‖ A's nonce (32) ‖ the opened challenge (32)`, each string a u16 length and its UTF-8. A derives B's id from the X25519 key and checks the signature over the challenge it sealed: only a holder of both keys can make it. A signs nothing to B; B checks the chain it is sent, as a pairing's B does.
+4. A posts the batch `add` and B's wrap. Only then does B get a registry key: B opens a keyless sign-in and sends A its confirm code (`confirm_code`); A approves it with `POST /v1/cli/authorizations/approval`, a request signed by A's device that carries A's signature over `"gruntas/approve/v1" ‖ code ‖ B's id (16) ‖ workspace ‖ expiry (u64, Unix seconds, big-endian)`, the strings u16-prefixed. The registry takes it only from a machine-kind device on the caller's list, for a device that is listed, active and machine-kind, with the workspace of the approving key and an expiry at most ten minutes away; it mints the key in that workspace for that device alone, and hands it over only to a read of the sign-in signed by that device's listed key. Whoever holds the slug without B's key collects nothing.
+5. A sends the pairing payload unchanged (`payload`), which B checks and pins as in a pairing; B says `joined` and streams its setup lines (`event`), which A prints only once control and format characters are removed.
+
+No API key, user key or vendor credential crosses the channel: B's key comes from the registry to B's signed read, and the user key only wrapped to B. A drop before step 4's post leaves B unlisted holding nothing; after it, listed holding nothing; a re-run completes it. The registry sees the entry, the wrap, a keyless sign-in approved by A's device and collected by B's, and no pairing rows. Way A trusts ssh: a host key accepted for a man in the middle adds the attacker's machine (threat-model.md).
+
 ## Signed registry requests
 
 An API key says only which workspace, and which person, is asking; a CI job and every device hold the same kind of key. So every registry call that acts as a device is also signed by that device's Ed25519 signing key (`relay.md` → Why a signing key), which never leaves the machine. That turns the API key from a credential that can stand in for any device into one that says only who is asking. The calls are:
@@ -401,6 +413,7 @@ Every secret type in `krowk-client` — the account key, every user key generati
 
 ## Change log
 
+- **2026-12-09** — Onboarding OB11 (D15, R-ONB-26): Adding a device gains way A's enrolment over a trusted channel — its messages, the `gruntas/enrol/v1` proof and the `gruntas/approve/v1` approval, the sealed challenge, and the registry's device-signed approval and collection of a keyless sign-in.
 - **2026-12-04** — Central state CS10 (R-CST-21): What the server side can and cannot see names the store's envelope and its leaks — counts per kind, write timing, bucketed sizes, which device answers for which list, the push hint, ids that outlive a rotation, and a removed device's id key.
 - **2026-11-26** — registry: 169: v1 signed registry requests are retired. v2 is the only version: a request without `X-Krowk-Signature-Version`, or with any value but `2`, is `signature_invalid` and told to upgrade. The `registry.signed_request.v1` count, the `signed_requests.v1_until` and `v2_release` settings and the `signature_version_retired` code are gone.
 - **2026-11-22** — Move to gruntas.com, GD09: a v2 signature binds `https://api.gruntas.com` in production, and the registry verifies against an ordered list of API origins (`https://api.gruntas.com`, then `https://api.krowk.com`), never the `Host` header.
