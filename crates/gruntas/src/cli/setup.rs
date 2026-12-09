@@ -196,7 +196,9 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<(String, String, String)>)
     use super::pairing::{self, OffTerminal};
     let code = if ctx.f.code_stdin {
         super::journey::record(super::journey::Event::Code);
-        let mut line = gruntas_client::Zeroizing::new(String::new());
+        // Room for the whole read up front, so no copy of the code is left
+        // behind by a reallocation.
+        let mut line = gruntas_client::Zeroizing::new(String::with_capacity(257));
         // One line, and no more than a line's worth.
         use std::io::{BufRead as _, Read as _};
         let _ = std::io::stdin().lock().take(256).read_line(&mut line);
