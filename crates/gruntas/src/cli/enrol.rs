@@ -16,9 +16,6 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
         return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
     }
-    // stdout is the channel: whatever gruntas reports, a failure included,
-    // goes to stderr.
-    std::mem::swap(&mut ctx.io.stdout, &mut ctx.io.stderr);
     let store = super::sync::keystore(ctx)?;
     let api = gruntas_api::base_url_for(ctx.f.dev, ctx.io.env);
     let side = enrol::JoinSide {
