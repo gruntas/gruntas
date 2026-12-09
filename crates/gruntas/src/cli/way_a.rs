@@ -57,6 +57,10 @@ fn check_host(host: &str) -> Result<(), Error> {
             ),
         ));
     }
+    // A code as `gruntas machines add` shows it (K7QF-9M3X), not a host.
+    if host.len() == 9 && host.as_bytes()[4] == b'-' && gruntas_client::pairing::PairingCode::parse(host).is_some() {
+        return Err(fail("bad_argument", "that is a pairing code, not a host — a code is typed at the new machine's prompt, never given as an argument; get a new one with `gruntas machines add`"));
+    }
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(fail(
             "bad_argument",
@@ -89,7 +93,11 @@ impl Ssh {
         .iter()
         .map(|o| o.to_string())
         .collect();
-        options.push(format!("ControlPath={}", runtime.join(format!("s{}", std::process::id())).display()));
+        // One per run, short enough for macOS's 104-byte socket paths; a
+        // socket a crashed run left at this pid is never reused.
+        let socket = runtime.join(format!("s{}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        options.push(format!("ControlPath={}", socket.display()));
         // Anything but a person at a terminal answers no prompt: a host key
         // never seen is a refusal, not a question (D17).
         if origin::of(ctx) != Origin::Person {
@@ -206,7 +214,7 @@ struct Found {
 
 /// Each answer on a line of its own, behind a marker, so whatever a login
 /// rc file prints is never read as one.
-const PREFLIGHT: &str = r#"printf 'uname %s\n' "$(uname -sm)"; printf 'home %s\n' "$HOME"; for n in gruntas gruntas-mcp; do if [ -e "$HOME/.local/bin/$n" ]; then printf 'there %s\n' "$n"; fi; done; b="$HOME/.local/bin/gruntas"; if [ -x "$b" ]; then printf 'version %s\n' "$("$b" --version 2>/dev/null)"; fi"#;
+const PREFLIGHT: &str = r#"p=gruntas-preflight; printf '%s uname %s\n' $p "$(uname -sm)"; printf '%s home %s\n' $p "$HOME"; for n in gruntas gruntas-mcp; do if [ -e "$HOME/.local/bin/$n" ]; then printf '%s there %s\n' $p "$n"; fi; done; b="$HOME/.local/bin/gruntas"; if [ -x "$b" ]; then printf '%s version %s\n' $p "$("$b" --version 2>/dev/null)"; fi"#;
 
 fn nothing_installed(host: &str) -> String {
     format!("Nothing was installed on {host}.")
@@ -252,8 +260,9 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
         ));
     }
     let field = |name: &str| {
+        let name = format!("gruntas-preflight {name}");
         said.lines()
-            .find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()))
+            .find_map(|l| l.strip_prefix(&name).map(|v| v.trim().to_string()))
     };
     let uname = field("uname ").unwrap_or_default();
     let windows = || {
@@ -332,7 +341,7 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
         installed: field("version "),
         there: said
             .lines()
-            .filter_map(|l| l.strip_prefix("there ").map(|v| v.trim().to_string()))
+            .filter_map(|l| l.strip_prefix("gruntas-preflight there ").map(|v| v.trim().to_string()))
             .collect(),
     })
 }
@@ -543,7 +552,9 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
                 let removed = ssh
                     .run(&format!("rm -f {}", files.join(" ")), None)
                     .is_ok_and(|o| o.status.success());
-                if removed {
+                // The claim only when gruntas itself was this run's to take
+                // back: one it upgraded in place stays, upgraded.
+                if removed && pushed.iter().any(|n| n == "gruntas") {
                     return Err(fail(
                         "enrol_failed",
                         format!(
@@ -707,6 +718,7 @@ mod tests {
         assert!(check_host("-oProxyCommand=touch /tmp/x").is_err());
         assert!(check_host("-p").is_err());
         assert!(check_host("box name").is_err());
+        assert!(check_host("K7QF-9M3X").is_err(), "a pairing code is not a host");
         assert!(check_host("ada@studio").is_ok());
         assert!(check_host("studio").is_ok());
     }

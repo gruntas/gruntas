@@ -603,6 +603,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(feature = "harness")]
         ["devices"] | ["devices", "list", ..] => devices::list(ctx),
         #[cfg(feature = "harness")]
+        ["devices", "add", _, ..] => Err(fail("bad_argument", "`gruntas devices add` takes no arguments — it shows a code; `gruntas machines add <host>` adds a machine over ssh")),
+        #[cfg(feature = "harness")]
         ["devices", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["devices", "remove", ..] => devices::remove(ctx, rest(2)),
