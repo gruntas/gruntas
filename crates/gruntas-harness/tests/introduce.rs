@@ -83,7 +83,7 @@ impl Person {
     fn introductions(&self, n: usize) -> Arc<Introductions> {
         let (url, user, chain, entries) = (self.url.clone(), self.user.clone(), self.chain.clone(), self.entries.clone());
         let me = &self.hosts[n];
-        let (device, signing, key) = (me.device.id(), me.signing, me.key.clone());
+        let (device, signing, key, device_key) = (me.device.id(), me.signing, me.key.clone(), *me.device.secret_bytes());
         let build = move || {
             Ok(Introducer {
                 api: Arc::new(Client::new(&url, &key).signed_by(DeviceSigner::new(device, SigningKey::from_secret(&signing).unwrap()).shared())),
@@ -91,6 +91,7 @@ impl Person {
                 chain: chain.clone(),
                 entries: entries.clone(),
                 device,
+                key: gruntas_client::e2e::DeviceKey::from_secret(&device_key).unwrap(),
                 signing: SigningKey::from_secret(&signing).unwrap(),
                 keep: None,
             })

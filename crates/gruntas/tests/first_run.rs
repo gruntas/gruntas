@@ -400,7 +400,8 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     // The laptop's host, as its daemon is: keys and list read, presence
     // refreshed, each request handed to its introductions.
     let store = other.keystore();
-    let device = store.device().unwrap().unwrap().id();
+    let device_key = store.device().unwrap().unwrap();
+    let device = device_key.id();
     let secret = store.signing_key().unwrap().secret_bytes().to_vec();
     let signing = move || SigningKey::from_secret(&secret).unwrap();
     let laptop = {
@@ -412,7 +413,7 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     let host = {
         let (laptop, signing) = (laptop.clone(), signing.clone());
         Introductions::with_timing(
-            Box::new(move || Ok(Introducer { api: Arc::new(laptop()), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device, signing: signing(), keep: None })),
+            Box::new(move || Ok(Introducer { api: Arc::new(laptop()), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device, key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(), signing: signing(), keep: None })),
             Timing { poll: Duration::from_millis(50), wait: Duration::from_secs(60) },
         )
     };
@@ -478,7 +479,7 @@ fn a_new_machine_with_no_host_online_says_so_and_keeps_the_join_owed() {
     let mut cmd = b.command(&api, &[]);
     cmd.env("GRUNTAS_TEST_NO_HOST_SECS", "2");
     let mut t = wide(cmd);
-    assert!(t.wait_for("None of your machines is online to show a code. Run gruntas machines add on one of them.", Duration::from_secs(60)).is_some(), "{:?}", t.text());
+    assert!(t.wait_for("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup", Duration::from_secs(60)).is_some(), "{:?}", t.text());
     says(&t, "Connect which provider?");
     assert_eq!(b.state()["pending"], true, "still owed");
     assert!(b.keystore().device_list().unwrap().is_none(), "no list of its own");
@@ -775,9 +776,265 @@ fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
 fn the_notifier_seam_records_notifications() {
     let b = Sandbox::new("notifier");
     assert!(b.notifications().is_empty());
-    let out = Command::new(b.root.join("bin/notify-send")).args(["second joined (code). Not you?"]).output().unwrap();
+    // Just written, the script may still be open in a child another test
+    // forked a moment ago: "text file busy" passes, so it is tried again.
+    let out = (0..50)
+        .find_map(|_| match Command::new(b.root.join("bin/notify-send")).args(["second joined (code). Not you?"]).output() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(Duration::from_millis(20));
+                None
+            }
+            other => Some(other.unwrap()),
+        })
+        .unwrap();
     assert!(out.status.success());
     assert_eq!(b.notifications(), ["second joined (code). Not you?"]);
+}
+
+// OB10: the pairing code on all the person's machines, sealed to them alone
+// and signed by the one that opened it (D6, R-ONB-14, R-ONB-15).
+
+fn os_shown() -> &'static str {
+    if cfg!(target_os = "macos") { "macOS" } else { "Linux" }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// A request to the stand-in's own routes: the answer's body.
+fn stand_in(r: &gruntas_devregistry::Running, method: &str, path: &str, body: &str) -> String {
+    let mut s = TcpStream::connect(r.addr()).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 2"), "{answer}");
+    answer.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default()
+}
+
+/// One of the person's machines running the server, as its daemon is, in
+/// this process: its introductions fed by a presence refresh every 100 ms,
+/// and notifying through a sandbox's `notify-send`.
+struct Host {
+    introductions: Arc<gruntas_harness::sync::introduce::Introductions>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.thread.take().map(|t| t.join());
+    }
+}
+
+struct Machine {
+    token: String,
+    key: gruntas_client::e2e::DeviceKey,
+    signing: Vec<u8>,
+}
+
+impl Machine {
+    fn signing(&self) -> gruntas_client::e2e::SigningKey {
+        gruntas_client::e2e::SigningKey::from_secret(&self.signing).unwrap()
+    }
+
+    fn key(&self) -> gruntas_client::e2e::DeviceKey {
+        gruntas_client::e2e::DeviceKey::from_secret(&*self.key.secret_bytes()).unwrap()
+    }
+
+    fn client(&self, api: &str) -> gruntas_api::Client {
+        gruntas_api::Client::new(api, &self.token).signed_by(gruntas_client::e2e::DeviceSigner::new(self.key.id(), self.signing()).shared())
+    }
+
+    /// This machine's host. `requests`: whether it takes up pairing
+    /// requests, or only reads the codes relayed to it.
+    fn host(&self, api: &str, user: &gruntas_client::user_key::UserKey, chain: &gruntas_client::device_chain::Chain, entries: &[gruntas_client::device_chain::SignedEntry], notifier: PathBuf, requests: bool) -> Host {
+        use gruntas_harness::sync::introduce::{Introducer, Introductions, Timing};
+        let me = Machine { token: self.token.clone(), key: self.key(), signing: self.signing.clone() };
+        let (api, user, chain, entries) = (api.to_string(), user.clone(), chain.clone(), entries.to_vec());
+        let refresh = me.client(&api);
+        let build = move || Ok(Introducer { api: Arc::new(me.client(&api)), keys: gruntas_client::user_key::UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device: me.key.id(), key: me.key(), signing: me.signing(), keep: None });
+        let notify = Box::new(move |line: &str| {
+            let _ = Command::new(&notifier).arg(line).status();
+        });
+        let introductions = Introductions::notifying(Box::new(build), Timing { poll: Duration::from_millis(50), wait: Duration::from_secs(60) }, notify);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = {
+            let (introductions, stop) = (introductions.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Ok(put) = refresh.put_presence(b"host", 30) {
+                        if requests {
+                            introductions.deliver(&put.pairing_requests);
+                        }
+                        introductions.deliver_codes(&put.pairing_codes);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            })
+        };
+        Host { introductions, stop, thread: Some(thread) }
+    }
+}
+
+/// The person's laptop and desk, both machines running the server, and a
+/// browser, all on one list; a new machine asking to join. The laptop takes
+/// the request up and opens the pairing; the desk only reads codes.
+struct Relay {
+    r: gruntas_devregistry::Running,
+    laptop: Sandbox,
+    desk: Sandbox,
+    laptop_machine: Machine,
+    desk_machine: Machine,
+    browser: gruntas_client::e2e::DeviceId,
+    _hosts: (Host, Host),
+    _new: (Sandbox, pty::Pty),
+    code: String,
+}
+
+fn relay(name: &str) -> Relay {
+    use gruntas_client::device_chain::{Change, Kind, SignedEntry, Subject};
+    use gruntas_client::e2e::{hex, unhex, DeviceKey, SigningKey};
+    use gruntas_client::protocol::OfferStage;
+    let (r, api) = registry(Default::default());
+    let laptop = first_machine(&format!("{name}-laptop"), &api);
+    let desk = Sandbox::new(&format!("{name}-desk"));
+    let store = laptop.keystore();
+    let laptop_machine = Machine { token: "krowk_sk_first#laptop".into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
+    let user = store.user_keys().unwrap().unwrap().newest().clone();
+    let served: Vec<SignedEntry> = laptop_machine.client(&api).device_list_all().unwrap().entries.iter().map(|e| SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap()).unwrap()).collect();
+    let chain = store.device_list().unwrap().unwrap();
+    // The desk, a machine, and a paired browser join the laptop's list.
+    let desk_machine = Machine { token: "krowk_sk_first#desk".into(), key: DeviceKey::generate(), signing: SigningKey::generate().secret_bytes().to_vec() };
+    let (browser_key, browser_signing) = (DeviceKey::generate(), SigningKey::generate());
+    let desk_subject = Subject { kind: Kind::Device, name: "desk".into(), os: "Linux".into(), device: desk_machine.key.public(), signing: desk_machine.signing().public() };
+    let browser_subject = Subject { kind: Kind::Browser, name: "Firefox".into(), os: String::new(), device: browser_key.public(), signing: browser_signing.public() };
+    let (chain, batch) = chain.batch(&user, vec![Change::Add(desk_subject), Change::Add(browser_subject)], laptop_machine.key.id(), &laptop_machine.signing(), unix_now()).unwrap();
+    let post = gruntas_api::sync::ListPost {
+        entries: batch.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+        links: batch.links.iter().map(|l| hex(l)).collect(),
+        wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+        start_over: false,
+    };
+    laptop_machine.client(&api).append_device_list(&post).unwrap();
+    desk_machine.client(&api).claim_key_device().unwrap();
+    let entries: Vec<SignedEntry> = served.into_iter().chain(batch.entries.iter().cloned()).collect();
+    let hosts = (
+        laptop_machine.host(&api, &user, &chain, &entries, laptop.root.join("bin/notify-send"), true),
+        desk_machine.host(&api, &user, &chain, &entries, desk.root.join("bin/notify-send"), false),
+    );
+    let b = signed_in_owing(&format!("{name}-new"), &api);
+    let t = wide(b.command(&api, &[]));
+    says(&t, "Type the code shown on your other machine: ____-____");
+    let code = {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(o) = hosts.0.introductions.offer().filter(|o| o.stage == OfferStage::Waiting) {
+                break o.code;
+            }
+            assert!(Instant::now() < deadline, "the laptop opened no pairing: {:?}", t.text());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    Relay { r, laptop, desk, laptop_machine, desk_machine, browser: browser_key.id(), _hosts: hosts, _new: (b, t), code }
+}
+
+/// Waits until `sandbox`'s notifier was asked to show `line`.
+fn notified(sandbox: &Sandbox, line: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !sandbox.notifications().iter().any(|l| l == line) {
+        assert!(Instant::now() < deadline, "{line:?} never notified: {:?}", sandbox.notifications());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// R-ONB-14: each of the person's machines running the server notifies the
+/// new machine's name, its OS and the code — the one that opened the
+/// pairing, and the other, from the record relayed to it.
+#[test]
+fn code_notified() {
+    let relay = relay("notified");
+    let line = format!("first ({}) wants to join — code {}", os_shown(), relay.code);
+    notified(&relay.laptop, &line);
+    notified(&relay.desk, &line);
+    assert_eq!(relay.laptop.notifications(), std::slice::from_ref(&line), "once");
+    assert_eq!(relay.desk.notifications(), [line], "once");
+}
+
+/// R-ONB-14, D6: the stand-in holds the code only sealed, and only for the
+/// other machine — never the browser, never the opener. What a hostile
+/// registry puts in front of the desk is never shown: the real record
+/// replayed, one the laptop really signed replayed after its expiry, and
+/// one the registry forged under the laptop's id.
+#[test]
+fn code_sealed_to_machine_keys_only() {
+    use gruntas_client::e2e::{hex, unhex, SigningKey};
+    use gruntas_client::pairing_code::{seal, Notice};
+    let relay = relay("sealed");
+    let line = format!("first ({}) wants to join — code {}", os_shown(), relay.code);
+    notified(&relay.desk, &line);
+    let held: serde_json::Value = serde_json::from_str(&stand_in(&relay.r, "GET", "/_pairing_codes", "")).unwrap();
+    let held = held["pairing_codes"].as_array().unwrap().clone();
+    let to: Vec<&str> = held.iter().map(|h| h["device"].as_str().unwrap()).collect();
+    assert_eq!(to, [relay.desk_machine.key.id().to_string()], "the desk alone: not the browser ({}), not the opener", relay.browser);
+    let genuine = held[0]["sealed"].as_str().unwrap().to_string();
+    let bytes = unhex(&genuine).unwrap();
+    assert!(!bytes.windows(relay.code.len()).any(|w| w == relay.code.as_bytes()) && !genuine.contains(&relay.code), "never in the clear");
+    assert!(!bytes.windows(4).any(|w| w == b"Linu" || w == b"macO"), "nor the new machine's OS");
+
+    let plant = |sealed: &str| {
+        stand_in(&relay.r, "POST", &format!("/_pairing_codes/{}", relay.desk_machine.key.id()), &format!("{{\"sealed\":\"{sealed}\"}}"));
+        // A few of the desk's refreshes carry it.
+        std::thread::sleep(Duration::from_millis(700));
+    };
+    let desk = relay.desk_machine.key.public();
+    let laptop = relay.laptop_machine.key.id();
+    // The genuine record again: a replay is not shown twice.
+    plant(&genuine);
+    // One the laptop really signed, for a pairing whose time is up.
+    let expired = Notice { pairing: "pai_expired".into(), name: "first".into(), os: os_shown().into(), code: "AAAA-BBBB".into(), expires_at: unix_now() - 1 };
+    plant(&hex(&seal(&expired, (laptop, &relay.laptop_machine.signing()), &desk).unwrap()));
+    // The registry's forgery: sealed to the desk, which needs only its
+    // public key, signed by a key of its own under the laptop's id.
+    let forged = Notice { pairing: "pai_forged".into(), name: "first".into(), os: os_shown().into(), code: "CCCC-DDDD".into(), expires_at: unix_now() + 300 };
+    plant(&hex(&seal(&forged, (laptop, &SigningKey::generate()), &desk).unwrap()));
+    assert_eq!(relay.desk.notifications(), [line], "only the genuine record, once");
+}
+
+/// R-ONB-15: with none of the person's machines seen, the new machine says
+/// so within 5 seconds, and names way A; with one seen but no code opened,
+/// it says the same once the wait is over.
+#[test]
+fn no_machine_online_fast() {
+    const NONE: &str = "None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup";
+    let (_r, api) = registry(Default::default());
+    let laptop = first_machine("nomachine-laptop", &api);
+    let b = signed_in_owing("nomachine", &api);
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "Your account already has machines.");
+    let asked = Instant::now();
+    assert!(t.wait_for(NONE, Duration::from_secs(5)).is_some(), "{:?}", t.text());
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    says(&t, "gruntas machines add ");
+    assert!(!t.text().contains("Asking your other machines"), "{:?}", t.text());
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    ends(&mut t);
+    assert_eq!(b.state()["pending"], true, "still owed");
+
+    // The laptop seen, but nothing opens a code: the wait, then the same.
+    let store = laptop.keystore();
+    let machine = Machine { token: "krowk_sk_first#laptop".into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
+    machine.client(&api).put_presence(b"laptop", 60).unwrap();
+    let mut cmd = b.command(&api, &[]);
+    cmd.env("GRUNTAS_TEST_NO_HOST_SECS", "2");
+    let mut t = wide(cmd);
+    says(&t, "Asking your other machines to show a code");
+    says(&t, NONE);
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    ends(&mut t);
 }
 
 // The pending tests: each is built by the ticket named, which removes its
@@ -801,7 +1058,6 @@ pending!("OB06": server_ladder, server_path_from_login_shell);
 pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
 pending!("OB08": connect_one_harness);
 pending!("OB09": way_b_one_code, way_b_wrong_code_new_code, pairing_name_mismatch_aborts, browser_pairing_still_asks);
-pending!("OB10": code_notified, code_sealed_to_machine_keys_only, no_machine_online_fast);
 pending!("OB12": way_a_add, way_a_rerun_idempotent, way_a_windows_refused, way_a_unknown_host_key_no_tty);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);

@@ -29,16 +29,26 @@
 //! fails — a wrong code, a no, a lapse — is over: the new machine asks
 //! again.
 //!
+//! **The code goes to the person's machines alone** (the onboarding spec,
+//! D6, R-ONB-14). Once the pairing is open, this host notifies its code on
+//! the desktop (`desktop`), and relays it to each other machine on its
+//! verified chain as a record sealed to that machine and signed by this one
+//! (`gruntas_client::pairing_code`); never a browser, the recovery device,
+//! or anything a listing names. Those machines open each record that
+//! reaches them in their presence refresh (`deliver_codes`), check it
+//! against their own verified chain, and notify it once.
+//!
 //! As `devices add` does, once the reply, which carries the user key, has
 //! gone out, the new machine's `add` entry is posted whether or not it
 //! acknowledges, so a machine that may hold the key is on the list, where
 //! it can be removed.
 
 use super::announce::words;
-use gruntas_api::sync::{DeliveredPairingRequest, ListPost, PairingStep};
+use gruntas_api::sync::{DeliveredPairingCode, DeliveredPairingRequest, ListPost, PairingStep};
 use gruntas_api::{Client, Error};
 use gruntas_client::device_chain::{confusable_names, refused_in_name, Change, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{self, DeviceId, SigningKey};
+use gruntas_client::e2e::{self, DeviceId, DeviceKey, SigningKey};
+use gruntas_client::pairing_code::{self, Notice};
 use gruntas_client::pairing::{PairA, PeerKind};
 use gruntas_client::pairing_join::Field;
 use gruntas_client::pairing_payload;
@@ -64,6 +74,8 @@ pub struct Introducer {
     /// The list's entries as served, which `chain` was verified from.
     pub entries: Vec<SignedEntry>,
     pub device: DeviceId,
+    /// This device's X25519 key, which a relayed code is sealed to.
+    pub key: DeviceKey,
     pub signing: SigningKey,
     /// Keeps the list with the new entry on its end as this machine's pin,
     /// once it is posted (`Keystore::save_device_list`); None keeps none.
@@ -98,6 +110,7 @@ impl Default for Timing {
 pub struct Introductions {
     build: Build,
     timing: Timing,
+    notify: Notify,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -118,6 +131,35 @@ struct State {
     /// is due.
     retrying: Option<(String, u8)>,
     retry_at: Option<Instant>,
+    /// The pairings whose relayed code was shown (or refused), so a record
+    /// replayed is not shown again.
+    relayed: VecDeque<String>,
+}
+
+/// Shows a line on the desktop: `desktop`, or a test's seam.
+pub type Notify = Box<dyn Fn(&str) + Send + Sync>;
+
+/// The platform's notifier: `notify-send` on Linux, the notification
+/// centre on macOS, nothing where there is none. The line is an argument,
+/// never a shell's or a script's text. Blocking, briefly.
+pub fn desktop(line: &str) {
+    let mut c = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"gruntas\"", "-e", "end run", line]);
+        c
+    } else if cfg!(unix) {
+        let mut c = std::process::Command::new("notify-send");
+        c.arg(line);
+        c
+    } else {
+        return;
+    };
+    let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+/// The name or OS a new machine's request gave, if it may be shown.
+fn hint(s: &str, max: usize) -> Option<String> {
+    pairing_code::fits(s, max).then(|| s.to_string())
 }
 
 /// How a run ended.
@@ -137,11 +179,17 @@ const TRIES: u8 = 3;
 
 impl Introductions {
     pub fn new(build: Build) -> Arc<Introductions> {
-        Introductions::with_timing(build, Timing::default())
+        Introductions::notifying(build, Timing::default(), Box::new(desktop))
     }
 
+    /// A test's: its own timing, and no desktop notification.
     pub fn with_timing(build: Build, timing: Timing) -> Arc<Introductions> {
-        Arc::new(Introductions { build, timing, state: Mutex::default(), changed: Condvar::new() })
+        Introductions::notifying(build, timing, Box::new(|_| {}))
+    }
+
+    /// With `notify` in place of the desktop's notifier.
+    pub fn notifying(build: Build, timing: Timing, notify: Notify) -> Arc<Introductions> {
+        Arc::new(Introductions { build, timing, notify, state: Mutex::default(), changed: Condvar::new() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -162,7 +210,7 @@ impl Introductions {
             s.over = None;
             s.answer = None;
             s.answered = false;
-            r.id.clone()
+            r.clone()
         };
         let this = self.clone();
         let spawned = std::thread::Builder::new().name("gruntas-introduce".into()).spawn(move || this.run(&id));
@@ -199,9 +247,58 @@ impl Introductions {
         self.lock().offer = Some(offer);
     }
 
-    fn run(&self, id: &str) {
+    /// The pairing codes a presence refresh carried, each opened and checked
+    /// on a thread of its own and notified once: sealed to this device,
+    /// signed by another machine on its verified chain, and before its
+    /// expiry. Anything else — the registry's forgery, a replay, a record
+    /// for another device — is dropped unseen.
+    pub fn deliver_codes(self: &Arc<Self>, codes: &[DeliveredPairingCode]) {
+        let records: Vec<Vec<u8>> = codes.iter().filter_map(|c| e2e::unhex(&c.sealed)).collect();
+        if records.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        let _ = std::thread::Builder::new().name("gruntas-pairing-code".into()).spawn(move || {
+            let Ok(i) = (this.build)() else { return };
+            for record in records {
+                let Ok(notice) = pairing_code::open(&record, &i.key, &i.chain, now()) else { continue };
+                {
+                    let mut s = this.lock();
+                    if s.relayed.contains(&notice.pairing) {
+                        continue;
+                    }
+                    s.relayed.push_back(notice.pairing.clone());
+                    while s.relayed.len() > KEEP {
+                        s.relayed.pop_front();
+                    }
+                }
+                (this.notify)(&notice.line());
+            }
+        });
+    }
+
+    /// Notifies the code of the pairing just opened here, and relays it,
+    /// sealed and signed, to the person's other machines on the verified
+    /// chain. A relay that fails costs only their notification.
+    fn show_code(&self, i: &Introducer, request: &DeliveredPairingRequest, pairing: &gruntas_api::sync::Pairing, code: &str) {
+        let expires_at = pairing.expires_at.parse::<jiff::Timestamp>().ok().and_then(|t| u64::try_from(t.as_second()).ok()).filter(|&t| t > now()).unwrap_or_else(|| now() + 10 * 60);
+        let name = hint(&request.name, gruntas_client::pairing::MAX_NAME).unwrap_or_else(|| "A new machine".into());
+        let os = hint(&request.os, gruntas_client::pairing::MAX_OS).unwrap_or_else(|| "unknown OS".into());
+        let notice = Notice { pairing: pairing.id.clone(), name, os, code: code.to_string(), expires_at };
+        (self.notify)(&notice.line());
+        let records: Vec<(String, Vec<u8>)> = pairing_code::recipients(&i.chain, i.device).iter().filter_map(|to| pairing_code::seal(&notice, (i.device, &i.signing), to).ok().map(|r| (to.id().to_string(), r))).collect();
+        if records.is_empty() {
+            return;
+        }
+        if let Err(e) = i.api.relay_pairing_code(&pairing.id, &records) {
+            eprintln!("gruntas: the pairing code could not be relayed to your other machines: {}", words(&e));
+        }
+    }
+
+    fn run(&self, request: &DeliveredPairingRequest) {
+        let id = request.id.as_str();
         // A panic is a failure, not a host that never opens another.
-        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drive())).unwrap_or_else(|_| Over::Failed("this machine could not answer: the pairing code panicked".into()));
+        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drive(request))).unwrap_or_else(|_| Over::Failed("this machine could not answer: the pairing code panicked".into()));
         let mut s = self.lock();
         s.busy = false;
         // Nothing was made, or not yet: the request is delivered again until
@@ -237,7 +334,7 @@ impl Introductions {
     }
 
     /// A's whole side, as `gruntas machines add` runs it.
-    fn drive(&self) -> Over {
+    fn drive(&self, request: &DeliveredPairingRequest) -> Over {
         let failed = |why: String| Over::Failed(why);
         let i = match (self.build)() {
             Ok(i) => i,
@@ -261,6 +358,7 @@ impl Introductions {
             Err(e) => return Over::Retry(format!("the pairing could not be opened: {}", words(&e))),
         };
         self.set(PairingOffer { pairing: opened.id.clone(), code: a.code().to_string(), stage: OfferStage::Waiting, name: String::new(), os: String::new(), note: String::new() });
+        self.show_code(&i, request, &opened, &a.code().to_string());
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.

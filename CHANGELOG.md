@@ -37,6 +37,11 @@ breaking changes may affect it without notice.
   Gemini plugins start the server through one launcher: `gruntas-mcp` when it
   is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
   with gruntas and no Node gets the server's tools.
+- **A new machine's pairing code shows on every machine of yours running the
+  server**, as a desktop notification: `<new machine> (<OS>) wants to join —
+  code <code>`. Your other machines receive it sealed to each of them and
+  signed by the machine that opened the pairing, so the registry can neither
+  read it nor plant one, and no browser ever receives it.
 
 ### Changed
 
@@ -52,6 +57,10 @@ breaking changes may affect it without notice.
   keys (the sign-in's `l` for "use gruntas locally", or Enter to open the
   browser) answers as soon as the key is pressed, with no Enter. Yes-or-no
   and typed answers still wait for a line.
+- **A new machine says at once when none of yours is online** to show a code,
+  instead of waiting 40 seconds: `None of your machines is online to show a
+  code. Wake one, or run gruntas on it. Then: gruntas setup`, and it names
+  `gruntas machines add <this host>` for a machine that can reach it.
 
 ## [2026.12.11] - 2026-12-07
 

@@ -711,6 +711,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     {
         i.deliver(&put.pairing_requests);
     }
+    if let (Ok(put), Some(i)) = (&sent, &o.introductions)
+        && !put.pairing_codes.is_empty()
+    {
+        i.deliver_codes(&put.pairing_codes);
+    }
     *last = Some(a);
     match sent {
         Ok(_) => {

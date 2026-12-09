@@ -321,7 +321,7 @@ pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::
     // The list this machine keeps as its pin, taken up to the new entry once
     // it is posted, as `devices add` does.
     let keep: gruntas_harness::sync::introduce::Keep = Box::new(move |entries| store.save_device_list(entries).map(|_| ()));
-    Ok(gruntas_harness::sync::introduce::Introducer { api: std::sync::Arc::new(client), keys, chain, entries, device: device.id(), signing, keep: Some(keep) })
+    Ok(gruntas_harness::sync::introduce::Introducer { api: std::sync::Arc::new(client), keys, chain, entries, device: device.id(), key: device, signing, keep: Some(keep) })
 }
 
 /// The device list as the registry has it now, kept only if it extends
@@ -725,7 +725,12 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     super::sessions::emit_data(ctx, json!({ "device": device.id().to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
 }
 
-const NO_HOST: &str = "None of your machines is online to show a code. Run gruntas machines add on one of them.";
+/// No machine of the person's to show a code (R-ONB-15): what to do, and
+/// way A from a machine that can reach this one.
+fn no_host() -> Error {
+    let host = super::machine::host_name();
+    fail("no_host_online", format!("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup. Or, on a machine that can reach this one: gruntas machines add {host}"))
+}
 
 /// A pairing a person already has open (a `gruntas machines add` or `gruntas
 /// devices add` on another machine) is joined as it stands. With none, the
@@ -764,6 +769,11 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
         }
         Err(e) => return Err(e),
     };
+    // The registry saw none of the person's machines in its presence window:
+    // nothing will show a code, so this is said now, not after the wait.
+    if request.machines_online == Some(false) {
+        return Err(no_host());
+    }
     let _ = writeln!(ctx.io.stderr, "Asking your other machines to show a code… `gruntas machines` on one of them shows it.");
     let _ = ctx.io.stderr.flush();
     let poll = if unattended(ctx) { Duration::from_millis(100) } else { Duration::from_secs(request.poll_interval.clamp(1, 5)) };
@@ -783,7 +793,7 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
             Err(e) => return Err(e),
         }
         if client.pairing_request().is_ok_and(|r| r.state == PairingRequestState::Expired) || Instant::now() > deadline {
-            return Err(fail("no_host_online", NO_HOST));
+            return Err(no_host());
         }
         std::thread::sleep(poll);
     }
