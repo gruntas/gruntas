@@ -77,9 +77,8 @@ breaking changes may affect it without notice.
   read it nor plant one, and no browser ever receives it.
 - Connecting a model asks fewer questions. With one harness installed and not
   signed in, `gruntas connect` and setup open its own login directly (the
-  pickers stay when there is a real choice), and a new account is named from
-  the email's local part where Claude Code reports it, else `account`, with
-  the rename command printed — no name prompt. Off a terminal, setup says a
+  pickers stay when there is a real choice), and a new account is named
+  `account` (`account-2`, …) with how to rename it said — no name prompt. Off a terminal, setup says a
   harness isn't signed in here as a line to act on once (`claude`, `codex`)
   and still ends ready; it never reads or copies the login.
 

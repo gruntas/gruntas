@@ -18,9 +18,6 @@ pub struct Status {
     pub auth_method: String,
     /// The subscription, when the login is one: `pro`, `max`, `team` …
     pub subscription: String,
-    /// The part of the email before its `@`, lower-cased and cut to
-    /// `[a-z0-9-]` — a name for an account, never the address itself.
-    pub handle: String,
 }
 
 impl Status {
@@ -66,15 +63,7 @@ pub fn status(b: &Backend, probe: &crate::readiness::Probe) -> Result<Status, St
         .ok_or_else(|| format!("`{} auth status` did not answer within {} seconds", b.binary, probe.within.as_secs_f32()))?;
     let v: Value = serde_json::from_slice(out.stdout.trim_ascii()).map_err(|_| format!("`{} auth status --json` did not answer in JSON — is it Claude Code?", b.binary))?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    Ok(Status { logged_in: v.get("loggedIn").and_then(Value::as_bool).unwrap_or(false), auth_method: s("authMethod"), subscription: s("subscriptionType"), handle: handle_of(&s("email")) })
-}
-
-/// A handle from an email's local part: lower-case letters, digits and `-`,
-/// anything else turned into `-` and the ends trimmed. Empty when none is left.
-fn handle_of(email: &str) -> String {
-    let local = email.split('@').next().unwrap_or_default().to_ascii_lowercase();
-    let flat: String = local.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
-    flat.trim_matches('-').to_string()
+    Ok(Status { logged_in: v.get("loggedIn").and_then(Value::as_bool).unwrap_or(false), auth_method: s("authMethod"), subscription: s("subscriptionType") })
 }
 
 /// `claude auth login`, on the person's own terminal: its prompts, its
