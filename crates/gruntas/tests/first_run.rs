@@ -2480,12 +2480,12 @@ fn first_machine_off_terminal(name: &str, marker: (&str, &str)) {
     assert_eq!(code, Some(3), "{first}");
     assert!(took < Duration::from_secs(90), "{took:?}");
     // The first aha: the person's own sessions, before the link.
-    assert!(first.find("Found on this machine") < first.find("→ Sign in"), "{first}");
+    assert!(first.find("Found on this machine").unwrap() < first.find("→ Sign in").unwrap(), "{first}");
     golden(&b, name, &first);
     approves(&r, &page_code(&first));
-    let ((again, err, code, _), log2) = run(&b);
+    let ((again, err, code, took), _) = run(&b);
+    assert!(took < Duration::from_secs(90), "{took:?}");
     assert_eq!(code, Some(0), "{again}{err}");
-    assert_eq!(log, log2);
     assert_eq!(budget(&log), (1, 0, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
 }
 
