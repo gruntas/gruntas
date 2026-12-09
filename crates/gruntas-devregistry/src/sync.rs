@@ -250,6 +250,9 @@ pub struct SyncStore {
     pub host_commands: HashMap<String, HostCommand>,
     /// Slug → a new machine's request for a pairing (`pairing_requests`).
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
+    /// Device id → the sealed pairing code relayed to it (R-ONB-14), latest
+    /// only, until its pairing's ten minutes are up.
+    pub pairing_codes: HashMap<String, crate::pairing_codes::Relayed>,
 }
 
 /// A command as the registry keeps it: the two devices, the bytes sealed to

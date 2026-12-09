@@ -25,7 +25,7 @@ pub(super) fn printable(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 
-fn host_name() -> String {
+pub(super) fn host_name() -> String {
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];

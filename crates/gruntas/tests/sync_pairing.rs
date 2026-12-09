@@ -595,7 +595,7 @@ fn r_ease_5_a_removed_machine_is_offered_a_start_over_and_its_old_keys_move_asid
     let nobody = join_as(&desktop, &api, "krowk_sk_pairing#desktop-again", "");
     let said = format!("{}{}", String::from_utf8_lossy(&nobody.stdout), String::from_utf8_lossy(&nobody.stderr));
     assert!(!nobody.status.success() && said.contains("This machine was removed from your devices. Start it over as a new machine? [Y/n] y"), "{said}");
-    assert!(said.contains("None of your machines is online to show a code. Run gruntas machines add on one of them."), "{said}");
+    assert!(said.contains("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup") && said.contains("gruntas machines add "), "{said}");
     let aside: Vec<_> = std::fs::read_dir(desktop.join(".gruntas")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".removed-")).collect();
     assert_eq!(aside.len(), 2, "the device and signing keys, renamed: {aside:?}");
     let fresh = keys(&desktop).device().unwrap().unwrap().id();
@@ -629,7 +629,8 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
     // The laptop's host: its keys and list as the daemon reads them, its
     // presence refreshed, each request handed to its introductions.
     let store = keys(&laptop);
-    let (device, signing_secret) = (store.device().unwrap().unwrap().id(), store.signing_key().unwrap().secret_bytes().to_vec());
+    let device_key = store.device().unwrap().unwrap();
+    let (device, signing_secret) = (device_key.id(), store.signing_key().unwrap().secret_bytes().to_vec());
     let signing = move || gruntas_client::e2e::SigningKey::from_secret(&signing_secret).unwrap();
     let (entries, user, chain) = (chain_entries(&api), store.user_keys().unwrap().unwrap().newest().clone(), served(&api));
     let host_api = api.clone();
@@ -642,6 +643,7 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
                 chain: chain.clone(),
                 entries: entries.clone(),
                 device,
+                key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(),
                 signing: make_signing(),
                 keep: None,
             })

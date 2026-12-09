@@ -302,6 +302,18 @@ A checks B's MAC, and that B's X25519 key hashes to the device id in the hello, 
 
 **What the registry sees of a pairing**: the hello and the confirm in the clear — B's device id, public keys, name and OS, all of which it records once the device is added anyway — and the reply's and ack's lengths.
 
+**The relayed pairing code** (the onboarding spec, D6, R-ONB-14; `gruntas_core::pairing_code`). The machine that opens a pairing for a new machine shows the code itself and on its desktop; each of the person's other machines gets it as a record of its own, never under the user key, which browsers hold:
+
+```text
+body    = 0x01 ‖ signer device id (16) ‖ recipient device id (16) ‖ expires (u64 BE, unix seconds)
+        ‖ u8 len ‖ pairing id ‖ u8 len ‖ name ‖ u8 len ‖ OS ‖ u8 len ‖ code
+record  = 0x01 ‖ suite ‖ enc (32) ‖ HPKE(body ‖ Ed25519 signature (64))
+          info = "gruntas/pairing-code/v1" ‖ recipient id, aad = 0x01 ‖ suite
+signed  = "gruntas/pairing-code-signature/v1" ‖ body
+```
+
+The recipients are every `Kind::Device` on the opener's verified chain but itself — never a browser, the recovery device or a removed device, and never taken from a presence or machines listing, which will hold teammates' machines. HPKE alone is anonymous, so the body is signed by the opening device's Ed25519 key, and a receiver shows it only when the signer is a machine on its own verified chain, the record names it as recipient, and the expiry has not passed (nor lies more than 15 minutes off); a pairing's record is shown once by a running host, so a replay is dropped (a host restarted inside the ten minutes may show it again). The name and OS are the new machine's request hints, which the registry relays in the clear and could rewrite: they are shown only within the list's length rules (in characters, and 255 bytes), with none of the characters a name refuses and no leading `-`, and what the person approves is still what the pairing's MAC covers. Fixed vectors in `crates/gruntas-core/tests/pairing_code.rs` also run under WebAssembly. **What the registry learns from it**: that a pairing is open, which machine opened it (the post is signed) and which of the person's machines it is relayed to, each record's size (so roughly the name's and OS's lengths) and when it is posted and delivered; never the code from the record. It can withhold or delay a record — the opener still shows the code — but cannot read one, plant a code a receiver shows, or send it to a browser. It does choose the text beside a genuine code: the request's name and OS, the pairing id and the expiry within the pairing's window.
+
 **Revocation binds.** A revoked or removed device is refused on every call that acts as it: every such call is signed by the device's own key (below), so naming a device is not a way to act as it.
 
 ### Enrolment over a trusted channel (way A)
@@ -413,6 +425,7 @@ Every secret type in `krowk-client` — the account key, every user key generati
 
 ## Change log
 
+- **2026-12-09** — Onboarding OB10 (D6, R-ONB-14): the relayed pairing code — sealed by HPKE to each machine-kind device on the opener's verified chain under `gruntas/pairing-code/v1`, signed by the opener under `gruntas/pairing-code-signature/v1`, refused past its expiry or on replay — and what the registry learns from it.
 - **2026-12-09** — Onboarding OB11 (D15, R-ONB-26): Adding a device gains way A's enrolment over a trusted channel — its messages, the `gruntas/enrol/v1` proof and the `gruntas/approve/v1` approval, the sealed challenge, and the registry's device-signed approval and collection of a keyless sign-in.
 - **2026-12-04** — Central state CS10 (R-CST-21): What the server side can and cannot see names the store's envelope and its leaks — counts per kind, write timing, bucketed sizes, which device answers for which list, the push hint, ids that outlive a rotation, and a removed device's id key.
 - **2026-11-26** — registry: 169: v1 signed registry requests are retired. v2 is the only version: a request without `X-Krowk-Signature-Version`, or with any value but `2`, is `signature_invalid` and told to upgrade. The `registry.signed_request.v1` count, the `signed_requests.v1_until` and `v2_release` settings and the `signature_version_retired` code are gone.

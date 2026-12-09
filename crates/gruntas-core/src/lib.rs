@@ -82,6 +82,7 @@ pub mod host_command;
 pub mod keystore;
 pub mod lists;
 pub mod pairing;
+pub mod pairing_code;
 pub mod pairing_payload;
 pub mod permission;
 pub mod presence;
