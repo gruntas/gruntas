@@ -53,6 +53,8 @@ mod launcher;
 #[cfg(all(feature = "harness", unix))]
 pub mod account;
 #[cfg(feature = "harness")]
+mod enrol;
+#[cfg(feature = "harness")]
 mod pairing;
 #[cfg(feature = "harness")]
 mod telegram;
@@ -391,6 +393,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         // Answered in `run`, before this: setup's exit code (0, 3, 1) is its own.
         #[cfg(feature = "harness")]
         ["setup", ..] => Ok(()),
+        #[cfg(feature = "harness")]
+        ["enrol", ..] => enrol::run(ctx),
         ["config", "show", ..] => workspace::config_show(ctx),
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),

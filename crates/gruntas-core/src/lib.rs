@@ -77,6 +77,7 @@ pub mod assistant;
 pub mod chat;
 pub mod device_chain;
 pub mod e2e;
+pub mod enrol;
 pub mod host_command;
 pub mod keystore;
 pub mod lists;

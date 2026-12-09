@@ -78,6 +78,9 @@ pub struct Flags {
     /// `-p`: run the turn in the host daemon.
     #[cfg(feature = "harness")]
     pub daemon: bool,
+    /// `enrol --stdio`: way A's enrolment over stdin and stdout.
+    #[cfg(feature = "harness")]
+    pub stdio: bool,
     /// `trust`: list every trusted directory, or forget one.
     #[cfg(feature = "harness")]
     pub list: bool,
@@ -451,6 +454,8 @@ impl Flags {
                     "trust" => &mut self.trust,
                     #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
+                    #[cfg(feature = "harness")]
+                    "stdio" => &mut self.stdio,
                     #[cfg(feature = "harness")]
                     "list" => &mut self.list,
                     #[cfg(feature = "harness")]
