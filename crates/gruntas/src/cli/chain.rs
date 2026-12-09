@@ -83,10 +83,11 @@ pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
     inquire::Confirm::new(question).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was done"))
 }
 
-/// One answer from a line of keys, in plain text on stderr: `title`, then
-/// the keys and what each does, read as a line from stdin typed after it was
-/// asked — `""` for Enter alone, else the line trimmed and lowercased,
-/// `"esc"` at the end of input.
+/// One answer from a set of keys, in plain text on stderr: `title`, then the
+/// keys and what each does. When every key is a single character (or Enter),
+/// the answer is the key pressed, with no Enter needed: `""` for Enter alone.
+/// Otherwise it is a line typed after the question, trimmed and lowercased.
+/// Either way `"esc"` is the answer at the end of input.
 /// The debug build's test suite answers with the next stand-in answer
 /// instead.
 pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> String {
@@ -107,10 +108,56 @@ pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> S
     let keys: Vec<String> = options.iter().map(|(k, what)| format!("[{k}] {what}")).collect();
     let _ = if keys.is_empty() { write!(ctx.io.stderr, "\n{title} ") } else { write!(ctx.io.stderr, "\n{title}\n  {} ", keys.join("   ")) };
     let _ = ctx.io.stderr.flush();
+    #[cfg(unix)]
+    let one_key = (ctx.io.stdin_tty && !options.is_empty() && options.iter().all(|(k, _)| k.len() == 1 || *k == "Enter")).then(read_one_key).flatten();
+    #[cfg(unix)]
+    if let Some(answer) = one_key {
+        let _ = writeln!(ctx.io.stderr);
+        return answer;
+    }
     let mut line = String::new();
     match std::io::stdin().lock().read_line(&mut line) {
         Ok(0) | Err(_) => "esc".into(),
         Ok(_) => line.trim().to_ascii_lowercase(),
+    }
+}
+
+/// One key from the terminal, read without Enter: echo and line editing are
+/// off for the read and restored after it. Enter is `""`, Esc (or any escape
+/// sequence) is `"esc"`, and Ctrl-C stops the process as it always does, once
+/// the terminal is back to how it was. `None` when stdin is not a terminal
+/// gruntas can change, so the caller reads a line instead.
+#[cfg(unix)]
+fn read_one_key() -> Option<String> {
+    // SAFETY: termios is plain data, and every call below is on fd 0 with
+    // the struct it reads or writes.
+    unsafe {
+        let mut orig: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut orig) != 0 {
+            return None;
+        }
+        let mut raw = orig;
+        // ISIG is off so Ctrl-C arrives as a byte: the terminal is restored
+        // before the signal is raised again, below.
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
+            return None;
+        }
+        let mut byte = [0u8; 1];
+        let n = libc::read(0, byte.as_mut_ptr().cast(), 1);
+        libc::tcsetattr(0, libc::TCSANOW, &orig);
+        Some(match (n, byte[0]) {
+            (n, _) if n <= 0 => "esc".into(),
+            (_, b'\n' | b'\r') => String::new(),
+            (_, 0x03) => {
+                libc::raise(libc::SIGINT);
+                "esc".into()
+            }
+            (_, 0x1b) => "esc".into(),
+            (_, b) => (b as char).to_ascii_lowercase().to_string(),
+        })
     }
 }
 
@@ -257,9 +304,9 @@ pub(super) fn before_sealing(ctx: &Ctx, client: &Client, me: &Me) -> Result<u32,
 pub(super) fn sealing_generation(held: Option<u32>, named: u32) -> Result<u32, Error> {
     match held {
         Some(g) if g == named => Ok(g),
-        Some(g) if g < named => Err(fail("user_key_behind", format!("your device list names user key generation {named}, and this device holds only {g} — it seals nothing new until it has taken up the newer key; run `gruntas sync status`"))),
-        Some(g) => Err(fail("user_key_refused", format!("this device holds user key generation {g}, newer than your device list names ({named}) — it seals nothing; run `gruntas sync status`"))),
-        None => Err(fail("user_key_missing", "this device holds no user key, so it seals nothing — run `gruntas sync status`, or pair it again with `gruntas sync join`")),
+        Some(g) if g < named => Err(fail("user_key_behind", format!("your device list names user key generation {named}, and this device holds only {g} — it seals nothing new until it has taken up the newer key; run `gruntas machines`"))),
+        Some(g) => Err(fail("user_key_refused", format!("this device holds user key generation {g}, newer than your device list names ({named}) — it seals nothing; run `gruntas machines`"))),
+        None => Err(fail("user_key_missing", "this device holds no user key, so it seals nothing — run `gruntas machines`, or run `gruntas` here to pair it again")),
     }
 }
 
@@ -304,7 +351,7 @@ pub(super) fn verified(ctx: &Ctx, client: &Client, me: &Me) -> Result<Verified, 
     }
     let chain = store.save_device_list(&entries).map_err(|e| fail("device_list_refused", format!("{e} — this device will not trust it. Nothing was changed; if it persists, the registry is serving a list your devices did not make")))?;
     if !chain.devices().iter().any(|d| d.id() == me.device.id()) {
-        return Err(fail("device_removed", "this device is no longer on your device list — it was removed, and syncs nothing. Pair it again with `gruntas sync join` from a device on the list"));
+        return Err(fail("device_removed", "this device is no longer on your device list — it was removed, and syncs nothing. Pair it again with `gruntas` here, using a code from `gruntas machines add` on a device on the list"));
     }
     adopt_user_key(ctx, client, me, &chain)?;
     Ok(Verified { chain, entries })
@@ -314,11 +361,11 @@ pub(super) fn verified(ctx: &Ctx, client: &Client, me: &Me) -> Result<Verified, 
 /// by: this device is on none it made, and stops.
 fn reset(at: Option<u64>) -> Error {
     let when = at.map(|t| format!(" at {}", utc(t))).unwrap_or_default();
-    fail("device_list_reset", format!("your device list was started over{when}, and this device is not on the new one. It has stopped syncing. If you started over, pair it again with `gruntas sync join`; if you did not, someone with your password did, so change it"))
+    fail("device_list_reset", format!("your device list was started over{when}, and this device is not on the new one. It has stopped syncing. If you started over, run `gruntas` here to pair it again; if you did not, someone with your password did, so change it"))
 }
 
 pub(super) fn not_set_up() -> Error {
-    fail("not_set_up", "sync is not set up on this machine — `gruntas sync init` sets it up, `gruntas sync join` adds this machine from one of your devices, and `gruntas sync recover` gets back in with the recovery kit")
+    fail("not_set_up", "sync is not set up on this machine — run `gruntas` here to set it up, or to add it from one of your devices with a code from `gruntas machines add`, and `gruntas sync recover` gets back in with the recovery kit")
 }
 
 /// The user keys this device holds (`Keystore::user_keys`).
@@ -333,7 +380,7 @@ pub(super) fn links_of(wraps: &gruntas_api::sync::UserKeyWraps) -> Vec<Vec<u8>> 
 
 /// Generation `generation` as the registry wrapped it to the asking device.
 fn wrap_for(wraps: &gruntas_api::sync::UserKeyWraps, generation: u32) -> Result<Vec<u8>, Error> {
-    wraps.wraps.iter().find(|w| w.generation == generation).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(|| fail("user_key_missing", format!("the registry holds no user key generation {generation} wrapped to this device — ask again later, or pair it again with `gruntas sync join`")))
+    wraps.wraps.iter().find(|w| w.generation == generation).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(|| fail("user_key_missing", format!("the registry holds no user key generation {generation} wrapped to this device — ask again later, or run `gruntas` here to pair it again")))
 }
 
 fn key_refused(e: gruntas_client::e2e::Error) -> Error {

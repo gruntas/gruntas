@@ -858,7 +858,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 continue;
             }
             if f.given.contains(name) && !new {
-                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)")));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new`{}", if name == "host" { " (`--on` picks the machine it runs on)" } else { "" })));
             }
         }
         for name in ["output-format", "model", "resume", "permission-mode", "toolset", "effort", "rollover", "image", "trust", "daemon", "sandbox"] {
@@ -883,22 +883,22 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         // registers it: what the workspace's device list calls it.
         let names_device = matches!(words.as_slice(), ["sync", "init" | "recover" | "join", ..]);
         if f.given.contains("name") && !add && !connect && !names_device {
-            return Err(fail("bad_flag", "`--name` is only a flag of `gruntas connect`, `gruntas providers add`, and `gruntas sync`"));
+            return Err(fail("bad_flag", "`--name` is only a flag of `gruntas connect`"));
         }
         for name in ["api-key-env", "base-url", "binary", "config-dir"] {
             if f.given.contains(name) && !add && !connect {
-                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas connect` and `gruntas providers add`")));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas connect`")));
             }
         }
         let kit = words.starts_with(&["sync", "init"]) || words.starts_with(&["sync", "recovery", "new"]) || words.starts_with(&["machines", "recovery", "new"]);
         if f.given.contains("save") && !kit {
-            return Err(fail("bad_flag", "`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"));
+            return Err(fail("bad_flag", "`--save` is only a flag of `gruntas machines recovery new`"));
         }
         if f.given.contains("to") && !words.starts_with(&["worktrees", "apply"]) {
             return Err(fail("bad_flag", "`--to` is only a flag of `gruntas worktrees apply`"));
         }
         if f.given.contains("start-over") && !words.starts_with(&["sync", "init"]) {
-            return Err(fail("bad_flag", "`--start-over` is only a flag of `gruntas sync init`"));
+            return Err(fail("bad_flag", "`--start-over` is only for `gruntas sync init --start-over`"));
         }
         let mcp_add = words.starts_with(&["mcp", "add"]);
         let stop = words.starts_with(&["server", "stop"]) || words.starts_with(&["host", "stop"]);
@@ -935,7 +935,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
+        let owners = [("device", "`gruntas connect` (`--method device` instead)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));

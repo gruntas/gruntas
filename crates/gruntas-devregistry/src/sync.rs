@@ -350,7 +350,7 @@ pub fn active_in(s: &SyncStore, req: &Req) -> Result<String, Resp> {
 /// A client from before devices belonged to a person calls an endpoint that
 /// is gone: 410, with the fix in the message (Api::V1::SyncResetsController).
 pub fn sync_reset() -> Resp {
-    error(410, "sync_reset", "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas auth login` and run `gruntas sync init`", None)
+    error(410, "sync_reset", "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas login` and run `gruntas`", None)
 }
 
 pub fn signature_headers(req: &Req) -> Result<(String, String, String), Resp> {

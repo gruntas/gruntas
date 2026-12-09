@@ -61,7 +61,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use super::chain::{self, need_person, Me};
     need_person(ctx, "`gruntas machines remove` takes a device off your list and rotates your key", false)?;
-    let wanted = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| fail("missing_argument", "name the device to remove: `gruntas machines remove NAME` — `gruntas sync status` lists them"))?.to_string();
+    let wanted = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| fail("missing_argument", "name the device to remove: `gruntas machines remove NAME` — `gruntas machines` lists them"))?.to_string();
     let me = Me::load(ctx)?;
     let client = keyed_client(ctx, "`gruntas machines remove`")?;
     let v = chain::verified(ctx, &client, &me)?;

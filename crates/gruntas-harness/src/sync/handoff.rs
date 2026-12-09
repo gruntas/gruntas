@@ -645,11 +645,11 @@ fn inside(rel: &str) -> Option<PathBuf> {
 /// the bundle's base — fetched first when this clone lacks it — with the
 /// uncommitted changes applied and the untracked files written.
 pub fn apply(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String> {
-    git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository — run `gruntas sync take` from a clone of the session's repository", repo.display()))?;
+    git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository — run `gruntas sessions take` from a clone of the session's repository", repo.display()))?;
     let commit = format!("{}^{{commit}}", b.base);
     if git_text(repo, &["cat-file", "-e", &commit]).is_err() {
         let _ = gruntas_api::git::command(repo).and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["fetch", "--quiet", "origin"]).output());
-        git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and `git fetch origin` did not bring it — push it from the other machine, or run `gruntas sync take` from a clone that has it", b.base))?;
+        git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and `git fetch origin` did not bring it — push it from the other machine, or run `gruntas sessions take` from a clone that has it", b.base))?;
     }
     let (worktree, held) = crate::worktree::create_at(repo, worktrees, &b.session, &b.base).map_err(|e| format!("the session's worktree could not be made: {e}"))?;
     let undo = |e: String| {

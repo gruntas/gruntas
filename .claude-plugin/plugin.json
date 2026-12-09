@@ -20,8 +20,8 @@
   ],
   "mcpServers": {
     "gruntas": {
-      "command": "npx",
-      "args": ["-y", "@gruntas/mcp"]
+      "command": "sh",
+      "args": ["-c", "if command -v gruntas-mcp >/dev/null 2>&1; then exec gruntas-mcp; else exec npx -y @gruntas/mcp; fi"]
     }
   }
 }

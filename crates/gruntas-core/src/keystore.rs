@@ -414,7 +414,7 @@ impl Keystore {
             if id == account.id() {
                 origin = if f.origin == "recover" { f.origin } else { "init".into() };
             } else if f.origin != "recover" {
-                return Err(format!("this home already holds account key {id}, put here by `gruntas sync init` or `join` — recovering another into it would lose that one; use a fresh gruntas home, or move {} aside", self.describe(Slot::Account)));
+                return Err(format!("this home already holds account key {id}, put here by setting sync up or joining with `gruntas` — recovering another into it would lose that one; use a fresh gruntas home, or move {} aside", self.describe(Slot::Account)));
             } else {
                 replaced = Some(id);
             }

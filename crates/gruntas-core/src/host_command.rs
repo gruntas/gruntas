@@ -39,8 +39,8 @@
 //! pair of devices, does not open.
 //!
 //! Pure code: the host that runs a command is gruntas-harness's presence
-//! thread, and the clients that send one are `gruntas sync new` and `gruntas sync take`.
-//! A `take` runs there as `gruntas sync take` runs: the target still asks.
+//! thread, and the clients that send one are `gruntas sessions new` and `gruntas sessions take`.
+//! A `take` runs there as `gruntas sessions take` runs: the target still asks.
 
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
@@ -87,7 +87,7 @@ pub enum HostCommand {
     },
     /// Session `session_id`, held by another host, moved here into `cwd`,
     /// one of the directories the host announced and a clone of the
-    /// session's repository: what `gruntas sync take` there does.
+    /// session's repository: what `gruntas sessions take` there does.
     /// `origin` is where the take came from (D7).
     ///
     /// With `from_log`, the canonical origin of the session's repository

@@ -240,7 +240,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     // ^C from here on ends the pairing rather than leaving it open.
     let interrupts = Interrupts::catch();
     let store = keystore(ctx)?;
-    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`");
+    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas`, or run `gruntas machines add` on another device, then `gruntas` here");
     let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
     if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
         return Err(setup_first());
@@ -253,7 +253,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
 
     let (served_entries, chain, keys) = current_list(&store, &client, &device)?;
     if !chain.devices().iter().any(|d| d.id() == device.id() && d.kind == Kind::Device) {
-        return Err(fail("device_removed", "this machine is not on your device list — it was removed; pair it again with `gruntas sync join`"));
+        return Err(fail("device_removed", "this machine is not on your device list — it was removed; run `gruntas` here to pair it again"));
     }
 
     let user = client.verify_key()?.user_id;
@@ -310,7 +310,7 @@ const TELEGRAM_OFF_TERMINAL: &str = "`gruntas telegram` hands your key to your p
 #[cfg(unix)]
 pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::Introducer, Error> {
     let store = keystore(ctx)?;
-    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`");
+    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas`, or run `gruntas machines add` on another device, then `gruntas` here");
     let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
     if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_none() || store.device_list().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
         return Err(setup_first());
@@ -348,7 +348,7 @@ pub(super) fn current_list(store: &Keystore, client: &Client, device: &DeviceKey
 /// generation is then held to the chain's ids too (`verified_by`).
 fn caught_up(store: &Keystore, client: &Client, chain: &Chain, device: &DeviceKey) -> Result<UserKeys, Error> {
     let setup = |e: String| fail("sync_setup_failed", e);
-    let held = store.user_keys().map_err(setup)?.ok_or_else(|| fail("no_user_key", "this machine holds no user key — add it from another device with `gruntas sync join`"))?;
+    let held = store.user_keys().map_err(setup)?.ok_or_else(|| fail("no_user_key", "this machine holds no user key — run `gruntas` here, then `gruntas machines add` on another device"))?;
     if held.newest().generation() < chain.generation() {
         let behind = || fail("user_key_behind", "the registry holds no wrap of your current user key for this machine — it may have been removed; check `gruntas machines`");
         let served = client.user_key()?;
@@ -425,7 +425,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
             let _ = writeln!(ctx.io.stderr, "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…", t.qr, t.link, a.code());
         }
         None => {
-            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas sync join\nWaiting…", a.code());
+            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas\nWaiting…", a.code());
         }
     }
     let _ = ctx.io.stderr.flush();
@@ -443,7 +443,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     // Before the person is asked: a name that reads like a listed device's
     // is the new machine's to change, and the pairing ends here.
     if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
-        return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. On the new device run `gruntas sync join --name <another name>`, and here `gruntas machines add` again", printable(&d.name))));
+        return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. Rename the new device, then run `gruntas` on it again, and here run `gruntas machines add` again", printable(&d.name))));
     }
     if tg.is_some() && new.kind != Kind::Browser {
         return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
@@ -607,7 +607,7 @@ pub(super) fn show_offer(_: &mut Ctx) {}
 
 // --------------------------------------------------------------- B: sync join
 
-const JOIN_OFF_TERMINAL: &str = "`gruntas sync join` takes a pairing code typed by a person, never an argument or a pipe, so it needs a person at a terminal — run it in one";
+const JOIN_OFF_TERMINAL: &str = "`gruntas` on a new machine takes a pairing code typed by a person, never an argument or a pipe, so it needs a person at a terminal — run it in one";
 
 /// The failure every step on B ends in: the code is used up.
 fn b_failed(from: &str) -> Error {
@@ -638,13 +638,13 @@ fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
 /// chain A sealed adds exactly this machine.
 pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas sync join` takes the code at its prompt, never as an argument — one given here is in your shell history now, so get a new code with `gruntas machines add` and type it when asked"));
+        return Err(fail("bad_argument", "`gruntas` takes the code at its prompt, never as an argument — one given here is in your shell history now, so get a new code with `gruntas machines add` and type it when asked"));
     }
     terminal(ctx, JOIN_OFF_TERMINAL)?;
     let mut client = super::agent::new_client(ctx)?;
     if !client.authenticated() {
         super::auth::login(ctx, &[])?;
-        client = keyed_client(ctx, "`gruntas sync join`")?;
+        client = keyed_client(ctx, "`gruntas`")?;
     }
     join_with(ctx, client, true)
 }
@@ -679,7 +679,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
             start_over(ctx, &store)?;
             device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
             if device.id() == old {
-                return Err(fail("sync_setup_failed", "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas sync join` again"));
+                return Err(fail("sync_setup_failed", "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas` again"));
             }
             (signing, shared) = signer(&store, &device)?;
         }
