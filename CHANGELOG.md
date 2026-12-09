@@ -71,6 +71,17 @@ breaking changes may affect it without notice.
   instead of waiting 40 seconds: `None of your machines is online to show a
   code. Wake one, or run gruntas on it. Then: gruntas setup`, and it names
   `gruntas machines add <this host>` for a machine that can reach it.
+- **Adding a machine takes one code and nothing to answer on the old one.**
+  The machine showing the code shows it beside the new machine's name and
+  OS (`studio (Linux) wants to join — code K7QF-9M3X`) and adds it as soon as
+  the code checks — no more `Add …? [Y/n]` for a machine; a browser still
+  asks. If the machine that typed the code isn't the one named, the pairing
+  stops and nothing is added. The new machine says which of yours is showing
+  the code, asks again after a wrong one (up to three codes), and without a
+  terminal `gruntas setup` exits 3 telling an agent to ask you for the code
+  and pipe it in with `gruntas setup --code-stdin` — never as an argument. A
+  machine that was removed from your devices starts over as new without
+  asking when there is no terminal.
 
 ### Changed
 

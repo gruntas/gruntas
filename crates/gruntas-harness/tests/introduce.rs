@@ -1,10 +1,12 @@
 //! A new machine signs in and a host answers it (R-EASE-5, R-EASE-6, D6),
 //! both sides in this process against the stand-in registry: B asks for a
 //! pairing and waits; A's host reads the request in its presence refresh,
-//! opens the pairing and shows the code; B types it; A shows the new
-//! machine's name and OS only after the code's checks and asks; and a yes
-//! adds B. Two hosts open one pairing between them, a wrong code adds
-//! nothing and asks nothing, and a request is taken up once.
+//! opens the pairing and shows the code beside the request's name and OS;
+//! B types it; and once the code's checks pass, A adds B with no question
+//! (D5, R-ONB-13). Two hosts open one pairing between them, a wrong code
+//! adds nothing, a confirmation naming another machine than the one shown
+//! aborts, a request that can't be shown opens nothing, and a request is
+//! taken up once.
 
 use gruntas_api::sync::{DeliveredPairingRequest, ListPost, Pairing, PairingStep};
 use gruntas_api::{Client, Error};
@@ -166,40 +168,32 @@ fn listed(p: &Person) -> Vec<String> {
     list.entries.iter().map(|e| e.entry.clone()).collect()
 }
 
-/// R-EASE-5: B signs in and asks; A's host reads the request in its
-/// presence refresh, opens the pairing and shows the code; B types it; the
-/// new machine's name and OS are shown, once, only after the code's checks;
-/// a yes adds B to the list.
+/// R-EASE-5, R-ONB-13: B signs in and asks; A's host reads the request in
+/// its presence refresh, opens the pairing and shows the code beside the
+/// request's name and OS; B types it; once its checks pass, B is added with
+/// nothing asked.
 #[test]
 fn r_ease_5_a_host_opens_the_pairing_and_a_typed_code_adds_the_new_machine() {
     let p = person();
     let host = p.introductions(0);
     assert!(host.offer().is_none(), "nothing before a request");
     let b = Client::new(&p.url, &Machine::new("b").key);
-    b.request_pairing("SECRET-HINT", "Beos").unwrap();
+    b.request_pairing("laptop", "Linux").unwrap();
 
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
-    assert_eq!((waiting.name.as_str(), waiting.os.as_str()), ("", ""), "no name or OS before the checks: {waiting:?}");
+    assert_eq!((waiting.name.as_str(), waiting.os.as_str()), ("laptop", "Linux"), "the code is shown beside the request's name and OS: {waiting:?}");
     assert_eq!(waiting.code.len(), 9, "XXXX-XXXX");
-    assert!(!format!("{waiting:?}").contains("SECRET-HINT"), "the request's hints are never shown");
-    assert!(!host.answer(&waiting.pairing, true), "nothing is asked yet, so a yes is refused");
+    assert!(!host.answer(&waiting.pairing, true), "nothing is asked, so a yes is refused");
 
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
-    let asked = stage(&host, OfferStage::Confirm);
-    assert_eq!((asked.name.as_str(), asked.os.as_str(), asked.code.as_str()), ("laptop", "Linux", ""), "the pairing's own name and OS, after the checks: {asked:?}");
-    assert_eq!(listed(&p).len(), before, "nothing is on the list before the yes");
-
-    assert!(!host.answer("another-pairing", true), "a yes about another pairing is refused");
-    assert!(host.answer(&asked.pairing, true));
-    assert!(!host.answer(&asked.pairing, true), "the question is answered once, even before it is carried out");
     let joined = joining.join().unwrap().unwrap();
     assert_eq!(joined.name, "laptop");
     let added = stage(&host, OfferStage::Added);
     assert_eq!(added.name, "laptop");
     assert_eq!(listed(&p).len(), before + 1, "B is on the device list");
-    assert!(!host.answer(&asked.pairing, true), "answered once");
+    assert!(!host.answer(&waiting.pairing, true), "never asked");
     // The request is answered: no host hears of it again.
     assert!(p.requests(0).is_empty() && p.requests(1).is_empty());
 }
@@ -247,19 +241,32 @@ fn a_wrong_code_asks_nothing_and_adds_nothing() {
     assert_eq!(host.offer().map(|o| o.stage), Some(OfferStage::Failed));
 }
 
-/// A no adds nothing; the new machine is told.
+/// R-ONB-13: the right code typed by a machine whose name the confirmation
+/// covers as other than the one shown aborts, says why, and adds nothing.
 #[test]
-fn a_no_adds_nothing() {
+fn a_confirmation_naming_another_machine_aborts() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("studio", "Linux").unwrap();
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
-    let asked = stage(&host, OfferStage::Confirm);
-    assert!(host.answer(&asked.pairing, false));
-    assert_eq!(stage(&host, OfferStage::Failed).note, "not added — the new machine was told, and nothing reached your device list");
+    assert_eq!(stage(&host, OfferStage::Failed).note, "Pairing stopped: the machine that typed the code isn't 'studio (Linux)'. Nothing was added.");
     assert!(joining.join().unwrap().is_err());
     assert_eq!(listed(&p).len(), before);
+}
+
+/// R-ONB-13: a request under a name that reads like a listed device's is
+/// shown nowhere and opens nothing. (The registry refuses invisible and
+/// control characters itself; `pairing_code::fits` holds them off too.)
+#[test]
+fn a_request_that_cannot_be_shown_opens_nothing() {
+    let p = person();
+    let host = p.introductions(0);
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("Desktop", "Linux").unwrap();
+    host.deliver(&p.requests(0));
+    let failed = stage(&host, OfferStage::Failed);
+    assert!(failed.code.is_empty() && failed.name.is_empty() && failed.note.contains("nothing was opened"), "{failed:?}");
+    assert!(Client::new(&p.url, &Machine::new("b").key).find_open_pairing().is_err(), "no pairing opened");
 }

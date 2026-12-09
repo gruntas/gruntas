@@ -509,7 +509,10 @@ pub fn catalog(version: &str) -> Catalog {
             },
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
             #[cfg(feature = "harness")]
-            cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands"),
+            Command {
+                flags: vec![flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it")],
+                ..cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands")
+            },
             #[cfg(feature = "harness")]
             Command {
                 flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"), flag("force", BOOL, "Move a removed machine's keys aside and enrol with new ones")],

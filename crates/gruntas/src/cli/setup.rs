@@ -159,9 +159,10 @@ pub fn state(ctx: &Ctx) -> State {
     }
 }
 
-/// The words for the person and the command that goes on, for `state`.
-fn say(state: State) -> (&'static str, &'static str) {
-    match state {
+/// The words for the person, the command that goes on, and the agent's
+/// line, for `state`.
+fn say(state: State) -> (String, String, String) {
+    let (said, next) = match state {
         State::Ready => ("This machine is set up.", ""),
         State::NeedsSignIn => (
             "Sign in to gruntas: run gruntas login, open the link it prints, then run gruntas setup again.",
@@ -179,7 +180,68 @@ fn say(state: State) -> (&'static str, &'static str) {
             "Setup did not finish: run gruntas doctor to see why.",
             "gruntas doctor",
         ),
+    };
+    (said.into(), next.into(), format!("run: {next}"))
+}
+
+/// What the agent is told while another machine shows a code (D16): the
+/// person reads it, and the agent pipes it in.
+const PIPE_THE_CODE: &str = "ask the person for that code, then run: gruntas setup --code-stdin, with the code on standard input";
+
+/// Off a terminal, a machine owing its join (D14, D16, R-ONB-12): asks the
+/// person's machines to show a code and names the one that does, or, with
+/// `--code-stdin`, joins with the line piped in. The state it leaves, and
+/// the words for it when they are its own.
+fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<(String, String, String)>) {
+    use super::pairing::{self, OffTerminal};
+    let code = if ctx.f.code_stdin {
+        super::journey::record(super::journey::Event::Code);
+        // Room for the whole read up front, so no copy of the code is left
+        // behind by a reallocation.
+        let mut line = gruntas_client::Zeroizing::new(String::with_capacity(257));
+        // One line, and no more than a line's worth.
+        use std::io::{BufRead as _, Read as _};
+        let _ = std::io::stdin().lock().take(256).read_line(&mut line);
+        match gruntas_client::pairing::PairingCode::parse(&line) {
+            Some(code) => Some(code),
+            None => return failed(ctx, State::NeedsCode, gruntas_api::fail("bad_pairing_code", "that is not a pairing code — it is the eight characters your other machine shows, like K7QF-9M3X, as one line on stdin; nothing was sent")),
+        }
+    } else {
+        None
+    };
+    let client = match super::agent::new_client(ctx) {
+        Ok(c) => c,
+        Err(e) => return failed(ctx, State::Failed, e),
+    };
+    match pairing::join_off_terminal(ctx, client, code) {
+        Ok(OffTerminal::Joined) => {
+            first_run::joined(ctx);
+            (State::Ready, None)
+        }
+        Ok(OffTerminal::Showing(from)) => {
+            let said = pairing::showing(&from);
+            let said = said.trim_start_matches("→ ").to_string();
+            (State::NeedsCode, Some((said, "gruntas setup --code-stdin".into(), PIPE_THE_CODE.into())))
+        }
+        Err(e) if e.code() == "already_joined" => {
+            first_run::joined(ctx);
+            (State::Ready, None)
+        }
+        Err(e) if e.code() == "no_host_online" => {
+            let said = e.fix();
+            (State::NeedsMachineOnline, Some((said, "gruntas setup".into(), "run: gruntas setup once one of the person's machines is online".into())))
+        }
+        // A code spent or lapsed waits on the person for a new one.
+        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "pairing_busy" | "bad_pairing_code") => failed(ctx, State::NeedsCode, e),
+        Err(e) => failed(ctx, State::Failed, e),
     }
+}
+
+/// `e` printed as any failure is; setup then stands at `state`.
+fn failed(ctx: &mut Ctx, state: State, e: Error) -> (State, Option<(String, String, String)>) {
+    let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
+    super::report(ctx.io, &e, Format::Human, ctx.f.quiet, colour, None);
+    (state, None)
 }
 
 /// The harnesses on this machine's `PATH`.
@@ -227,11 +289,14 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         super::report(ctx.io, &e, ctx.format, ctx.f.quiet, colour, None);
         return EXIT_FAILED;
     }
-    if origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) {
+    let mut now = None;
+    if origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) && !ctx.f.code_stdin {
         steps(ctx);
+    } else if state(ctx) == State::NeedsCode {
+        now = Some(join_off_terminal(ctx));
     }
-    let now = state(ctx);
-    let (said, next) = say(now);
+    let (now, own) = now.unwrap_or_else(|| (state(ctx), None));
+    let (said, next, agent) = own.unwrap_or_else(|| say(now));
     if ctx.format == Format::Json {
         let found = Event::Found {
             v: 1,
@@ -242,11 +307,11 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         let state_event = Event::State {
             v: 1,
             state: now,
-            human: Human { say: said.into() },
+            human: Human { say: said.clone() },
             url: None,
             sign_in_code: None,
             expires_at: None,
-            next: Next { run: next.into() },
+            next: Next { run: next.clone() },
         };
         for e in [found, state_event] {
             let _ = writeln!(
@@ -260,7 +325,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
     } else {
         let _ = writeln!(ctx.io.stdout, "→ {said}");
         if !next.is_empty() {
-            let _ = writeln!(ctx.io.stdout, "Agent: run: {next}");
+            let _ = writeln!(ctx.io.stdout, "Agent: {agent}");
         }
     }
     now.exit_code()

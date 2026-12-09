@@ -751,6 +751,14 @@ stdout:
       "name": "setup",
       "usage": "gruntas setup",
       "summary": "Set this machine up, or say where setup stands",
+      "flags": [
+        {
+          "name": "code-stdin",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        }
+      ],
       "hidden": true
     },
     {
@@ -3383,6 +3391,14 @@ tty:
       "name": "setup",
       "usage": "gruntas setup",
       "summary": "Set this machine up, or say where setup stands",
+      "flags": [
+        {
+          "name": "code-stdin",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        }
+      ],
       "hidden": true
     },
     {

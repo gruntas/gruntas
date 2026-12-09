@@ -9,18 +9,24 @@
 //! **The roles are today's** (`gruntas machines add`, `gruntas sync join`): this
 //! host is A. It makes the code, opens the pairing, and runs A's side of
 //! the SPAKE2 exchange, never B's. A request carries no keys and opens
-//! nothing: its name and OS are untrusted hints that are not even shown.
-//! What the person is asked, as `devices add` asks it, is whether to add
-//! the name and OS the pairing itself carries, which are known only once
-//! the typed code's confirmation checked — a wrong code ends the pairing
-//! and asks nothing. Only a listed device opens one: the host's device list
-//! is read again, current and verified, before anything is opened.
+//! nothing: its name and OS are self-asserted hints the registry sees. They
+//! are shown beside the code only once they pass the list's rules — the
+//! length and refused-character rules (`pairing_code::fits`) and no
+//! confusion with a listed device's name — and a request that fails them
+//! opens nothing and is shown nowhere. Only a listed device opens one: the
+//! host's device list is read again, current and verified, before anything
+//! is opened.
 //!
-//! **The answer is a person's.** The code and the question are shown by the
-//! terminal UI and `gruntas machines`, which ask the daemon for the offer and
-//! send the answer back over its socket (`ClientFrame::PairingOffer`,
-//! `PairingAnswer`); nothing here answers for them. The question is asked
-//! once, and an answer sent when none is asked is refused.
+//! **The code is the consent** (the onboarding spec, D5, R-ONB-13). For a
+//! machine, nothing is asked here: the person read the code beside the
+//! name and typed it on the new machine. Once the typed code's
+//! confirmation checks, the name and OS the confirmation's MAC covers must
+//! be exactly the ones shown; any other aborts, saying why here (the new
+//! machine sees only that the pairing failed), and adds nothing. A wrong
+//! code ends the pairing and adds nothing; the new machine asks again with
+//! a new request, which opens a new pairing with a new code. Only a
+//! machine is added this way: a browser is added by a person at a terminal
+//! (`gruntas machines add`), which still asks.
 //!
 //! **Once, and one at a time.** A request id is taken up once, however
 //! many refreshes carry it. One pairing is open at a time (the person has
@@ -55,7 +61,7 @@ use gruntas_client::pairing_payload;
 use gruntas_client::protocol::{OfferStage, PairingOffer};
 use gruntas_client::user_key::UserKeys;
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How many request ids taken up are remembered.
@@ -112,7 +118,6 @@ pub struct Introductions {
     timing: Timing,
     notify: Notify,
     state: Mutex<State>,
-    changed: Condvar,
 }
 
 #[derive(Default)]
@@ -123,9 +128,6 @@ struct State {
     offer: Option<PairingOffer>,
     /// When a finished offer stops being told.
     over: Option<Instant>,
-    answer: Option<bool>,
-    /// The question was answered: it is not asked again.
-    answered: bool,
     /// The request that failed before a pairing was opened, which a
     /// registry's blip may cause, and how many times; and when the next try
     /// is due.
@@ -168,6 +170,22 @@ fn hint(s: &str, max: usize) -> Option<String> {
     (pairing_code::fits(s, max) && !s.starts_with('-')).then(|| s.to_string())
 }
 
+/// The name and OS a request is shown under, beside the code: both pass the
+/// length and refused-character rules, and the name reads like no device
+/// already listed. None: the request is shown nowhere and opens nothing.
+fn shown(chain: &gruntas_client::device_chain::Chain, request: &DeliveredPairingRequest) -> Option<(String, String)> {
+    let name = hint(&request.name, gruntas_client::pairing::MAX_NAME)?;
+    let os = hint(&request.os, gruntas_client::pairing::MAX_OS)?;
+    (!chain.devices().iter().any(|d| confusable_names(&d.name, &name))).then_some((name, os))
+}
+
+/// Why a pairing stopped before the reply: `Said` is also notified, since
+/// the person watching the code needs to know it was not their machine.
+enum Stopped {
+    Quiet(String),
+    Said(String),
+}
+
 /// How a run ended.
 enum Over {
     Added(String, String),
@@ -195,7 +213,7 @@ impl Introductions {
 
     /// With `notify` in place of the desktop's notifier.
     pub fn notifying(build: Build, timing: Timing, notify: Notify) -> Arc<Introductions> {
-        Arc::new(Introductions { build, timing, notify, state: Mutex::default(), changed: Condvar::new() })
+        Arc::new(Introductions { build, timing, notify, state: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -214,8 +232,6 @@ impl Introductions {
             s.busy = true;
             s.offer = None;
             s.over = None;
-            s.answer = None;
-            s.answered = false;
             r.clone()
         };
         let this = self.clone();
@@ -226,8 +242,8 @@ impl Introductions {
         }
     }
 
-    /// The offer to tell a client: the code, or the question, or how it
-    /// ended for a minute.
+    /// The offer to tell a client: the code with the name and OS it is
+    /// shown beside, or how it ended for a minute.
     pub fn offer(&self) -> Option<PairingOffer> {
         let mut s = self.lock();
         if s.over.is_some_and(|at| at.elapsed() > RESULT_KEPT) {
@@ -237,16 +253,11 @@ impl Introductions {
         s.offer.clone()
     }
 
-    /// The person's answer to the question about `pairing`. False when none
-    /// is asked, or it is about another.
-    pub fn answer(&self, pairing: &str, yes: bool) -> bool {
-        let mut s = self.lock();
-        let asked = s.offer.as_ref().is_some_and(|o| o.stage == OfferStage::Confirm && o.pairing == pairing) && s.answer.is_none() && !s.answered;
-        if asked {
-            s.answer = Some(yes);
-            self.changed.notify_all();
-        }
-        asked
+    /// An answer to a question about `pairing`: always refused, since none
+    /// is asked any more — the code is the consent (D5). The daemon's
+    /// `PairingAnswer` frame stays, and is answered so.
+    pub fn answer(&self, _pairing: &str, _yes: bool) -> bool {
+        false
     }
 
     fn set(&self, offer: PairingOffer) {
@@ -310,11 +321,9 @@ impl Introductions {
     /// Notifies the code of the pairing just opened here, and relays it,
     /// sealed and signed, to the person's other machines on the verified
     /// chain. A relay that fails costs only their notification.
-    fn show_code(&self, i: &Introducer, request: &DeliveredPairingRequest, pairing: &gruntas_api::sync::Pairing, code: &str) {
+    fn show_code(&self, i: &Introducer, (name, os): (&str, &str), pairing: &gruntas_api::sync::Pairing, code: &str) {
         let expires_at = pairing.expires_at.parse::<jiff::Timestamp>().ok().and_then(|t| u64::try_from(t.as_second()).ok()).filter(|&t| t > now()).unwrap_or_else(|| now() + 10 * 60);
-        let name = hint(&request.name, gruntas_client::pairing::MAX_NAME).unwrap_or_else(|| "A new machine".into());
-        let os = hint(&request.os, gruntas_client::pairing::MAX_OS).unwrap_or_else(|| "unknown OS".into());
-        let notice = Notice { pairing: pairing.id.clone(), name, os, code: code.to_string(), expires_at };
+        let notice = Notice { pairing: pairing.id.clone(), name: name.into(), os: os.into(), code: code.to_string(), expires_at };
         (self.notify)(&notice.line());
         let records: Vec<(String, Vec<u8>)> = pairing_code::recipients(&i.chain, i.device).iter().filter_map(|to| pairing_code::seal(&notice, (i.device, &i.signing), to).ok().map(|r| (to.id().to_string(), r))).collect();
         if records.is_empty() {
@@ -378,6 +387,11 @@ impl Introductions {
             Ok(k) => k.user_id,
             Err(e) => return Over::Retry(format!("this machine could not read your account: {}", words(&e))),
         };
+        // A request whose name or OS cannot be shown safely is never shown,
+        // and nothing is opened for it.
+        let Some((name, os)) = shown(&i.chain, request) else {
+            return failed("a new machine asked to join under a name or OS that cannot be shown safely, or that reads like one already on your devices — nothing was opened; rename the new machine, then run gruntas setup on it again".into());
+        };
         let a = match PairA::new(PeerKind::SamePersonDevice, user, i.device) {
             Ok(a) => a,
             Err(e) => return failed(format!("the pairing could not start: {}", e.0)),
@@ -387,18 +401,26 @@ impl Introductions {
             Err(e) if e.code() == "pairing_open" => return Over::Elsewhere,
             Err(e) => return Over::Retry(format!("the pairing could not be opened: {}", words(&e))),
         };
-        self.set(PairingOffer { pairing: opened.id.clone(), code: a.code().to_string(), stage: OfferStage::Waiting, name: String::new(), os: String::new(), note: String::new() });
+        self.set(PairingOffer { pairing: opened.id.clone(), code: a.code().to_string(), stage: OfferStage::Waiting, name: name.clone(), os: os.clone(), note: String::new() });
         // Shown and relayed as a courtesy: a name or id that cannot be sealed
         // is an error `seal` returns (`pairing_code::fits`), never a panic.
-        self.show_code(&i, request, &opened, &a.code().to_string());
+        self.show_code(&i, (&name, &os), &opened, &a.code().to_string());
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.
-        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a))).unwrap_or_else(|_| Err("the pairing code panicked — nothing was added".into())) {
+        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a, (&name, &os)))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing code panicked — nothing was added".into()))) {
             Ok(s) => s,
-            Err(why) => {
+            Err(stopped) => {
                 let _ = i.api.end_pairing();
-                return failed(why);
+                return failed(match stopped {
+                    Stopped::Quiet(why) => why,
+                    // Said where the person is looking: the notification
+                    // that showed the code.
+                    Stopped::Said(why) => {
+                        (self.notify)(&why);
+                        why
+                    }
+                });
             }
         };
         // The reply went out with the user key in it: from here on the entry
@@ -423,74 +445,48 @@ impl Introductions {
         }
     }
 
-    /// From the hello to the reply: the new machine's confirmation checked
-    /// before the person is asked anything, then the reply sealed and sent.
-    fn seal_reply(&self, i: &Introducer, id: &str, a: PairA) -> Result<Sealed, String> {
+    /// From the hello to the reply: the new machine's confirmation checked,
+    /// its name and OS held to the ones shown beside the code, then the
+    /// reply sealed and sent. Nothing is asked: the code was the consent.
+    fn seal_reply(&self, i: &Introducer, id: &str, a: PairA, (shown_name, shown_os): (&str, &str)) -> Result<Sealed, Stopped> {
+        let quiet = |why: String| Stopped::Quiet(why);
         let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
-        let hello = self.wait_for(&i.api, id, Field::JoinerMessage)?;
-        let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| ended(None))?;
-        a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| ended(Some(e)))?;
-        let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation)?;
-        // A wrong code fails here: the pairing ends, and the person is asked
-        // nothing.
-        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| "the new machine's confirmation did not check — the code was wrong, or someone else tried it; nothing was added".to_string())?;
+        let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
+        let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet(ended(None)))?;
+        a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(ended(Some(e))))?;
+        let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation).map_err(quiet)?;
+        // A wrong code fails here: the pairing ends, and nothing is added.
+        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the new machine's confirmation did not check — the code was wrong, or someone else tried it; nothing was added".to_string()))?;
         let new = confirmed.device().clone();
         // The daemon's offer is to a machine that signed in, which pairs by
         // v1; a browser is added by a person at a terminal (`machines add`).
         if new.kind != Kind::Device {
-            return Err("the new device is not a machine — nothing was added; a browser is added with gruntas machines add".into());
+            return Err(quiet("the new device is not a machine — nothing was added; a browser is added with gruntas machines add".into()));
         }
-        // A name or OS with a character the list refuses (a bidirectional
-        // override, an invisible one) is never put in front of the person.
+        // The name and OS the confirmation's MAC covers are the new
+        // machine's own: anything but the ones shown beside the code means
+        // the code was typed somewhere else than the person was told.
+        if new.name != shown_name || new.os != shown_os {
+            return Err(Stopped::Said(format!("Pairing stopped: the machine that typed the code isn't '{shown_name} ({shown_os})'. Nothing was added.")));
+        }
+        // Checked on the request already, and again on what the MAC covers.
         if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
-            return Err("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into());
+            return Err(quiet("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into()));
         }
         let (name, os) = (printable(&new.name), printable(&new.os));
-        // Before the person is asked: a name that reads like a listed
-        // device's is the new machine's to change.
         if let Some(d) = i.chain.devices().iter().find(|d| confusable_names(&d.name, &new.name)) {
-            return Err(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; rename the new machine, then run `gruntas` on it again", printable(&d.name)));
+            return Err(quiet(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; rename the new machine, then run `gruntas` on it again", printable(&d.name))));
         }
-        self.ask(&i.api, id, &name, &os)?;
         let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
-        let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| e.0)?;
-        let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or("the new machine's entry carried no wrap for it")?;
+        let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
+        let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| quiet("the new machine's entry carried no wrap for it".into()))?;
         // The entries the verified chain was built from, with the new one.
         let mut all = i.entries.clone();
         all.extend(batch.entries.iter().cloned());
         let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public());
-        let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| ended(None))?;
-        send_reply(&i.api, id, &reply).map_err(|e| ended(Some(e)))?;
+        let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
+        send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
         Ok(Sealed { batch, entries: all, await_ack, name, os })
-    }
-
-    /// The question, asked once: told to clients, and answered by one of
-    /// them. The new machine is waited for meanwhile: a pairing that ended
-    /// is no longer worth a yes.
-    fn ask(&self, api: &Client, id: &str, name: &str, os: &str) -> Result<(), String> {
-        let deadline = Instant::now() + self.timing.wait;
-        {
-            let mut s = self.lock();
-            s.answer = None;
-            s.offer = Some(PairingOffer { pairing: id.into(), code: String::new(), stage: OfferStage::Confirm, name: name.into(), os: os.into(), note: String::new() });
-        }
-        loop {
-            let mut s = self.lock();
-            if let Some(yes) = s.answer.take() {
-                s.answered = true;
-                return if yes { Ok(()) } else { Err("not added — the new machine was told, and nothing reached your device list".into()) };
-            }
-            if Instant::now() > deadline {
-                return Err("no answer came in time — nothing was added".into());
-            }
-            let (guard, _) = self.changed.wait_timeout(s, self.timing.poll).unwrap_or_else(|e| e.into_inner());
-            drop(guard);
-            match api.show_pairing(id) {
-                Ok(p) if p.state != "dead" => {}
-                Err(e) if e.status == 0 => {}
-                _ => return Err("the pairing ended before you answered — nothing was added".into()),
-            }
-        }
     }
 
     /// The pairing read until `field` has arrived. A pairing that ended, or
