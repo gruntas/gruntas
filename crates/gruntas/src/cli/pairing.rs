@@ -886,11 +886,11 @@ fn no_host_after(ctx: &Ctx) -> Duration {
 /// of them opens.
 fn ask_hosts(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<Pairing, Error> {
     let name = clip(&device_name(ctx), pairing::MAX_NAME);
-    let request = match client.request_pairing(&name, os_name()) {
-        Ok(r) => r,
+    let (request, fresh) = match client.request_pairing(&name, os_name()) {
+        Ok(r) => (r, true),
         // One already recorded (the answer to an earlier try was lost, or
         // this very machine asked a moment ago): read it.
-        Err(e) if e.code() == "pairing_request_pending" => client.pairing_request()?,
+        Err(e) if e.code() == "pairing_request_pending" => (client.pairing_request()?, false),
         Err(e) if e.code() == "no_device_list" => {
             return Err(fail("no_device_list", "your account has no devices yet, so there is no machine to show a code — set this one up first with `gruntas`"));
         }
@@ -901,11 +901,12 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<Pair
     if request.machines_online == Some(false) {
         return Err(no_host());
     }
-    // Answered as it was made: a pairing is live for the person, so no host
+    // Answered as it was made (only a request made just now says so; one
+    // read back may be an old answer): a pairing is live for the person, so no host
     // is asked to open another. One this machine can join is joined; one
     // already joined (an earlier run stopped mid-join, or another machine)
     // is waited out, said now rather than as no machine online.
-    if request.state == PairingRequestState::PairingOpen {
+    if fresh && request.state == PairingRequestState::PairingOpen {
         return match open_now(client, spent)? {
             Some(open) => Ok(open),
             None => Err(fail("pairing_busy", "a pairing for your account is already under way, so your machines show no new code yet — it ends within 10 minutes; then run gruntas setup again")),
