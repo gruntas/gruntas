@@ -1261,8 +1261,6 @@ fn headless_vendor_not_signed_in_is_attention() {
     assert!(said.contains("\"event\":\"attention\"") && said.contains("login:claude"), "{said}");
 }
 
-pending!("OB06": server_ladder, server_path_from_login_shell);
-
 /// R-ONB-31, D17 (2): an agent in a session nobody watches, an agent known
 /// only by its marker, and a script are each refused with the line, before
 /// ssh runs or anything is installed. The same command from an attended
@@ -1297,7 +1295,6 @@ fn breaker_unattended_refused() {
     }
 }
 pending!("OB14": teammate_join_line);
-pending!("OB15": journey_budgets);
 
 // ---------------------------------------------------------------------------
 // The end screen (OB07; R-ONB-16, R-ONB-35, D19): setup, and bare `gruntas`
@@ -2416,4 +2413,148 @@ fn machine_added_announced() {
     notified(&laptop.sandbox, "desk joined (how unknown). Not you? gruntas machines remove desk");
     assert_eq!(joined_lines(&laptop.sandbox).len(), 2, "each once: {:?}", laptop.sandbox.notifications());
     drop(look);
+}
+
+// ---------------------------------------------------------------------------
+// The journey budgets (OB15; R-ONB-19, D10): the Goals table's counts for
+// every path the stand-in can run, held by CI, and no wait off a terminal
+// longer than 90 seconds. Golden transcripts sit in tests/fixtures/journeys;
+// `GRUNTAS_BLESS=1` rewrites them.
+// ---------------------------------------------------------------------------
+
+/// What a path put the person through: `(links, codes, questions)`, from the
+/// journey log, and every wait in it must be within D10's 90 seconds.
+fn budget(log: &Path) -> (usize, usize, usize) {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let count = |kind: &str| text.lines().filter(|l| l.split('\t').next() == Some(kind)).count();
+    for ms in text.lines().filter_map(|l| l.strip_prefix("wait\t")) {
+        assert!(ms.trim().parse::<u64>().unwrap() <= 90_000, "a wait over 90 seconds: {text}");
+    }
+    (count("link"), count("code"), count("question"))
+}
+
+/// A transcript as a person reads it: versions, codes, names and times
+/// normalised, and the links, the sandbox's own paths and the OS hidden.
+fn golden(b: &Sandbox, name: &str, said: &str) {
+    let mut text = normalise(said, &["first", "studio", "laptop"]).replace(&b.root.display().to_string(), "<root>").replace('\r', "");
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut words: Vec<String> = line.split(' ').map(String::from).collect();
+        for w in &mut words {
+            if w.starts_with("http://127.0.0.1") {
+                *w = "<link>".into();
+            }
+        }
+        let mut l = words.join(" ");
+        if let Some(at) = l.find(" · over your ssh") {
+            l = format!("  <name>   <os>{}", &l[at..]);
+        }
+        if let Some(at) = l.find("(the page shows ") {
+            l.truncate(at);
+            l.push_str("(the page shows <code>)");
+        }
+        out.push_str(l.trim_end());
+        out.push('\n');
+    }
+    text = out;
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journeys").join(format!("{name}.txt"));
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &text).unwrap();
+    }
+    let want = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("no golden transcript {}: run with GRUNTAS_BLESS=1", file.display()));
+    assert_eq!(text, want, "the {name} transcript changed (GRUNTAS_BLESS=1 rewrites it)");
+}
+
+/// First machine, off a terminal: one link, no code, no question. `marker`
+/// is how the run is told from a person's: an agent's marker (the first run
+/// returns at once) or ssh's (it waits, here two seconds).
+fn first_machine_off_terminal(name: &str, marker: (&str, &str)) {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new(name);
+    let run = |b: &Sandbox| {
+        let mut c = b.without_terminal(&api, &["setup", "--format", "human"]);
+        c.env(marker.0, marker.1).env("GRUNTAS_TEST_SETUP_WAIT_SECS", "2");
+        let log = b.journey_log(&mut c);
+        (piped(c), log)
+    };
+    let ((first, _, code, took), log) = run(&b);
+    assert_eq!(code, Some(3), "{first}");
+    assert!(took < Duration::from_secs(90), "{took:?}");
+    // The first aha: the person's own sessions, before the link.
+    assert!(first.find("Found on this machine").unwrap() < first.find("→ Sign in").unwrap(), "{first}");
+    golden(&b, name, &first);
+    approves(&r, &page_code(&first));
+    let ((again, err, code, took), _) = run(&b);
+    assert!(took < Duration::from_secs(90), "{took:?}");
+    assert_eq!(code, Some(0), "{again}{err}");
+    assert_eq!(budget(&log), (1, 0, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
+}
+
+#[test]
+fn journey_budgets() {
+    // First machine, copy prompt: an agent in a pipe. One paste, one link.
+    first_machine_off_terminal("budget-copy-prompt", ("CLAUDECODE", "1"));
+    // First machine, `ssh box 'curl … | bash'`: no marker but ssh's.
+    first_machine_off_terminal("budget-ssh", ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22"));
+
+    // First machine, local terminal: one link, no question.
+    {
+        let (r, api) = registry(Default::default());
+        let b = Sandbox::new("budget-terminal");
+        b.claude_signed_in();
+        let mut c = b.command(&api, &[]);
+        let log = b.journey_log(&mut c);
+        let mut t = wide(c);
+        signs_in(&r, &t);
+        says(&t, "Signed in. 'first' is set up to sync.");
+        ends(&mut t);
+        assert_eq!(budget(&log), (1, 0, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
+
+    // Another machine, way A: one command, no link, no code, no question.
+    {
+        let (_r, api) = registry(Default::default());
+        let b = Sandbox::new("budget-way-a");
+        listed_first(&b, &api);
+        let mut c = add_over_ssh(&b, &api, "studio");
+        let log = b.journey_log(&mut c);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(budget(&log), (0, 0, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
+        golden(&b, "budget-way-a", &said(&out));
+        studio_ready(&b, &api);
+    }
+
+    // Another machine, way B by copy prompt: one link, one code, no question.
+    // The stand-in's browser sign-in makes a new person, never the laptop's,
+    // so the link is counted on the first-machine paths above (the same
+    // sign-in) and this path starts signed in to the laptop's account, as
+    // `signed_in_owing` leaves it: the code and the questions are counted here.
+    {
+        let laptop = laptop("budget-b");
+        let b = signed_in_owing("budget-b", &laptop.api);
+        let log = b.root.join("journey.log");
+        let run = |args: &[&str], stdin: Option<&str>| {
+            let mut c = b.under_a_harness(&laptop.api, args);
+            c.env("GRUNTAS_TEST_JOURNEY_LOG", &log).env("GRUNTAS_TEST_SETUP_WAIT_SECS", "2");
+            if stdin.is_some() {
+                c.stdin(std::process::Stdio::piped());
+            }
+            c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = c.spawn().unwrap();
+            if let Some(code) = stdin {
+                child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            (out.status.code(), said(&out))
+        };
+        let (code, second) = run(&["setup", "--format", "human"], None);
+        assert_eq!(code, Some(3), "{second}");
+        assert!(second.contains(SHOWING), "{second}");
+        let (_, shown) = laptop.code(None, &mut Vec::new());
+        let (code, joined) = run(&["setup", "--code-stdin", "--format", "human"], Some(&shown));
+        assert_eq!(code, Some(0), "{joined}");
+        assert_eq!(budget(&log), (0, 1, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
 }

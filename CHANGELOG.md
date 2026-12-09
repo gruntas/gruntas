@@ -28,6 +28,13 @@ breaking changes may affect it without notice.
   end-to-end encrypted store, so the registry can't forge it; when that is
   missing the line says "how unknown". `gruntas status` shows the line until
   you've seen it there.
+- The README's install section is now the install line, a copy prompt to paste
+  into Claude Code or Codex, "Add a machine" (`gruntas machines add <host>`),
+  and a line on `gruntas setup` being safe to re-run. The plugin blocks and the
+  other ways to install moved to the docs. `prompt.md` and `GEMINI.md` are the
+  same five-line prompt plus one paragraph. CI now holds every first-run path
+  to its budget (links, codes and questions per path, and no wait off a
+  terminal over 90 seconds), with golden transcripts.
 - Setup keeps the server running after you log out, without asking and
   without sudo. It tries the user service with linger, then a passwordless
   `sudo -n` for linger, then a detached server with one `@reboot` crontab

@@ -1,0 +1,13 @@
+
+  <name>   <os> · over your ssh, nothing new listens
+
+  ✓ gruntas <version> installed
+  ✓ Joined as '<name>'. No code needed: it came through ssh.
+  studio: ✓ claude found
+  studio: ✓ codex found
+  studio: ✓ pi found
+  studio: This machine is set up.
+
+no machine of yours hosts a synced session or announces itself yet — `gruntas server start` on one hosts it
+
+  0 sessions are on their way to studio.   Remove: gruntas machines remove <name>
