@@ -236,7 +236,8 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             let site = site(req, "");
             auth::create_cli_authorization(a, req, &site)
         }
-        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, slug),
+        ("POST", ["v1", "cli", "authorizations", "approval"]) => auth::approve_cli_authorization(a, req),
+        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, req, slug),
         (_, ["_approve", "cli", "authorizations", "new"]) if get => auth::cli_authorization_page(a, req),
         ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, code, true),
         ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, code, false),

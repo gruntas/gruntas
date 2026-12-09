@@ -79,7 +79,7 @@ fn now() -> u64 {
 }
 
 /// What a person calls this machine's OS on the prompt A shows.
-fn os_name() -> &'static str {
+pub(super) fn os_name() -> &'static str {
     match std::env::consts::OS {
         "macos" => "macOS",
         "linux" => "Linux",
@@ -90,7 +90,7 @@ fn os_name() -> &'static str {
 }
 
 /// `s` cut to at most `max` bytes, on a character boundary.
-fn clip(s: &str, max: usize) -> String {
+pub(super) fn clip(s: &str, max: usize) -> String {
     let mut end = s.len().min(max);
     while !s.is_char_boundary(end) {
         end -= 1;

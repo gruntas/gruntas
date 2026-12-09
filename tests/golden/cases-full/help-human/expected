@@ -136,6 +136,7 @@ More
   artifacts claim     The long form of `gruntas claim`
   claim               Keep an anonymous upload past expiry
   setup               Set this machine up, or say where setup stands
+  enrol               The new machine's side of `gruntas machines add <host>`
   providers add       Add an instance, or sign one in
   providers list      List every instance, and whether it is ready
   providers next      Where a session goes when its account runs out

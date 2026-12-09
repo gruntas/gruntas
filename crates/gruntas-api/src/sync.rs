@@ -913,6 +913,24 @@ impl Client {
         Ok(self.call_as_device("PUT", "/key/device", Some(json!({})), ATTEMPTS, None)?.0)
     }
 
+    /// Way A (D15): this listed machine approves another machine's keyless
+    /// sign-in by its confirm code, for `device` — listed and machine-kind —
+    /// to collect. Signed twice by this device: the request, and the
+    /// approval itself (`enrol::approval_message`) over the code, the
+    /// device, this key's workspace and `expires_at` (Unix seconds).
+    pub fn approve_cli_authorization(&self, code: &str, device: &str, expires_at: u64, signature: &[u8]) -> Result<Value, Error> {
+        let body = json!({ "code": code, "device": device, "expires_at": expires_at, "signature": crate::client::hex(signature) });
+        Ok(self.call_as_device("POST", "/cli/authorizations/approval", Some(body), 1, None)?.0)
+    }
+
+    /// Way A's collection: the sign-in a listed machine approved for this
+    /// device, read with a request this device signs. Keyless — the machine
+    /// has no key until it collects one — and the registry hands the key
+    /// only to the device the approval names.
+    pub fn collect_cli_authorization(&self, slug: &str) -> Result<crate::types::CliAuthorization, Error> {
+        self.get_as_device(&format!("/cli/authorizations/{}", slug_path(slug)))
+    }
+
     /// Publishes this device's sealed announcement (R-HOST-3), or refreshes
     /// it, held for `ttl_seconds` (10 to 120; the registry refuses anything
     /// else rather than clamp it). Signed by this device, which must be the

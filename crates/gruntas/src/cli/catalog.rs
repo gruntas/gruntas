@@ -511,6 +511,11 @@ pub fn catalog(version: &str) -> Catalog {
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
             #[cfg(feature = "harness")]
             cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands"),
+            #[cfg(feature = "harness")]
+            Command {
+                flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it")],
+                ..cmd("enrol", "gruntas enrol --stdio", "The new machine's side of `gruntas machines add <host>`")
+            },
             Command {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
@@ -1620,6 +1625,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             #[cfg(feature = "harness")]
             "setup",
             #[cfg(feature = "harness")]
+            "enrol",
+            #[cfg(feature = "harness")]
             "providers",
             #[cfg(feature = "harness")]
             "sync",
@@ -1680,6 +1687,8 @@ pub const ALL_ONLY: &[&str] = &[
     "claim",
     #[cfg(feature = "harness")]
     "setup",
+    #[cfg(feature = "harness")]
+    "enrol",
     #[cfg(feature = "harness")]
     "providers",
     #[cfg(feature = "harness")]

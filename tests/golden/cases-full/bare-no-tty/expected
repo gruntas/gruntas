@@ -754,6 +754,20 @@ stdout:
       "hidden": true
     },
     {
+      "name": "enrol",
+      "usage": "gruntas enrol --stdio",
+      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "flags": [
+        {
+          "name": "stdio",
+          "type": "bool",
+          "default": "false",
+          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sessions",
       "usage": "gruntas sessions [--harness <name>] [--worktree <path>] [--limit N] [--all]",
       "summary": "List and read agent sessions on this machine",
@@ -3356,6 +3370,20 @@ tty:
       "name": "setup",
       "usage": "gruntas setup",
       "summary": "Set this machine up, or say where setup stands",
+      "hidden": true
+    },
+    {
+      "name": "enrol",
+      "usage": "gruntas enrol --stdio",
+      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "flags": [
+        {
+          "name": "stdio",
+          "type": "bool",
+          "default": "false",
+          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        }
+      ],
       "hidden": true
     },
     {
