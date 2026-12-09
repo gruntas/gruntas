@@ -536,7 +536,6 @@ fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
 pub(super) fn show_offer(ctx: &mut Ctx) {
     use gruntas_client::protocol::OfferStage;
     let ask_here = unattended(ctx) || (ctx.io.tty && ctx.io.stdin_tty && ctx.io.err_tty);
-    let _waited = super::journey::waiting();
     let deadline = Instant::now() + WAIT;
     let mut said_code = false;
     loop {
@@ -556,6 +555,7 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 said_code = true;
                 // The person walks to the new machine and types it: the
                 // question comes when its checks have passed.
+                let _waited = super::journey::waiting();
                 loop {
                     std::thread::sleep(POLL);
                     match gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION) {
@@ -577,6 +577,7 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 }
                 // The answer is carried out on the daemon's side: its
                 // outcome follows.
+                let _waited = super::journey::waiting();
                 for _ in 0..40 {
                     std::thread::sleep(POLL);
                     if let Ok(Some(o)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)

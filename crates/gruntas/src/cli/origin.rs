@@ -9,7 +9,9 @@ use super::Ctx;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// A harness's process, with someone watching it.
+    /// A harness's process, with someone watching it, as the harness
+    /// registered it.
+    #[allow(dead_code)] // built once the registration is read (OB12)
     AttendedAgent,
     /// A harness's process, with no one watching it.
     UnattendedAgent,
