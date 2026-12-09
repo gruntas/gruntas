@@ -1,7 +1,9 @@
 //! `gruntas enrol --stdio` (hidden; D15, R-ONB-26): the new machine's side
 //! of way A, which `gruntas machines add <host>` starts on it over ssh. The
 //! enrolment's JSON lines go over stdin and stdout and nothing else is
-//! written there; a failure is reported on stderr. The run itself is
+//! written there; a failure is reported on stderr, which reaches the other
+//! machine's terminal over ssh, so with no control characters (registry
+//! text is in it). The run itself is
 //! gruntas-client's `enrol::join`.
 
 use super::Ctx;
@@ -31,5 +33,5 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
         creds::save_credentials(&granted.token, &id).map(|_| ()).map_err(|e| e.to_string())
     };
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
-    enrol::join(&side, &mut stdin.lock(), &mut stdout.lock(), &mut save).map(|_| ()).map_err(|e| fail("enrol_failed", format!("{} — nothing more was added; run `gruntas machines add` again on the other machine", e.0)))
+    enrol::join(&side, &mut stdin.lock(), &mut stdout.lock(), &mut save).map(|_| ()).map_err(|e| fail("enrol_failed", format!("{} — run `gruntas machines add` again on the other machine to finish", enrol::printable(&e.0))))
 }

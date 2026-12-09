@@ -125,11 +125,13 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
         }
         std::thread::sleep(side.poll);
     };
-    save(&granted).map_err(Failed)?;
+    // Held to A's person before it is kept: a key for anyone else is
+    // dropped, and whatever this machine held before stays.
     let keyed = Client::new(side.api, &granted.token).signed_by(signer()?);
     if keyed.user_id()? != accepted.user_id {
         return Err(Failed("the key the registry handed over is another person's".into()));
     }
+    save(&granted).map_err(Failed)?;
     keyed.claim_key_device()?;
 
     let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
