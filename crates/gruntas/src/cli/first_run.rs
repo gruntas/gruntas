@@ -33,8 +33,9 @@ pub(super) struct State {
     /// the answer: its no is in `server.declined`, so only an
     /// `always_on_asked` without it is an older gruntas's question.
     server_asked: bool,
-    /// The recovery kit was offered once, made or put off: not offered again
-    /// (`gruntas machines recovery` makes one, and the reminder stays).
+    /// An older gruntas offered the recovery kit here; setup no longer does
+    /// (R-ONB-10), and the field is only read back.
+    #[allow(dead_code)]
     kit_offered: bool,
     /// Setup ran to its end once, ready: bare `gruntas` shows the overview
     /// from then on and never re-offers sign-in.
@@ -119,11 +120,54 @@ pub(super) fn model_step(ctx: &mut Ctx) -> bool {
     }
 }
 
-/// The lines bare `gruntas` puts under its overview: the most important
-/// problem with this setup and its fix (D9), and the recovery-kit reminder
-/// while the person has fewer than two machines (D5). From the disk alone.
-pub(super) fn overview_lines(ctx: &Ctx) -> Vec<String> {
+/// The lines that need attention on the end screen: the most important
+/// problem with this setup and its fix (D9), and the recovery-kit reminder,
+/// which waits for this machine's first synced session and the person having
+/// fewer than two machines (R-ONB-10, D3). From the disk alone.
+pub(super) fn attention(ctx: &Ctx) -> Vec<String> {
     super::health::top_problem(ctx).into_iter().chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string())).collect()
+}
+
+/// The screen setup, and bare `gruntas` once setup has run, end on
+/// (R-ONB-16, D19): at most 15 lines. Who is signed in and this machine's
+/// name, `Running now` across the person's machines (the registry asked once,
+/// and said nothing of when it does not answer), what needs attention, and
+/// the two next commands.
+pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
+    const MAX: usize = 15;
+    let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
+    let mut lines = Vec::new();
+    let machine = super::health::Machine::here(ctx, signed_in);
+    lines.push(match (&machine, signed_in) {
+        (super::health::Machine::Registered { name, .. }, _) => format!("Signed in · this machine is {name}"),
+        (_, true) => "Signed in".to_string(),
+        (_, false) => "Working on this machine only. Sign in any time: gruntas login".to_string(),
+    });
+    lines.push(String::new());
+    let now = if signed_in { super::agents::running(ctx, 5).unwrap_or_default() } else { Vec::new() };
+    if now.is_empty() {
+        lines.push("No agents running yet".to_string());
+    } else {
+        lines.push("Running now".to_string());
+        for r in &now {
+            let summary = if r.summary.is_empty() { String::new() } else { format!("  {}", clip(&r.summary, 40)) };
+            lines.push(format!("  {}  {}{}  {}  {} ago", r.project, r.harness, summary, r.machine, super::agents::span(r.quiet)));
+        }
+    }
+    let attention = attention(ctx);
+    if !attention.is_empty() {
+        lines.push(String::new());
+        lines.extend(attention.into_iter().take(2));
+    }
+    lines.push(String::new());
+    lines.push("  gruntas run claude".to_string());
+    lines.push("  gruntas machines add <host>".to_string());
+    lines.truncate(MAX);
+    lines
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
 }
 
 /// A registration left owed — signed in, then stopped or failed — taken up:
@@ -250,21 +294,6 @@ pub(super) fn server_step(ctx: &mut Ctx) {
         server(ctx);
         state.always_on_asked = true;
         state.server_asked = true;
-        save(ctx, &state);
-    }
-}
-
-/// The recovery kit, offered once (D5). Only a machine that is on a device
-/// list has a kit to offer on it: one that never signed in is reminded the
-/// day it does. Cancelled or failed it is said, and the reminder stays in
-/// the overview while it is due.
-pub(super) fn kit_step(ctx: &mut Ctx) {
-    let mut state = load(ctx);
-    if !state.kit_offered && recovery::reminder_due_here(ctx) {
-        if let Err(e) = recovery::offer_kit(ctx) {
-            ctx.warn(&format!("no recovery kit was made: {} — `gruntas machines recovery` makes one", e.fix()));
-        }
-        state.kit_offered = true;
         save(ctx, &state);
     }
 }

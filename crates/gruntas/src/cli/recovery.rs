@@ -75,6 +75,10 @@ pub(super) fn reminder_due(chain: &Chain) -> bool {
 /// reminder.
 pub(super) fn reminder_due_here(ctx: &Ctx) -> bool {
     let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return false };
+    // Nothing is at risk before this machine has synced a session (R-ONB-10).
+    if !gruntas_harness::sync::status_store::published_here(&home) {
+        return false;
+    }
     matches!(gruntas_client::keystore::Keystore::new(&home).device_list(), Ok(Some(chain)) if reminder_due(&chain))
 }
 
@@ -585,13 +589,6 @@ fn old_kit(ctx: &mut Ctx, chain: &Chain) -> Result<Option<RecoveryDevice>, Error
 
 pub(super) fn new_kit(ctx: &mut Ctx) -> Result<(), Error> {
     make_kit(ctx, false).map(|_| ())
-}
-
-/// The first machine's setup offers the kit: the same as `recovery new` on a
-/// list without one, with the D5 words and a one-key later. Whether one was
-/// made.
-pub(super) fn offer_kit(ctx: &mut Ctx) -> Result<bool, Error> {
-    make_kit(ctx, true)
 }
 
 fn make_kit(ctx: &mut Ctx, offered: bool) -> Result<bool, Error> {

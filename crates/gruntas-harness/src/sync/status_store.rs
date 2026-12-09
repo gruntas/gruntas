@@ -79,6 +79,8 @@ pub struct Publisher {
     /// times.
     log: Vec<(u64, Vec<Change>)>,
     log_of: Option<(usize, String, String)>,
+    /// The first publish is on disk (R-ONB-10).
+    recorded: bool,
 }
 
 /// How long a failed publish rests before it is tried again: a presence
@@ -132,11 +134,25 @@ fn refused(r: &Refusal) -> Failed {
     (r.code().to_string(), r.to_string())
 }
 
+/// Where gruntas's home records that this machine has published a session.
+pub const FIRST_PUBLISH_FILE: &str = "first-publish";
+
+/// Whether this machine has published a session (R-ONB-10): the marker is
+/// in `home`.
+pub fn published_here(home: &std::path::Path) -> bool {
+    home.join(FIRST_PUBLISH_FILE).is_file()
+}
+
+/// Records the first publish in `home`; whether it is kept.
+fn record_first_publish(home: &std::path::Path) -> bool {
+    published_here(home) || std::fs::create_dir_all(home).and_then(|()| std::fs::write(home.join(FIRST_PUBLISH_FILE), b"")).is_ok()
+}
+
 impl Publisher {
     /// A publisher whose signing key is in `home`'s keystore (gruntas's
     /// home, `~/.gruntas`).
     pub fn new(home: Option<PathBuf>) -> Publisher {
-        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None }
+        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false }
     }
 
     /// The daemon's change log as it now stands, oldest first (its last 24
@@ -204,6 +220,13 @@ impl Publisher {
         let owed = self.head_owed;
         mine.conflicted = false;
         let sessions = mine.write_sessions(board, a, now);
+        // The first session this machine publishes is kept on disk: the
+        // recovery-kit reminder waits for it (R-ONB-10).
+        if !self.recorded && !mine.written.is_empty() {
+            if let Some(home) = &self.home {
+                self.recorded = record_first_publish(home);
+            }
+        }
         let log = mine.write_log(&self.log, a, now);
         let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
         if head.is_ok() {
