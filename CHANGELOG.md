@@ -21,6 +21,13 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- Every machine that joins your account is announced on each of your
+  machines running the server: "studio joined (ssh, by Claude Code in session
+  …). Not you? gruntas machines remove studio", or "(code)" for one added
+  with a code. The machine that added it signs how and by whom into your
+  end-to-end encrypted store, so the registry can't forge it; when that is
+  missing the line says "how unknown". `gruntas status` shows the line until
+  you've seen it there.
 - Setup keeps the server running after you log out, without asking and
   without sudo. It tries the user service with linger, then a passwordless
   `sudo -n` for linger, then a detached server with one `@reboot` crontab

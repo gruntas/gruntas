@@ -59,6 +59,7 @@ use gruntas_client::pairing::{PairA, PeerKind};
 use gruntas_client::pairing_join::Field;
 use gruntas_client::pairing_payload;
 use gruntas_client::protocol::{OfferStage, PairingOffer};
+use gruntas_client::store::joined::{By, How};
 use gruntas_client::user_key::UserKeys;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -437,6 +438,13 @@ impl Introductions {
         {
             eprintln!("gruntas: the device list could not be kept after adding a machine: {e}");
         }
+        // Announced on every machine (R-ONB-32): how, beside the entry. Who
+        // typed the code is the new machine's to know, not this one's.
+        if posted.is_ok()
+            && let Err(e) = super::joins::announce(&i.api, &i.keys, &i.chain, i.device, &i.signing, sealed.added, How::Code, By::Unknown)
+        {
+            eprintln!("gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}");
+        }
         let (name, os) = (sealed.name, sealed.os);
         match (acked, posted) {
             (Ok(_), Ok(())) => Over::Added(name, os),
@@ -486,7 +494,8 @@ impl Introductions {
         let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public());
         let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
         send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
-        Ok(Sealed { batch, entries: all, await_ack, name, os })
+        let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);
+        Ok(Sealed { batch, entries: all, await_ack, name, os, added: (new.id(), added) })
     }
 
     /// The pairing read until `field` has arrived. A pairing that ended, or
@@ -523,6 +532,8 @@ struct Sealed {
     await_ack: gruntas_client::pairing::AwaitAck,
     name: String,
     os: String,
+    /// The new device and the seq of its add entry.
+    added: (DeviceId, u64),
 }
 
 fn now() -> u64 {
@@ -530,7 +541,7 @@ fn now() -> u64 {
 }
 
 /// `s` without control characters: it is printed on a terminal.
-fn printable(s: &str) -> String {
+pub(crate) fn printable(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 

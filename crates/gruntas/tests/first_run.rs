@@ -1262,7 +1262,6 @@ fn headless_vendor_not_signed_in_is_attention() {
 }
 
 pending!("OB06": server_ladder, server_path_from_login_shell);
-pending!("OB13b": machine_added_announced);
 
 /// R-ONB-31, D17 (2): an agent in a session nobody watches, an agent known
 /// only by its marker, and a script are each refused with the line, before
@@ -2291,4 +2290,130 @@ fn a_home_begun_under_the_old_flow_resumes_where_it_was() {
     says(&t, "→ Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
+}
+
+/// One of the person's machines running the server, looking out for
+/// machines joining its list as its publisher does with each refresh
+/// (R-ONB-32): the list read and verified every 100 ms, lines notified
+/// through `sandbox`'s notifier and kept in its home, where `gruntas status`
+/// reads them. Returns once its first look has taken the list as it is.
+struct Lookout {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Lookout {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.thread.take().map(|t| t.join());
+    }
+}
+
+fn lookout(sandbox: &Sandbox, token: &str, api: &str, grace: Duration) -> Lookout {
+    use gruntas_client::device_chain::{Chain, SignedEntry};
+    use gruntas_client::e2e::unhex;
+    use gruntas_harness::sync::joins::{Watcher, FILE};
+    let home = sandbox.root.join("home/.gruntas");
+    let store = sandbox.keystore();
+    let machine = Machine { token: token.into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
+    let keys = store.user_keys().unwrap().unwrap();
+    let notifier = sandbox.root.join("bin/notify-send");
+    let mut watcher = Watcher::new(Some(home.clone()), Box::new(move |line: &str| {
+        let _ = Command::new(&notifier).arg(line).status();
+    }))
+    .with_grace(grace);
+    let client = machine.client(api);
+    let me = machine.key.id();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(served) = client.device_list_all() {
+                    let entries: Vec<SignedEntry> = served.entries.iter().map(|e| SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap()).unwrap()).collect();
+                    let chain = Chain::verify(&entries, None).unwrap();
+                    watcher.look(&client, &keys, &chain, me);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+    let deadline = Instant::now() + WAIT;
+    while !home.join(FILE).exists() {
+        assert!(Instant::now() < deadline, "the lookout never took the list up");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Lookout { stop, thread: Some(thread) }
+}
+
+/// The lines `sandbox`'s notifier showed that announce a machine joining.
+fn joined_lines(sandbox: &Sandbox) -> Vec<String> {
+    sandbox.notifications().into_iter().filter(|l| l.contains(" joined (")).collect()
+}
+
+/// R-ONB-32, D17 (4): a machine added either way is announced on the
+/// person's machines running the server, once, with how and by whom from
+/// the event the adding machine signed; `gruntas status` shows the line
+/// until it is seen. A machine on the list before the look-out started is
+/// not announced, and one added with no event reads "how unknown".
+#[test]
+fn machine_added_announced() {
+    // Way A: an agent in an attended session adds studio over ssh.
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("announced-a");
+    listed_first(&b, &api);
+    // A short grace: the event is written as the entry is posted, before
+    // B's setup runs.
+    let look = lookout(&b, WAY_A_KEY, &api, Duration::from_secs(5));
+    let out = add_over_ssh(&b, &api, "studio").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let line = "studio joined (ssh, by Claude Code in session s-Attended). Not you? gruntas machines remove studio";
+    notified(&b, line);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(joined_lines(&b), [line], "once, and never the machine that was there");
+    // Seen with the look-out still running, which never brings it back.
+    let status = |b: &Sandbox| said(&b.without_terminal(&api, &["status", "--format", "human"]).output().unwrap());
+    assert!(status(&b).contains(line), "gruntas status shows it");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!status(&b).contains(line), "until it is seen");
+    drop(look);
+
+    // Way B: the code the laptop showed, piped on the new machine.
+    let laptop = laptop("announced-b");
+    let look = lookout(&laptop.sandbox, "krowk_sk_first#laptop", &laptop.api, Duration::from_secs(2));
+    let b = signed_in_owing("announced-b", &laptop.api);
+    let out = b.without_terminal(&laptop.api, &["setup", "--format", "human"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    let (_, code) = laptop.code(None, &mut Vec::new());
+    let mut second = b.command(&laptop.api, &["setup", "--code-stdin", "--format", "human"]);
+    second.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = second.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let line = "first joined (code). Not you? gruntas machines remove first";
+    notified(&laptop.sandbox, line);
+
+    // A machine whose add entry came with no event: how unknown.
+    {
+        use gruntas_client::device_chain::{Change, Kind, Subject};
+        use gruntas_client::e2e::{hex, DeviceKey, SigningKey};
+        let store = laptop.sandbox.keystore();
+        let user = store.user_keys().unwrap().unwrap().newest().clone();
+        let served = laptop.machine.client(&laptop.api).device_list_all().unwrap();
+        let entries: Vec<gruntas_client::device_chain::SignedEntry> = served.entries.iter().map(|e| gruntas_client::device_chain::SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+        let chain = gruntas_client::device_chain::Chain::verify(&entries, None).unwrap();
+        let desk = Subject { kind: Kind::Device, name: "desk".into(), os: "Linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() };
+        let (_, batch) = chain.batch(&user, vec![Change::Add(desk)], laptop.machine.key.id(), &laptop.machine.signing(), unix_now()).unwrap();
+        let post = gruntas_api::sync::ListPost {
+            entries: batch.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+            links: batch.links.iter().map(|l| hex(l)).collect(),
+            wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+            start_over: false,
+        };
+        laptop.machine.client(&laptop.api).append_device_list(&post).unwrap();
+    }
+    notified(&laptop.sandbox, "desk joined (how unknown). Not you? gruntas machines remove desk");
+    assert_eq!(joined_lines(&laptop.sandbox).len(), 2, "each once: {:?}", laptop.sandbox.notifications());
+    drop(look);
 }

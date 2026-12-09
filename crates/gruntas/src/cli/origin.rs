@@ -95,6 +95,25 @@ pub fn of(ctx: &Ctx) -> Origin {
     classify(&registered(ctx.io.env), ctx.io.env, ctx.io.stdin_tty, ctx.io.err_tty)
 }
 
+/// Who added a machine, for its announcement (R-ONB-32): the person, or
+/// the agent and its session that the plugin registered on this command's
+/// ancestor line.
+#[cfg(all(feature = "harness", unix))]
+pub fn by(ctx: &Ctx, origin: Origin) -> gruntas_client::store::joined::By {
+    use gruntas_client::store::joined::By;
+    match origin {
+        Origin::Person => By::Person,
+        Origin::AttendedAgent | Origin::UnattendedAgent => match crate::mcp::enclosing_sessions(ctx.io.env).first() {
+            Some(r) => By::Agent {
+                harness: serde_json::to_value(r.harness).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+                session: r.session_id.clone(),
+            },
+            None => By::Agent { harness: String::new(), session: String::new() },
+        },
+        Origin::Script => By::Unknown,
+    }
+}
+
 /// Every session the plugin registered whose harness process is among this
 /// command's ancestors, as the agent its attendance makes it.
 #[cfg(all(feature = "harness", unix))]
