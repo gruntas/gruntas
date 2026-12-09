@@ -143,7 +143,16 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         }
     }
     if !version_less(VERSION, &latest) {
-        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest }), &format!("gruntas {VERSION} is the latest release"));
+        // The plugin may have moved on without gruntas (R-ONB-7).
+        #[cfg(feature = "harness")]
+        let plugins = super::plugins::update(ctx);
+        #[cfg(not(feature = "harness"))]
+        let plugins: Vec<String> = Vec::new();
+        let mut human = format!("gruntas {VERSION} is the latest release");
+        for line in &plugins {
+            human.push_str(&format!("\n{line}"));
+        }
+        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest, "plugins": plugins }), &human);
     }
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
@@ -160,8 +169,16 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
-    let human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
-    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced }), &human)
+    // The plugin in each harness that has it, updated with it (R-ONB-7).
+    #[cfg(feature = "harness")]
+    let plugins = super::plugins::update(ctx);
+    #[cfg(not(feature = "harness"))]
+    let plugins: Vec<String> = Vec::new();
+    let mut human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
+    for line in &plugins {
+        human.push_str(&format!("\n{line}"));
+    }
+    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced, "plugins": plugins }), &human)
 }
 
 fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
