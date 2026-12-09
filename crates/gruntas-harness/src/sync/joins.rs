@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 
 /// The file under gruntas's home what was announced is kept in.
 pub const FILE: &str = "machines-joined.json";
+/// Held while the file is read and written again.
+const LOCK: &str = "machines-joined.lock";
 /// How long a new machine's announcement is waited for before the line
 /// says `how unknown`.
 pub const GRACE: Duration = Duration::from_secs(120);
@@ -110,6 +112,8 @@ fn read(home: &std::path::Path) -> Option<Kept> {
 /// The file read again, changed by `change` and written: the daemon and
 /// `gruntas status` each change only their own part of what is there now.
 fn update(home: &std::path::Path, change: impl FnOnce(&mut Kept)) {
+    // Held from the read to the write, so neither loses the other's change.
+    let _held = crate::usage::lock(&home.join(LOCK)).map_err(|e| eprintln!("gruntas: the machines that joined are kept unlocked: {e}"));
     let mut kept = read(home).unwrap_or_default();
     change(&mut kept);
     let over = kept.unseen.len().saturating_sub(UNSEEN);
