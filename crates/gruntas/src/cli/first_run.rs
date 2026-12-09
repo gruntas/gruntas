@@ -136,34 +136,36 @@ pub(super) fn attention(ctx: &Ctx) -> Vec<String> {
 pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     const MAX: usize = 15;
     let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
-    let mut lines = Vec::new();
+    let mut top = Vec::new();
     let machine = super::health::Machine::here(ctx, signed_in);
-    lines.push(match (&machine, signed_in) {
-        (super::health::Machine::Registered { name, .. }, _) => format!("Signed in · this machine is {name}"),
+    top.push(match (&machine, signed_in) {
+        (super::health::Machine::Registered { name, .. }, _) => format!("Signed in · this machine is {}", clip(name, 40)),
         (_, true) => "Signed in".to_string(),
         (_, false) => "Working on this machine only. Sign in any time: gruntas login".to_string(),
     });
-    lines.push(String::new());
+    top.push(String::new());
     let now = if signed_in { super::agents::running(ctx, 5).unwrap_or_default() } else { Vec::new() };
     if now.is_empty() {
-        lines.push("No agents running yet".to_string());
+        top.push("No agents running yet".to_string());
     } else {
-        lines.push("Running now".to_string());
+        top.push("Running now".to_string());
         for r in &now {
+            // Each part clipped, so a row is one line on a narrow terminal.
             let summary = if r.summary.is_empty() { String::new() } else { format!("  {}", clip(&r.summary, 40)) };
-            lines.push(format!("  {}  {}{}  {}  {} ago", r.project, r.harness, summary, r.machine, super::agents::span(r.quiet)));
+            top.push(format!("  {}  {}{}  {}  {} ago", clip(&r.project, 32), clip(&r.harness, 12), summary, clip(&r.machine, 20), super::agents::span(r.quiet)));
         }
     }
-    let attention = attention(ctx);
+    let attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
     if !attention.is_empty() {
-        lines.push(String::new());
-        lines.extend(attention.into_iter().take(2));
+        top.push(String::new());
+        top.extend(attention);
     }
-    lines.push(String::new());
-    lines.push("  gruntas run claude".to_string());
-    lines.push("  gruntas machines add <host>".to_string());
-    lines.truncate(MAX);
-    lines
+    // The two next commands always fit: the middle gives way.
+    top.truncate(MAX - 3);
+    top.push(String::new());
+    top.push("  gruntas run claude".to_string());
+    top.push("  gruntas machines add <host>".to_string());
+    top
 }
 
 fn clip(s: &str, n: usize) -> String {

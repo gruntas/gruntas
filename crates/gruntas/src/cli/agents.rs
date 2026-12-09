@@ -72,7 +72,11 @@ pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>);
 /// its cache in gruntas's home); the devices whose board did not open; and
 /// what was said of the read as a whole.
 fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
-    let api = signed(ctx, k, what)?;
+    read_with(ctx, k, signed(ctx, k, what)?)
+}
+
+/// `read` through `api`.
+fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> {
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
@@ -177,7 +181,10 @@ fn project_name(project: &str) -> String {
 /// here, or the registry not answering.
 pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
     let k = keys(ctx).ok()?;
-    let (_, (machines, ..)) = read(ctx, &k, "gruntas").ok()?;
+    // Bare `gruntas` is not held up by a registry that is slow: each call
+    // gives up after two seconds, and the screen says nothing of it.
+    let api = signed(ctx, &k, "gruntas").ok()?.deadline(std::time::Duration::from_secs(2));
+    let (_, (machines, ..)) = read_with(ctx, &k, api).ok()?;
     let now = jiff::Timestamp::now();
     let (tree, _) = tree(&machines, None, now);
     let mut rows: Vec<Running> = Vec::new();

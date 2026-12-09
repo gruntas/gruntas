@@ -222,10 +222,11 @@ impl Publisher {
         let sessions = mine.write_sessions(board, a, now);
         // The first session this machine publishes is kept on disk: the
         // recovery-kit reminder waits for it (R-ONB-10).
-        if !self.recorded && !mine.written.is_empty() {
-            if let Some(home) = &self.home {
-                self.recorded = record_first_publish(home);
-            }
+        if !self.recorded
+            && !mine.written.is_empty()
+            && let Some(home) = &self.home
+        {
+            self.recorded = record_first_publish(home);
         }
         let log = mine.write_log(&self.log, a, now);
         let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
