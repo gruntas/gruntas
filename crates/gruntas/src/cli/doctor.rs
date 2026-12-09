@@ -195,7 +195,7 @@ fn pricing_check(ctx: &Ctx) -> Value {
     };
     let mut v = json!({ "name": "pricing", "status": status, "message": fresh.describe(now) });
     if status == "warn" {
-        v["hint"] = json!("run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day");
+        v["hint"] = json!("run `gruntas pricing refresh`, or `gruntas sessions`, which refreshes prices once a day");
     }
     if let Some(d) = fresh.age_days(now) {
         v["age_days"] = json!(d);

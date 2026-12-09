@@ -165,10 +165,10 @@ fn post_init(client: Client, me: &Me, batch: &Batch, start_over: bool) -> Result
 }
 
 pub(super) fn init(ctx: &mut Ctx) -> Result<(), Error> {
-    need_person(ctx, "`gruntas sync init` shows your recovery kit", false)?;
+    need_person(ctx, "`gruntas` shows your recovery kit", false)?;
     let home = chain::home(ctx)?;
     if !ctx.f.start_over {
-        refuse_if_set_up(ctx, "sync is set up on this machine already — `gruntas sync status` shows its device list. Only if every device and the kit are lost, or the kit alone: `gruntas sync init --start-over`")?;
+        refuse_if_set_up(ctx, "sync is set up on this machine already — `gruntas machines` shows its device list. Only if every device and the kit are lost, or the kit alone: `gruntas sync init --start-over`")?;
     }
     let old = if ctx.f.start_over { held_old(ctx)? } else { None };
     let action = if ctx.f.start_over { LoginAction::StartOver } else { LoginAction::Login };
@@ -177,7 +177,7 @@ pub(super) fn init(ctx: &mut Ctx) -> Result<(), Error> {
         return finish_start_over(ctx, client, aside, served);
     }
     if !served.is_empty() && !ctx.f.start_over {
-        return Err(fail("chain_exists", "you already have a device list — add this machine from one of your devices with `gruntas sync join`, or back in with the kit's words with `gruntas sync recover`. Only if every device and the kit are lost: `gruntas sync init --start-over`"));
+        return Err(fail("chain_exists", "you already have a device list — add this machine from one of your devices (`gruntas machines add` there, then `gruntas` here), or back in with the kit's words with `gruntas sync recover`. Only if every device and the kit are lost: `gruntas sync init --start-over`"));
     }
     let start_over = ctx.f.start_over && !served.is_empty();
     if start_over {
@@ -291,7 +291,7 @@ fn init_summary(name: &str, start_over: bool, kept: bool, count: Option<&reseal:
     let sessions = count.map(|c| format!("; old sessions: {}", resealed(c))).unwrap_or_default();
     let with_kit = if kept { " and your recovery kit" } else { "" };
     match (start_over, kept) {
-        (true, _) => format!("started over: a new device list with '{name}'{with_kit}; pair your other devices again with `gruntas sync join`{sessions}"),
+        (true, _) => format!("started over: a new device list with '{name}'{with_kit}; pair your other devices again with `gruntas` on each and `gruntas machines add` here{sessions}"),
         (false, true) => format!("sync is set up: '{name}' is your first device, and your recovery kit is on the list"),
         (false, false) => format!("sync is set up: '{name}' is your first device"),
     }
@@ -325,7 +325,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
         fail(&e.code(), format!("{} — automatic sync is off until sync is set up here", e.fix()))
     })?;
     let me = Me::load(ctx)?;
-    let client = super::sync::keyed_client(ctx, "`gruntas sync status`")?;
+    let client = super::sync::keyed_client(ctx, "`gruntas machines`")?;
     let v = match chain::verified(ctx, &client, &me) {
         Ok(v) => v,
         // Only the network or the registry's own failure reads as offline:
@@ -508,7 +508,7 @@ fn read_kit(ctx: &mut Ctx, prompt: &str) -> Result<Option<RecoveryKit>, Error> {
 /// that reads like it (`confusable_names`).
 fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
     if chain.devices().iter().any(|d| d.id() == me.device.id()) {
-        return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas sync status` here instead"));
+        return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas machines` here instead"));
     }
     let subject = this_subject(ctx, &me.device, &me.signing);
     if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &subject.name)) {
@@ -542,7 +542,7 @@ pub(super) fn recover(ctx: &mut Ctx) -> Result<(), Error> {
     let rdev = read_kit(ctx, "Recovery kit (12 words):")?.ok_or_else(|| fail("bad_recovery_kit", "no words were entered, so nothing was done"))?.device();
     let (client, entries) = chain::signed_in_list(ctx, LoginAction::Login)?;
     if entries.is_empty() {
-        return Err(fail("no_device_list", "you have no device list to recover — `gruntas sync init` sets sync up"));
+        return Err(fail("no_device_list", "you have no device list to recover — `gruntas` sets sync up"));
     }
     // A new machine keeps no list yet: the whole of it, verified from seq 0.
     let chain = Chain::verify(&entries, None).map_err(|e| fail("device_list_refused", format!("{} — nothing was changed", e.0)))?;

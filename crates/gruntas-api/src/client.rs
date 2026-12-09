@@ -226,7 +226,7 @@ impl Client {
         }
         let id = self.verify_key()?.user_id;
         if id.is_empty() {
-            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas auth login`"));
+            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas login`"));
         }
         let _ = self.user.set(id.clone());
         Ok(id)
@@ -433,7 +433,7 @@ impl Client {
 
     pub(crate) fn device_signer(&self) -> Result<&dyn RequestSigner, Error> {
         self.signer.as_deref().ok_or_else(|| {
-            fail("device_signature_missing", "this call acts as this machine's device and needs its signing key — set sync up on this machine first: `gruntas sync init`, `gruntas sync join` or `gruntas sync recover`")
+            fail("device_signature_missing", "this call acts as this machine's device and needs its signing key — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)")
         })
     }
 
@@ -1020,18 +1020,18 @@ fn fix_for(code: &str, status: u16) -> String {
         "chunk_exists" => "this session already has that chunk, and its log is append-only — list the session's chunks and continue from the last ready index + 1, chained onto that chunk",
         "chunk_limit_reached" => "this session's log holds as many chunks as one may — start a new session",
         "session_limit_reached" => "this workspace holds as many synced sessions as one may — report it if you need more",
-        "approval_expired" => "the new device's request lapsed before it was approved — run `gruntas sync join` on it again",
-        "already_approved" => "this device has already been approved — run `gruntas sync join` on it to collect its key, if it has not",
+        "approval_expired" => "the new device's request lapsed before it was approved — run `gruntas` on the new machine again",
+        "already_approved" => "this device has already been approved — run `gruntas` on it to collect its key, if it has not",
         // Registering the same device key again is refused until the owner
         // resets sync, which clears the slate for every device it revoked;
         // `recover` alone keeps the revoked key and cannot help.
-        "device_revoked" => "this device was revoked or removed from your device list — pair it again with `gruntas sync join` from a device on the list",
+        "device_revoked" => "this device was revoked or removed from your device list — pair it again by running `gruntas` on it, then `gruntas machines add` on a device on the list",
         "lease_held" => "another device holds this session's lease — send it commands through that device, or wait for the lease to lapse",
         "lease_stale" => "this device does not hold the session's lease — another device took it, it lapsed, or the token is not the holder's; acquire it again before writing",
-        "key_has_no_device" => "this key speaks for no device yet — set sync up on this machine first: `gruntas sync init`, `gruntas sync join` or `gruntas sync recover`",
+        "key_has_no_device" => "this key speaks for no device yet — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)",
         "signature_stale" => "the request was signed more than 5 minutes from the registry's clock — check this machine's clock",
         "too_many_requests" => "the registry is limiting these calls for a moment — wait out its Retry-After (about a minute) and try again",
-        "device_mismatch" => "the request is signed by a device other than the one it names or the one this key speaks for — a device acts only for itself: use this machine's own key (unset a GRUNTAS_TOKEN copied from another machine, or run `gruntas auth login` here)",
+        "device_mismatch" => "the request is signed by a device other than the one it names or the one this key speaks for — a device acts only for itself: use this machine's own key (unset a GRUNTAS_TOKEN copied from another machine, or run `gruntas login` here)",
         "method_not_allowed" => {
             "the registry does not answer that HTTP method — read the Allow header on this response, if it carries one, for the methods it does"
         }

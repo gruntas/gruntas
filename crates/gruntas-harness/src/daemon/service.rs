@@ -121,7 +121,7 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
     format!(
         "{written}. `gruntas server uninstall` removes it.\n\
          [Unit]\n\
-         Description=gruntas host: agent sessions that outlive the terminal\n\
+         Description=gruntas server: agent sessions that outlive the terminal\n\
          \n\
          [Service]\n\
          Type=simple\n\

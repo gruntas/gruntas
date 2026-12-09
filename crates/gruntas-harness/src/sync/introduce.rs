@@ -313,13 +313,13 @@ impl Introductions {
         // A name or OS with a character the list refuses (a bidirectional
         // override, an invisible one) is never put in front of the person.
         if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
-            return Err("the new machine's name or OS has characters that cannot be shown safely — nothing was added; on the new machine run gruntas sync join --name <another name>".into());
+            return Err("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into());
         }
         let (name, os) = (printable(&new.name), printable(&new.os));
         // Before the person is asked: a name that reads like a listed
         // device's is the new machine's to change.
         if let Some(d) = i.chain.devices().iter().find(|d| confusable_names(&d.name, &new.name)) {
-            return Err(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; on the new machine run gruntas sync join --name <another name>", printable(&d.name)));
+            return Err(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; rename the new machine, then run `gruntas` on it again", printable(&d.name)));
         }
         self.ask(&i.api, id, &name, &os)?;
         let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };

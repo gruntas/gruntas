@@ -308,7 +308,7 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
 /// Every frame of the session as stream-json, until its running turn ends.
 pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let [session] = args else {
-        return Err(fail("bad_args", "`gruntas host attach` takes one session id — the sessionId a result names"));
+        return Err(fail("bad_args", "`gruntas sessions attach` takes one session id — the sessionId a result names"));
     };
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }

@@ -49,7 +49,7 @@ pub(super) struct Keys {
 
 pub(super) fn keys(ctx: &Ctx) -> Result<Keys, Error> {
     let ks = keystore(ctx)?;
-    let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas sync init`, `recover` or `join` first"))?.id();
+    let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words"))?.id();
     // Every session key is sealed under the person's user key, so a
     // machine without it has nothing to open or seal with.
     let user = ks.user_keys().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine holds no user key yet — add it to your devices from one that does, or recover with your kit"))?;
@@ -319,7 +319,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "\n{}", super::recovery::REMINDER);
     }
     if hosts.is_empty() {
-        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas sync host <session>` on one hosts it");
+        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas server` on one hosts it");
     }
     // A new machine that signed in, and the code to type on it: last, as it
     // waits on a person.
@@ -413,7 +413,7 @@ pub(super) fn ago(at: &str, now: jiff::Timestamp) -> String {
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [s] => Ok(s.clone()),
-        _ => Err(fail("bad_args", format!("`gruntas sync {what}` takes one session id"))),
+        _ => Err(fail("bad_args", format!("`gruntas {what}` takes one session id"))),
     }
 }
 
@@ -451,7 +451,7 @@ pub(super) fn listing(ctx: &Ctx) -> Option<Result<(String, Vec<SyncedRow>), Stri
 
 pub(super) fn sessions(ctx: &mut Ctx) -> Result<(), Error> {
     let k = keys(ctx)?;
-    let api = signed(ctx, &k, "gruntas sync sessions")?;
+    let api = signed(ctx, &k, "gruntas sessions")?;
     let (listed, unreadable) = viewer::list(&api, &k.user, &k.chain)?;
     let rows: Vec<_> = listed.iter().map(|s| json!({"id": s.id, "title": s.index.title, "cwd": s.index.cwd, "updatedMs": s.index.updated_ms, "host": s.holder})).collect();
     if ctx.format == crate::output::Format::Json {
@@ -468,7 +468,7 @@ pub(super) fn sessions(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 pub(super) fn host_session(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let session = one(args, "host")?;
+    let session = one(args, "server")?;
     // The daemon runs only sessions it has a log of. Asked for any other,
     // the bridge would take the session's lease in the registry and then
     // have nothing to follow: said here, before anything is written there.
@@ -520,7 +520,7 @@ pub(super) fn options(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, hande
     // The list first: a newer key it takes up is the one `keys` reads.
     current(ctx)?;
     let k = keys(ctx)?;
-    let api = Arc::new(signed(ctx, &k, "gruntas sync host")?);
+    let api = Arc::new(signed(ctx, &k, "gruntas server")?);
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
     let direct = direct(ctx, &api)?;
     Ok(host::Options {
@@ -634,7 +634,7 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
 /// Interrupts the turn `session` is running, as a viewer does.
 fn interrupt(ctx: &mut Ctx, session: &str) -> Result<(), String> {
     let k = keys(ctx).map_err(|e| e.fix())?;
-    let api = signed(ctx, &k, "gruntas sync").map_err(|e| e.fix())?;
+    let api = signed(ctx, &k, "gruntas sessions").map_err(|e| e.fix())?;
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
     let relay = relay(ctx, &api.base_url);
     let o = gruntas_harness::sync::viewer::Options { relay, env, api: Arc::new(api), device: k.device, signing: k.signing, keys: k.user, chain: k.chain, session: session.to_string(), known: None, addrs: None };
@@ -665,7 +665,7 @@ fn local_log(ctx: &Ctx, session: &str) -> Result<String, Error> {
         return Ok(session.to_string());
     }
     log_id_for(ctx, session).filter(|id| has_log(id)).ok_or_else(|| {
-        fail("no_session", format!("this machine has no session {session} to host — start one here (`gruntas`, or `gruntas -p \"...\"`), then `gruntas sync host <its id>`; `gruntas sessions` lists this machine's"))
+        fail("no_session", format!("this machine has no session {session} to host — start one here (`gruntas`, or `gruntas -p \"...\"`), then `gruntas server`; `gruntas sessions` lists this machine's"))
     })
 }
 
@@ -694,14 +694,14 @@ fn log_id_for(ctx: &Ctx, id: &str) -> Option<String> {
 pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use gruntas_harness::sync::{handoff, store};
     let from_log = ctx.f.from_log;
-    let session = one(args, "take")?;
+    let session = one(args, "sessions take")?;
     if !gruntas_harness::log::valid_id(&session) {
         return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
     }
     let cwd = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     current(ctx)?;
     let k = keys(ctx)?;
-    let api = Arc::new(signed(ctx, &k, "gruntas sync take")?);
+    let api = Arc::new(signed(ctx, &k, "gruntas sessions take")?);
     let me = k.device.to_string();
     let read_log = |api: &Client| -> Result<Vec<serde_json::Value>, Error> {
         let s = api.show_sync_session(&session).map_err(|e| if e.status == 404 { fail("no_session", format!("the registry holds no synced session {session} — `gruntas sessions` lists them")) } else { e })?;
@@ -711,10 +711,10 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     match api.show_sync_session(&session).ok().and_then(|s| s.lease) {
         Some(l) if l.device == me => return Err(fail("already_here", format!("this machine hosts session {session} already"))),
-        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sync take {session}` without --from-log"))),
+        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sessions take {session}` without --from-log"))),
         Some(_) => {}
         None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again — or `gruntas sync take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas server` on the machine that has it, then take it again — or `gruntas sessions take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -731,7 +731,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         // The host may have handed the lease over with an answer that never
         // came: said as it is, not as a refusal.
         Err(e) if api.show_sync_session(&session).ok().and_then(|s| s.lease).is_some_and(|l| l.device == me) => {
-            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas sync host {session}` on the machine whose work it is")));
+            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas server` on the machine whose work it is")));
         }
         // This machine is over its machine limit: the host said why, and
         // the session stays there (R-SYNC-17).
@@ -855,10 +855,10 @@ fn ready_here(ctx: &Ctx, session: &str, events: &[serde_json::Value], cwd: &std:
 }
 
 pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let session = one(args, "attach")?;
+    let session = one(args, "sessions attach")?;
     current(ctx)?;
     let k = keys(ctx)?;
-    let api = Arc::new(signed(ctx, &k, "gruntas sync attach")?);
+    let api = Arc::new(signed(ctx, &k, "gruntas sessions attach")?);
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
     let o = viewer::Options { relay: relay(ctx, &api.base_url), env, api, device: k.device, signing: k.signing, keys: k.user, chain: k.chain, session: session.clone(), known: None, addrs: None };
     gruntas_harness::sync::run_attach(o, &mut *ctx.io.stdout).map_err(|e| fail("sync_failed", e))
@@ -902,7 +902,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     let cwd = absolute(&dir, &ctx.env("HOME"), &here)?;
     current(ctx)?;
     let k = keys(ctx)?;
-    let api = signed(ctx, &k, "gruntas sync new")?;
+    let api = signed(ctx, &k, "gruntas sessions new")?;
     let host = find_host(&k.chain, &asked)?;
     let (to, name, now) = (host.id(), host.name.clone(), jiff::Timestamp::now());
     let presences = match api.list_presences() {
@@ -917,7 +917,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
             // Offline is what matters then, whatever its last words were
             // sealed under.
             Err(_) if !p.online => return Err(offline(&name, &format!("last seen {}", ago(&p.updated_at, now)))),
-            Err(e) => return Err(fail("host_unreadable", format!("{name}'s announcement does not open on this machine ({e}) — `gruntas sync status` here, and on {name}, checks each one's keys"))),
+            Err(e) => return Err(fail("host_unreadable", format!("{name}'s announcement does not open on this machine ({e}) — `gruntas machines` here, and on {name}, checks each one's keys"))),
         },
     };
     let model = startable(&name, announced.as_ref(), &cwd, &ctx.f.model, now)?;

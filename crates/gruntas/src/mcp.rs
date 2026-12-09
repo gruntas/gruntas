@@ -810,7 +810,7 @@ mod delegation {
     }
 
     fn no_sync() -> Error {
-        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas sync init` on this machine, `gruntas sync join` on your others")
+        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas` on this machine, then on each of your others")
     }
 
     pub fn delegate(args: &Value) -> Outcome {

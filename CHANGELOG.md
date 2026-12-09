@@ -34,6 +34,26 @@ breaking changes may affect it without notice.
   the connection. The command that uses it, `gruntas machines add <host>`,
   comes in a following release.
 
+- **The plugin's MCP server runs without Node.** The Claude Code, Codex and
+  Gemini plugins start the server through one launcher: `gruntas-mcp` when it
+  is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
+  with gruntas and no Node gets the server's tools.
+
+### Changed
+
+- **Errors and hints point at commands you can see.** Where a visible command
+  does the job, no error names a hidden one: `gruntas sync init` and
+  `gruntas sync join` become `gruntas` (on the new machine), `gruntas sync
+  take` becomes `gruntas sessions take`, `gruntas devices` becomes `gruntas
+  machines`, `gruntas host` becomes `gruntas server`, and `gruntas auth login`
+  becomes `gruntas login`. A check in the test suite holds this, and
+  `gruntas sync recover` and `gruntas sync init --start-over` stay, since no
+  visible command does those.
+- **The sign-in question takes one key.** A prompt whose answers are single
+  keys (the sign-in's `l` for "use gruntas locally", or Enter to open the
+  browser) answers as soon as the key is pressed, with no Enter. Yes-or-no
+  and typed answers still wait for a line.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every

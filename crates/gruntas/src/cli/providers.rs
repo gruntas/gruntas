@@ -185,7 +185,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     // `add` asks nothing: what it makes is on its command line.
     if provider == "openai-compatible" && ctx.f.name.trim().is_empty() {
-        return Err(fail("bad_flag", "openai-compatible needs --name, e.g. `gruntas providers add openai-compatible --name local --base-url http://127.0.0.1:11434/v1`"));
+        return Err(fail("bad_flag", "openai-compatible needs --name, e.g. `gruntas connect openai-compatible --name local --base-url http://127.0.0.1:11434/v1`"));
     }
     if provider == "openai-compatible" && ctx.f.base_url.trim().is_empty() {
         return Err(fail("bad_flag", "openai-compatible needs --base-url, e.g. http://127.0.0.1:11434/v1"));
