@@ -435,7 +435,7 @@ impl Supervisor {
                     // even after a panic: a runtime merely dropped would.
                     rt.shutdown_background();
                     if ran.is_err() {
-                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas server status` shows what still syncs");
+                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas server status` shows whether this machine still serves");
                         lock(&bridged).clear();
                     }
                 }

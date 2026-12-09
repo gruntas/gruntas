@@ -1249,7 +1249,7 @@ fn prompt_flags() -> Vec<Flag> {
         flag(
             "daemon",
             BOOL,
-            "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends — `gruntas sessions attach <session>` follows it",
+            "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends — `gruntas host attach <session>` follows it",
         ),
     ]
 }
@@ -1911,6 +1911,7 @@ mod tests {
         ("sync host", "gruntas server"),
         ("sync recovery", "gruntas machines recovery"),
         ("sync", "gruntas, gruntas machines or gruntas sessions"),
+        ("sessions sync", "gruntas sessions"),
         ("devices", "gruntas machines"),
         ("hosts", "gruntas machines"),
         ("host", "gruntas server"),
@@ -1926,7 +1927,9 @@ mod tests {
     const HIDDEN_HINTS_KEPT: &[(&str, &str)] = &[
         ("sync recover", "the twelve words of the recovery kit, on a new machine, have no visible command in this build"),
         ("sync init --start-over", "starting over, when every device and the kit are lost, has no visible command in this build"),
-        ("providers add <provider>", "the usage line of the hidden `providers add` entry itself, which still takes these flags"),
+        ("host attach", "the local daemon's own attach, which follows a turn the daemon runs here; no visible command does that in this build"),
+        ("sessions sync", "refreshes the local session store, which no visible command does in this build"),
+        ("providers add <provider> [--name N] [--api-key-env VAR]", "the usage line of the hidden `providers add` entry itself, which still takes these flags"),
     ];
 
     /// The hidden names in `text`, after `gruntas`, that have a visible fix and
