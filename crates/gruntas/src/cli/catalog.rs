@@ -513,7 +513,6 @@ pub fn catalog(version: &str) -> Catalog {
             cmd("setup", "gruntas setup", "Set this machine up, or say where setup stands"),
             #[cfg(feature = "harness")]
             Command {
-                hidden: true,
                 flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it")],
                 ..cmd("enrol", "gruntas enrol --stdio", "The new machine's side of `gruntas machines add <host>`")
             },
@@ -1686,6 +1685,8 @@ pub const ALL_ONLY: &[&str] = &[
     "claim",
     #[cfg(feature = "harness")]
     "setup",
+    #[cfg(feature = "harness")]
+    "enrol",
     #[cfg(feature = "harness")]
     "providers",
     #[cfg(feature = "harness")]
