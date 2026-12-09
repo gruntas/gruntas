@@ -58,7 +58,7 @@ fn check_host(host: &str) -> Result<(), Error> {
         ));
     }
     // A code as `gruntas machines add` shows it (K7QF-9M3X), not a host.
-    if host.len() == 9 && host.as_bytes()[4] == b'-' && gruntas_client::pairing::PairingCode::parse(host).is_some() {
+    if host.len() == 9 && host.as_bytes()[4] == b'-' && host.bytes().all(|b| b == b'-' || b.is_ascii_uppercase() || b.is_ascii_digit()) && gruntas_client::pairing::PairingCode::parse(host).is_some() {
         return Err(fail("bad_argument", "that is a pairing code, not a host — a code is typed at the new machine's prompt, never given as an argument; get a new one with `gruntas machines add`"));
     }
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -719,6 +719,7 @@ mod tests {
         assert!(check_host("-p").is_err());
         assert!(check_host("box name").is_err());
         assert!(check_host("K7QF-9M3X").is_err(), "a pairing code is not a host");
+        assert!(check_host("nas2-back").is_ok(), "a lower-case host of a code's shape is a host");
         assert!(check_host("ada@studio").is_ok());
         assert!(check_host("studio").is_ok());
     }
