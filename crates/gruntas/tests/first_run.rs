@@ -2362,17 +2362,21 @@ fn machine_added_announced() {
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("announced-a");
     listed_first(&b, &api);
-    let look = lookout(&b, WAY_A_KEY, &api, WAIT);
+    // A short grace: the event is written as the entry is posted, before
+    // B's setup runs.
+    let look = lookout(&b, WAY_A_KEY, &api, Duration::from_secs(5));
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     let line = "studio joined (ssh, by Claude Code in session s-Attended). Not you? gruntas machines remove studio";
     notified(&b, line);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(joined_lines(&b), [line], "once, and never the machine that was there");
-    drop(look);
+    // Seen with the look-out still running, which never brings it back.
     let status = |b: &Sandbox| said(&b.without_terminal(&api, &["status", "--format", "human"]).output().unwrap());
     assert!(status(&b).contains(line), "gruntas status shows it");
+    std::thread::sleep(Duration::from_millis(300));
     assert!(!status(&b).contains(line), "until it is seen");
+    drop(look);
 
     // Way B: the code the laptop showed, piped on the new machine.
     let laptop = laptop("announced-b");

@@ -547,11 +547,11 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     }
 
     // The enrolment, once more with new keys if B's are a removed machine's.
-    let mut enrolled = enrol_over(ctx, &ssh, &bin, false);
+    let mut enrolled = enrol_over(ctx, &ssh, &bin, false, origin);
     if matches!(&enrolled, Err((e, false)) if e.0 == enrol::REMOVED) {
-        enrolled = enrol_over(ctx, &ssh, &bin, true);
+        enrolled = enrol_over(ctx, &ssh, &bin, true, origin);
     }
-    let (done, lines) = match enrolled {
+    let (done, lines, unannounced) = match enrolled {
         Ok(done) => done,
         Err((e, listed)) => {
             let why = super::sync::printable(&e.0);
@@ -590,7 +590,12 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             ));
         }
     };
-    announce(ctx, &done, origin);
+    // Written when the entry was posted; a re-run that found B listed
+    // writes one a dropped run left unwritten.
+    let unannounced = if done.relisted { announce(ctx, &done, origin).err() } else { unannounced };
+    if let Some(e) = unannounced {
+        let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown — its announcement was not written: {e}");
+    }
     let name = super::sync::printable(&done.device.name);
     if done.relisted {
         say(
@@ -629,27 +634,24 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     )
 }
 
-/// B's announcement (R-ONB-32): added over ssh, by whom this command's
-/// origin says, written beside the entry, under the list as it is now. A
-/// re-run writes one a dropped run left unwritten; one written already is
-/// left. A failure is said, never fatal: B is added, and its line reads
-/// "how unknown".
-fn announce(ctx: &mut Ctx, done: &enrol::Enrolled, origin: Origin) {
+/// B's announcement (R-ONB-32), for a re-run that found B listed: added
+/// over ssh, by whom this command's origin says, under the list as it is
+/// now. One written already is left. A failure is said, never fatal: B is
+/// added, and its line reads "how unknown".
+fn announce(ctx: &Ctx, done: &enrol::Enrolled, origin: Origin) -> Result<(), String> {
     let by = origin::by(ctx, origin);
-    let written = super::pairing::adder(ctx).map_err(|e| e.to_string()).and_then(|a| {
-        let b = a.chain.devices().iter().find(|d| d.id() == done.device.id()).map(|d| (d.id(), d.added)).ok_or("the new machine is not on the list read back")?;
-        gruntas_harness::sync::joins::announce(&a.client, &a.keys, &a.chain, a.device.id(), &a.signing, b, gruntas_client::store::joined::How::Ssh, by)
-    });
-    if let Err(e) = written {
-        let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown — its announcement was not written: {e}");
-    }
+    let a = super::pairing::adder(ctx).map_err(|e| e.to_string())?;
+    let b = a.chain.devices().iter().find(|d| d.id() == done.device.id()).map(|d| (d.id(), d.added)).ok_or("the new machine is not on the list read back")?;
+    gruntas_harness::sync::joins::announce(&a.client, &a.keys, &a.chain, a.device.id(), &a.signing, b, gruntas_client::store::joined::How::Ssh, by)
 }
 
-type Enrolment = Result<(enrol::Enrolled, Vec<String>), (enrol::Failed, bool)>;
+/// B enrolled, its setup lines, and why its announcement was not written
+/// if it was not.
+type Enrolment = Result<(enrol::Enrolled, Vec<String>, Option<String>), (enrol::Failed, bool)>;
 
 /// `gruntas enrol --stdio` on B over the connection, A's side run here.
 /// The error says whether B was listed by then.
-fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
+fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool, origin: Origin) -> Enrolment {
     // The list as the registry has it now, verified from this machine's pin.
     let a = super::pairing::adder(ctx).map_err(|e| (enrol::Failed(e.to_string()), false))?;
     // Its failure comes back as JSON on stderr, read for its message.
@@ -683,14 +685,25 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
     });
     let mut listed = false;
     let mut lines = Vec::new();
+    let mut unannounced = None;
+    let by = origin::by(ctx, origin);
+    let before = a.entries.len();
     let result = {
-        let store = &a.store;
+        let (store, client, me, signing) = (&a.store, &a.client, a.device.id(), &a.signing);
         let mut keep = |entries: &[SignedEntry]| {
             listed = true;
-            store
-                .save_device_list(entries)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            let chain = store.save_device_list(entries).map_err(|e| e.to_string())?;
+            // B's entry posted: its announcement, at once, so the person's
+            // machines read how before B's setup has run (R-ONB-32).
+            if entries.len() > before {
+                let b = chain.devices().iter().find(|d| d.added == chain.head().seq && d.kind == gruntas_client::device_chain::Kind::Device).map(|d| (d.id(), d.added));
+                let written = match (b, store.user_keys()) {
+                    (Some(b), Ok(Some(keys))) => gruntas_harness::sync::joins::announce(client, &keys, &chain, me, signing, b, gruntas_client::store::joined::How::Ssh, by.clone()),
+                    _ => Err("the new machine's entry or this machine's keys did not read".into()),
+                };
+                unannounced = written.err();
+            }
+            Ok(())
         };
         let side = HostSide {
             client: &a.client,
@@ -712,7 +725,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
     let _ = child.wait();
     let said = stderr.join().unwrap_or_default();
     match result {
-        Ok(done) => Ok((done, lines)),
+        Ok(done) => Ok((done, lines, unannounced)),
         Err(e) => {
             // B's own reason, when it gave one, says more than A's.
             let b_said = serde_json::from_str::<serde_json::Value>(said.find("{\n").map_or(said.trim(), |at| said[at..].trim()))

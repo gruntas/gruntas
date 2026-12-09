@@ -239,7 +239,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         let _ = writeln!(ctx.io.stdout);
         if let Some(home) = &home {
-            gruntas_harness::sync::joins::seen(home);
+            gruntas_harness::sync::joins::seen(home, &joined);
         }
     }
     let k = keys(ctx)?;

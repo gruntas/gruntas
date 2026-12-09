@@ -7,12 +7,15 @@
 //! added, and by whom. Written once; a re-run finding it written is done.
 //!
 //! **Reading** (`Watcher::look`): each of the person's machines running the
-//! server looks at its verified device list with each presence refresh. A
+//! server looks at its verified device list with each presence refresh. Only
+//! while a machine is new does it call the registry: the store's feed, read
+//! on from where it last stopped. A
 //! machine on it that this one has not seen before is announced on the
 //! desktop, once: `<name> joined (<how>). Not you? gruntas machines remove
 //! <name>.` The how comes from its announcement, opened and held to the
 //! verified list; one that is missing or does not check, after `GRACE` (the
-//! adding machine writes it just after the entry), reads `how unknown`. The
+//! adding machine writes it just after the entry; four times that when the
+//! store could not be read through), reads `how unknown`. The
 //! line stays for `gruntas status` until it is seen there (`unseen`,
 //! `seen`). The first look on a machine takes the list as it is, so a
 //! machine announces only what joins after it started looking.
@@ -24,10 +27,10 @@ use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Device, Kind};
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::store::joined::{open_machine_added, seal_machine_added, By, How, MachineAdded};
-use gruntas_client::store::{id_key, IdKey, Reader, Stored, Writer};
+use gruntas_client::store::{id_key, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer};
 use gruntas_client::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -96,11 +99,22 @@ struct Kept {
 }
 
 fn read(home: &std::path::Path) -> Option<Kept> {
-    std::fs::read(home.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    let bytes = std::fs::read(home.join(FILE)).ok()?;
+    let kept = serde_json::from_slice(&bytes).ok();
+    if kept.is_none() {
+        eprintln!("gruntas: {FILE} did not read; the machines on your list now are taken as seen");
+    }
+    kept
 }
 
-fn write(home: &std::path::Path, kept: &Kept) {
-    let bytes = serde_json::to_vec(kept).expect("the announced machines encode");
+/// The file read again, changed by `change` and written: the daemon and
+/// `gruntas status` each change only their own part of what is there now.
+fn update(home: &std::path::Path, change: impl FnOnce(&mut Kept)) {
+    let mut kept = read(home).unwrap_or_default();
+    change(&mut kept);
+    let over = kept.unseen.len().saturating_sub(UNSEEN);
+    kept.unseen.drain(..over);
+    let bytes = serde_json::to_vec(&kept).expect("the announced machines encode");
     if let Err(e) = crate::daemon::registry::write_private_synced(home, FILE, &bytes) {
         eprintln!("gruntas: the machines that joined could not be kept: {e}");
     }
@@ -111,11 +125,11 @@ pub fn unseen(home: &std::path::Path) -> Vec<String> {
     read(home).map(|k| k.unseen).unwrap_or_default()
 }
 
-/// The lines shown: seen.
-pub fn seen(home: &std::path::Path) {
-    if let Some(mut k) = read(home).filter(|k| !k.unseen.is_empty()) {
-        k.unseen.clear();
-        write(home, &k);
+/// The lines `shown` were seen: no longer shown. A line the daemon added
+/// meanwhile stays.
+pub fn seen(home: &std::path::Path, shown: &[String]) {
+    if !shown.is_empty() {
+        update(home, |k| k.unseen.retain(|l| !shown.contains(l)));
     }
 }
 
@@ -127,15 +141,21 @@ pub struct Watcher {
     home: Option<PathBuf>,
     notify: Notify,
     grace: Duration,
-    kept: Option<Kept>,
+    /// The devices known; none before the first look.
+    known: Option<HashSet<String>>,
     /// New machines whose announcement is still awaited, since when.
     waiting: HashMap<String, Instant>,
+    /// The store's id key, its machine_added records read so far by id,
+    /// and the feed's cursor past them: each look reads only what is new.
+    ids: Option<IdKey>,
+    records: HashMap<String, gruntas_api::state::Stored>,
+    since: u64,
 }
 
 impl Watcher {
     /// Keeping what it announced under `home` (none: in memory only).
     pub fn new(home: Option<PathBuf>, notify: Notify) -> Watcher {
-        Watcher { home, notify, grace: GRACE, kept: None, waiting: HashMap::new() }
+        Watcher { home, notify, grace: GRACE, known: None, waiting: HashMap::new(), ids: None, records: HashMap::new(), since: 0 }
     }
 
     /// With `grace` in place of `GRACE` (a test's).
@@ -145,82 +165,102 @@ impl Watcher {
     }
 
     /// One look at `chain`, verified and current, as `me` reads it with
-    /// `api` and `keys`. Calls the registry only when a machine is new.
+    /// `api` and `keys`. Calls the registry only while a machine is new.
     pub fn look(&mut self, api: &Client, keys: &UserKeys, chain: &Chain, me: DeviceId) {
-        let machines = || chain.devices().iter().filter(|d| d.kind == Kind::Device && d.id() != me);
-        let kept = match self.kept.take().or_else(|| self.home.as_deref().and_then(read)) {
+        let known = match self.known.take().or_else(|| self.home.as_deref().and_then(read).map(|k| k.known.into_iter().collect())) {
             Some(k) => k,
             // The first look: the list as it is is known.
             None => {
-                let k = Kept { known: chain.devices().iter().map(|d| d.id().to_string()).collect(), unseen: Vec::new() };
+                let all: HashSet<String> = chain.devices().iter().map(|d| d.id().to_string()).collect();
                 if let Some(home) = &self.home {
-                    write(home, &k);
+                    update(home, |k| k.known.extend(all.iter().cloned()));
                 }
-                self.kept = Some(k);
+                self.known = Some(all);
                 return;
             }
         };
-        let mut kept = kept;
-        let new: Vec<&Device> = machines().filter(|d| !kept.known.contains(&d.id().to_string())).collect();
+        let mut known = known;
+        let new: Vec<&Device> = chain.devices().iter().filter(|d| d.kind == Kind::Device && d.id() != me && !known.contains(&d.id().to_string())).collect();
         self.waiting.retain(|id, _| new.iter().any(|d| d.id().to_string() == *id));
+        let mut lines = Vec::new();
         if !new.is_empty() {
-            let found = announcements(api, keys, chain, &new);
-            let mut changed = false;
+            let reader = Reader { keys, chain };
+            // Read through to the feed's end: a missing record is missing.
+            // A read that failed waits longer before saying so.
+            let complete = self.read_store(api, &reader);
+            let wait = if complete { self.grace } else { self.grace * 4 };
             for d in new {
                 let id = d.id().to_string();
                 let since = *self.waiting.entry(id.clone()).or_insert_with(Instant::now);
-                let added = found.get(&id);
-                if added.is_none() && since.elapsed() < self.grace {
+                let added = self.ids.as_ref().and_then(|ids| {
+                    let r = self.records.get(&ids.machine_added(&d.id()).to_string())?;
+                    let stored = Stored { id: RecordId::parse(&r.id)?, kind: StoreKind::MachineAdded, version: r.version, sealed: r.sealed.clone() };
+                    open_machine_added(&stored, ids, &reader, d).ok()
+                });
+                if added.is_none() && since.elapsed() < wait {
                     continue;
                 }
-                let line = line(&super::introduce::printable(&d.name), added);
+                let line = line(&super::introduce::printable(&d.name), added.as_ref());
                 (self.notify)(&line);
                 self.waiting.remove(&id);
-                kept.known.push(id);
-                kept.unseen.push(line);
-                changed = true;
+                known.insert(id);
+                lines.push(line);
             }
-            if changed {
-                let over = kept.unseen.len().saturating_sub(UNSEEN);
-                kept.unseen.drain(..over);
-                if let Some(home) = &self.home {
-                    write(home, &kept);
+        }
+        if !lines.is_empty()
+            && let Some(home) = &self.home
+        {
+            update(home, |k| {
+                k.known.extend(known.iter().filter(|id| !k.known.contains(id)).cloned().collect::<Vec<_>>());
+                k.unseen.extend(lines);
+            });
+        }
+        self.known = Some(known);
+    }
+
+    /// The store's machine_added records read on from the cursor, to the
+    /// feed's end: whether it got there.
+    fn read_store(&mut self, api: &Client, reader: &Reader<'_>) -> bool {
+        if self.ids.is_none() {
+            let Ok(person) = api.user_id() else { return false };
+            match id_key(api, &person, reader) {
+                Ok(Some(ids)) => self.ids = Some(ids),
+                // No id key: nothing was ever written to the store.
+                Ok(None) => return true,
+                Err(()) => return false,
+            }
+        }
+        for _ in 0..64 {
+            let page = match api.state_feed(self.since, Duration::ZERO) {
+                Ok(p) => p,
+                // A cursor past the feed's end: read it again from 0.
+                Err(e) if e.status == 422 && self.since != 0 => {
+                    (self.since, self.records) = (0, HashMap::new());
+                    continue;
                 }
+                Err(_) => return false,
+            };
+            for r in page.records.into_iter().filter(|r| r.kind == Wire::MachineAdded) {
+                self.records.insert(r.id.clone(), r);
+            }
+            if page.next > self.since {
+                self.since = page.next;
+            }
+            if !page.more {
+                return true;
             }
         }
-        self.kept = Some(kept);
+        false
     }
 }
 
-/// The announcements of `new` the store holds that check, by device.
-fn announcements(api: &Client, keys: &UserKeys, chain: &Chain, new: &[&Device]) -> HashMap<String, MachineAdded> {
-    let mut found = HashMap::new();
-    let reader = Reader { keys, chain };
-    let Some(ids) = api.user_id().ok().and_then(|person| id_key(api, &person, &reader)) else { return found };
-    let wanted: HashMap<String, &Device> = new.iter().map(|d| (ids.machine_added(&d.id()).to_string(), *d)).collect();
-    let mut since = 0;
-    for _ in 0..64 {
-        let Ok(page) = api.state_feed(since, Duration::ZERO) else { break };
-        for r in page.records.iter().filter(|r| r.kind == Wire::MachineAdded) {
-            let (Some(d), Some(id)) = (wanted.get(&r.id), gruntas_client::store::RecordId::parse(&r.id)) else { continue };
-            let stored = Stored { id, kind: gruntas_client::store::Kind::MachineAdded, version: r.version, sealed: r.sealed.clone() };
-            if let Ok(added) = open_machine_added(&stored, &ids, &reader, d) {
-                found.insert(d.id().to_string(), added);
-            }
-        }
-        if !page.more {
-            break;
-        }
-        since = page.next;
-    }
-    found
-}
-
-/// The store's id key, if there is one and it opens.
-fn id_key(api: &Client, person: &str, reader: &Reader<'_>) -> Option<IdKey> {
+/// The store's id key: none when there is none, an error when it could not
+/// be read or does not open.
+fn id_key(api: &Client, person: &str, reader: &Reader<'_>) -> Result<Option<IdKey>, ()> {
     match Registry(api).get(RecordKind::StoreIdKey, 0) {
-        Ok(Fetched::Record(row)) => id_key::open(&row.sealed, row.revision, person, reader).ok(),
-        _ => None,
+        Ok(Fetched::Record(row)) => id_key::open(&row.sealed, row.revision, person, reader).map(Some).map_err(|_| ()),
+        Ok(Fetched::Absent) => Ok(None),
+        _ => Err(()),
     }
 }
 
