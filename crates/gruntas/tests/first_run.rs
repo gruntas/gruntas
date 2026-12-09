@@ -237,8 +237,8 @@ fn wide(c: Command) -> pty::Pty {
 
 /// A fresh home goes found, the server (installed unasked),
 /// the model, then sign-in last — registered for sync with a workspace key —
-/// then the recovery kit, saved. Setup has then run to its end: the next
-/// `gruntas` is the overview alone; an earlier answer is kept.
+/// and ends on the end screen, with no recovery kit (R-ONB-10). Setup has
+/// then run to its end: the next `gruntas` is the end screen alone.
 #[test]
 fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let (r, api) = registry(Default::default());
@@ -253,26 +253,21 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
-    says(&t, "12 words that stand in for a device of yours");
-    says(&t, "Nobody else can do this for you, gruntas included.");
-    says(&t, "[Enter] saved   [s] later");
-    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit until it is saved");
-    types(&mut t, b"\r");
-    says(&t, "Your recovery kit is on your device list.");
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     let text = t.text();
     assert!(text.find("Found on this machine") < text.find("Server on") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
-    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_some()), "the kit is on the list");
+    assert!(!t.text().contains("12 words") && !t.text().contains("[s] later"), "setup does not show the kit: {:?}", t.text());
+    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit was made");
     let state = b.state();
-    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["kit_offered"] == true && state["completed"] == true && state["pending"] == false, "{state}");
+    assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["completed"] == true && state["pending"] == false, "{state}");
     assert!(b.pending().is_none(), "the sign-in is not kept once done");
     assert!(b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "installed without asking");
-    assert!(!t.text().contains(REMINDER), "a kit: no reminder");
+    assert!(!t.text().contains(REMINDER), "no reminder before a session is published");
 
     // Set up: the overview alone.
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("Found on this machine") && !t.text().contains("Sign in to see"), "{:?}", t.text());
 
@@ -280,19 +275,20 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     // forgot it asked does not ask again.
     b.begun("{\"kit_offered\": true}\n");
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("Keep this machine"), "{:?}", t.text());
     assert_eq!(b.state()["always_on_asked"], true);
 }
 
-/// "Later" at the kit leaves the list without one, and the overview reminds
-/// the person while it is their only machine, as `gruntas machines` does; the
-/// kit is not offered again. The server step installs the service unasked (the service manager here only logs): on Linux only, where that
-/// stand-in is `systemctl`.
+/// The server step installs the service unasked (the service manager
+/// here only logs): on Linux only, where that stand-in is `systemctl`. Setup
+/// never offers the kit; the end screen's reminder waits for this machine's
+/// first published session, and then shows while it is the person's only
+/// machine and has no kit (R-ONB-10, D3).
 #[cfg(target_os = "linux")]
 #[test]
-fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_one_machine() {
+fn kit_after_first_publish() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("later");
     let mut t = wide(b.command(&api, &[]));
@@ -300,11 +296,9 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     says(&t, "Server on, but it stops when you log out.");
     connects_claude(&mut t);
     signs_in(&r, &t);
-    says(&t, "[Enter] saved   [s] later");
-    types(&mut t, b"s\r");
-    says(&t, "Later: `gruntas machines recovery` makes one when you want it.");
-    says(&t, REMINDER);
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
+    assert!(!t.text().contains(REMINDER) && !t.text().contains("12 words"), "setup holds the kit back: {:?}", t.text());
     let unit = std::fs::read_to_string(b.root.join("home/.config/systemd/user/gruntas-host.service")).unwrap_or_default();
     assert!(unit.contains("GRUNTAS_HOST_IDLE=0"), "a yes installs the service: {unit}");
     let log = std::fs::read_to_string(b.root.join("systemctl.log")).unwrap_or_default();
@@ -313,28 +307,22 @@ fn later_at_the_kit_is_not_asked_again_and_the_reminder_follows_while_there_is_o
     assert!(linger.contains("--no-ask-password enable-linger "), "linger is tried: {linger}");
     let refused = std::fs::read_to_string(b.root.join("refused.log")).unwrap_or_default();
     assert!(refused.contains("-n loginctl enable-linger ") && refused.lines().any(|l| l == "-l"), "sudo -n, then the crontab: {refused}");
-    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "later: no kit");
+    assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit");
 
-    // The next run: reminded again, never offered the kit again; piped too.
-    // A setup that forgot it asked does not ask again either: the service
-    // installed is the answer (R-SRV-11).
-    let path = b.root.join("home/.gruntas/first-run.json");
-    let mut state = b.state();
-    state["always_on_asked"] = false.into();
-    state["completed"] = false.into();
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let mut t = wide(b.command(&api, &[]));
-    says(&t, REMINDER);
-    ends(&mut t);
-    assert!(!t.text().contains("12 words"), "{:?}", t.text());
-    assert!(!t.text().contains("Keep this machine"), "installed: not asked again: {:?}", t.text());
-    assert_eq!(b.state()["always_on_asked"], true);
+    // Bare `gruntas`, piped too: no reminder while nothing is synced.
     let out = b.command(&api, &[]).output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
+
+    // This machine publishes its first session — the host records it in its
+    // home — and the reminder follows, setup not offering the kit again.
+    std::fs::write(b.root.join("home/.gruntas").join(gruntas_harness::sync::status_store::FIRST_PUBLISH_FILE), b"").unwrap();
+    let out = b.command(&api, &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(REMINDER) && !said.contains("12 words"), "{said}");
     let out = b.command(&api, &["machines", "--format", "human"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.contains(REMINDER), "{said} {}", String::from_utf8_lossy(&out.stderr));
-    // `gruntas help` is not the overview: no reminder there.
+    // `gruntas help` is the catalog, not the end screen: no reminder there.
     let out = b.command(&api, &["help"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER));
 }
@@ -350,7 +338,7 @@ fn a_home_that_chose_local_keeps_it_until_gruntas_login() {
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
     assert_eq!(b.without_terminal(&api, &["setup"]).output().unwrap().status.code(), Some(0));
@@ -506,7 +494,7 @@ fn a_registration_left_owed_is_finished_by_the_next_run_on_a_terminal_or_off_one
     let b = owing("owed");
     let mut t = wide(b.command(&api, &[]));
     says(&t, "is set up to sync");
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_some());
@@ -534,13 +522,13 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     says(&t, "→ Sign in to see these from every machine:");
     decides(&r, &t, "denial");
     says(&t, "run gruntas setup again to retry");
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
     assert!(b.pending().is_none(), "a denied link is not resumed");
     assert_eq!(b.state()["completed"], true);
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas help agents");
+    says(&t, "gruntas machines add <host>");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     let mut t = wide(b.command(&api, &["setup"]));
@@ -695,8 +683,6 @@ fn the_journey_log_counts_a_first_run() {
     let mut t = wide(c);
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
-    says(&t, "[Enter] saved   [s] later");
-    types(&mut t, b"s\r");
     ends(&mut t);
     let text = std::fs::read_to_string(&log).unwrap();
     let count = |kind: &str| text.lines().filter(|l| l.split('\t').next() == Some(kind)).count();
@@ -1222,11 +1208,119 @@ macro_rules! pending {
     };
 }
 
-pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
 pending!("OB08": connect_one_harness);
 pending!("OB13": breaker_unattended_refused, machine_added_announced);
 pending!("OB14": teammate_join_line);
 pending!("OB15": journey_budgets);
+
+// ---------------------------------------------------------------------------
+// The end screen (OB07; R-ONB-16, R-ONB-35, D19): setup, and bare `gruntas`
+// after it, end on at most 15 lines of the person's own sessions.
+// ---------------------------------------------------------------------------
+
+/// A Task as the daemon publishes it: `harness` running `summary` in
+/// `project`, last active `ago` seconds back.
+fn running_task(id: &str, state: gruntas_client::status::TaskState, project: &str, harness: &str, summary: &str, ago: i64) -> gruntas_client::status::Task {
+    use gruntas_client::status::{Field, Health, Message, Task, TaskMetadata, TaskStatus};
+    let at = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(ago)).to_string();
+    let mut t = Task { id: id.into(), status: TaskStatus { state, message: Some(Message::text(format!("{id}-m"), summary)), timestamp: at.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
+    let g = &mut t.metadata.gruntas;
+    g.health = Some(Field::harness(Health::Serving));
+    g.project = Some(Field::harness(project.into()));
+    g.harness = Some(Field::harness(harness.into()));
+    g.last_activity = Some(Field::harness(at));
+    t
+}
+
+/// `home`, listed and set up, publishing `tasks` as its daemon would.
+fn publishes(b: &Sandbox, api: &str, tasks: Vec<gruntas_client::status::Task>) {
+    let store = b.keystore();
+    let device = store.device_key().unwrap();
+    let signer = gruntas_client::e2e::DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared();
+    let client = gruntas_api::Client::new(api, WAY_A_KEY).signed_by(signer);
+    client.put_presence(b"first", 120).unwrap();
+    let announcer = gruntas_harness::sync::announce::Announcer {
+        api: Arc::new(client),
+        keys: store.user_keys().unwrap().unwrap(),
+        chain: store.device_list().unwrap().unwrap(),
+        device: device.id(),
+    };
+    let board = gruntas_client::status::Board { device: device.id().to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
+    gruntas_harness::sync::boards::publish(&board, &announcer, &gruntas_client::status::statistics_id()).unwrap();
+}
+
+/// A set-up first machine with a model, setup run to its end.
+fn set_up(name: &str, api: &str) -> Sandbox {
+    let b = Sandbox::new(name);
+    listed_first(&b, api);
+    b.begun("{\"always_on_asked\": true, \"server_asked\": true, \"completed\": true}\n");
+    b.claude_signed_in();
+    b
+}
+
+/// Setup's end, and bare `gruntas` after it, is the end screen: at most 15
+/// lines, who is signed in, `Running now` and the two next commands, and no
+/// catalog; `gruntas help` still shows the catalog.
+#[test]
+fn journey_end_screen() {
+    use gruntas_client::status::TaskState;
+    let (r, api) = registry(Default::default());
+    // A fresh home signs in, and setup ends on the screen: nothing running.
+    let b = Sandbox::new("end-screen");
+    let mut t = wide(b.command(&api, &[]));
+    types(&mut t, b"n\r");
+    connects_claude(&mut t);
+    signs_in(&r, &t);
+    says(&t, "No agents running yet");
+    says(&t, "gruntas run claude");
+    says(&t, "gruntas machines add <host>");
+    ends(&mut t);
+    let text = t.text();
+    assert!(text.contains("Signed in · this machine is first") && !text.contains("Running now"), "{text:?}");
+
+    // Later, with sessions running: bare `gruntas`, at a terminal and piped.
+    let b = set_up("end-screen-running", &api);
+    publishes(&b, &api, vec![
+        running_task("s1", TaskState::Working, "github.com/acme/app", "claude", "splitting the train", 90),
+        running_task("s2", TaskState::InputRequired, "github.com/acme/site", "codex", "waiting on a permission", 300),
+        running_task("s3", TaskState::Completed, "github.com/acme/old", "claude", "shipped", 10),
+    ]);
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "gruntas machines add <host>");
+    ends(&mut t);
+    let out = b.command(&api, &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.lines().count() <= 15, "{said}");
+    assert!(said.contains("Running now") && said.contains("splitting the train") && said.contains("gruntas run claude"), "{said}");
+    assert!(!said.contains("shipped"), "a finished session is not running: {said}");
+    assert!(said.contains("1m ago") || said.contains("2m ago"), "{said}");
+    // The catalog is `gruntas help`.
+    let out = b.command(&api, &["help"]).output().unwrap();
+    let catalog = String::from_utf8_lossy(&out.stdout);
+    assert!(catalog.lines().count() > 15 && !catalog.contains("Running now"), "{catalog}");
+}
+
+/// The end screen's rows name each session's project, every project shown
+/// before one shows twice, at most five rows; the people's machines' sessions
+/// all appear wherever they run (R-ONB-35).
+#[test]
+fn end_screen_projects() {
+    use gruntas_client::status::TaskState;
+    let (_r, api) = registry(Default::default());
+    let b = set_up("end-projects", &api);
+    let mut tasks: Vec<_> = (0..4).map(|i| running_task(&format!("a{i}"), TaskState::Working, "github.com/acme/app", "claude", &format!("app work {i}"), 10 + i)).collect();
+    tasks.push(running_task("b0", TaskState::Working, "github.com/acme/site", "codex", "site work", 600));
+    tasks.push(running_task("c0", TaskState::Working, "gitlab.com/acme/api", "claude", "api work", 900));
+    publishes(&b, &api, tasks);
+    let out = b.command(&api, &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.lines().count() <= 15, "{said}");
+    for project in ["github.com/acme/app", "github.com/acme/site", "gitlab.com/acme/api"] {
+        assert!(said.contains(project), "{project} is shown: {said}");
+    }
+    assert_eq!(said.lines().filter(|l| l.contains("work ")).count(), 5, "up to five sessions: {said}");
+    assert!(said.contains("first"), "each row names its machine: {said}");
+}
 
 // ---------------------------------------------------------------------------
 // Way A (OB12; D15, R-ONB-24..29): `gruntas machines add <host>` on a machine

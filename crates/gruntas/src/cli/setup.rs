@@ -679,9 +679,6 @@ fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
     // registers this machine or hands it to the add-a-machine flow.
     first_run::owed(ctx, person);
     let signed = sign_in_step(ctx, person);
-    if person {
-        first_run::kit_step(ctx);
-    }
     (true, signed)
 }
 
@@ -750,6 +747,10 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         emit(ctx, &e);
     } else if now == State::Ready {
         let _ = writeln!(ctx.io.stdout, "{said}");
+        // At a terminal, setup ends on the same screen bare `gruntas` does.
+        if person && ended {
+            let _ = writeln!(ctx.io.stdout, "\n{}", first_run::end_screen(ctx).join("\n"));
+        }
     } else {
         let _ = writeln!(ctx.io.stdout, "  → {said}");
         if !next.is_empty() && !person {

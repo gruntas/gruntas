@@ -72,7 +72,11 @@ pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>);
 /// its cache in gruntas's home); the devices whose board did not open; and
 /// what was said of the read as a whole.
 fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
-    let api = signed(ctx, k, what)?;
+    read_with(ctx, k, signed(ctx, k, what)?)
+}
+
+/// `read` through `api`.
+fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> {
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
@@ -153,6 +157,69 @@ pub(crate) fn last_known_words(m: &Value) -> String {
 
 fn project_of(t: &Task) -> String {
     t.metadata.gruntas.project.as_ref().map_or_else(|| NO_PROJECT.to_string(), |p| p.value.clone())
+}
+
+/// A session on the end screen's `Running now` (R-ONB-16).
+pub(super) struct Running {
+    pub project: String,
+    pub harness: String,
+    pub summary: String,
+    pub machine: String,
+    pub quiet: jiff::SignedDuration,
+}
+
+/// What the screens call a session's project (R-ONB-35): today the
+/// normalised origin as the board carries it. The one place Projects'
+/// resolver replaces.
+fn project_name(project: &str) -> String {
+    printable(project)
+}
+
+/// Up to `max` sessions running now on any of the person's machines, newest
+/// activity first, every project shown before any shows twice (R-ONB-16,
+/// R-ONB-35). `None` when the boards could not be read: sync not set up
+/// here, or the registry not answering.
+pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
+    let k = keys(ctx).ok()?;
+    // Bare `gruntas` is not held up by a registry that is slow: each call
+    // gives up after two seconds, and the screen says nothing of it.
+    let api = signed(ctx, &k, "gruntas").ok()?.deadline(std::time::Duration::from_secs(2));
+    let (_, (machines, ..)) = read_with(ctx, &k, api).ok()?;
+    let now = jiff::Timestamp::now();
+    let (tree, _) = tree(&machines, None, now);
+    let mut rows: Vec<Running> = Vec::new();
+    for p in &tree {
+        for m in p["machines"].as_array().into_iter().flatten() {
+            if m["health"] != json!(Health::Serving) {
+                continue;
+            }
+            let mut todo: Vec<&Value> = m["sessions"].as_array().into_iter().flatten().collect();
+            while let Some(s) = todo.pop() {
+                todo.extend(s["children"].as_array().into_iter().flatten());
+                let state = s["state"].as_str().unwrap_or_default();
+                if ["COMPLETED", "FAILED", "CANCELED", "REJECTED"].iter().any(|t| state.ends_with(t)) {
+                    continue;
+                }
+                rows.push(Running {
+                    project: project_name(p["project"].as_str().unwrap_or_default()),
+                    harness: printable(s["harness"].as_str().unwrap_or("agent")),
+                    summary: printable(s["summary"].as_str().unwrap_or_default()),
+                    machine: printable(m["name"].as_str().unwrap_or_default()),
+                    quiet: jiff::SignedDuration::from_secs(s["quietForSeconds"].as_i64().unwrap_or(0)),
+                });
+            }
+        }
+    }
+    rows.sort_by_key(|r| r.quiet);
+    let mut shown: Vec<Running> = Vec::new();
+    let mut later: Vec<Running> = Vec::new();
+    for r in rows {
+        if shown.iter().any(|s| s.project == r.project) { later.push(r) } else { shown.push(r) }
+    }
+    shown.extend(later);
+    shown.truncate(max);
+    shown.sort_by_key(|r| r.quiet);
+    Some(shown)
 }
 
 /// `gruntas status [project]`.
