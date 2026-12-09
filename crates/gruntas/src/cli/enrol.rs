@@ -31,6 +31,10 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
         version: super::VERSION,
     };
     let mut save = |granted: &gruntas_api::CliAuthorization| {
+        // Again at the save: a sign-in made here while this run waited stays.
+        if !creds::stored_workspaces().is_empty() {
+            return Err("this machine was signed in while it waited — it is set up already".to_string());
+        }
         let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
         creds::save_credentials(&granted.token, &id).map(|_| ()).map_err(|e| e.to_string())
     };

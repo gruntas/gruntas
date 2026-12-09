@@ -129,16 +129,18 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     if keyed.user_id()? != accepted.user_id {
         return Err(Failed("the key the registry handed over is another person's".into()));
     }
+    // Checked again before anything is kept: another gruntas run here may
+    // have keyed this machine while it waited, and those keys stay.
+    if store.user_keys()?.is_some() {
+        return Err(Failed("this machine was given a user key while it waited — it is set up already".into()));
+    }
     save(&granted).map_err(Failed)?;
     keyed.claim_key_device()?;
 
     let payload = e2e::unhex(&payload).ok_or_else(|| Failed("the payload is not hex".into()))?;
     let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, &device)?;
-    // Checked again: another gruntas run here may have keyed this machine
-    // while it waited on the channel, and those keys are not this run's.
-    if store.user_keys()?.is_some() {
-        return Err(Failed("this machine was given a user key while it waited — it is set up already".into()));
-    }
+    // No user key is held (above); this clears an unreadable leftover and
+    // any device list a past setup left without one.
     store.forget_user_keys()?;
     store.save_user_keys(&checked.keys)?;
     store.save_device_list(&checked.entries)?;

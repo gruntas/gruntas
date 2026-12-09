@@ -359,6 +359,7 @@ fn enrol_failure_stays_off_the_channel() {
     let out = gruntas(&desktop, api, &["enrol", "--stdio"]).output().unwrap();
     assert!(!out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "one hello, then the failure, on stderr: {stdout}");
     assert!(stdout.lines().all(|l| l.starts_with("{\"t\":\"hello\"")), "only protocol on stdout: {stdout}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("enrol_failed"), "{}", String::from_utf8_lossy(&out.stderr));
 
