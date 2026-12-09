@@ -1625,6 +1625,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             #[cfg(feature = "harness")]
             "setup",
             #[cfg(feature = "harness")]
+            "enrol",
+            #[cfg(feature = "harness")]
             "providers",
             #[cfg(feature = "harness")]
             "sync",
