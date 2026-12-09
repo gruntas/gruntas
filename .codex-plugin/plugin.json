@@ -10,6 +10,6 @@
   "skills": "./skills/",
   "hooks": "./hooks/codex.json",
   "mcpServers": {
-    "gruntas": { "command": "npx", "args": ["-y", "@gruntas/mcp"], "env_vars": ["XDG_RUNTIME_DIR", "GRUNTAS_HOME"] }
+    "gruntas": { "command": "sh", "args": ["-c", "if command -v gruntas-mcp >/dev/null 2>&1; then exec gruntas-mcp; else exec npx -y @gruntas/mcp; fi"], "env_vars": ["XDG_RUNTIME_DIR", "GRUNTAS_HOME"] }
   }
 }
