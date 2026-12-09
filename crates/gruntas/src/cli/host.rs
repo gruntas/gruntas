@@ -391,7 +391,10 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         return Ok((file, None));
     }
     let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
-    let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env, login);
+    let path = server_path(ctx);
+    let outer = ctx.io.env;
+    let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
+    let text = service::render(platform, &exe, &log_path(ctx)?, &env, login);
     let user = user_name(ctx);
     let active = ran(&service::active(platform, uid));
     // A daemon started on demand holds the socket the service would bind,
@@ -451,6 +454,106 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         up(platform, uid, &file)?;
     }
     Ok((file, handed))
+}
+
+/// The server's `PATH` (D2): the login shell's, read within 5 seconds, merged
+/// with the harness directories; this process's own when the shell says none.
+fn server_path(ctx: &Ctx) -> String {
+    let shell = ctx.env("SHELL");
+    let said = (!shell.is_empty() && std::path::Path::new(&shell).is_absolute()).then(|| login_shell_path(&shell)).flatten();
+    service::merged_path(said.as_deref(), &ctx.env("PATH"), &ctx.env("HOME"))
+}
+
+/// `$SHELL -lc 'echo $PATH'`, its last line; None when it fails or takes
+/// more than 5 seconds (it is then killed).
+fn login_shell_path(shell: &str) -> Option<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(shell).args(["-lc", "echo $PATH"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(5) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = reader.join().ok()?;
+    status.success().then(|| text.lines().last().unwrap_or("").to_string()).filter(|p| p.starts_with('/'))
+}
+
+/// Setup's server step (D2, R-ONB-9): climbs `service::climb`'s ladder,
+/// asking nothing, and says which rung held.
+pub(super) fn keep_on(ctx: &mut Ctx) -> service::Reached {
+    let user = user_name(ctx);
+    let systemd = service::Platform::here() == service::Platform::Systemd;
+    let mut up = false;
+    service::climb(&user, |rung| match rung {
+        service::Rung::Linger => {
+            up = match set_service(ctx, true) {
+                Ok(_) => true,
+                Err(e) => {
+                    ctx.warn(&format!("the server's service did not start: {}", e.fix()));
+                    false
+                }
+            };
+            // A launchd agent has no linger: it starts at login.
+            up && (!systemd || lingers(&user) == Some(true))
+        }
+        service::Rung::SudoLinger => {
+            let c = service::sudo_linger(&user);
+            up && systemd && ran(&c) && lingers(&user) == Some(true)
+        }
+        service::Rung::Detached => detach(ctx, up),
+    })
+}
+
+/// The last rung: the service (when one is up) taken away, one `@reboot`
+/// line in the person's crontab, and a server started `setsid`.
+fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(log) = log_path(ctx) else { return false };
+    let path = server_path(ctx);
+    let outer = ctx.io.env;
+    let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
+    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    let existing = match list {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) if String::from_utf8_lossy(&o.stderr).contains("no crontab") => String::new(),
+        _ => return false,
+    };
+    if service_up {
+        let _ = apply_service(ctx, false, false, false);
+    }
+    let restore = |ctx: &mut Ctx| {
+        if service_up {
+            let _ = set_service(ctx, true);
+        }
+        false
+    };
+    if let Some(text) = service::cron_with(&existing, &service::cron_line(&exe, &env)) {
+        use std::io::Write;
+        let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return restore(ctx) };
+        let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+        if !(child.wait().is_ok_and(|s| s.success()) && wrote) {
+            return restore(ctx);
+        }
+    }
+    let argv = service::detached(&exe, &env);
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match daemon::spawn_detached(std::path::Path::new("/usr/bin/env"), &args, &log) {
+        Ok(_) => true,
+        Err(_) => restore(ctx),
+    }
 }
 
 /// This user's login name, as `loginctl` takes it: the password database's,
