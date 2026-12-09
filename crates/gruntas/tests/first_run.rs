@@ -2413,6 +2413,8 @@ fn machine_added_announced() {
     notified(&laptop.sandbox, "desk joined (how unknown). Not you? gruntas machines remove desk");
     assert_eq!(joined_lines(&laptop.sandbox).len(), 2, "each once: {:?}", laptop.sandbox.notifications());
     drop(look);
+}
+
 // ---------------------------------------------------------------------------
 // The journey budgets (OB15; R-ONB-19, D10): the Goals table's counts for
 // every path the stand-in can run, held by CI, and no wait off a terminal
