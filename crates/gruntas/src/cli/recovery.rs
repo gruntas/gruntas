@@ -73,10 +73,21 @@ pub(super) fn reminder_due(chain: &Chain) -> bool {
 /// verified it — read from disk, never the network, so a start with no
 /// registry is as fast as one with. No list (not set up here) is no
 /// reminder.
+#[cfg(unix)]
+fn published(home: &std::path::Path) -> bool {
+    gruntas_harness::sync::status_store::published_here(home)
+}
+
+/// Native Windows publishes no sessions.
+#[cfg(not(unix))]
+fn published(_: &std::path::Path) -> bool {
+    false
+}
+
 pub(super) fn reminder_due_here(ctx: &Ctx) -> bool {
     let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return false };
     // Nothing is at risk before this machine has synced a session (R-ONB-10).
-    if !gruntas_harness::sync::status_store::published_here(&home) {
+    if !published(&home) {
         return false;
     }
     matches!(gruntas_client::keystore::Keystore::new(&home).device_list(), Ok(Some(chain)) if reminder_due(&chain))

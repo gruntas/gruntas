@@ -144,16 +144,12 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
         (_, false) => "Working on this machine only. Sign in any time: gruntas login".to_string(),
     });
     top.push(String::new());
-    let now = if signed_in { super::agents::running(ctx, 5).unwrap_or_default() } else { Vec::new() };
+    let now = running_rows(ctx, signed_in);
     if now.is_empty() {
         top.push("No agents running yet".to_string());
     } else {
         top.push("Running now".to_string());
-        for r in &now {
-            // Each part clipped, so a row is one line on a narrow terminal.
-            let summary = if r.summary.is_empty() { String::new() } else { format!("  {}", clip(&r.summary, 40)) };
-            top.push(format!("  {}  {}{}  {}  {} ago", clip(&r.project, 32), clip(&r.harness, 12), summary, clip(&r.machine, 20), super::agents::span(r.quiet)));
-        }
+        top.extend(now);
     }
     let attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
     if !attention.is_empty() {
@@ -166,6 +162,29 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     top.push("  gruntas run claude".to_string());
     top.push("  gruntas machines add <host>".to_string());
     top
+}
+
+/// `Running now`'s rows, each part clipped so a row is one line on a narrow
+/// terminal: empty when nothing runs or the registry does not answer.
+#[cfg(unix)]
+fn running_rows(ctx: &Ctx, signed_in: bool) -> Vec<String> {
+    if !signed_in {
+        return Vec::new();
+    }
+    super::agents::running(ctx, 5)
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let summary = if r.summary.is_empty() { String::new() } else { format!("  {}", clip(&r.summary, 40)) };
+            format!("  {}  {}{}  {}  {} ago", clip(&r.project, 32), clip(&r.harness, 12), summary, clip(&r.machine, 20), super::agents::span(r.quiet))
+        })
+        .collect()
+}
+
+/// Native Windows has no sync, so no other machine's sessions to show.
+#[cfg(not(unix))]
+fn running_rows(_: &Ctx, _: bool) -> Vec<String> {
+    Vec::new()
 }
 
 fn clip(s: &str, n: usize) -> String {
