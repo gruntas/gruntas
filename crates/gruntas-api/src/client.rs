@@ -249,7 +249,7 @@ impl Client {
 
     /// `keyless`, every call given up after `limit`: for a call its caller
     /// can do without, which must not hold it up.
-    pub(crate) fn keyless_within(&self, limit: Duration) -> Client {
+    pub fn keyless_within(&self, limit: Duration) -> Client {
         Client { sleep: self.sleep, ..Client::within(&self.base_url, "", Limits { global: limit, connect: limit, quiet: self.limits.quiet }) }
     }
 
@@ -289,6 +289,13 @@ impl Client {
 
     pub fn read_cli_authorization(&self, slug: &str) -> Result<CliAuthorization, Error> {
         self.get(&format!("/cli/authorizations/{}", slug_path(slug)))
+    }
+
+    /// `read_cli_authorization` in one attempt, for a caller that paces its
+    /// own polling (`LoginPoll`) and must not be held past its own deadline
+    /// by retries.
+    pub fn read_cli_authorization_once(&self, slug: &str) -> Result<CliAuthorization, Error> {
+        Ok(self.call("GET", &format!("/cli/authorizations/{}", slug_path(slug)), None, 1, None)?.0)
     }
 
     /// Declares, uploads and finalizes one file.
@@ -478,6 +485,7 @@ impl Client {
     ) -> Result<(u16, Vec<u8>), Error> {
         let payload = body.map(|b| serde_json::to_vec(&b).expect("request body serializes"));
         let mut last = None;
+        let started = std::time::Instant::now();
         for attempt in 1..=attempts {
             match self.once(method, url, payload.as_deref(), idempotency.as_deref(), signer) {
                 Ok(success) => return Ok(success),
@@ -496,10 +504,13 @@ impl Client {
                 }
                 Err(e) if attempts == 1 && method != "GET" && e.body.contains_key("stalled") => return Err(sent_once(e)),
                 Err(e) => {
-                    if !e.retryable() || attempt == attempts {
+                    // A pause that would end past the client's overall
+                    // limit is not taken: the limit holds the whole call.
+                    let pause = backoff(&e, attempt);
+                    if !e.retryable() || attempt == attempts || started.elapsed() + pause > self.limits.global {
                         return Err(e);
                     }
-                    (self.sleep)(backoff(&e, attempt));
+                    (self.sleep)(pause);
                     last = Some(e);
                 }
             }

@@ -1,22 +1,21 @@
-//! The first machine's setup, from bare `gruntas` on a terminal (D4, D5), as
-//! plain prompts on stderr answered with a line on stdin: sign in to gruntas
-//! (or use it locally), connect a model with `gruntas connect`'s own flow, keep
-//! this machine available while you're away, and the recovery kit. Signing
-//! in leaves a workspace key and this machine registered for sync, with no
-//! further prompt; an account that already has machines adds this one to
-//! them with a code instead. Without a terminal nothing is asked.
+//! The first machine's setup steps that need a person at a terminal, and
+//! where the account step stands on disk (D4, D5, D13): the server
+//! question, a model connected with `gruntas connect`'s own flow, the
+//! recovery kit, and the registration that follows a sign-in. `setup` runs
+//! them in its order — found, plugins, server, model, then sign-in, then
+//! pairing — so everything before sign-in works on a machine that never
+//! signs in. There is no "use locally" choice any more; a home that recorded
+//! one keeps it until `gruntas login`.
 //!
-//! Each step can be cancelled and resumed by running `gruntas` again, so what
-//! is left to do is read from what is on disk: the key, the device list, and
-//! `first-run.json` — `local` once the person chose to use gruntas without an
-//! account (never offered again), `pending` between signing in and the
-//! registration that finishes it, and the two questions once asked. The
-//! file is there once the setup has begun. `gruntas login` on a terminal runs
-//! the account step from the top, and the next `gruntas` goes on from there.
+//! What is left to do is read from what is on disk: the key, the device list,
+//! and `first-run.json` — `local` for the old choice, `pending` between
+//! signing in and the registration that finishes it, the two questions once
+//! asked, and `completed` once setup has run to its end. Ctrl-C records
+//! nothing: each step is marked only once it is answered.
 
 use super::recovery::{self, register_first_device, Registered};
-use super::{agent, auth, Ctx};
-use gruntas_api::{creds, Client, Error, LoginAction};
+use super::{agent, Ctx};
+use gruntas_api::{creds, Client, Error};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -37,6 +36,9 @@ pub(super) struct State {
     /// The recovery kit was offered once, made or put off: not offered again
     /// (`gruntas machines recovery` makes one, and the reminder stays).
     kit_offered: bool,
+    /// Setup ran to its end once, ready: bare `gruntas` shows the overview
+    /// from then on and never re-offers sign-in.
+    completed: bool,
 }
 
 fn path(ctx: &Ctx) -> Result<PathBuf, Error> {
@@ -87,38 +89,22 @@ pub(super) fn chose_local(ctx: &Ctx) -> bool {
     load(ctx).local
 }
 
-/// Bare `gruntas` with a person at the terminal: the setup's steps still to
-/// do, in order, before the overview. The sign-in step is asked only when
-/// nothing here can run a model yet and there is no key; the rest only once
-/// the setup has begun (`first-run.json` is there), the account step is
-/// behind it (signed in, or using gruntas locally), and until both questions
-/// are asked. A step cancelled or failed is said, and the next `gruntas`
-/// takes it up again.
-pub(super) fn bare(ctx: &mut Ctx) {
-    account_step(ctx, runnable(ctx));
-    // A key in the environment is the caller's, not this machine's account.
-    let past_account = load(ctx).local || (ctx.env("GRUNTAS_TOKEN").is_empty() && agent::new_client(ctx).is_ok_and(|c| c.authenticated()));
-    if !path(ctx).is_ok_and(|p| p.exists()) || !past_account || !steps_due(ctx) {
-        return;
-    }
-    if model_step(ctx) {
-        after_model_step(ctx);
+/// Whether setup has run to its end once.
+pub(super) fn completed(ctx: &Ctx) -> bool {
+    load(ctx).completed
+}
+
+pub(super) fn mark_completed(ctx: &mut Ctx) {
+    let mut state = load(ctx);
+    if !state.completed {
+        state.completed = true;
+        save(ctx, &state);
     }
 }
 
-/// What can run a model without asking a vendor: a key, a login gruntas
-/// keeps, a server. A vendor's own login is not told apart from none, so a
-/// machine on one with no gruntas account is asked to sign in once.
-fn runnable(ctx: &Ctx) -> bool {
-    use gruntas_harness::readiness::{self, Readiness};
-    let (Ok(config), Ok(credentials)) = (super::prompt::load_instances(), super::providers::credentials_path()) else { return true };
-    let registry = gruntas_harness::instances::Registry::resolve(&config, ctx.io.env);
-    registry.instances.values().filter_map(|i| readiness::local(i, &credentials)).any(|r| matches!(r, Readiness::Ready { .. } | Readiness::Unknown { .. }))
-}
-
-/// Step 2: a model, connected with `gruntas connect`'s own pickers when none
-/// is ready here, vendors asked too. Whether the setup goes on.
-fn model_step(ctx: &mut Ctx) -> bool {
+/// The model step: a model, connected with `gruntas connect`'s own pickers
+/// when none is ready here, vendors asked too. Whether the setup goes on.
+pub(super) fn model_step(ctx: &mut Ctx) -> bool {
     let ready = super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     if ready {
         return true;
@@ -127,7 +113,7 @@ fn model_step(ctx: &mut Ctx) -> bool {
     match super::providers::connect(ctx, &[]) {
         Ok(()) => true,
         Err(e) => {
-            ctx.warn(&format!("no model is connected: {} — run gruntas again to connect one", e.fix()));
+            ctx.warn(&format!("no model is connected: {} — run gruntas setup again to connect one", e.fix()));
             false
         }
     }
@@ -140,38 +126,26 @@ pub(super) fn overview_lines(ctx: &Ctx) -> Vec<String> {
     super::health::top_problem(ctx).into_iter().chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string())).collect()
 }
 
-/// Step 1: sign in to gruntas, or use it locally. A registration left
-/// unfinished is taken up whenever bare `gruntas` runs on a terminal; the
-/// question is asked only when nothing here can run a model yet
-/// (`runnable` false) and there is no key. A failure is said and left for
-/// the next `gruntas` to retry, and any other answer is "not now": asked
-/// again next time.
-fn account_step(ctx: &mut Ctx, runnable: bool) {
+/// A registration left owed — signed in, then stopped or failed — taken up:
+/// with a person at the terminal as `finish` does, the add-a-machine flow
+/// included; without one, only what needs no person (registering a first
+/// machine), so a machine whose registration failed is finished by the
+/// next `gruntas setup` wherever it runs. A key in the environment is the
+/// caller's own, not this machine's account: nothing owed is finished with it.
+pub(super) fn owed(ctx: &mut Ctx, person: bool) {
     let mut state = load(ctx);
-    // A key in the environment is the caller's own, not this machine's
-    // account: with it set, the step is not asked and nothing owed is finished.
-    if !ctx.env("GRUNTAS_TOKEN").is_empty() {
+    if !state.pending || !ctx.env("GRUNTAS_TOKEN").is_empty() {
         return;
     }
     let Ok(client) = agent::new_client(ctx) else { return };
-    if client.authenticated() {
-        if state.pending {
-            let _ = writeln!(ctx.io.stderr, "Finishing setting this machine up to sync…");
-            finish(ctx, client, &mut state);
-        }
+    if !client.authenticated() {
         return;
     }
-    if runnable || state.local {
-        return;
-    }
-    match super::chain::ask_key(ctx, "Sign in to gruntas", &[("Enter", "open the browser"), ("l", "use gruntas locally, without an account")]).as_str() {
-        "l" => {
-            state.local = true;
-            state.pending = false;
-            save(ctx, &state);
-        }
-        "" => sign_in(ctx, &mut state),
-        _ => {}
+    if person {
+        let _ = writeln!(ctx.io.stderr, "Finishing setting this machine up to sync…");
+        finish(ctx, client, &mut state);
+    } else {
+        finish_unattended(ctx, &client, &mut state);
     }
 }
 
@@ -179,29 +153,44 @@ fn account_step(ctx: &mut Ctx, runnable: bool) {
 /// same step from the top — the machine is no longer "local", and is
 /// registered if it is not.
 pub(super) fn after_login(ctx: &mut Ctx, token: &str) {
+    after_sign_in(ctx, token, true);
+}
+
+/// Signed in with `token` (stored already): the registration that follows,
+/// owed first so a stop between the two is taken up by the next run.
+pub(super) fn after_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
     let mut state = load(ctx);
     state.local = false;
     state.pending = true;
     save(ctx, &state);
-    finish(ctx, Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token), &mut state);
+    let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token);
+    if person {
+        finish(ctx, client, &mut state);
+    } else {
+        finish_unattended(ctx, &client, &mut state);
+    }
 }
 
-fn sign_in(ctx: &mut Ctx, state: &mut State) {
-    // Before the key is stored, so a stop between the two leaves the
-    // registration owed, never forgotten (`pending` means nothing until
-    // there is a key).
-    state.pending = true;
-    save(ctx, state);
-    match auth::browser_login(ctx, LoginAction::Login) {
-        Ok((token, _)) => {
-            finish(ctx, Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token), state);
-        }
-        // Nothing was stored: no key, nothing owed.
-        Err(e) => {
+/// `finish` with no one to ask: a first machine is registered; one whose
+/// account has machines already stays owed, for its pairing.
+fn finish_unattended(ctx: &mut Ctx, client: &Client, state: &mut State) {
+    match register_first_device(ctx, client) {
+        Ok(Registered::New { name }) => {
             state.pending = false;
             save(ctx, state);
-            ctx.warn(&format!("could not sign in: {} — run gruntas again to retry", e.fix()));
+            let _ = writeln!(ctx.io.stderr, "Signed in. '{name}' is set up to sync.");
         }
+        Ok(Registered::Already) => {
+            state.pending = false;
+            save(ctx, state);
+        }
+        Ok(Registered::OthersExist) => {}
+        Err(e) if e.status == 401 || e.status == 403 => {
+            state.pending = false;
+            save(ctx, state);
+            ctx.warn(&format!("this machine is not set up to sync: {} — `gruntas login` signs in again", e.fix()));
+        }
+        Err(e) => ctx.warn(&format!("signed in, but this machine is not set up to sync yet: {} — run gruntas setup again to retry", e.fix())),
     }
 }
 
@@ -225,7 +214,7 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
             save(ctx, state);
             ctx.warn(&format!("this machine is not set up to sync: {} — `gruntas login` signs in again", e.fix()));
         }
-        Err(e) => ctx.warn(&format!("signed in, but this machine is not set up to sync yet: {} — run gruntas again to retry", e.fix())),
+        Err(e) => ctx.warn(&format!("signed in, but this machine is not set up to sync yet: {} — run gruntas setup again to retry", e.fix())),
     }
 }
 
@@ -249,32 +238,28 @@ pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
             state.pending = false;
             save(ctx, state);
         }
-        Err(e) => ctx.warn(&format!("this machine is not added to your others yet: {} — run gruntas again to retry", e.fix())),
+        Err(e) => ctx.warn(&format!("this machine is not added to your others yet: {} — run gruntas setup again to retry", e.fix())),
     }
 }
 
-/// Whether `after_model_step` has anything to ask.
-fn steps_due(ctx: &Ctx) -> bool {
-    let state = load(ctx);
-    !state.always_on_asked || (!state.kit_offered && recovery::reminder_due_here(ctx))
-}
-
-/// The questions after the model step (D4, D5), on the terminal, each asked
-/// once: keep this machine available, then the recovery kit. Cancelled or
-/// failed, a step is said and not retried every launch; the kit's reminder
-/// stays in the overview while it is due.
-fn after_model_step(ctx: &mut Ctx) {
+/// The server question, asked once (D4): marked once answered, not before,
+/// so Ctrl-C at the question leaves it to be asked next time.
+pub(super) fn server_step(ctx: &mut Ctx) {
     let mut state = load(ctx);
-    // Marked once answered, not before: Ctrl-C at the question leaves it to be
-    // asked next time.
     if !state.always_on_asked {
         server(ctx);
         state.always_on_asked = true;
         state.server_asked = true;
         save(ctx, &state);
     }
-    // Only a machine that is on a device list has a kit to offer on it: one
-    // using gruntas locally is offered it the day it signs in, by the reminder.
+}
+
+/// The recovery kit, offered once (D5). Only a machine that is on a device
+/// list has a kit to offer on it: one that never signed in is reminded the
+/// day it does. Cancelled or failed it is said, and the reminder stays in
+/// the overview while it is due.
+pub(super) fn kit_step(ctx: &mut Ctx) {
+    let mut state = load(ctx);
     if !state.kit_offered && recovery::reminder_due_here(ctx) {
         if let Err(e) = recovery::offer_kit(ctx) {
             ctx.warn(&format!("no recovery kit was made: {} — `gruntas machines recovery` makes one", e.fix()));
