@@ -232,7 +232,7 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<(String, String, String)>)
             (State::NeedsMachineOnline, Some((said, "gruntas setup".into(), "run: gruntas setup once one of the person's machines is online".into())))
         }
         // A code spent or lapsed waits on the person for a new one.
-        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "bad_pairing_code") => failed(ctx, State::NeedsCode, e),
+        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "pairing_busy" | "bad_pairing_code") => failed(ctx, State::NeedsCode, e),
         Err(e) => failed(ctx, State::Failed, e),
     }
 }

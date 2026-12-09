@@ -901,6 +901,16 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<Pair
     if request.machines_online == Some(false) {
         return Err(no_host());
     }
+    // Answered as it was made: a pairing is live for the person, so no host
+    // is asked to open another. One this machine can join is joined; one
+    // already joined (an earlier run stopped mid-join, or another machine)
+    // is waited out, said now rather than as no machine online.
+    if request.state == PairingRequestState::PairingOpen {
+        return match open_now(client, spent)? {
+            Some(open) => Ok(open),
+            None => Err(fail("pairing_busy", "a pairing for your account is already under way, so your machines show no new code yet — it ends within 10 minutes; then run gruntas setup again")),
+        };
+    }
     let _ = writeln!(ctx.io.stderr, "Asking your other machines to show a code… `gruntas machines` on one of them shows it.");
     let _ = ctx.io.stderr.flush();
     let poll = if unattended(ctx) { Duration::from_millis(100) } else { Duration::from_secs(request.poll_interval.clamp(1, 5)) };
