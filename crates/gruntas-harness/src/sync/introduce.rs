@@ -134,9 +134,8 @@ struct State {
     /// The pairings whose relayed code was shown, so a record replayed is
     /// not shown again by this running host.
     relayed: VecDeque<String>,
-    /// The records already handled, shown or refused, as relayed: the
-    /// registry delivers one on every refresh until it lapses, and each is
-    /// opened once.
+    /// The records already shown, as relayed: the registry delivers one on
+    /// every refresh until it lapses, and each is opened once.
     records: VecDeque<String>,
     /// A record is being opened: one at a time.
     opening: bool,
@@ -265,37 +264,37 @@ impl Introductions {
             if s.opening {
                 return;
             }
-            let fresh: Vec<String> = codes.iter().filter(|c| !s.records.contains(&c.sealed)).map(|c| c.sealed.clone()).take(4).collect();
+            // Nothing longer than a record `seal` makes is even looked at.
+            let fresh: Vec<String> = codes.iter().filter(|c| c.sealed.len() <= 2 * pairing_code::MAX_RECORD && !s.records.contains(&c.sealed)).map(|c| c.sealed.clone()).take(4).collect();
             if fresh.is_empty() {
                 return;
             }
             s.opening = true;
             fresh
         };
-        let this = self.clone();
-        let spawned = std::thread::Builder::new().name("gruntas-pairing-code".into()).spawn(move || {
-            this.open_codes(&records);
-            this.lock().opening = false;
-        });
-        if spawned.is_err() {
-            self.lock().opening = false;
+        /// Clears `opening` however the batch ends.
+        struct Opened(Arc<Introductions>);
+        impl Drop for Opened {
+            fn drop(&mut self) {
+                self.0.lock().opening = false;
+            }
         }
+        let opened = Opened(self.clone());
+        let _ = std::thread::Builder::new().name("gruntas-pairing-code".into()).spawn(move || opened.0.open_codes(&records));
     }
 
     fn open_codes(&self, records: &[String]) {
-        // A list that could not be read is tried again at the next refresh.
+        // A list that could not be read, or a record refused (a clock behind,
+        // a list not yet caught up), is tried again at the next refresh.
         let Ok(i) = (self.build)() else { return };
-        {
-            let mut s = self.lock();
-            s.records.extend(records.iter().cloned());
-            while s.records.len() > KEEP {
-                s.records.pop_front();
-            }
-        }
-        for record in records.iter().filter_map(|r| e2e::unhex(r)) {
+        for (hex, record) in records.iter().filter_map(|r| e2e::unhex(r).map(|b| (r, b))) {
             let Ok(notice) = pairing_code::open(&record, &i.key, &i.chain, now()) else { continue };
             {
                 let mut s = self.lock();
+                s.records.push_back(hex.clone());
+                while s.records.len() > KEEP {
+                    s.records.pop_front();
+                }
                 if s.relayed.contains(&notice.pairing) {
                     continue;
                 }
@@ -389,8 +388,9 @@ impl Introductions {
             Err(e) => return Over::Retry(format!("the pairing could not be opened: {}", words(&e))),
         };
         self.set(PairingOffer { pairing: opened.id.clone(), code: a.code().to_string(), stage: OfferStage::Waiting, name: String::new(), os: String::new(), note: String::new() });
-        // Shown and relayed as a courtesy: nothing in it may end this pairing.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_code(&i, request, &opened, &a.code().to_string())));
+        // Shown and relayed as a courtesy: a name or id that cannot be sealed
+        // is an error `seal` returns (`pairing_code::fits`), never a panic.
+        self.show_code(&i, request, &opened, &a.code().to_string());
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.
