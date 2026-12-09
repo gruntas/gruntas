@@ -1,0 +1,16 @@
+Found on this machine
+  Claude Code not signed in
+  Codex       not signed in
+  pi          not signed in
+  0 sessions in 0 projects
+
+  Claude Code   plugin added · new sessions pick it up
+  Codex         plugin added · approve once: type /hooks in Codex
+  pi            plugin added · new sessions pick it up
+
+  → Claude Code isn't signed in here. Once, in a terminal on this machine: claude
+  → Codex isn't signed in here. Once, in a terminal on this machine: codex
+  → Sign in to see these from every machine:
+    <link>     (the page shows <code>)
+
+  Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup
