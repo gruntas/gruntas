@@ -407,10 +407,13 @@ pub fn sudo_linger(user: &str) -> Vec<String> {
 /// The marker on the crontab line setup adds.
 pub const CRON_MARK: &str = "# gruntas server";
 
-/// The `@reboot` line that starts the detached server.
-pub fn cron_line(exe: &Path, env: &dyn Fn(&str) -> String) -> String {
+/// The `@reboot` line that starts the detached server; None when a value in
+/// it has a control character, which would break the line. Cron reads an
+/// unescaped `%` as a newline, so each is escaped.
+pub fn cron_line(exe: &Path, env: &dyn Fn(&str) -> String) -> Option<String> {
     let vars: Vec<String> = environment(env).iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect();
-    format!("@reboot env {} setsid {} server run >/dev/null 2>&1 {CRON_MARK}", vars.join(" "), shell_quote(&exe.display().to_string()))
+    let line = format!("@reboot env {} setsid {} server run >/dev/null 2>&1 {CRON_MARK}", vars.join(" "), shell_quote(&exe.display().to_string()));
+    (!line.chars().any(char::is_control)).then(|| line.replace('%', "\\%"))
 }
 
 /// `crontab` text with `line` added once; None when it is already there.
@@ -463,7 +466,8 @@ fn harness_dirs(home: &str) -> Vec<String> {
 /// by the caller within 5 seconds) when it said one, else the current
 /// `PATH`, then the harness directories not already in it.
 pub fn merged_path(login_shell: Option<&str>, current: &str, home: &str) -> String {
-    let base = login_shell.map(str::trim).filter(|p| !p.is_empty()).unwrap_or(current);
+    // A shell that prints its PATH as a list (fish) is no colon-joined path.
+    let base = login_shell.map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).unwrap_or(current);
     let mut out: Vec<String> = base.split(':').map(str::to_string).collect();
     out.extend(harness_dirs(home));
     absolute_path(&out.join(":"))
@@ -674,7 +678,9 @@ mod tests {
         assert_eq!(r.line(), "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ada");
         // Rung commands: never a password prompt; one crontab line, once.
         assert_eq!(sudo_linger("ada"), ["sudo", "-n", "loginctl", "enable-linger", "ada"]);
-        let line = cron_line(Path::new("/home/ada/.local/bin/gruntas"), &env);
+        let line = cron_line(Path::new("/home/ada/.local/bin/gruntas"), &env).unwrap();
+        assert_eq!(cron_line(Path::new("/x\ny/gruntas"), &env), None);
+        assert!(cron_line(Path::new("/x%y/gruntas"), &env).unwrap().contains("'/x\\%y/gruntas'"));
         assert!(line.starts_with("@reboot env ") && line.contains("setsid '/home/ada/.local/bin/gruntas' server run") && line.ends_with(CRON_MARK), "{line}");
         let once = cron_with("MAILTO=\"\"", &line).unwrap();
         assert_eq!(once, format!("MAILTO=\"\"\n{line}\n"));

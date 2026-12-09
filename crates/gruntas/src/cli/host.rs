@@ -468,18 +468,21 @@ fn server_path(ctx: &Ctx) -> String {
 /// more than 5 seconds (it is then killed).
 fn login_shell_path(shell: &str) -> Option<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(shell).args(["-lc", "echo $PATH"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut child = std::process::Command::new(shell).args(["-lc", "printf %s \"$PATH\""]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    // Read on a thread, waited for within the same 5 seconds: a profile that
+    // leaves a background process holding stdout never ends the read.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = String::new();
         let _ = out.read_to_string(&mut s);
-        s
+        let _ = tx.send(s);
     });
-    let start = std::time::Instant::now();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(5) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -487,8 +490,8 @@ fn login_shell_path(shell: &str) -> Option<String> {
             }
         }
     };
-    let text = reader.join().ok()?;
-    status.success().then(|| text.lines().last().unwrap_or("").to_string()).filter(|p| p.starts_with('/'))
+    let text = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
+    status.success().then(|| text.trim().to_string()).filter(|p| p.starts_with('/'))
 }
 
 /// Setup's server step (D2, R-ONB-9): climbs `service::climb`'s ladder,
@@ -525,35 +528,54 @@ fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
     let path = server_path(ctx);
     let outer = ctx.io.env;
     let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
+    let Some(line) = service::cron_line(&exe, &env) else { return false };
     let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
     let existing = match list {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         Ok(o) if String::from_utf8_lossy(&o.stderr).contains("no crontab") => String::new(),
         _ => return false,
     };
-    if service_up {
+    // A service file left by a start that failed is taken away too: the unit
+    // and the detached server would fight over the socket at the next login.
+    let had_unit = service_up || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    if had_unit {
         let _ = apply_service(ctx, false, false, false);
     }
-    let restore = |ctx: &mut Ctx| {
+    let write = |text: &str| {
+        use std::io::Write;
+        let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
+        let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+        child.wait().is_ok_and(|s| s.success()) && wrote
+    };
+    let fail = |ctx: &mut Ctx, crontab_changed: bool| {
+        if crontab_changed {
+            write(&existing);
+        }
         if service_up {
             let _ = set_service(ctx, true);
         }
         false
     };
-    if let Some(text) = service::cron_with(&existing, &service::cron_line(&exe, &env)) {
-        use std::io::Write;
-        let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return restore(ctx) };
-        let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
-        if !(child.wait().is_ok_and(|s| s.success()) && wrote) {
-            return restore(ctx);
-        }
+    let added = service::cron_with(&existing, &line);
+    if let Some(text) = &added
+        && !write(text)
+    {
+        return fail(ctx, false);
     }
     let argv = service::detached(&exe, &env);
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    match daemon::spawn_detached(std::path::Path::new("/usr/bin/env"), &args, &log) {
-        Ok(_) => true,
-        Err(_) => restore(ctx),
+    if daemon::spawn_detached(std::path::Path::new("/usr/bin/env"), &args, &log).is_err() {
+        return fail(ctx, added.is_some());
     }
+    // Started is not up: it exits at once when it cannot take the socket.
+    let _waited = super::journey::waiting();
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some() {
+            return true;
+        }
+    }
+    fail(ctx, added.is_some())
 }
 
 /// This user's login name, as `loginctl` takes it: the password database's,
