@@ -89,7 +89,7 @@ impl Ssh {
         .iter()
         .map(|o| o.to_string())
         .collect();
-        options.push(format!("ControlPath={}", runtime.join("ssh-%C").display()));
+        options.push(format!("ControlPath={}", runtime.join(format!("s{}", std::process::id())).display()));
         // Anything but a person at a terminal answers no prompt: a host key
         // never seen is a refusal, not a question (D17).
         if origin::of(ctx) != Origin::Person {
@@ -199,9 +199,14 @@ struct Found {
     home: String,
     /// The gruntas in B's `~/.local/bin`, and its version, if one is there.
     installed: Option<String>,
+    /// The binaries already in B's `~/.local/bin`: a failed add removes
+    /// only the ones it put there.
+    there: Vec<String>,
 }
 
-const PREFLIGHT: &str = r#"uname -sm; printf 'home %s\n' "$HOME"; b="$HOME/.local/bin/gruntas"; if [ -x "$b" ]; then printf 'version %s\n' "$("$b" --version 2>/dev/null)"; fi"#;
+/// Each answer on a line of its own, behind a marker, so whatever a login
+/// rc file prints is never read as one.
+const PREFLIGHT: &str = r#"printf 'uname %s\n' "$(uname -sm)"; printf 'home %s\n' "$HOME"; for n in gruntas gruntas-mcp; do if [ -e "$HOME/.local/bin/$n" ]; then printf 'there %s\n' "$n"; fi; done; b="$HOME/.local/bin/gruntas"; if [ -x "$b" ]; then printf 'version %s\n' "$("$b" --version 2>/dev/null)"; fi"#;
 
 fn nothing_installed(host: &str) -> String {
     format!("Nothing was installed on {host}.")
@@ -246,7 +251,11 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
             ),
         ));
     }
-    let uname = said.lines().next().unwrap_or("").trim().to_string();
+    let field = |name: &str| {
+        said.lines()
+            .find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()))
+    };
+    let uname = field("uname ").unwrap_or_default();
     let windows = || {
         fail(
             "unsupported_os",
@@ -259,13 +268,22 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
     let mut words = uname.split_whitespace();
     let (system, machine) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     let upper = system.to_ascii_uppercase();
-    if !out.status.success()
-        || upper.starts_with("MINGW")
+    if upper.starts_with("MINGW")
         || upper.starts_with("MSYS")
         || upper.starts_with("CYGWIN")
         || upper.contains("WINDOWS")
     {
         return Err(windows());
+    }
+    if !out.status.success() || uname.is_empty() {
+        // No sh to answer in: native Windows's shells have none.
+        return Err(fail(
+            "unsupported_os",
+            format!(
+                "{host} ran no sh for gruntas, so it is not a Linux or macOS machine gruntas can add over ssh (native Windows is refused; WSL, which is Linux, works). {}",
+                nothing_installed(host)
+            ),
+        ));
     }
     let os = match system {
         "Linux" => "linux",
@@ -295,10 +313,6 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
             ));
         }
     };
-    let field = |name: &str| {
-        said.lines()
-            .find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()))
-    };
     let home = field("home ")
         .filter(|h| h.starts_with('/'))
         .ok_or_else(|| {
@@ -316,6 +330,10 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
         arch,
         home,
         installed: field("version "),
+        there: said
+            .lines()
+            .filter_map(|l| l.strip_prefix("there ").map(|v| v.trim().to_string()))
+            .collect(),
     })
 }
 
@@ -495,9 +513,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
                     ),
                 ));
             }
-            if present.is_none() {
-                pushed = files.into_iter().map(|(name, _)| name).collect();
-            }
+            pushed = files.into_iter().map(|(name, _)| name).filter(|n| !found.there.contains(n)).collect();
             say(ctx, &format!("  ✓ gruntas {version} installed"));
         }
     }
@@ -509,9 +525,9 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     }
     let (done, lines) = match enrolled {
         Ok(done) => done,
-        Err((e, posted)) => {
+        Err((e, listed)) => {
             let why = super::sync::printable(&e.0);
-            if posted {
+            if listed {
                 return Err(fail(
                     "enrol_failed",
                     format!(
@@ -618,12 +634,12 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
         let _ = err_b.read_to_string(&mut s);
         s
     });
-    let mut posted = false;
+    let mut listed = false;
     let mut lines = Vec::new();
     let result = {
         let store = &a.store;
         let mut keep = |entries: &[SignedEntry]| {
-            posted = true;
+            listed = true;
             store
                 .save_device_list(entries)
                 .map(|_| ())
@@ -652,7 +668,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
         Ok(done) => Ok((done, lines)),
         Err(e) => {
             // B's own reason, when it gave one, says more than A's.
-            let b_said = serde_json::from_str::<serde_json::Value>(said.trim())
+            let b_said = serde_json::from_str::<serde_json::Value>(said.find("{\n").map_or(said.trim(), |at| said[at..].trim()))
                 .ok()
                 .and_then(|v| message_in(&v))
                 .map(|m| super::sync::printable(&m));
@@ -662,16 +678,18 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool) -> Enrolment {
                 }
                 _ => e,
             };
-            Err((e, posted))
+            Err((e, listed))
         }
     }
 }
 
-/// The first `message` in a JSON failure, however deep.
+/// The sentence a JSON failure is told in (its `fix`, else a `message`),
+/// however deep.
 fn message_in(v: &serde_json::Value) -> Option<String> {
     match v {
         serde_json::Value::Object(m) => m
-            .get("message")
+            .get("fix")
+            .or_else(|| m.get("message"))
             .and_then(|m| m.as_str())
             .map(String::from)
             .or_else(|| m.values().find_map(message_in)),

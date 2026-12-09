@@ -1412,3 +1412,19 @@ fn way_a_host_starting_with_a_dash_is_refused() {
         assert!(!b.root.join("repo/pwned").exists());
     }
 }
+
+/// R-ONB-27: a host signed in to another person is refused, naming that
+/// account, before it is listed or sent anything.
+#[test]
+fn way_a_host_signed_in_to_another_person_is_refused() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-other");
+    listed_first(&b, &api);
+    let login = b.second_home(&api, &["login", "--token", "krowk_sk_someone#else"]).output().unwrap();
+    assert!(login.status.success(), "{}", said(&login));
+    let out = way_a(&b, &api, &["machines", "add", "studio"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(said(&out).contains("signed in to another account"), "{}", said(&out));
+    assert!(!served_names(&api).iter().any(|(n, _)| n.starts_with("studio")), "listed: {:?}", served_names(&api));
+    assert!(std::fs::read_to_string(b.root.join("home2/.gruntas/credentials.json")).unwrap().contains("krowk_sk_someone#else"));
+}

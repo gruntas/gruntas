@@ -120,19 +120,26 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     let (joiner, hi) = hello(me, side.version, state);
     send(output, &hi)?;
     let (accepted, proof) = joiner.receive_accept(&expect(input)?, &device, &signing)?;
+    let signer = || -> Result<_, Failed> { Ok(DeviceSigner::new(device.id(), store.signing_key()?).shared()) };
+    // Signed in already: to A's person, or refused naming the account —
+    // before the proof, so A lists nothing and seals nothing to it.
+    let keyed = match &side.signed_in {
+        Some(token) => {
+            let keyed = Client::new(side.api, token).signed_by(signer()?);
+            let key = keyed.verify_key()?;
+            if key.user_id != accepted.user_id {
+                let account = [key.name.as_str(), key.workspace_name.as_str(), key.user_id.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("another person");
+                return Err(Failed(format!("this machine is signed in to another account ({}) — sign it out there with `gruntas logout`, then try again", printable(account))));
+            }
+            Some(keyed)
+        }
+        None => None,
+    };
     send(output, &proof)?;
 
     // The sign-in, keyless; every read of it signed by this device, which
     // is all the registry hands the key to.
-    let signer = || -> Result<_, Failed> { Ok(DeviceSigner::new(device.id(), store.signing_key()?).shared()) };
-    if let Some(token) = &side.signed_in {
-        // Signed in already: to A's person, or refused naming the account.
-        let keyed = Client::new(side.api, token).signed_by(signer()?);
-        let key = keyed.verify_key()?;
-        if key.user_id != accepted.user_id {
-            let account = [key.name.as_str(), key.workspace_name.as_str(), key.user_id.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("another person");
-            return Err(Failed(format!("this machine is signed in to another account ({}) — sign it out there with `gruntas logout`, then try again", printable(account))));
-        }
+    if let Some(keyed) = keyed {
         keyed.claim_key_device()?;
         let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
         return finish(side, output, &accepted, &device, &payload);
@@ -203,7 +210,8 @@ pub struct Enrolled {
     pub relisted: bool,
 }
 
-/// A's side. `keep` pins the list once the new entry is posted; `on_event`
+/// A's side. `keep` pins the list once B is on it (the new entry posted,
+/// or found there on a re-run); `on_event`
 /// gets each of B's setup lines, already printable.
 pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>, on_event: &mut dyn FnMut(&str)) -> Result<Enrolled, Failed> {
     let HostSide { client, device, signing, mut entries, chain, keys } = side;
@@ -233,7 +241,10 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
     // B listed already (a re-run) is sent the chain again, with the user
     // key wrapped afresh to the key the list holds for it.
     let (next, wrapped) = match &already {
-        Some(_) => (chain, keys.newest().wrap_to(&new.device)?),
+        Some(_) => {
+            keep(&entries).map_err(Failed)?;
+            (chain, keys.newest().wrap_to(&new.device)?)
+        }
         None => {
             let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
             let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], a_device, signing, crate::clock::now())?;

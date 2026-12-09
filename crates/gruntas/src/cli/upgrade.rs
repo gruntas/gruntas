@@ -196,6 +196,7 @@ pub(crate) fn release_arch(arch: &str) -> &str {
 /// The full build's binaries for another machine (`darwin` or `linux`, and
 /// `amd64` or `arm64`), downloaded and checked as `gruntas upgrade` checks
 /// its own (way A, R-ONB-25): by name, with their bytes.
+#[cfg(all(feature = "harness", unix))]
 pub(crate) fn full_build_for(version: &str, os: &str, arch: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let mut binaries = Vec::new();
     verified_binaries(&format!("gruntas_{version}_{os}_{arch}.tar.gz"), version, &mut |name, r| {
