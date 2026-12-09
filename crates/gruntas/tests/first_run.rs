@@ -713,8 +713,12 @@ fn the_journey_log_is_off_unless_named() {
 fn the_fake_harnesses_record_plugin_commands() {
     let b = Sandbox::new("fake-plugins");
     let run = |bin: &str, args: &[&str]| {
+        // A cleared environment: a CLAUDE_CONFIG_DIR or CODEX_HOME from the
+        // shell running the tests would point the fakes at a real home.
         let out = Command::new(b.root.join("bin").join(bin))
             .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("HOME", b.root.join("home"))
             .env("FAKE_CLAUDE_LOG", b.root.join("claude.log"))
             .env("FAKE_CODEX_LOG", b.root.join("codex.log"))
@@ -747,6 +751,8 @@ fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
     let run = |unknown: bool| {
         let mut c = Command::new(&ssh);
         c.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "box", "printf %s \"$HOME\""])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("FAKE_SSH_LOG", b.root.join("ssh.log"))
             .env("FAKE_SSH_REMOTE_HOME", b.root.join("home2"));
         if unknown {
