@@ -62,6 +62,19 @@ pub(super) fn asked_server(ctx: &Ctx) -> (bool, bool) {
     (state.always_on_asked, state.server_asked)
 }
 
+/// Where the account step stands on disk, for `gruntas setup`'s state.
+pub(super) struct Account {
+    pub signed_in: bool,
+    pub local: bool,
+    pub pending: bool,
+}
+
+pub(super) fn account(ctx: &Ctx) -> Account {
+    let state = load(ctx);
+    let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
+    Account { signed_in, local: state.local, pending: signed_in && state.pending }
+}
+
 /// Whether the person chose to use gruntas locally, without an account.
 pub(super) fn chose_local(ctx: &Ctx) -> bool {
     load(ctx).local

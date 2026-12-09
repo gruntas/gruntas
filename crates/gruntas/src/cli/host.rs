@@ -370,6 +370,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let said = |ctx: &mut Ctx, c: &[String]| {
+        super::journey::record(super::journey::Event::Command(&c.join(" ")));
         if say {
             let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
             let _ = writeln!(out, "$ {}", c.join(" "));

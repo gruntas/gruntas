@@ -78,6 +78,7 @@ impl AuthInteraction for Terminal<'_> {
             return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to ask “{message}” — pass {flag}")));
         }
         let cancelled = |_| EngineError::new("selection_cancelled", "nothing was chosen and nothing was changed");
+        super::journey::record(super::journey::Event::Question(message));
         match prompt {
             Prompt::Text { message, initial, .. } => inquire::Text::new(message).with_initial_value(initial).prompt().map(Answer::Text).map_err(cancelled),
             Prompt::Secret { message, .. } => inquire::Password::new(message).without_confirmation().prompt().map(Answer::Text).map_err(cancelled),
@@ -89,15 +90,25 @@ impl AuthInteraction for Terminal<'_> {
         let _ = match notice {
             // gruntas's own words around a vendor's, dimmed so the vendor's
             // prompts and the result stand out.
-            Notice::Info(s) | Notice::Progress(s) => writeln!(self.stderr, "{}", crate::output::paint(self.colour, crate::output::DIM, s)),
+            Notice::Info(s) | Notice::Progress(s) => {
+                // A vendor's own login follows: a command run for the person.
+                if s.contains("own login follows") {
+                    super::journey::record(super::journey::Event::Command("vendor login"));
+                }
+                writeln!(self.stderr, "{}", crate::output::paint(self.colour, crate::output::DIM, s))
+            }
             Notice::AuthUrl { url, message } => {
+                super::journey::record(super::journey::Event::Link);
                 let _ = writeln!(self.stderr, "{message}\n  {}", plain(url));
                 if self.open && auth::open_browser(url) {
                     let _ = writeln!(self.stderr, "(opened in your browser — waiting for it to finish)");
                 }
                 Ok(())
             }
-            Notice::DeviceCode { url, code, message } => writeln!(self.stderr, "Open {}\nand enter the code {} {message}. Waiting…", plain(url), plain(code)),
+            Notice::DeviceCode { url, code, message } => {
+                super::journey::record(super::journey::Event::Link);
+                writeln!(self.stderr, "Open {}\nand enter the code {} {message}. Waiting…", plain(url), plain(code))
+            }
         };
         let _ = self.stderr.flush();
     }

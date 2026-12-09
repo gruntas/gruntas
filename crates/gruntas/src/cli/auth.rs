@@ -160,6 +160,7 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
     })?;
     let page = browsable_url(&auth.verification_url, client.insecure())?;
     let opened = !ctx.f.no_browser && !headless(ctx) && open_browser(&page);
+    super::journey::record(super::journey::Event::Link);
     // stderr: the code and the page are what a person needs during the
     // command, while stdout stays the one document a program parses.
     let colour = output::colour_for(ctx.io.err_tty, ctx.io.env);
@@ -197,16 +198,22 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
 /// Polls until somebody answers or the window closes, at the pace and on
 /// the terms `LoginPoll` keeps; here is only the sleeping and the reading.
 fn await_authorization(client: &Client, auth: &CliAuthorization) -> Result<CliAuthorization, Error> {
-    let mut poll = LoginPoll::new(auth, Instant::now(), jiff::Timestamp::now());
+    let started = Instant::now();
+    let mut poll = LoginPoll::new(auth, started, jiff::Timestamp::now());
+    let waited = || super::journey::record(super::journey::Event::Wait(started.elapsed()));
     loop {
         match poll.next(Instant::now()) {
             Next::Sleep(wait) => std::thread::sleep(wait),
             Next::Read => {
                 if let Some(answer) = poll.answer(client.read_cli_authorization(poll.slug())) {
+                    waited();
                     return answer;
                 }
             }
-            Next::Done(answer) => return answer,
+            Next::Done(answer) => {
+                waited();
+                return answer;
+            }
         }
     }
 }
@@ -241,6 +248,7 @@ pub(super) fn open_browser(target: &str) -> bool {
     };
     match cmd.arg(target).spawn() {
         Ok(mut child) => {
+            super::journey::record(super::journey::Event::Browser);
             std::thread::spawn(move || child.wait());
             true
         }

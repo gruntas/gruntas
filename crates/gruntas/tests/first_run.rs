@@ -40,6 +40,15 @@ impl Sandbox {
             std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures").join(dir).join(bin), &at).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The fake `pi` and the fake `ssh` (setup's fixtures), and a notifier
+        // that only records what it was asked to show.
+        for (bin, to) in [("fake-pi", "pi"), ("fake-ssh", "ssh")] {
+            let at = root.join("bin").join(to);
+            std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/setup").join(bin), &at).unwrap();
+        }
+        let notifier = root.join("bin/notify-send");
+        std::fs::write(&notifier, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n", root.join("notifications.log").display())).unwrap();
+        std::fs::set_permissions(&notifier, std::fs::Permissions::from_mode(0o755)).unwrap();
         // It says the unit is enabled, or running, only once it was told
         // to be; and a `loginctl` that only logs, whose user has no linger.
         let log = root.join("systemctl.log");
@@ -72,6 +81,41 @@ impl Sandbox {
             .env("FAKE_CLAUDE_LOGIN", "ask")
             .current_dir(self.root.join("repo"));
         c
+    }
+
+    /// A second home on the same machine, for way B: `home2`, with its own
+    /// device name, in the same sandbox.
+    fn second_home(&self, api: &str, args: &[&str]) -> Command {
+        std::fs::create_dir_all(self.root.join("home2")).unwrap();
+        let mut c = self.command(api, args);
+        c.env("HOME", self.root.join("home2")).env("GRUNTAS_DEVICE_NAME", "second");
+        c
+    }
+
+    /// No terminal: stdin, stdout and stderr are pipes, as under `ssh box '…'`.
+    fn without_terminal(&self, api: &str, args: &[&str]) -> Command {
+        let mut c = self.command(api, args);
+        c.stdin(std::process::Stdio::null());
+        c
+    }
+
+    /// A harness marker, as an agent's shell has: `CLAUDECODE` is set.
+    fn under_a_harness(&self, api: &str, args: &[&str]) -> Command {
+        let mut c = self.without_terminal(api, args);
+        c.env("CLAUDECODE", "1");
+        c
+    }
+
+    /// Turns the journey log on, and says where it is.
+    fn journey_log(&self, c: &mut Command) -> PathBuf {
+        let log = self.root.join("journey.log");
+        c.env("GRUNTAS_TEST_JOURNEY_LOG", &log);
+        log
+    }
+
+    /// The notifications the fake notifier was asked to show.
+    fn notifications(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("notifications.log")).unwrap_or_default().lines().map(String::from).collect()
     }
 
     /// The fake `claude` signed in, as Claude Code is once a person has
@@ -520,3 +564,235 @@ fn the_overview_shows_the_top_problem_and_nothing_when_nothing_is_wrong() {
     assert!(!said.contains("not registered"), "{said}");
     assert!(!said.contains(REMINDER), "{said}");
 }
+
+// ---------------------------------------------------------------------------
+// The onboarding contract (OB01): `gruntas setup`, the journey log, and the
+// fixtures the later tickets' tests stand on. Each pending test below is
+// ignored with the ticket that enables it.
+// ---------------------------------------------------------------------------
+
+/// Versions, codes, names and times, replaced by placeholders, so a golden
+/// transcript holds only what a person reads.
+fn normalise(text: &str, names: &[&str]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let w = std::mem::take(word);
+        let is_version = w.split('.').count() == 3 && w.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        let is_code = w.len() == 9 && w.as_bytes()[4] == b'-' && w.chars().enumerate().all(|(i, c)| i == 4 || c.is_ascii_alphanumeric());
+        let is_time = w.len() == 5 && w.as_bytes()[2] == b':' && w.chars().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit());
+        out.push_str(&match () {
+            _ if is_version => "<version>".to_string(),
+            _ if is_code => "<code>".to_string(),
+            _ if is_time => "<time>".to_string(),
+            _ if names.contains(&w.as_str()) => "<name>".to_string(),
+            _ => w,
+        });
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+#[test]
+fn golden_transcripts_hide_versions_codes_names_and_times() {
+    let said = "gruntas 0.13.0 on 'first': code K7QF-9M3X at 14:05, link https://x/y.";
+    assert_eq!(normalise(said, &["first"]), "gruntas <version> on '<name>': code <code> at <time>, link https://x/y.");
+}
+
+/// `gruntas setup --json` on a home that is set up: a `found` event and a
+/// `state` event, ready, exit 0.
+#[test]
+fn setup_on_a_set_up_home_is_ready_and_says_so_in_json() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("setup-ready");
+    std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"local\": true}\n").unwrap();
+    let out = b.without_terminal(&api, &["setup", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(lines.iter().all(|l| l["v"] == 1), "{lines:?}");
+    assert_eq!(lines[0]["event"], "found");
+    let state = lines.iter().find(|l| l["event"] == "state").expect("a state event");
+    assert_eq!(state["state"], "ready");
+    assert!(state["human"]["say"].is_string() && state["next"]["run"].is_string());
+}
+
+/// A home that is not signed in and chose nothing waits on a person: exit 3,
+/// and the `→` line with the `Agent:` line naming the next command.
+#[test]
+fn setup_with_no_account_waits_on_a_person_with_exit_3() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("setup-waiting");
+    let out = b.without_terminal(&api, &["setup", "--format", "human"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("→ Sign in to gruntas"), "{said}");
+    assert!(said.contains("Agent: run: gruntas setup"), "{said}");
+    let json = b.without_terminal(&api, &["setup", "--json"]).output().unwrap();
+    assert_eq!(json.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&json.stdout).contains("\"state\":\"needs_sign_in\""));
+}
+
+/// Under a harness marker the answer is the same, and `found` lists the
+/// harnesses on the `PATH` — the fake claude, codex and pi.
+#[test]
+fn setup_under_a_harness_marker_finds_every_harness() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("setup-marker");
+    let out = b.under_a_harness(&api, &["setup", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let first: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    assert_eq!(first["event"], "found");
+    assert_eq!(first["harnesses"], serde_json::json!(["claude", "codex", "pi"]));
+}
+
+/// Two homes on one machine keep their own setup: one chose to use gruntas
+/// locally, the other has chosen nothing.
+#[test]
+fn two_homes_keep_their_own_setup() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("two-homes");
+    std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"local\": true}\n").unwrap();
+    assert_eq!(b.without_terminal(&api, &["setup"]).output().unwrap().status.code(), Some(0));
+    let mut second = b.second_home(&api, &["setup"]);
+    second.stdin(std::process::Stdio::null());
+    assert_eq!(second.output().unwrap().status.code(), Some(3));
+    assert!(b.root.join("home2/.gruntas").is_dir() && !b.root.join("home2/.gruntas/first-run.json").exists());
+}
+
+/// Today's first run, counted: a person signs in and is asked which provider: two questions, one link,
+/// no browser (headless over ssh) and one wait; no value is in the log.
+#[test]
+fn the_journey_log_counts_todays_first_run() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("journey-log");
+    let mut c = b.command(&api, &[]);
+    let log = b.journey_log(&mut c);
+    let mut t = wide(c);
+    says(&t, "Sign in to gruntas");
+    types(&mut t, b"\r");
+    signs_in(&r, &t);
+    says(&t, "Signed in. 'first' is set up to sync.");
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    ends(&mut t);
+    let text = std::fs::read_to_string(&log).unwrap();
+    let count = |kind: &str| text.lines().filter(|l| l.split('\t').next() == Some(kind)).count();
+    assert_eq!((count("question"), count("link"), count("browser"), count("wait")), (2, 1, 0, 1), "{text}");
+    assert!(!text.contains("authorizations") && !text.contains("http"), "no link in the log: {text}");
+}
+
+/// Without the variable nothing is written.
+#[test]
+fn the_journey_log_is_off_unless_named() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("journey-off");
+    std::fs::create_dir_all(b.root.join("home/.gruntas")).unwrap();
+    std::fs::write(b.root.join("home/.gruntas/first-run.json"), "{\"local\": true}\n").unwrap();
+    assert!(b.without_terminal(&api, &["setup"]).output().unwrap().status.success());
+    assert!(!b.root.join("journey.log").exists());
+}
+
+/// The fake `claude`, `codex` and `pi` take the plugin subcommands setup
+/// will drive, and record their arguments.
+#[test]
+fn the_fake_harnesses_record_plugin_commands() {
+    let b = Sandbox::new("fake-plugins");
+    let run = |bin: &str, args: &[&str]| {
+        let out = Command::new(b.root.join("bin").join(bin))
+            .args(args)
+            .env("HOME", b.root.join("home"))
+            .env("FAKE_CLAUDE_LOG", b.root.join("claude.log"))
+            .env("FAKE_CODEX_LOG", b.root.join("codex.log"))
+            .env("FAKE_PI_SETUP_LOG", b.root.join("pi.log"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{bin} {args:?}");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    run("claude", &["plugin", "marketplace", "add", "gruntas/plugin"]);
+    run("claude", &["plugin", "install", "gruntas@gruntas"]);
+    assert_eq!(run("claude", &["plugin", "list"]).trim(), "gruntas@gruntas");
+    run("codex", &["plugin", "add", "gruntas"]);
+    assert_eq!(run("codex", &["plugin", "list"]).trim(), "gruntas");
+    run("pi", &["install", "npm:@gruntas/pi"]);
+    assert_eq!(run("pi", &["list"]).trim(), "npm:@gruntas/pi");
+    let logged = |f: &str| std::fs::read_to_string(b.root.join(f)).unwrap();
+    assert!(logged("claude.log").contains("plugin plugin marketplace add gruntas/plugin") || logged("claude.log").contains("plugin marketplace add gruntas/plugin"));
+    assert!(logged("codex.log").contains("plugin add gruntas"));
+    assert!(logged("pi.log").contains("argv install npm:@gruntas/pi"));
+}
+
+/// The fake `ssh` runs its remote command against the second home on this
+/// machine, and logs the options it was given.
+#[test]
+fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
+    let b = Sandbox::new("fake-ssh");
+    std::fs::create_dir_all(b.root.join("home2")).unwrap();
+    let ssh = b.root.join("bin/ssh");
+    let run = |unknown: bool| {
+        let mut c = Command::new(&ssh);
+        c.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "box", "printf %s \"$HOME\""])
+            .env("FAKE_SSH_LOG", b.root.join("ssh.log"))
+            .env("FAKE_SSH_REMOTE_HOME", b.root.join("home2"));
+        if unknown {
+            c.env("FAKE_SSH_UNKNOWN_HOST", "1");
+        }
+        c.output().unwrap()
+    };
+    let out = run(false);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), b.root.join("home2").display().to_string());
+    let log = std::fs::read_to_string(b.root.join("ssh.log")).unwrap();
+    assert!(log.contains("option -o BatchMode=yes") && log.contains("option -o StrictHostKeyChecking=yes") && log.contains("host box"), "{log}");
+    let refused = run(true);
+    assert_eq!(refused.status.code(), Some(255));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Host key verification failed"));
+}
+
+/// The notifier seam records what it was asked to show.
+#[test]
+fn the_notifier_seam_records_notifications() {
+    let b = Sandbox::new("notifier");
+    assert!(b.notifications().is_empty());
+    let out = Command::new(b.root.join("bin/notify-send")).args(["second joined (code). Not you?"]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(b.notifications(), ["second joined (code). Not you?"]);
+}
+
+// The pending tests: each is built by the ticket named, which removes its
+// `#[ignore]` and fills the body in.
+
+macro_rules! pending {
+    ($ticket:literal: $($name:ident),+ $(,)?) => {
+        $(
+            #[test]
+            #[ignore = $ticket]
+            fn $name() {
+                todo!(concat!($ticket, ": ", stringify!($name)));
+            }
+        )+
+    };
+}
+
+pending!("OB04": journey_found_first, journey_no_tty_print_and_return, journey_rerun_waits_90, journey_link_resumes, journey_ctrl_c_records_nothing, journey_local_only_works);
+pending!("OB05": journey_plugins_every_harness, journey_no_plugins, setup_status_and_dry_run, setup_remove);
+pending!("OB06": server_ladder, server_path_from_login_shell);
+pending!("OB07": journey_end_screen, kit_after_first_publish, end_screen_projects);
+pending!("OB08": connect_one_harness);
+pending!("OB09": way_b_one_code, way_b_wrong_code_new_code, pairing_name_mismatch_aborts, browser_pairing_still_asks);
+pending!("OB10": code_notified, code_sealed_to_machine_keys_only, no_machine_online_fast);
+pending!("OB11": enrol_vectors, enrol_hostile_registry);
+pending!("OB12": way_a_add, way_a_rerun_idempotent, way_a_windows_refused, way_a_unknown_host_key_no_tty);
+pending!("OB13": breaker_unattended_refused, machine_added_announced);
+pending!("OB14": teammate_join_line);
+pending!("OB15": journey_budgets);

@@ -511,6 +511,7 @@ fn post_add(client: &Client, batch: &gruntas_client::device_chain::Batch) -> Res
 /// The one `[Y/n]` naming the new device. Off a terminal only a debug
 /// build's test stand-in answers, and it says yes.
 fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
+    super::journey::record(super::journey::Event::Question(question));
     if unattended(ctx) {
         let _ = writeln!(ctx.io.stderr, "{question} [Y/n] y");
         return Ok(());
@@ -616,6 +617,7 @@ fn b_failed(from: &str) -> Error {
 /// The code, typed at a prompt: never an argument, so it stays out of shell
 /// history and process lists. A debug build's tests type it on stdin.
 fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
+    super::journey::record(super::journey::Event::Code);
     let typed = if unattended(ctx) {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?;
@@ -787,6 +789,7 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
 fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
     terminal(ctx, JOIN_OFF_TERMINAL)?;
     let question = "This machine was removed from your devices. Start it over as a new machine?";
+    super::journey::record(super::journey::Event::Question(question));
     if unattended(ctx) {
         let _ = writeln!(ctx.io.stderr, "{question} [Y/n] y");
     } else {
