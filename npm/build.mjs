@@ -122,9 +122,10 @@ fs.mkdirSync(outDir, { recursive: true });
 
 // Directory names are for us, not for npm — it reads the name out of
 // package.json — so they stay flat and shell-safe.
-// Both licence texts go in every package, as both licences ask of a copy;
-// npm only ships what `files` names (and its README), so they are named.
-const LICENCES = ["LICENSE-MIT", "LICENSE-APACHE"];
+// Both licence texts and the third-party notices go in every package, as the
+// licences of gruntas and of the code it carries ask of a copy; npm only ships
+// what `files` names (and its README), so they are named.
+const LICENCES = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES"];
 function withLicences(dir, manifest) {
   for (const file of LICENCES) fs.copyFileSync(path.join(repo, file), path.join(dir, file));
   if (manifest && Array.isArray(manifest.files)) {

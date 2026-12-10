@@ -230,8 +230,11 @@ else
   VERSION="9.9.9"
   ARCHIVE=$(archive_for "$VERSION" "${host_os}_${host_arch}" full)
   LEAN_ARCHIVE=$(archive_for "$VERSION" "${host_os}_${host_arch}" lean)
-  tar -czf "$RELEASE/$ARCHIVE" -C "$WORK/full" gruntas gruntas-mcp
-  tar -czf "$RELEASE/$LEAN_ARCHIVE" -C "$WORK/lean" gruntas gruntas-mcp
+  # The texts ride beside the binaries, as scripts/dist.sh archives them.
+  cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES "$WORK/full/"
+  cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES "$WORK/lean/"
+  tar -czf "$RELEASE/$ARCHIVE" -C "$WORK/full" gruntas gruntas-mcp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES
+  tar -czf "$RELEASE/$LEAN_ARCHIVE" -C "$WORK/lean" gruntas gruntas-mcp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES
   (cd "$RELEASE" && "${SHA256_CMD[@]}" "$ARCHIVE" "$LEAN_ARCHIVE" >checksums.txt)
 fi
 if cmp -s "$WORK/full/gruntas" "$WORK/lean/gruntas"; then fail "the full and lean archives hold the same gruntas"; fi
