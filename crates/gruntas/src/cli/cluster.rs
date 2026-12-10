@@ -19,8 +19,9 @@
 //!
 //! The people list is read verified against the device lists this machine
 //! holds, from the pin a code gave it (CL02's) when there is one. A
-//! teammate's machine shows only once their person is on the verified
-//! list; its name and room come with their announcements (CL05).
+//! teammate's machine shows once this device holds their device list to
+//! verify its record by, with its name and room from their announcements
+//! (CL05).
 
 use super::synced::{keys, signed, Keys};
 use super::Ctx;
@@ -94,8 +95,9 @@ impl Here {
 
     /// The newest record of each machine and cluster the registry serves,
     /// kept when it is this person's and verifies against their device
-    /// list, or a teammate's whose person is on the verified people list.
-    fn records(&self, people: Option<&PeopleList>) -> Result<Vec<Record>, Error> {
+    /// list. A teammate's machine shows once this device holds their
+    /// device list to verify it by (CL05): until then, none.
+    fn records(&self) -> Result<Vec<Record>, Error> {
         let served = match self.api.cluster_records(&self.ws) {
             Err(e) if e.status == 404 => Vec::new(),
             other => other?,
@@ -105,7 +107,6 @@ impl Here {
             .filter_map(|s| SignedRecord::from_parts(s.bytes, &s.signature).ok())
             .filter_map(|s| match Record::decode(&s.bytes) {
                 Ok(r) if r.owner == self.me() => s.verify(&self.k.chain).ok(),
-                Ok(r) if people.is_some_and(|p| p.person(&r.owner).is_some()) => Some(r),
                 _ => None,
             })
             .collect())
@@ -143,7 +144,7 @@ fn usable(h: &Here, people: Option<&PeopleList>, named: &[gruntas_api::clusters:
 fn views(h: &Here) -> Result<(Vec<view::Cluster>, Vec<String>), Error> {
     let people = h.people();
     let named = h.named()?;
-    let records = h.records(people.as_ref())?;
+    let records = h.records()?;
     let announced = h.announced();
     let me = h.me();
     let machine = |r: &Record| -> view::Machine {
@@ -285,7 +286,7 @@ fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str
     if !ctx.f.accounts.is_empty() {
         return ctx.f.accounts.iter().map(|n| shareable(registry, n.trim()).map(|i| i.name.clone())).collect();
     }
-    let marked: BTreeSet<String> = sharing.shareable.iter().filter(|n| registry.instances.contains_key(*n)).cloned().collect();
+    let marked: BTreeSet<String> = sharing.shareable.iter().filter(|n| registry.get(n).is_ok_and(|i| sharing::shareable(i).is_ok())).cloned().collect();
     if !marked.is_empty() {
         return Ok(marked);
     }
@@ -316,8 +317,10 @@ fn put(h: &Here, sharing: &Sharing, c: &str, joined: bool, slots: u32, instances
     let held = sharing.membership(&h.ws, c).map_or(0, |m| m.revision);
     match write(held) {
         Err(e) if e.code() == "record_conflict" => {
-            let stored = h.records(None)?.into_iter().filter(|r| r.machine == h.k.device && r.cluster == c).map(|r| r.revision).max().unwrap_or(0);
-            write(stored.max(held))
+            // The registry's revision is the one a write chains onto,
+            // behind this machine's or ahead of it.
+            let stored = h.records()?.into_iter().filter(|r| r.machine == h.k.device && r.cluster == c).map(|r| r.revision).max().unwrap_or(0);
+            write(stored)
         }
         other => other,
     }
@@ -352,10 +355,10 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return Err(fail("selection_cancelled", format!("{machine} stays as it was")));
         }
     }
-    let revision = put(&h, &sharing, &c, true, slots, &instances)?;
     for n in &instances {
         sharing.mark(registry.get(n).map_err(|e| fail("no_such_instance", e))?, true).map_err(|e| fail("never_shared", e))?;
     }
+    let revision = put(&h, &sharing, &c, true, slots, &instances)?;
     if given_slots {
         sharing.teammate_slots = Some(slots);
     }
@@ -375,7 +378,10 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let mut sharing = load(&h.home)?;
     let machine = h.this_machine();
     let label = h.label(&c);
-    if !sharing.membership(&h.ws, &c).is_some_and(|m| m.joined) {
+    // Out here already, but the registry still holds this machine in (a
+    // leave whose write failed): the record is written again.
+    let listed = || h.records().map(|rs| rs.iter().filter(|r| r.machine == h.k.device && r.cluster == c).max_by_key(|r| r.revision).is_some_and(|r| r.state == RecordState::In));
+    if !sharing.membership(&h.ws, &c).is_some_and(|m| m.joined) && !listed()? {
         return Err(fail("not_in_cluster", format!("{machine} isn't in {label} — nothing to leave")));
     }
     // Here first: the machine stops offering itself whether or not the
@@ -467,8 +473,12 @@ pub(super) fn instance_share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     let registry = registry(ctx)?;
     let home = super::chain::home(ctx)?;
     let mut sharing = load(&home)?;
-    let inst = registry.get(name).map_err(|e| fail("no_such_instance", e))?;
-    sharing.mark(inst, on).map_err(|e| fail("never_shared", e))?;
+    if on {
+        let inst = registry.get(name).map_err(|e| fail("no_such_instance", e))?;
+        sharing.mark(inst, true).map_err(|e| fail("never_shared", e))?;
+    } else if !sharing.shareable.remove(name) {
+        registry.get(name).map_err(|e| fail("no_such_instance", e))?;
+    }
     save(&home, &sharing)?;
     let said = match (on, sharing.private()) {
         (true, true) => format!("{name} is shareable. This machine is private — share it: gruntas cluster join default"),
@@ -535,6 +545,7 @@ pub(super) fn ask_at_install(ctx: &mut Ctx) {
         sharing.asked = true;
         if matches!(super::chain::ask_key(ctx, &view::install_question(&h.ws_name), &[]).as_str(), "y" | "yes") {
             let _ = save(&home, &sharing);
+            ctx.f.yes = true;
             if let Err(e) = join(ctx, &[DEFAULT_CLUSTER.to_string()]) {
                 ctx.warn(&format!("{} — share it later: gruntas cluster join default", e.fix()));
             }

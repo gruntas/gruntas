@@ -152,6 +152,7 @@ mod cl03 {
         let cfg = from_config_json(&serde_json::json!({"instances": {
             "work-api": {"kind": "anthropic-api", "apiKeyEnv": "WORK_KEY"},
             "bedrock": {"kind": "claude-code", "env": {"CLAUDE_CODE_USE_BEDROCK": "1"}},
+            "not-bedrock": {"kind": "claude-code", "env": {"CLAUDE_CODE_USE_BEDROCK": "false"}},
             "claude:keyed": {"kind": "claude-code", "apiKeyEnv": "TEAM_KEY"},
             "claude:personal": {"kind": "claude-code"},
             "supergrok": {"kind": "xai-oauth"},
@@ -238,7 +239,7 @@ mod cl03 {
         for ok in ["work-api", "bedrock", "claude:keyed"] {
             assert_eq!(sharing::shareable(reg.get(ok).unwrap()), Ok(()), "{ok}");
         }
-        for never in ["claude", "codex", "claude:personal", "supergrok"] {
+        for never in ["claude", "codex", "claude:personal", "supergrok", "not-bedrock"] {
             let why = sharing::shareable(reg.get(never).unwrap()).unwrap_err();
             assert!(why.starts_with(&format!("{never} is a subscription")) && why.contains("is never shared") && why.contains("terms forbid"), "{why}");
             // `instance share` and `connect --shareable` mark through this.
@@ -267,7 +268,7 @@ mod cl03 {
         let mut a = announcement(None);
         a.capacity = Some(presence::Capacity { cores: 8, load_1m: 0.0, free_memory: 0, build_slots: presence::Slots::default(), agent_slots: presence::Slots { in_use: 1, total: 4 } });
         let owner = [9; 32];
-        a.teammates = gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a);
+        a.teammates = gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &["work-api".to_string()]);
         let t = a.teammates.clone().unwrap();
         assert_eq!(t.owner, hex(&owner));
         assert_eq!(t.clusters, vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }]);
@@ -278,10 +279,12 @@ mod cl03 {
         let back: Announcement = serde_json::from_value(json).unwrap();
         assert!(back.usable_by_teammates());
         assert_eq!(back.shareable_models().collect::<Vec<_>>(), ["claude-opus-5-5"]);
+        // A mark on an instance that is no longer shareable offers nothing.
+        assert_eq!(gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &[]), None);
         // Private again: nothing offered.
         s.set(WS, "default", 2, false);
         s.save(&home).unwrap();
-        assert_eq!(gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a), None);
+        assert_eq!(gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &["work-api".to_string()]), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 

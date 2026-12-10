@@ -176,14 +176,14 @@ impl Sharing {
     /// machine is in no cluster or shares no instance it has. `owner` is the
     /// owner's device list root, `in_use` the teammate slots taken.
     pub fn teammates(&self, owner: &[u8; 32], present: &[String], agent_slots: u32, in_use: u32) -> Option<Teammates> {
-        let shareable: Vec<String> = self.shareable.iter().filter(|n| present.contains(n)).cloned().collect();
+        let shareable: Vec<String> = self.shareable.iter().filter(|n| present.contains(n)).take(gruntas_client::presence::MAX_INSTANCES).cloned().collect();
         if self.private() || shareable.is_empty() {
             return None;
         }
         let total = self.cap(agent_slots);
         Some(Teammates {
             owner: gruntas_client::e2e::hex(owner),
-            clusters: self.joined().map(|m| ClusterRef { workspace: m.workspace.clone(), cluster: m.cluster.clone() }).collect(),
+            clusters: self.joined().take(gruntas_client::presence::MAX_CLUSTERS).map(|m| ClusterRef { workspace: m.workspace.clone(), cluster: m.cluster.clone() }).collect(),
             shareable,
             slots: Slots { in_use: in_use.min(total), total },
         })
@@ -218,7 +218,7 @@ pub fn default_slots(agent_slots: u32) -> u32 {
 /// login, never may, with no override (D12) — and the refusal says why.
 pub fn shareable(inst: &Resolved) -> Result<(), String> {
     let keyed = !inst.api_key_env.is_empty();
-    let gateway = inst.backend.as_ref().is_some_and(|b| ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().any(|k| b.env.get(*k).is_some_and(|v| !v.is_empty() && v != "0")));
+    let gateway = inst.backend.as_ref().is_some_and(|b| ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().any(|k| b.env.get(*k).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))));
     let ok = match inst.kind {
         "claude-code" | "codex-app-server" => keyed || gateway,
         "xai-oauth" => false,

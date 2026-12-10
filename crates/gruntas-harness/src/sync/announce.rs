@@ -355,10 +355,12 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
 
 /// What this machine offers teammates (R-CLU-10), from what its owner set
 /// here (`sharing`): none while it is private, or when the file cannot be
-/// read. Teammates' slots in use are counted by admission; none yet.
-pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement) -> Option<presence::Teammates> {
+/// read. Only instances it has that may be shared now (`shareable`, as
+/// `sharing::shareable` judges them) are offered. Teammates' slots in use
+/// are counted by admission; none yet.
+pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement, shareable: &[String]) -> Option<presence::Teammates> {
     let sharing = super::sharing::Sharing::load(home).ok()?;
-    let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).collect();
+    let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).filter(|n| shareable.contains(n)).collect();
     let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
     sharing.teammates(owner, &present, agent_slots, 0)
 }
@@ -558,6 +560,10 @@ struct Ticks {
     /// When the list and the instances were last read fresh.
     fresh_at: Option<Instant>,
     instances: Vec<AnnouncedInstance>,
+    /// The instances that may be shared now (`sharing::shareable`), read
+    /// with them: a mark on one that has since become a subscription
+    /// shares nothing.
+    shareable: Vec<String>,
     /// The build and agent slot pools, read with the instances.
     pools: Option<(crate::slots::Pool, crate::slots::Pool)>,
     /// No call until then: the workspace has no paid plan.
@@ -593,7 +599,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -685,6 +691,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
         t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
+        t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
         t.pools = Some(pools_of(&registry));
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
@@ -702,7 +709,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
-    record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record));
+    record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
