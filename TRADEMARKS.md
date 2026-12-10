@@ -6,7 +6,8 @@ You may:
 
 - Say what is true: that your software works with Gruntas, is built on it, or is a fork of it.
 - Use the name in an article, a talk, a review or a comparison.
-- Keep the name in an unmodified copy you redistribute, such as a package in a distribution.
+- Keep the name in a copy you redistribute unmodified, or with changes made only to package, build or port it, such as a package in a distribution.
+- Keep the name in the code (the crates, the binary, the repository) while you work on a fork; rename it before you distribute the fork as your own.
 
 You may not, without our written permission:
 

@@ -61,16 +61,19 @@ archive_name() {
   echo "${name}_${3}_${1}_${2}.${ext}"
 }
 
-# archive DIR GOOS GOARCH VERSION FLAVOUR: the two binaries in DIR, archived.
+# archive DIR GOOS GOARCH VERSION FLAVOUR: the two binaries in DIR, archived
+# with the licence texts beside them, as both licences ask of a copy. The
+# installer and `gruntas upgrade` take the binaries by name and skip the rest.
 archive() {
   local dir="$1" goos="$2" goarch="$3" version="$4" flavour="$5" ext="" archive
   [[ "$goos" == windows ]] && ext=".exe"
   archive="dist/$(archive_name "$goos" "$goarch" "$version" "$flavour")"
   rm -f "$archive"
+  cp LICENSE-MIT LICENSE-APACHE "$dir/"
   if [[ "$goos" == windows ]]; then
-    (cd "$dir" && zip -q -X "$OLDPWD/$archive" "gruntas$ext" "gruntas-mcp$ext")
+    (cd "$dir" && zip -q -X "$OLDPWD/$archive" "gruntas$ext" "gruntas-mcp$ext" LICENSE-MIT LICENSE-APACHE)
   else
-    tar -czf "$archive" -C "$dir" gruntas gruntas-mcp
+    tar -czf "$archive" -C "$dir" gruntas gruntas-mcp LICENSE-MIT LICENSE-APACHE
   fi
   echo "dist.sh: $archive"
 }
