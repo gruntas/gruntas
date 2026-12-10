@@ -286,10 +286,16 @@ pub fn put_record(app: &App, req: &mut Req, ws: &str) -> Resp {
 /// `POST /_people_list/inject?ws=W` `{bytes, signature}`: the stand-in
 /// playing a hostile registry, for a test — the entry is put at the end of
 /// `W`'s list as it came, verified by nothing, and served from then on.
-/// Stand-in only.
+/// With `&clear=1` and no body, `W`'s list is emptied instead. Stand-in
+/// only.
 pub fn inject(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let ws = req.query_get("ws");
+        if req.query_get("clear") == "1" {
+            let mut s = app.lock();
+            s.sync.workspaces.entry(ws).or_default().people.clear();
+            return Ok(Resp::json(200, &Json::map([("head", Json::Null)])));
+        }
         let given = Signed::of(&body(req)?)?;
         let mut s = app.lock();
         let w = s.sync.workspaces.entry(ws).or_default();

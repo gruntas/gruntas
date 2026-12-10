@@ -212,7 +212,15 @@ pub fn member_chain(api: &Client, ws: &str, user: &str) -> Option<Chain> {
 }
 
 fn member_list(api: &Client, ws: &str, user: &str) -> Result<(Chain, u64), Refused> {
-    let dl = api.member_device_list(ws, user).map_err(api_err)?;
+    let mut dl = api.member_device_list(ws, user, None).map_err(api_err)?;
+    while let Some(after) = dl.next.take() {
+        let page = api.member_device_list(ws, user, Some(after)).map_err(api_err)?;
+        if page.epoch != dl.epoch {
+            return Err(refused("device_list_changed", "their device list was started over while it was read"));
+        }
+        dl.entries.extend(page.entries);
+        dl.next = page.next;
+    }
     let entries = dl
         .entries
         .iter()
@@ -239,10 +247,17 @@ fn served(api: &Client, ws: &str) -> Result<Vec<SignedEntry>, Refused> {
 /// an entry the registry made up.
 pub fn read(me: &Me, ws: &str) -> Result<State, Refused> {
     let entries = served(me.api, ws)?;
+    let pin = pin(me, ws)?;
     if entries.is_empty() {
+        // A list this person pinned never goes away: an empty one served
+        // now is the registry rolling it back, and starting another would
+        // sign a fork.
+        if let Some(p) = pin {
+            return Err(refused("people_list_refused", format!("the registry serves no people list, but this person pinned its entry {} — the registry served an old list", p.seq)));
+        }
         return Ok(State::NoList);
     }
-    let Some(pin) = pin(me, ws)? else { return Ok(State::NotJoined) };
+    let Some(pin) = pin else { return Ok(State::NotJoined) };
     let l = PeopleList::verify(&entries, Some(pin), &chains(me, ws, &entries), ws).map_err(list)?;
     save_local(me.home, ws, l.head())?;
     Ok(State::Pinned(l))
@@ -335,7 +350,7 @@ pub fn set_admin(me: &Me, ws: &str, user: &str, on: bool, now: u64) -> Result<Pe
     if l.owner() != &me.chain.root() {
         return Err(refused("not_owner", "only the workspace's owner makes or unmakes an admin"));
     }
-    let p = l.people().iter().find(|p| p.user == user || p.name == user).ok_or_else(|| refused("not_on_list", format!("{user} isn't on the people list — invite them: gruntas workspace invite {user}")))?;
+    let p = l.people().iter().find(|p| p.name.eq_ignore_ascii_case(user) || p.user == user).ok_or_else(|| refused("not_on_list", format!("{user} isn't on the people list — invite them: gruntas workspace invite {user}")))?;
     let root = p.root;
     if on == l.is_admin(&root) {
         return Ok(l);
@@ -419,13 +434,11 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
     if invitee.user_id.is_empty() {
         return Err(refused("not_signed_in", format!("{} hasn't signed in to gruntas yet — once they have, run this again", invitee.email)));
     }
-    // On the list already: a person who started their device list over
-    // comes back under a new root, and one who lost their pin is handed it
-    // again. Either way by the code, never by the registry's word.
+    // On the list already: their code-holding device is handed the pin
+    // again, and nothing changes. Under another root (a device list started
+    // over) they are refused: replacing a person is never done on the
+    // registry's word for who they are.
     let old = l.people().iter().find(|p| p.user == invitee.user_id).map(|p| p.root);
-    if old.is_some_and(|r| l.is_admin(&r)) && l.owner() != &me.chain.root() {
-        return Err(refused("not_owner", format!("{} is an admin, so only the owner re-invites them", invitee.name)));
-    }
     let a = PairA::invite(ws, &me.user, &invitee.user_id, me.device).map_err(|e| refused("invalid", e.0))?;
     let pairing = me.api.open_invite_pairing(ws, &invitee.user_id).map_err(api_err)?;
     show(a.code());
@@ -449,7 +462,8 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
         let l = pinned(me, ws)?;
         let next = match old {
             Some(r) if r == root => l,
-            Some(r) => append_all(me, &l, vec![Change::Remove(r), Change::Add(person)], now)?,
+            Some(_) => return Err(refused("already_joined", format!("{} is on the people list under another device list — a person who started their device list over can't join again yet", invitee.name))),
+            None if l.person(&root).is_some() => return Err(failed()),
             None => append(me, &l, Change::Add(person), now)?,
         };
         let welcome = Welcome { inviter: me.chain.root(), head: next.head() };
@@ -505,7 +519,9 @@ pub fn join(me: &Me, code: PairingCode, ws: Option<&str>, timing: &Timing) -> Re
             return Err(failed());
         }
         save_local(me.home, &inv.workspace, l.head())?;
-        save_sealed(me, &inv.workspace, l.head())?;
+        // This device is pinned; the person's other devices pick the pin up
+        // on a later write when this one fails now.
+        let _ = save_sealed(me, &inv.workspace, l.head());
         let (_, ack) = received.acknowledge();
         // The list is pinned whether or not the ack lands.
         let _ = me.api.invite_pairing_step(&id, PairingStep::Acknowledgement, &ack);

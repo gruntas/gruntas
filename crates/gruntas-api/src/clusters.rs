@@ -212,8 +212,10 @@ impl Client {
     }
 
     /// A co-member's whole device list, the registry's word until verified.
-    pub fn member_device_list(&self, ws: &str, user: &str) -> Result<DeviceList, Error> {
-        self.get_as_device(&path(ws, &format!("device_lists/{}", crate::client::slug_path(user))))
+    /// A page of it from after `after`; `next` names the next.
+    pub fn member_device_list(&self, ws: &str, user: &str, after: Option<u64>) -> Result<DeviceList, Error> {
+        let p = path(ws, &format!("device_lists/{}", crate::client::slug_path(user)));
+        self.get_as_device(&after.map_or_else(|| p.clone(), |a| format!("{p}?after={a}")))
     }
 
     /// Opens an invite pairing for `invitee` from this admin's device. Once.

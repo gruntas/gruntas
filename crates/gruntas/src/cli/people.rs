@@ -193,9 +193,10 @@ pub(super) fn admin(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     super::chain::need_person(ctx, "`gruntas workspace admin` changes who decides who's on your workspace's people list", false)?;
     let h = held(ctx, "`gruntas workspace admin`")?;
-    let (_, members, name) = h.open()?;
-    let user = members.iter().find(|m| m.email.eq_ignore_ascii_case(who) || m.name.eq_ignore_ascii_case(who)).map_or(who.clone(), |m| m.user_id.clone());
-    let l = people::set_admin(&h.me(&name), &h.workspace, &user, on, now()).map_err(refusal)?;
+    let (_, _, name) = h.open()?;
+    // By the name the signed list holds, never the registry's word for who
+    // an email is.
+    let l = people::set_admin(&h.me(&name), &h.workspace, who, on, now()).map_err(refusal)?;
     let summary = format!("{who} is {} on {}'s people list.", if on { "an admin" } else { "no longer an admin" }, h.workspace_name);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");

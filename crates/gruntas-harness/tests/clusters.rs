@@ -259,6 +259,22 @@ mod cl02 {
         });
     }
 
+    /// The stand-in serves an empty list to people who pinned one: a
+    /// rollback, refused, and no owner's device starts a fork of it.
+    #[test]
+    fn cl02_an_empty_list_served_after_a_pin_is_a_rollback_and_starts_nothing() {
+        let w = world("emptied");
+        w.started();
+        let addr = w.url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/inject?ws={}&clear=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", w.ws).unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(people::open(&w.maya.me(0), &w.ws, "owner", T + 5).unwrap_err().code, "people_list_refused");
+        assert!(w.maya.devices[0].api.people_list(&w.ws).unwrap().entries.is_empty(), "no second entry 0 was signed");
+    }
+
     #[test]
     fn cl02_entry_0_lists_only_its_signer_and_other_existing_members_read_not_joined_yet() {
         let w = world("entry0");

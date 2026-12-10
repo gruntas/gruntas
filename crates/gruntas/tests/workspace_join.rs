@@ -17,7 +17,6 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 const MAYA: &str = "krowk_sk_cl02maya#desk";
 const DANA: &str = "krowk_sk_cl02dana#laptop";
@@ -127,10 +126,13 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     let again = gruntas(&dana, &api, DANA, &["workspace", "join", &code]).output().unwrap();
     assert!(!again.status.success());
     // The owner makes Dana an admin, and is never unmade herself.
-    let made = json(&gruntas(&maya, &api, MAYA, &["workspace", "admin", &email, "on", "--json"]).output().unwrap());
+    // By the names the signed list holds (the stand-in's: the email's
+    // local part, capitalized).
+    let named = |email: &str| { let l = email.split('@').next().unwrap(); l[..1].to_uppercase() + &l[1..] };
+    let made = json(&gruntas(&maya, &api, MAYA, &["workspace", "admin", &named(&email), "on", "--json"]).output().unwrap());
     assert_eq!(made["data"]["seq"], 2, "{made}");
     let me = gruntas_api::Client::new(&api, MAYA).verify_key().unwrap().email;
-    let last = gruntas(&maya, &api, MAYA, &["workspace", "admin", &me, "off"]).output().unwrap();
+    let last = gruntas(&maya, &api, MAYA, &["workspace", "admin", &named(&me), "off"]).output().unwrap();
     assert!(String::from_utf8_lossy(&last.stderr).contains("the owner is always an admin"), "{}", String::from_utf8_lossy(&last.stderr));
     // The transcript a person reads, for `--nocapture`.
     let human = gruntas(&maya, &api, MAYA, &["workspace", "people", "--format", "human"]).output().unwrap();

@@ -14,12 +14,12 @@
 //! a person once they have a device list here.
 //!
 //! - `GET  /v1/workspaces/:ws/members` → `{members: [{user_id, email,
-//!   name, role}]}`, the owner first; `user_id` is null for an email no
-//!   person here has yet
+//!   name, role}]}`, the owner first, to a member only; `user_id` is null
+//!   for an email no person here has yet
 //! - `POST /v1/workspaces/:ws/invitations` `{email}`, by the owner or an
 //!   admin → `{member}`; inviting a member again answers them as they are
 //! - `GET  /v1/workspaces/:ws/device_lists/:user` → a member's device list,
-//!   as their own read of it serves it (`devices::show`)
+//!   as their own read of it serves it (`devices::show`), to a member only
 //!
 //! **The mailbox** is the device pairing's (`pairings.rs`): the same five
 //! steps, each once and in turn, ten minutes, ended at the first failure
@@ -126,7 +126,9 @@ fn text(v: &Value, k: &str) -> Result<String, Resp> {
 /// GET /v1/workspaces/:ws/members.
 pub fn members(app: &App, req: &Req, ws: &str) -> Resp {
     let mut s = app.lock();
-    role(&mut s.sync, req, ws);
+    if role(&mut s.sync, req, ws).is_none() {
+        return not_found();
+    }
     let people: Vec<String> = s.sync.people.keys().cloned().collect();
     let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
     for m in w.members.iter_mut().filter(|m| m.user.is_none()) {
@@ -166,8 +168,8 @@ pub fn invite(app: &App, req: &mut Req, ws: &str) -> Resp {
 /// GET /v1/workspaces/:ws/device_lists/:user: a member's device list.
 pub fn device_list(app: &App, req: &Req, ws: &str, user: &str) -> Resp {
     let known = {
-        let s = app.lock();
-        s.sync.workspaces.get(ws).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(user)))
+        let mut s = app.lock();
+        role(&mut s.sync, req, ws).is_some() && s.sync.workspaces.get(ws).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(user)))
     };
     if !known {
         return not_found();
