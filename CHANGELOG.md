@@ -19,6 +19,15 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.12] - 2026-12-10
+
+**One install line or one pasted prompt, one browser confirmation, no
+questions.** `gruntas setup` adds the plugin to every harness, keeps the
+server running after logout, connects a model and asks you to sign in last;
+without a terminal it hands an agent the one step for you. Another machine
+joins with `gruntas machines add <host>` over ssh, or with one code typed on
+the new machine, and every join is announced on your other machines.
+
 ### Added
 
 - Every machine that joins your account is announced on each of your
@@ -125,7 +134,6 @@ breaking changes may affect it without notice.
   so every run shows the same one until you confirm it, and an expired one
   is replaced. A first machine whose registration was cut short is now
   finished by the next `gruntas setup`, terminal or not.
-
 - **Errors and hints point at commands you can see.** Where a visible command
   does the job, no error names a hidden one: `gruntas sync init` and
   `gruntas sync join` become `gruntas` (on the new machine), `gruntas sync
@@ -135,8 +143,7 @@ breaking changes may affect it without notice.
   `gruntas sync recover` and `gruntas sync init --start-over` stay, since no
   visible command does those.
 - **The sign-in question takes one key.** A prompt whose answers are single
-  keys (the sign-in's `l` for "use gruntas locally", or Enter to open the
-  browser) answers as soon as the key is pressed, with no Enter. Yes-or-no
+  keys (such as Enter to open the browser at sign-in) answers as soon as the key is pressed, with no Enter. Yes-or-no
   and typed answers still wait for a line.
 - **A new machine says at once when none of yours is online** to show a code,
   instead of waiting 40 seconds: `None of your machines is online to show a
@@ -153,9 +160,6 @@ breaking changes may affect it without notice.
   and pipe it in with `gruntas setup --code-stdin` — never as an argument. A
   machine that was removed from your devices starts over as new without
   asking when there is no terminal.
-
-### Changed
-
 - **The installer gives you the full build whenever a person is behind it, and
   ends in `gruntas setup`.** Over `ssh box 'curl … | bash'` and from a coding
   agent's shell (Claude Code, Codex, pi) the install used to pick the lean
