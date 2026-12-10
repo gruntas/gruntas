@@ -536,6 +536,10 @@ fn steer_teammates(c: &Config, session: &str, s: super::god::inbox::Steer) -> Ho
 /// first answer: `started` once the turn is and its bridge holds the lease
 /// as the teammate's, else the refusal.
 fn start_teammate(c: &Arc<Config>, host: &str, h: &super::teammates::Hosting) -> HostAnswer {
+    // Only where the daemon fences a teammate's session (`host.rs`, unix).
+    if cfg!(not(unix)) {
+        return HostAnswer::refused("host_refused", format!("{host} can't fence a teammate's task on this system, so it runs none"));
+    }
     let id = h.run.grant.session.to_ascii_lowercase();
     if !crate::log::valid_id(&id) || h.run.grant.key().is_none() {
         return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), "the task's session grant is not one gruntas reads — send it again");

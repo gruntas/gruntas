@@ -1628,20 +1628,13 @@ impl Shared {
         let (after, offer, next) = self.follow_up(&outcome, (plan.announce, plan.past.reached.as_ref(), &plan.tried, &plan.cwd, plan.rollover), (&w, read_before.as_ref()), (&model, &session_id, tally.calls), error.as_mut()).await;
         let duration_ms = plan.started.elapsed().as_millis() as u64;
         let completed = LogBody::TurnCompleted { turn_id: turn_id.clone(), status, usage: tally.usage, duration_ms, error: error.clone(), reported_cost_usd: tally.reported, reported_tokens: None };
-        let next = w.finish(completed, &model, after.as_ref(), &mut plan.here, next).await?;
-        // A teammate's turn goes on this machine's spend ledger (the
-        // clusters spec, R-CLU-24): who and how much, never what.
-        #[cfg(unix)]
-        {
-            let spent = crate::budget::Spend { usage: tally.usage, known_usd: tally.cost, unpriced: if tally.unpriced { [format!("{}/{}", model.instance, model.model)].into() } else { Default::default() } };
-            let home = self.cfg.sessions_dir.parent().unwrap_or(&self.cfg.sessions_dir);
-            crate::sync::teammates::turn_ended(home, &self.cfg.sessions_dir, &session_id, &spent);
-        }
+        let finished = w.finish(completed, &model, after.as_ref(), &mut plan.here, next).await;
         // Nothing of a teammate's outlives their turn: its agents and
         // background commands would run on unslotted, past a revocation's
-        // sweep (R-CLU-15, R-SUB-7), so its backend goes with it.
-        // Let go of off the turn's way, once its registration is gone.
-        if plan.foreign && next.is_none() {
+        // sweep (R-CLU-15, R-SUB-7), so its backend goes with it — off the
+        // turn's way, once its registration is gone — however the turn's
+        // end was logged.
+        if plan.foreign && !matches!(finished, Ok(Some(_))) {
             let gone = self.backends.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
             if let Some(b) = gone {
                 tokio::spawn(async move {
@@ -1649,6 +1642,15 @@ impl Shared {
                     b.children.settle().await;
                 });
             }
+        }
+        let next = finished?;
+        // A teammate's turn goes on this machine's spend ledger (the
+        // clusters spec, R-CLU-24): who and how much, never what.
+        #[cfg(unix)]
+        {
+            let spent = crate::budget::Spend { usage: tally.usage, known_usd: tally.cost, unpriced: if tally.unpriced { [format!("{}/{}", model.instance, model.model)].into() } else { Default::default() } };
+            let home = self.cfg.sessions_dir.parent().unwrap_or(&self.cfg.sessions_dir);
+            crate::sync::teammates::turn_ended(home, &self.cfg.sessions_dir, &session_id, &spent);
         }
         // An early offer is remembered once its turn is logged, so a log
         // that failed leaves no decline behind for an offer never made.

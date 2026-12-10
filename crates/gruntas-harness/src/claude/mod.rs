@@ -212,10 +212,11 @@ pub struct Launch {
     /// the process's settings, failing closed where Claude Code can't
     /// sandbox.
     pub fence: Option<Vec<std::path::PathBuf>>,
-    /// A teammate's session (`TurnContext::foreign`): the user's settings
-    /// only (`--setting-sources user`), so the repository's own hooks,
-    /// which run outside the sandbox, never load; and no credential
-    /// inherited from the environment.
+    /// A teammate's session (`TurnContext::foreign`): no settings file
+    /// loads (`--setting-sources ""`, as the assistant's), so neither the
+    /// repository's hooks nor the owner's sandbox exceptions
+    /// (`excludedCommands`), which run outside the sandbox, apply; and no
+    /// credential is inherited from the environment.
     pub foreign: bool,
 }
 
@@ -257,7 +258,7 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     };
     a.extend(["--settings".into(), settings]);
     if l.foreign {
-        a.extend(["--setting-sources".into(), "user".into()]);
+        a.extend(["--setting-sources".into(), String::new()]);
     }
     a.extend(["--model".into(), l.model.clone()]);
     if let Some(r) = &l.resume {
@@ -2096,9 +2097,10 @@ mod tests {
         assert_eq!(settings, json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}));
         assert!(s.contains("--permission-mode default --add-dir"), "the mode is always named, so settings cannot loosen it: {s}");
         assert!(args(&Launch { plan: true, resume: None, effort: None, ..l.clone() }, &[]).join(" ").ends_with("--model haiku --permission-mode plan"));
-        // A teammate's session loads the user's settings only: no hook the
-        // repository names runs outside its sandbox.
-        assert!(args(&Launch { foreign: true, ..l.clone() }, &[]).join(" ").contains("--setting-sources user"));
+        // A teammate's session loads no settings file: no hook, and no
+        // command excluded from the sandbox, runs outside it.
+        let foreign = args(&Launch { foreign: true, ..l.clone() }, &[]);
+        assert!(foreign.windows(2).any(|w| w[0] == "--setting-sources" && w[1].is_empty()), "{foreign:?}");
         assert!(!args(&l, &[]).join(" ").contains("--setting-sources"));
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");

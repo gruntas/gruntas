@@ -450,19 +450,34 @@ pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     keep
 }
 
-/// What in the config of the clone at `common` (its git directory) is a
-/// credential a teammate's task could carry off: an extra header (a CI
-/// checkout's bearer token), or a login in a remote's web address. The
-/// config is hidden from the task (`sandbox`), but git in its worktree
-/// reads it all the same, so a clone holding one hosts no teammate.
+/// What in the repository config of the clone at `common` (its git
+/// directory, with `config.worktree` and every file they include) is, or
+/// leads to, a credential a teammate's task could carry off: an extra
+/// header (a CI checkout's bearer token), a login in a remote's web
+/// address, or a credential helper of the repository's own. That config
+/// stays readable to the task — git in its worktree reads it — so a clone
+/// holding one hosts no teammate. Read by git, never past a config it
+/// can't read (which counts as one).
 pub fn config_credential(common: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(common.join("config")).ok()?;
-    text.lines().map(str::trim).find_map(|l| {
-        let lower = l.to_ascii_lowercase();
-        let header = lower.starts_with("extraheader");
-        let login = ["http://", "https://"].iter().any(|s| lower.split(s).skip(1).any(|rest| rest.split('/').next().is_some_and(|host| host.contains('@'))));
-        (header || login).then(|| l.split('=').next().unwrap_or(l).trim().to_string())
-    })
+    let mut found = None;
+    for file in ["config", "config.worktree"].map(|f| common.join(f)).into_iter().filter(|f| f.exists()) {
+        let out = std::process::Command::new("git").args(["config", "--includes", "--null", "--list", "--file"]).arg(&file).env("GIT_CONFIG_NOSYSTEM", "1").output();
+        let values = match out {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+            _ => return Some(format!("{} (unreadable)", file.display())),
+        };
+        found = values.split('\0').filter(|e| !e.is_empty()).find_map(|entry| {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            let key = key.to_ascii_lowercase();
+            let leaf = key.rsplit('.').next().unwrap_or(&key).to_string();
+            let login = ["http://", "https://"].iter().any(|s| value.to_ascii_lowercase().split(s).skip(1).any(|rest| rest.split('/').next().is_some_and(|host| host.contains('@'))));
+            (leaf == "extraheader" || (key.starts_with("credential.") && leaf == "helper") || login).then_some(leaf)
+        });
+        if found.is_some() {
+            break;
+        }
+    }
+    found
 }
 
 /// Where a home keeps git's credentials and the keys it pushes with.
@@ -678,6 +693,8 @@ mod tests {
         assert_eq!(config_credential(&clone_git), None);
         std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = https://x-access-token:ghs_1@github.com/acme/app\n").unwrap();
         assert_eq!(config_credential(&clone_git).as_deref(), Some("url"));
+        std::fs::write(clone_git.join("config"), "[credential]\n\thelper = store --file=/srv/creds\n").unwrap();
+        assert_eq!(config_credential(&clone_git).as_deref(), Some("helper"));
         std::fs::write(clone_git.join("config"), "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n").unwrap();
         assert_eq!(config_credential(&clone_git).as_deref(), Some("extraheader"));
         let _ = std::fs::remove_dir_all(&root);
