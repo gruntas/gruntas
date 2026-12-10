@@ -275,6 +275,10 @@ pub struct HostCommand {
     /// Its place in the person's state feed (`state.rs`), which carries it
     /// to the target's long-poll (central state D20, R-CST-18).
     pub seq: u64,
+    /// A teammate's command (the clusters spec, R-CLU-13): the workspace
+    /// it was sent under and the sender's user id, delivered beside it as
+    /// the registry's word, which admits no one.
+    pub teammate: Option<(String, String)>,
 }
 
 /// A host's presence as the registry keeps it: the bytes, opaque, and when

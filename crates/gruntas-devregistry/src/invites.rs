@@ -82,7 +82,7 @@ fn person_with(s: &crate::sync::SyncStore, email: &str) -> Option<String> {
 
 /// The caller's role in `ws`: `owner` for the person whose key derives it.
 /// The owner is recorded as a member on their first call.
-fn role(s: &mut crate::sync::SyncStore, req: &Req, ws: &str) -> Option<&'static str> {
+pub(crate) fn role(s: &mut crate::sync::SyncStore, req: &Req, ws: &str) -> Option<&'static str> {
     let token = crate::auth::token(req).unwrap_or_default();
     let person = crate::store::person_for(&token);
     let w = s.workspaces.entry(ws.to_owned()).or_default();
