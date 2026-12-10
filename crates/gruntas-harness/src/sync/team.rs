@@ -153,11 +153,11 @@ pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKe
         return (t, Vec::new());
     }
     let me = Me { api, chain, epoch: 0, device, signing: &signing, keys, user: key.user_id.clone(), name: String::new(), home };
-    // The key's workspace (D21), then every other one this device pins, so
+    // The key's workspace (D21), then every other one this person pins, so
     // `cluster:<workspace>/<name>` reaches it and an unqualified name in
     // two is refused (R-CLU-17). Unpinned placement stays in the first.
     let mut workspaces = vec![key.workspace.clone()];
-    workspaces.extend(people::pinned_workspaces(home).into_iter().filter(|w| *w != key.workspace));
+    workspaces.extend(people::workspaces(&me).into_iter().filter(|w| *w != key.workspace));
     let mut machines = Vec::new();
     for ws in workspaces {
         let name = if ws == key.workspace && !key.workspace_name.is_empty() { key.workspace_name.clone() } else { ws.clone() };

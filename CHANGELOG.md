@@ -21,6 +21,20 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Clusters are tested end to end against a registry that lies.** A new
+  suite runs two people with two machines each against one stand-in
+  registry: invite, join by code, share a machine, delegate with `--on
+  cluster:default` and with no pin, every decline (a subscription-only
+  machine, full teammate slots, the machine limit, a stale people list),
+  and removal stopping a running turn. The same stand-in then tries to add
+  a person, roll back and fork the people list, withhold a removal, and put
+  a machine in a cluster; each is refused, or bounded by the 7-day
+  staleness window. `docs/security/threat-model.md` and `crypto.md` now say
+  what a hostile registry can still do (deny service, hide a member or a
+  machine, delay a removal by up to 7 days) and name clusters' accepted
+  risks, including that a teammate's agent runs on your machine, sandboxed
+  to its worktree, with that machine's tools.
+
 - **Your agents use teammates' shared machines when yours are busy.** Once
   you've joined a workspace, `gruntas_delegate` (and gruntas's own
   subagents) place work on your own machines first and, only when every
@@ -110,6 +124,14 @@ breaking changes may affect it without notice.
   the tokens, and the cost priced from models.dev. Your `gruntas machines`
   shows the same rows under each shared machine. Who and how much, never
   what: their sessions stay sealed to them.
+
+### Fixed
+
+- **A person's other machines see teammates' shared machines without a
+  code.** A second machine that never typed the workspace code pins the
+  people list from your sealed state, but it didn't look for teammates'
+  machines in that workspace until it had read the list once itself; it
+  does now.
 
 ## [2026.12.11] - 2026-12-07
 
