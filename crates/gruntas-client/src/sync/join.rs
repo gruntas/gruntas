@@ -12,7 +12,7 @@
 
 use crate::e2e::{self, DeviceId, SigningKey};
 use crate::protocol::frame::{HEADER, KIND_RELAY, V};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Where to dial and what to send with the upgrade: `ticket` goes in its
 /// `X-Krowk-Ticket` header, never in the URL, so no log of URLs holds it.
@@ -26,15 +26,8 @@ pub struct Dial {
 /// `production`.
 pub fn dial(relay: &str, session: &str, env: &str, ticket: &str) -> Dial {
     let base = relay.trim_end_matches('/');
-    let query = if env == "production" {
-        String::new()
-    } else {
-        format!("?env={env}")
-    };
-    Dial {
-        url: format!("{base}/v1/relay/{session}{query}"),
-        ticket: ticket.to_string(),
-    }
+    let query = if env == "production" { String::new() } else { format!("?env={env}") };
+    Dial { url: format!("{base}/v1/relay/{session}{query}"), ticket: ticket.to_string() }
 }
 
 /// One join in progress, from the dial to `joined`.
@@ -72,26 +65,10 @@ impl Joining {
     /// relay URL with none is refused here, before anything is sent.
     /// `extra` is merged into the join: a host's `fence` and `stream`, a
     /// viewer's `stream` and `afterSeq`. They are not signed, on purpose.
-    pub fn new(
-        relay: &str,
-        session: &str,
-        env: &str,
-        device: DeviceId,
-        role: u8,
-        extra: Value,
-    ) -> Result<Joining, String> {
+    pub fn new(relay: &str, session: &str, env: &str, device: DeviceId, role: u8, extra: Value) -> Result<Joining, String> {
         let base = relay.trim_end_matches('/');
-        let origin = e2e::canonical_origin(base)
-            .ok_or_else(|| format!("{base} has no origin a relay signs"))?;
-        Ok(Joining {
-            role,
-            session: super::uuid(session),
-            env: env.to_string(),
-            device,
-            origin,
-            extra,
-            state: State::AwaitChallenge,
-        })
+        let origin = e2e::canonical_origin(base).ok_or_else(|| format!("{base} has no origin a relay signs"))?;
+        Ok(Joining { role, session: super::uuid(session), env: env.to_string(), device, origin, extra, state: State::AwaitChallenge })
     }
 
     /// One binary WebSocket message received. Anything but a relay control
@@ -121,14 +98,8 @@ impl Joining {
         if v["type"] != "challenge" {
             return Err(refusal(&v));
         }
-        let nonce: [u8; 32] = v["nonce"]
-            .as_str()
-            .and_then(e2e::unhex)
-            .and_then(|n| n.try_into().ok())
-            .ok_or("the relay's challenge has no nonce")?;
-        let sig = signing
-            .sign_relay_join(self.role, &self.session, &nonce, &self.device, &self.origin)
-            .map_err(|e| e.to_string())?;
+        let nonce: [u8; 32] = v["nonce"].as_str().and_then(e2e::unhex).and_then(|n| n.try_into().ok()).ok_or("the relay's challenge has no nonce")?;
+        let sig = signing.sign_relay_join(self.role, &self.session, &nonce, &self.device, &self.origin).map_err(|e| e.to_string())?;
         let mut msg = json!({"type": "join", "role": if self.role == e2e::RELAY_ROLE_HOST { "host" } else { "viewer" }, "device": self.device.to_string(), "signature": e2e::hex(&sig), "env": self.env});
         if let Value::Object(extra) = std::mem::take(&mut self.extra) {
             for (k, v) in extra {
@@ -167,11 +138,7 @@ pub fn read_control(bytes: &[u8]) -> Option<Value> {
 /// What a relay's `error` (or anything else where it was not expected)
 /// says, as the person reads it.
 pub fn refusal(v: &Value) -> String {
-    format!(
-        "the relay refused: {} — {}",
-        v["code"].as_str().unwrap_or("?"),
-        v["message"].as_str().unwrap_or("")
-    )
+    format!("the relay refused: {} — {}", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""))
 }
 
 #[cfg(test)]
@@ -187,25 +154,13 @@ mod tests {
     }
 
     fn challenge() -> Vec<u8> {
-        control(
-            &json!({"type": "challenge", "version": 1, "nonce": e2e::hex(&NONCE), "relay": "wss://elsewhere.example", "session": "01a0f731f1c0700092d764b247e51781"}),
-        )
+        control(&json!({"type": "challenge", "version": 1, "nonce": e2e::hex(&NONCE), "relay": "wss://elsewhere.example", "session": "01a0f731f1c0700092d764b247e51781"}))
     }
 
     /// The join a challenge is answered with, read back from its bytes.
     fn join_sent(relay: &str, role: u8, extra: Value) -> (Joining, Value) {
-        let mut j = Joining::new(
-            relay,
-            SESSION,
-            "development",
-            DeviceId([1; 16]),
-            role,
-            extra,
-        )
-        .unwrap();
-        let Step::Send(b) = j.message(&signing(), &challenge()).unwrap() else {
-            panic!("the challenge is answered")
-        };
+        let mut j = Joining::new(relay, SESSION, "development", DeviceId([1; 16]), role, extra).unwrap();
+        let Step::Send(b) = j.message(&signing(), &challenge()).unwrap() else { panic!("the challenge is answered") };
         assert_eq!(b[..4], [V, KIND_RELAY, 0, 0], "a kind-4 envelope");
         assert_eq!(b[4..HEADER], [0; 24], "no session and no seq");
         (j, read_control(&b).expect("the join is a control message"))
@@ -213,17 +168,7 @@ mod tests {
 
     fn verifies(v: &Value, role: u8, origin: &str) -> bool {
         let sig = e2e::unhex(v["signature"].as_str().unwrap()).unwrap();
-        signing()
-            .public()
-            .verify_relay_join(
-                &sig,
-                role,
-                &crate::sync::uuid(SESSION),
-                &NONCE,
-                &DeviceId([1; 16]),
-                origin,
-            )
-            .is_ok()
+        signing().public().verify_relay_join(&sig, role, &crate::sync::uuid(SESSION), &NONCE, &DeviceId([1; 16]), origin).is_ok()
     }
 
     /// R-RELAY-1, R-CLIENT-1: the challenge is answered with a kind-4 join
@@ -231,11 +176,7 @@ mod tests {
     /// over the canonical origin dialed — not the one the challenge names.
     #[test]
     fn r_relay_1_a_challenge_is_answered_with_a_join_signed_over_the_origin_dialed() {
-        let (mut j, v) = join_sent(
-            "ws://127.0.0.1:7790/",
-            RELAY_ROLE_HOST,
-            json!({"fence": 3, "stream": "ab".repeat(16)}),
-        );
+        let (mut j, v) = join_sent("ws://127.0.0.1:7790/", RELAY_ROLE_HOST, json!({"fence": 3, "stream": "ab".repeat(16)}));
         assert_eq!(v["type"], "join");
         assert_eq!(v["role"], "host");
         assert_eq!(v["device"], "01".repeat(16));
@@ -244,139 +185,55 @@ mod tests {
         assert_eq!(v["stream"], "ab".repeat(16));
         assert_eq!(v["signature"].as_str().unwrap().len(), 128);
         assert!(verifies(&v, RELAY_ROLE_HOST, "ws://127.0.0.1:7790"));
-        assert!(
-            !verifies(&v, RELAY_ROLE_HOST, "wss://elsewhere.example"),
-            "the challenge's relay is never signed"
-        );
-        assert!(
-            !verifies(&v, RELAY_ROLE_VIEWER, "ws://127.0.0.1:7790"),
-            "the role is signed"
-        );
-        assert_eq!(
-            j.message(&signing(), &[0; 3]),
-            Ok(Step::Wait),
-            "a short message is waited past"
-        );
+        assert!(!verifies(&v, RELAY_ROLE_HOST, "wss://elsewhere.example"), "the challenge's relay is never signed");
+        assert!(!verifies(&v, RELAY_ROLE_VIEWER, "ws://127.0.0.1:7790"), "the role is signed");
+        assert_eq!(j.message(&signing(), &[0; 3]), Ok(Step::Wait), "a short message is waited past");
         let joined = json!({"type": "joined", "role": "host"});
-        assert_eq!(
-            j.message(&signing(), &control(&joined)).unwrap(),
-            Step::Joined(joined)
-        );
-        assert!(
-            j.message(&signing(), &challenge()).is_err(),
-            "a second challenge after joining is not answered"
-        );
+        assert_eq!(j.message(&signing(), &control(&joined)).unwrap(), Step::Joined(joined));
+        assert!(j.message(&signing(), &challenge()).is_err(), "a second challenge after joining is not answered");
     }
 
     /// R-RELAY-1: `wss://Relay.gruntas.com:443` signs as `wss://relay.gruntas.com`,
     /// and a viewer's join says so.
     #[test]
     fn r_relay_1_a_wss_dial_signs_its_canonical_origin() {
-        let (_, v) = join_sent(
-            "wss://Relay.gruntas.com:443",
-            RELAY_ROLE_VIEWER,
-            json!({"stream": "cd".repeat(16), "afterSeq": 7}),
-        );
+        let (_, v) = join_sent("wss://Relay.gruntas.com:443", RELAY_ROLE_VIEWER, json!({"stream": "cd".repeat(16), "afterSeq": 7}));
         assert_eq!(v["role"], "viewer");
         assert_eq!(v["afterSeq"], 7);
         assert!(verifies(&v, RELAY_ROLE_VIEWER, "wss://relay.gruntas.com"));
-        assert!(
-            Joining::new(
-                "relay.gruntas.com",
-                SESSION,
-                "production",
-                DeviceId([1; 16]),
-                RELAY_ROLE_VIEWER,
-                json!({})
-            )
-            .is_err_and(|e| e == "relay.gruntas.com has no origin a relay signs")
-        );
+        assert!(Joining::new("relay.gruntas.com", SESSION, "production", DeviceId([1; 16]), RELAY_ROLE_VIEWER, json!({})).is_err_and(|e| e == "relay.gruntas.com has no origin a relay signs"));
     }
 
     /// R-RELAY-1: the ticket rides the header, the env the query, and
     /// production none.
     #[test]
     fn r_relay_1_dial_adds_the_env_but_never_the_ticket() {
-        assert_eq!(
-            dial("ws://127.0.0.1:7790/", SESSION, "development", "t0"),
-            Dial {
-                url: format!("ws://127.0.0.1:7790/v1/relay/{SESSION}?env=development"),
-                ticket: "t0".into()
-            }
-        );
-        assert_eq!(
-            dial("wss://relay.gruntas.com", SESSION, "production", "t0").url,
-            format!("wss://relay.gruntas.com/v1/relay/{SESSION}")
-        );
+        assert_eq!(dial("ws://127.0.0.1:7790/", SESSION, "development", "t0"), Dial { url: format!("ws://127.0.0.1:7790/v1/relay/{SESSION}?env=development"), ticket: "t0".into() });
+        assert_eq!(dial("wss://relay.gruntas.com", SESSION, "production", "t0").url, format!("wss://relay.gruntas.com/v1/relay/{SESSION}"));
     }
 
     /// R-CLIENT-1: what the relay says in place of the challenge or of
     /// `joined` is the error, in the words the harness has always used.
     #[test]
     fn r_client_1_a_refusal_or_a_challenge_without_a_nonce_is_the_error() {
-        let new = || {
-            Joining::new(
-                "ws://127.0.0.1:7790",
-                SESSION,
-                "production",
-                DeviceId([1; 16]),
-                RELAY_ROLE_VIEWER,
-                json!({}),
-            )
-            .unwrap()
-        };
-        let error = control(
-            &json!({"type": "error", "code": "unauthorized", "message": "the ticket has expired"}),
-        );
-        assert_eq!(
-            new().message(&signing(), &control(&json!({"type": "challenge"}))),
-            Err("the relay's challenge has no nonce".into())
-        );
-        assert_eq!(
-            new().message(
-                &signing(),
-                &control(&json!({"type": "challenge", "nonce": "09".repeat(31)}))
-            ),
-            Err("the relay's challenge has no nonce".into())
-        );
-        assert_eq!(
-            new().message(&signing(), &error),
-            Err("the relay refused: unauthorized — the ticket has expired".into())
-        );
+        let new = || Joining::new("ws://127.0.0.1:7790", SESSION, "production", DeviceId([1; 16]), RELAY_ROLE_VIEWER, json!({})).unwrap();
+        let error = control(&json!({"type": "error", "code": "unauthorized", "message": "the ticket has expired"}));
+        assert_eq!(new().message(&signing(), &control(&json!({"type": "challenge"}))), Err("the relay's challenge has no nonce".into()));
+        assert_eq!(new().message(&signing(), &control(&json!({"type": "challenge", "nonce": "09".repeat(31)}))), Err("the relay's challenge has no nonce".into()));
+        assert_eq!(new().message(&signing(), &error), Err("the relay refused: unauthorized — the ticket has expired".into()));
         let mut j = new();
-        assert!(matches!(
-            j.message(&signing(), &challenge()),
-            Ok(Step::Send(_))
-        ));
-        assert_eq!(
-            j.message(&signing(), &error),
-            Err("the relay refused: unauthorized — the ticket has expired".into())
-        );
+        assert!(matches!(j.message(&signing(), &challenge()), Ok(Step::Send(_))));
+        assert_eq!(j.message(&signing(), &error), Err("the relay refused: unauthorized — the ticket has expired".into()));
         assert_eq!(refusal(&json!({"type": "nope"})), "the relay refused: ? — ");
         let mut j = new();
-        assert!(matches!(
-            j.message(&signing(), &challenge()),
-            Ok(Step::Send(_))
-        ));
-        assert_eq!(
-            j.message(&signing(), &challenge()),
-            Err("the relay refused: ? — ".into()),
-            "a second challenge is not signed"
-        );
+        assert!(matches!(j.message(&signing(), &challenge()), Ok(Step::Send(_))));
+        assert_eq!(j.message(&signing(), &challenge()), Err("the relay refused: ? — ".into()), "a second challenge is not signed");
         let mut j = new();
         let mut garbled = control(&json!({}));
         garbled.truncate(HEADER);
         garbled.extend_from_slice(b"{not json");
-        assert!(
-            j.message(&signing(), &garbled)
-                .is_err_and(|e| e.starts_with("key must be a string")),
-            "serde's words, as before"
-        );
-        assert_eq!(
-            j.message(&signing(), &challenge()),
-            Err("the join is over".into()),
-            "an error ends the join"
-        );
+        assert!(j.message(&signing(), &garbled).is_err_and(|e| e.starts_with("key must be a string")), "serde's words, as before");
+        assert_eq!(j.message(&signing(), &challenge()), Err("the join is over".into()), "an error ends the join");
     }
 
     /// R-CLIENT-1: only kind-4 messages are the relay's; a stream batch
@@ -387,23 +244,9 @@ mod tests {
         batch[1] = crate::protocol::frame::KIND_BATCH;
         assert_eq!(read_control(&batch), None);
         assert_eq!(read_control(&challenge()[..HEADER - 1]), None);
-        let mut j = Joining::new(
-            "ws://127.0.0.1:7790",
-            SESSION,
-            "production",
-            DeviceId([1; 16]),
-            RELAY_ROLE_VIEWER,
-            json!({}),
-        )
-        .unwrap();
+        let mut j = Joining::new("ws://127.0.0.1:7790", SESSION, "production", DeviceId([1; 16]), RELAY_ROLE_VIEWER, json!({})).unwrap();
         assert_eq!(j.message(&signing(), &batch), Ok(Step::Wait));
-        assert_eq!(
-            j.message(&signing(), &challenge()[..HEADER - 1]),
-            Ok(Step::Wait)
-        );
-        assert!(matches!(
-            j.message(&signing(), &challenge()),
-            Ok(Step::Send(_))
-        ));
+        assert_eq!(j.message(&signing(), &challenge()[..HEADER - 1]), Ok(Step::Wait));
+        assert!(matches!(j.message(&signing(), &challenge()), Ok(Step::Send(_))));
     }
 }

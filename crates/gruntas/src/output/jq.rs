@@ -6,9 +6,9 @@
 //! an expression is a string that travels: into a skill file, a CI job, a
 //! command one agent hands another.
 
-use gruntas_api::{Error, fail};
+use gruntas_api::{fail, Error};
 use jaq_core::load::{Arena, File, Loader};
-use jaq_core::{Compiler, Ctx, Vars, data};
+use jaq_core::{data, Compiler, Ctx, Vars};
 use jaq_json::Val;
 use regex_lite::Regex;
 use std::sync::LazyLock;
@@ -33,24 +33,16 @@ pub fn compile(expr: &str, given: bool) -> Result<Option<Filter>, Error> {
         return Ok(None);
     }
     if expr.trim().is_empty() {
-        return Err(fail(
-            "bad_jq",
-            "a blank --jq is not an expression — pass one, e.g. --jq '.data.artifacts[].slug'",
-        ));
+        return Err(fail("bad_jq", "a blank --jq is not an expression — pass one, e.g. --jq '.data.artifacts[].slug'"));
     }
     with_filter(expr, |_| ()).map_err(|why| fail("bad_jq", format!("--jq: {why}")))?;
-    Ok(Some(Filter {
-        expr: expr.to_string(),
-    }))
+    Ok(Some(Filter { expr: expr.to_string() }))
 }
 
 /// Whether a failure is one --jq caused — the one kind a filter may not be run
 /// over, since it would bury the news.
 pub fn is_filter_failure(err: &Error) -> bool {
-    matches!(
-        err.code().as_str(),
-        "bad_jq" | "jq_failed" | "jq_unsupported"
-    )
+    matches!(err.code().as_str(), "bad_jq" | "jq_failed" | "jq_unsupported")
 }
 
 type Compiled = jaq_core::compile::Filter<jaq_core::Native<data::JustLut<Val>>>;
@@ -182,53 +174,29 @@ fn with_filter<T>(expr: &str, f: impl FnOnce(&Compiled) -> T) -> Result<T, Strin
     let arena = Arena::default();
     let expr = &with_formats(expr);
     let env_def = jaq_core::load::parse(COMPAT_DEFS, |p| p.defs()).unwrap_or_default();
-    let defs = jaq_core::defs()
-        .chain(jaq_std::defs())
-        .chain(jaq_json::defs())
-        .chain(env_def);
-    let funs = jaq_core::funs()
-        .chain(jaq_std::funs())
-        .chain(jaq_json::funs())
-        .filter(|(name, _, _)| *name != "env");
-    let modules = Loader::new(defs)
-        .load(
-            &arena,
-            File {
-                code: expr,
-                path: (),
-            },
-        )
-        .map_err(|errs| {
-            errs.into_iter()
-                .map(|(_, e)| match e {
-                    jaq_core::load::Error::Io(v) => {
-                        v.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("; ")
-                    }
-                    jaq_core::load::Error::Lex(v) => v
-                        .iter()
-                        .map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at)))
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                    jaq_core::load::Error::Parse(v) => v
-                        .iter()
-                        .map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at)))
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                })
-                .collect::<Vec<_>>()
-                .join("; ")
-        })?;
-    let filter = Compiler::default()
-        .with_funs(funs)
-        .with_global_vars(["$ENV"])
-        .compile(modules)
-        .map_err(|errs| {
-            errs.into_iter()
-                .flat_map(|(_, undefined)| undefined)
-                .map(|(name, why)| format!("undefined {} `{name}`", why.as_str()))
-                .collect::<Vec<_>>()
-                .join("; ")
-        })?;
+    let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(env_def);
+    let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs()).filter(|(name, _, _)| *name != "env");
+    let modules = Loader::new(defs).load(&arena, File { code: expr, path: () }).map_err(|errs| {
+        errs.into_iter()
+            .map(|(_, e)| match e {
+                jaq_core::load::Error::Io(v) => v.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("; "),
+                jaq_core::load::Error::Lex(v) => {
+                    v.iter().map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
+                }
+                jaq_core::load::Error::Parse(v) => {
+                    v.iter().map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let filter = Compiler::default().with_funs(funs).with_global_vars(["$ENV"]).compile(modules).map_err(|errs| {
+        errs.into_iter()
+            .flat_map(|(_, undefined)| undefined)
+            .map(|(name, why)| format!("undefined {} `{name}`", why.as_str()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
     Ok(f(&filter))
 }
 
@@ -270,18 +238,9 @@ fn run(expr: &str, rendered: &str, tty: bool) -> Result<(String, usize), Error> 
     // walk them in the order the Go build did.
     let sorted: serde_json::Value = serde_json::from_str(rendered)
         .map(|v| sort_keys(&v))
-        .map_err(|e| {
-            fail(
-                "jq_failed",
-                format!("--jq had no JSON result to filter: {e}"),
-            )
-        })?;
-    let input = jaq_json::read::parse_single(sorted.to_string().as_bytes()).map_err(|e| {
-        fail(
-            "jq_failed",
-            format!("--jq had no JSON result to filter: {e}"),
-        )
-    })?;
+        .map_err(|e| fail("jq_failed", format!("--jq had no JSON result to filter: {e}")))?;
+    let input = jaq_json::read::parse_single(sorted.to_string().as_bytes())
+        .map_err(|e| fail("jq_failed", format!("--jq had no JSON result to filter: {e}")))?;
     with_filter(expr, |filter| {
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([Val::obj(Default::default())]));
         let (mut out, mut said) = (String::new(), 0);
@@ -328,15 +287,9 @@ fn sort_keys(v: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort();
-            serde_json::Value::Object(
-                keys.into_iter()
-                    .map(|k| (k.clone(), sort_keys(&map[k])))
-                    .collect(),
-            )
+            serde_json::Value::Object(keys.into_iter().map(|k| (k.clone(), sort_keys(&map[k]))).collect())
         }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(sort_keys).collect())
-        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(sort_keys).collect()),
         other => other.clone(),
     }
 }
@@ -347,11 +300,9 @@ fn sort_keys(v: &serde_json::Value) -> serde_json::Value {
 fn encode(v: &Val, out: &mut String) {
     match v {
         Val::Num(jaq_json::Num::Float(f)) if f.is_nan() => out.push_str("null"),
-        Val::Num(jaq_json::Num::Float(f)) if f.is_infinite() => out.push_str(if *f > 0.0 {
-            "1.7976931348623157e+308"
-        } else {
-            "-1.7976931348623157e+308"
-        }),
+        Val::Num(jaq_json::Num::Float(f)) if f.is_infinite() => {
+            out.push_str(if *f > 0.0 { "1.7976931348623157e+308" } else { "-1.7976931348623157e+308" })
+        }
         Val::Num(jaq_json::Num::Float(f)) => out.push_str(&go_float(*f)),
         // A literal jaq keeps as its digits, gojq holds as a float64.
         Val::Num(jaq_json::Num::Dec(d)) => match d.parse::<f64>() {
@@ -370,8 +321,7 @@ fn encode(v: &Val, out: &mut String) {
             out.push(']');
         }
         Val::Obj(map) => {
-            let mut entries: Vec<(String, &Val)> =
-                map.iter().map(|(k, v)| (key_text(k), v)).collect();
+            let mut entries: Vec<(String, &Val)> = map.iter().map(|(k, v)| (key_text(k), v)).collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
             out.push('{');
             for (i, (k, v)) in entries.iter().enumerate() {
@@ -414,8 +364,7 @@ fn key_text(k: &Val) -> String {
 /// The two secrets gruntas mints, redacted to their prefix, and the message
 /// capped: `error(.)` hands back the whole document otherwise.
 fn without_credentials(message: &str) -> String {
-    static SECRET: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(krowk_(?:sk|claim)_)[A-Za-z0-9_-]+").unwrap());
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(krowk_(?:sk|claim)_)[A-Za-z0-9_-]+").unwrap());
     let message = SECRET.replace_all(message, "${1}[redacted]");
     const LONGEST: usize = 400;
     if message.len() <= LONGEST {
@@ -444,9 +393,7 @@ fn terminal_safe_string(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x80 && unprintable(c) => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
+            c if (c as u32) < 0x80 && unprintable(c) => out.push_str(&format!("\\x{:02x}", c as u32)),
             c if unprintable(c) => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -457,16 +404,7 @@ fn terminal_safe_string(s: &str) -> String {
 /// The same job on an encoded compound result: JSON's structure is printable
 /// ASCII, so anything replaced is inside a string, spelled as JSON spells it.
 fn terminal_safe_json(encoded: &str) -> String {
-    encoded
-        .chars()
-        .map(|c| {
-            if unprintable(c) {
-                format!("\\u{:04x}", c as u32)
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    encoded.chars().map(|c| if unprintable(c) { format!("\\u{:04x}", c as u32) } else { c.to_string() }).collect()
 }
 
 #[cfg(test)]
@@ -480,99 +418,26 @@ mod tests {
     #[test]
     fn strings_print_raw_and_compound_values_as_json() {
         let doc = r#"{"data":{"artifacts":[{"slug":"art_1","byte_size":5}]}}"#;
-        assert_eq!(
-            filter(".data.artifacts[0].slug").write(doc, false).unwrap(),
-            ("art_1\n".into(), 1)
-        );
-        let (out, said) = filter(".data.artifacts[0] | {byte_size}")
-            .write(doc, false)
-            .unwrap();
-        assert_eq!(
-            (
-                serde_json::from_str::<serde_json::Value>(&out).unwrap()["byte_size"].as_i64(),
-                said
-            ),
-            (Some(5), 1)
-        );
-        assert_eq!(
-            filter(".data.artifacts[] | select(.byte_size > 100)")
-                .write(doc, false)
-                .unwrap(),
-            (String::new(), 0)
-        );
-        assert_eq!(
-            filter(".missing").write(doc, false).unwrap(),
-            ("null\n".into(), 0)
-        );
+        assert_eq!(filter(".data.artifacts[0].slug").write(doc, false).unwrap(), ("art_1\n".into(), 1));
+        let (out, said) = filter(".data.artifacts[0] | {byte_size}").write(doc, false).unwrap();
+        assert_eq!((serde_json::from_str::<serde_json::Value>(&out).unwrap()["byte_size"].as_i64(), said), (Some(5), 1));
+        assert_eq!(filter(".data.artifacts[] | select(.byte_size > 100)").write(doc, false).unwrap(), (String::new(), 0));
+        assert_eq!(filter(".missing").write(doc, false).unwrap(), ("null\n".into(), 0));
     }
 
     #[test]
     fn what_jq_has_and_jaq_does_not_answers_as_jq_does() {
-        assert_eq!(
-            filter(r#"[1,"a,b",null,"q\"t"] | @csv"#)
-                .write("null", false)
-                .unwrap()
-                .0,
-            "1,\"a,b\",,\"q\"\"t\"\n"
-        );
-        assert_eq!(
-            filter(r#"["a\tb",2] | @tsv"#)
-                .write("null", false)
-                .unwrap()
-                .0,
-            "a\\tb\t2\n"
-        );
-        assert_eq!(
-            filter(r#""@csv stays text""#)
-                .write("null", false)
-                .unwrap()
-                .0,
-            "@csv stays text\n"
-        );
-        assert_eq!(
-            filter(r#""\([1,"a"]|@csv)""#)
-                .write("null", false)
-                .unwrap()
-                .0,
-            "1,\"a\"\n"
-        );
-        assert_eq!(
-            filter(r#"@csv "row: \(.)""#)
-                .write(r#"[1,"a"]"#, false)
-                .unwrap()
-                .0,
-            "row: 1,\"a\"\n"
-        );
-        assert_eq!(
-            filter("[10/2, 5*1.0, 1e17, 0.5, 1e21, 1e-7]")
-                .write("null", false)
-                .unwrap()
-                .0,
-            "[5,5,100000000000000000,0.5,1e+21,1e-7]\n"
-        );
+        assert_eq!(filter(r#"[1,"a,b",null,"q\"t"] | @csv"#).write("null", false).unwrap().0, "1,\"a,b\",,\"q\"\"t\"\n");
+        assert_eq!(filter(r#"["a\tb",2] | @tsv"#).write("null", false).unwrap().0, "a\\tb\t2\n");
+        assert_eq!(filter(r#""@csv stays text""#).write("null", false).unwrap().0, "@csv stays text\n");
+        assert_eq!(filter(r#""\([1,"a"]|@csv)""#).write("null", false).unwrap().0, "1,\"a\"\n");
+        assert_eq!(filter(r#"@csv "row: \(.)""#).write(r#"[1,"a"]"#, false).unwrap().0, "row: 1,\"a\"\n");
+        assert_eq!(filter("[10/2, 5*1.0, 1e17, 0.5, 1e21, 1e-7]").write("null", false).unwrap().0, "[5,5,100000000000000000,0.5,1e+21,1e-7]\n");
         assert_eq!(filter("10/2").write("null", false).unwrap().0, "5\n");
-        assert_eq!(
-            filter("[.[] | tostream]").write("[[1]]", false).unwrap().0,
-            "[[[0],1],[[0]]]\n"
-        );
-        assert_eq!(
-            filter("[nan, infinite, -infinite]")
-                .write("null", false)
-                .unwrap()
-                .0,
-            "[null,1.7976931348623157e+308,-1.7976931348623157e+308]\n"
-        );
-        assert_eq!(
-            filter("to_entries[0].key")
-                .write(r#"{"b":1,"a":2}"#, false)
-                .unwrap()
-                .0,
-            "a\n"
-        );
-        assert_eq!(
-            filter("{z: 1, a: 2}").write("null", false).unwrap().0,
-            "{\"a\":2,\"z\":1}\n"
-        );
+        assert_eq!(filter("[.[] | tostream]").write("[[1]]", false).unwrap().0, "[[[0],1],[[0]]]\n");
+        assert_eq!(filter("[nan, infinite, -infinite]").write("null", false).unwrap().0, "[null,1.7976931348623157e+308,-1.7976931348623157e+308]\n");
+        assert_eq!(filter("to_entries[0].key").write(r#"{"b":1,"a":2}"#, false).unwrap().0, "a\n");
+        assert_eq!(filter("{z: 1, a: 2}").write("null", false).unwrap().0, "{\"a\":2,\"z\":1}\n");
     }
 
     #[test]
@@ -586,37 +451,16 @@ mod tests {
         assert_eq!(compile("", true).unwrap_err().code(), "bad_jq");
         assert_eq!(compile(".[[[", true).unwrap_err().code(), "bad_jq");
         assert!(compile(".", false).unwrap().is_none());
-        let e = filter("error")
-            .write(r#""krowk_sk_abc_def-1 leaked""#, false)
-            .unwrap_err();
+        let e = filter("error").write(r#""krowk_sk_abc_def-1 leaked""#, false).unwrap_err();
         assert_eq!(e.code(), "jq_failed");
-        assert!(
-            !e.fix().contains("abc_def") && e.fix().contains("krowk_sk_[redacted]"),
-            "{}",
-            e.fix()
-        );
-        assert!(
-            filter("halt_error")
-                .write("1", false)
-                .unwrap_err()
-                .fix()
-                .contains("not honoured")
-        );
+        assert!(!e.fix().contains("abc_def") && e.fix().contains("krowk_sk_[redacted]"), "{}", e.fix());
+        assert!(filter("halt_error").write("1", false).unwrap_err().fix().contains("not honoured"));
     }
 
     #[test]
     fn a_terminal_never_sees_what_could_repaint_it() {
-        assert_eq!(
-            filter(".").write(r#""\u001b[31mred""#, true).unwrap().0,
-            "\\x1b[31mred\n"
-        );
-        assert_eq!(
-            filter(".").write(r#""plain  name""#, true).unwrap().0,
-            "plain  name\n"
-        );
-        assert_eq!(
-            filter("[.]").write(r#""a\u202eb""#, true).unwrap().0,
-            "[\"a\\u202eb\"]\n"
-        );
+        assert_eq!(filter(".").write(r#""\u001b[31mred""#, true).unwrap().0, "\\x1b[31mred\n");
+        assert_eq!(filter(".").write(r#""plain  name""#, true).unwrap().0, "plain  name\n");
+        assert_eq!(filter("[.]").write(r#""a\u202eb""#, true).unwrap().0, "[\"a\\u202eb\"]\n");
     }
 }

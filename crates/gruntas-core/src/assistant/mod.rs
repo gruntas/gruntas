@@ -40,9 +40,7 @@ pub mod plans;
 
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey};
-use crate::lists::{
-    MAX_NAME, MAX_NOTE, MAX_OPTION, MAX_OPTIONS, MIN_OPTIONS, Refusal, clean, kind_shaped,
-};
+use crate::lists::{clean, kind_shaped, Refusal, MAX_NAME, MAX_NOTE, MAX_OPTION, MAX_OPTIONS, MIN_OPTIONS};
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,9 +80,7 @@ pub const CLOCK_SKEW_SECONDS: i64 = 2 * 60;
 pub const DEFAULT_BRIEF: &str = "08:30";
 
 /// Which record (D3). Its wire name is the registry's kind.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordKind {
     Assistant,
@@ -213,20 +209,14 @@ impl Rule {
         name("a rule's id", &self.id, MAX_NAME)?;
         name("a rule's project", &self.project, MAX_NOTE)?;
         if !kind_shaped(&self.kind) {
-            return Err(Refusal::Invalid(format!(
-                "a rule's kind {:?} is not a kind",
-                clean(&self.kind)
-            )));
+            return Err(Refusal::Invalid(format!("a rule's kind {:?} is not a kind", clean(&self.kind))));
         }
         if let Some(l) = &self.list {
             name("a rule's list key", l, MAX_NAME)?;
         }
         labels("a rule", &self.labels)?;
         if !self.labels.contains(&self.answer) {
-            return Err(Refusal::Invalid(format!(
-                "a rule answers {:?}, which is not one of its labels",
-                clean(&self.answer)
-            )));
+            return Err(Refusal::Invalid(format!("a rule answers {:?}, which is not one of its labels", clean(&self.answer))));
         }
         text("a rule's statement", &self.statement, MAX_STATEMENT, false)
     }
@@ -243,41 +233,23 @@ pub fn label_set(options: &[crate::lists::DecisionOption]) -> Option<Vec<String>
 /// One step of a plan (D11): exactly what the daemon sends, to exactly
 /// whom. `machine` is the target's device id in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Step {
     /// `text` given to `session` on `machine`, as a message is.
-    Message {
-        machine: String,
-        session: String,
-        text: String,
-    },
+    Message { machine: String, session: String, text: String },
     /// `session`'s running turn on `machine` stopped.
     Interrupt { machine: String, session: String },
     /// New work started on `machine`: `text` as the first prompt, in
     /// `directory`, a clone of `repository` there, on `harness`'s
     /// `account` and `model`.
-    Delegate {
-        machine: String,
-        repository: String,
-        directory: String,
-        harness: String,
-        account: String,
-        model: String,
-        text: String,
-    },
+    Delegate { machine: String, repository: String, directory: String, harness: String, account: String, model: String, text: String },
 }
 
 impl Step {
     /// The machine the step runs on.
     pub fn machine(&self) -> &str {
         match self {
-            Step::Message { machine, .. }
-            | Step::Interrupt { machine, .. }
-            | Step::Delegate { machine, .. } => machine,
+            Step::Message { machine, .. } | Step::Interrupt { machine, .. } | Step::Delegate { machine, .. } => machine,
         }
     }
 
@@ -285,26 +257,9 @@ impl Step {
     /// the step's type: what its hash covers.
     fn parts(&self) -> (u8, Vec<&str>) {
         match self {
-            Step::Message {
-                machine,
-                session,
-                text,
-            } => (1, vec![machine, session, text]),
+            Step::Message { machine, session, text } => (1, vec![machine, session, text]),
             Step::Interrupt { machine, session } => (2, vec![machine, session]),
-            Step::Delegate {
-                machine,
-                repository,
-                directory,
-                harness,
-                account,
-                model,
-                text,
-            } => (
-                3,
-                vec![
-                    machine, repository, directory, harness, account, model, text,
-                ],
-            ),
+            Step::Delegate { machine, repository, directory, harness, account, model, text } => (3, vec![machine, repository, directory, harness, account, model, text]),
         }
     }
 
@@ -322,10 +277,7 @@ impl Step {
         if let Step::Message { session, .. } | Step::Interrupt { session, .. } = self
             && !crate::host_command::session_id_shaped(session)
         {
-            return Err(Refusal::Invalid(format!(
-                "{:?} is not a session id",
-                session.escape_debug().to_string()
-            )));
+            return Err(Refusal::Invalid(format!("{:?} is not a session id", session.escape_debug().to_string())));
         }
         for (i, p) in parts.iter().enumerate() {
             if Some(i) == text_at {
@@ -377,21 +329,14 @@ impl Plan {
     pub fn check(&self) -> Result<(), Refusal> {
         name("a plan's id", &self.id, MAX_NAME)?;
         if self.steps.is_empty() || self.steps.len() > MAX_STEPS {
-            return Err(Refusal::Cap {
-                what: format!("a plan's steps ({})", self.steps.len()),
-                most: MAX_STEPS,
-            });
+            return Err(Refusal::Cap { what: format!("a plan's steps ({})", self.steps.len()), most: MAX_STEPS });
         }
         self.steps.iter().try_for_each(Step::check)
     }
 
     /// Its steps' hashes, in order: what an approval writes.
     pub fn hashes(&self) -> Vec<String> {
-        self.steps
-            .iter()
-            .enumerate()
-            .map(|(i, s)| step_hash(&self.id, i, s))
-            .collect()
+        self.steps.iter().enumerate().map(|(i, s)| step_hash(&self.id, i, s)).collect()
     }
 }
 
@@ -461,9 +406,7 @@ impl AssistantRecord {
 
     /// The brief's time: the record's own, else the current designation's.
     pub fn brief_time(&self) -> Option<&str> {
-        self.brief_at
-            .as_deref()
-            .or(self.current().map(|d| d.brief.as_str()))
+        self.brief_at.as_deref().or(self.current().map(|d| d.brief.as_str()))
     }
 
     pub fn rule(&self, id: &str) -> Option<&Rule> {
@@ -474,79 +417,45 @@ impl AssistantRecord {
     /// within bounds.
     pub fn check(&self) -> Result<(), Refusal> {
         if self.rules.len() > MAX_RULES {
-            return Err(Refusal::Cap {
-                what: format!("the rules ({})", self.rules.len()),
-                most: MAX_RULES,
-            });
+            return Err(Refusal::Cap { what: format!("the rules ({})", self.rules.len()), most: MAX_RULES });
         }
         self.rules.iter().try_for_each(Rule::check)?;
         let mut ids = BTreeSet::new();
         if let Some(r) = self.rules.iter().find(|r| !ids.insert(r.id.as_str())) {
-            return Err(Refusal::Invalid(format!(
-                "rule {:?} is given twice",
-                clean(&r.id)
-            )));
+            return Err(Refusal::Invalid(format!("rule {:?} is given twice", clean(&r.id))));
         }
         if let Some(f) = &self.focus {
             text("the focus", f, MAX_FOCUS, false)?;
         }
-        if let Some(t) = self
-            .brief_at
-            .iter()
-            .chain(&self.wrap_at)
-            .find(|t| designation::brief_time(t).is_err())
-        {
-            return Err(Refusal::Invalid(format!(
-                "{:?} is not a time of day: give it as HH:MM, 24-hour",
-                clean(t)
-            )));
+        if let Some(t) = self.brief_at.iter().chain(&self.wrap_at).find(|t| designation::brief_time(t).is_err()) {
+            return Err(Refusal::Invalid(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", clean(t))));
         }
         if let Some(d) = &self.designation {
             if d.epoch > self.epoch {
-                return Err(Refusal::Invalid(format!(
-                    "the designation's epoch {} is past the record's {}",
-                    d.epoch, self.epoch
-                )));
+                return Err(Refusal::Invalid(format!("the designation's epoch {} is past the record's {}", d.epoch, self.epoch)));
             }
             if d.reach.len() > MAX_REACH {
-                return Err(Refusal::Cap {
-                    what: format!("the machines the assistant reaches ({})", d.reach.len()),
-                    most: MAX_REACH,
-                });
+                return Err(Refusal::Cap { what: format!("the machines the assistant reaches ({})", d.reach.len()), most: MAX_REACH });
             }
             name("the designated account", &d.account, MAX_NAME)?;
             if let Some(h) = &d.harness {
                 name("the designated harness", h, MAX_NAME)?;
             }
-            let ids = std::iter::once(&d.device)
-                .chain(&d.reach)
-                .chain(d.previous.as_ref().map(|p| &p.device));
-            if let Some(bad) = ids
-                .into_iter()
-                .find(|s| DeviceId::parse(s).is_none_or(|id| id.to_string() != **s))
-            {
-                return Err(Refusal::Invalid(format!(
-                    "the designation names {:?}, which is not a device id",
-                    clean(bad)
-                )));
+            let ids = std::iter::once(&d.device).chain(&d.reach).chain(d.previous.as_ref().map(|p| &p.device));
+            if let Some(bad) = ids.into_iter().find(|s| DeviceId::parse(s).is_none_or(|id| id.to_string() != **s)) {
+                return Err(Refusal::Invalid(format!("the designation names {:?}, which is not a device id", clean(bad))));
             }
         }
         for p in &self.plans {
             if p.steps.is_empty() || p.steps.len() > MAX_STEPS {
-                return Err(Refusal::Cap {
-                    what: format!("an approved plan's steps ({})", p.steps.len()),
-                    most: MAX_STEPS,
-                });
+                return Err(Refusal::Cap { what: format!("an approved plan's steps ({})", p.steps.len()), most: MAX_STEPS });
             }
         }
         // One approval per plan: a re-approval replaces the old one, so a
         // step is never judged against a stale epoch or time.
         let mut plans = BTreeSet::new();
         if let Some(p) = self.plans.iter().find(|p| !plans.insert(p.plan.as_str())) {
-            return Err(Refusal::Invalid(format!(
-                "plan {:?} is approved twice",
-                clean(&p.plan)
-            )));
+            return Err(Refusal::Invalid(format!("plan {:?} is approved twice", clean(&p.plan))));
         }
         Ok(())
     }
@@ -699,13 +608,7 @@ pub struct Brief {
 /// `reversible` flag: whatever the person read to answer it.
 pub fn fingerprint(d: &crate::lists::Decision) -> String {
     let mut m = Vec::new();
-    let parts = [
-        Some(d.id.as_str()),
-        Some(d.question.as_str()),
-        d.context.as_deref(),
-        d.kind.as_deref(),
-        d.recommendation.as_ref().map(|r| r.option.as_str()),
-    ];
+    let parts = [Some(d.id.as_str()), Some(d.question.as_str()), d.context.as_deref(), d.kind.as_deref(), d.recommendation.as_ref().map(|r| r.option.as_str())];
     for p in parts {
         match p {
             Some(s) => {
@@ -724,10 +627,7 @@ pub fn fingerprint(d: &crate::lists::Decision) -> String {
         }
     }
     m.push(u8::from(d.reversible));
-    crate::e2e::hex(&crate::e2e::labelled_hash(
-        crate::e2e::LABEL_BRIEF_DECISION_V1,
-        &m,
-    ))
+    crate::e2e::hex(&crate::e2e::labelled_hash(crate::e2e::LABEL_BRIEF_DECISION_V1, &m))
 }
 
 /// The day's counts against D14's caps, from midnight in the designated
@@ -830,22 +730,13 @@ impl Notebook {
     /// within bounds.
     pub fn check(&self) -> Result<(), Refusal> {
         if self.follow_ups.len() > MAX_FOLLOW_UPS {
-            return Err(Refusal::Cap {
-                what: format!("the follow-ups ({})", self.follow_ups.len()),
-                most: MAX_FOLLOW_UPS,
-            });
+            return Err(Refusal::Cap { what: format!("the follow-ups ({})", self.follow_ups.len()), most: MAX_FOLLOW_UPS });
         }
         if let Some(f) = self.follow_ups.iter().find(|f| !kind_shaped(&f.kind)) {
-            return Err(Refusal::Invalid(format!(
-                "a follow-up's kind {:?} is not a kind",
-                clean(&f.kind)
-            )));
+            return Err(Refusal::Invalid(format!("a follow-up's kind {:?} is not a kind", clean(&f.kind))));
         }
         if self.briefs.len() > MAX_BRIEFS {
-            return Err(Refusal::Cap {
-                what: format!("the briefs ({})", self.briefs.len()),
-                most: MAX_BRIEFS,
-            });
+            return Err(Refusal::Cap { what: format!("the briefs ({})", self.briefs.len()), most: MAX_BRIEFS });
         }
         for b in &self.briefs {
             text("a brief", &b.text, MAX_BRIEF_TEXT, true)?;
@@ -856,12 +747,7 @@ impl Notebook {
         }
         for p in &self.rule_proposals {
             labels("a rule proposal", &p.labels)?;
-            text(
-                "a rule proposal's statement",
-                &p.statement,
-                MAX_STATEMENT,
-                false,
-            )?;
+            text("a rule proposal's statement", &p.statement, MAX_STATEMENT, false)?;
         }
         self.plans.iter().try_for_each(Plan::check)
     }
@@ -898,13 +784,7 @@ impl LedgerEntry {
     pub fn hash(&self) -> String {
         let mut m = Vec::new();
         m.extend_from_slice(&self.seq.to_be_bytes());
-        for p in [
-            &self.at,
-            &self.run,
-            &self.tool,
-            &self.summary,
-            &self.outcome,
-        ] {
+        for p in [&self.at, &self.run, &self.tool, &self.summary, &self.outcome] {
             framed(&mut m, p.as_bytes());
         }
         for p in [&self.why, &self.prev] {
@@ -990,20 +870,10 @@ pub fn exactly_allowed<'a>(tools: impl IntoIterator<Item = &'a str>) -> Result<(
             extra.push(t.escape_debug().to_string());
         }
     }
-    let missing: Vec<&str> = TOOLS
-        .iter()
-        .copied()
-        .filter(|t| !seen.contains(t))
-        .collect();
+    let missing: Vec<&str> = TOOLS.iter().copied().filter(|t| !seen.contains(t)).collect();
     match (extra.is_empty(), missing.is_empty()) {
         (true, true) => Ok(()),
-        _ => Err(format!(
-            "the run's tools are not the assistant's: {} more ({}), {} missing ({})",
-            extra.len(),
-            extra.join(", "),
-            missing.len(),
-            missing.join(", ")
-        )),
+        _ => Err(format!("the run's tools are not the assistant's: {} more ({}), {} missing ({})", extra.len(), extra.join(", "), missing.len(), missing.join(", "))),
     }
 }
 
@@ -1028,13 +898,7 @@ pub struct SignedRecord {
 /// What a record's writer signs: `e2e::LABEL_RECORD_SIGNATURE_V1 ‖ kind (1)
 /// ‖ revision (8) ‖ signer (16) ‖ SHA-256 of the body (32) ‖ person`, the
 /// person last so its length needs no prefix.
-pub fn signed_message(
-    kind: RecordKind,
-    person: &str,
-    revision: u64,
-    signer: &DeviceId,
-    body: &[u8],
-) -> Vec<u8> {
+pub fn signed_message(kind: RecordKind, person: &str, revision: u64, signer: &DeviceId, body: &[u8]) -> Vec<u8> {
     let mut m = e2e::LABEL_RECORD_SIGNATURE_V1.to_vec();
     m.push(kind.byte());
     m.extend_from_slice(&revision.to_be_bytes());
@@ -1079,18 +943,9 @@ impl std::fmt::Display for RecordRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RecordRefusal::Unreadable(why) => write!(f, "the record does not read: {why}"),
-            RecordRefusal::WrongSigner { signer, why } => write!(
-                f,
-                "the record is signed by device {signer}, which may not write it: {why}"
-            ),
-            RecordRefusal::LowerRevision { seen, got } => write!(
-                f,
-                "the record is at revision {got}, lower than revision {seen} this device has seen"
-            ),
-            RecordRefusal::LowerEpoch { seen, got } => write!(
-                f,
-                "the assistant record is at epoch {got}, lower than epoch {seen} this device accepted: it would undo an off"
-            ),
+            RecordRefusal::WrongSigner { signer, why } => write!(f, "the record is signed by device {signer}, which may not write it: {why}"),
+            RecordRefusal::LowerRevision { seen, got } => write!(f, "the record is at revision {got}, lower than revision {seen} this device has seen"),
+            RecordRefusal::LowerEpoch { seen, got } => write!(f, "the assistant record is at epoch {got}, lower than epoch {seen} this device accepted: it would undo an off"),
             RecordRefusal::Content(r) => write!(f, "the record is refused: {r}"),
         }
     }
@@ -1129,54 +984,15 @@ impl Body for Notebook {
 /// is over a cap, a part is out of bounds, or it seals to more than
 /// `MAX_SEALED`. Who may write which record is the reader's check
 /// (`open_record`): the writer is held to it there.
-pub fn seal_record<T: Body>(
-    body: &T,
-    person: &str,
-    revision: u64,
-    me: &DeviceId,
-    signing: &SigningKey,
-    keys: &UserKeys,
-    current_generation: u32,
-) -> Result<Vec<u8>, RecordRefusal> {
+pub fn seal_record<T: Body>(body: &T, person: &str, revision: u64, me: &DeviceId, signing: &SigningKey, keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, RecordRefusal> {
     body.check().map_err(RecordRefusal::Content)?;
-    let json = serde_json::to_string(body)
-        .map_err(|e| RecordRefusal::Unreadable(format!("it does not encode: {e}")))?;
-    let signature = signing
-        .sign_record(&signed_message(
-            T::KIND,
-            person,
-            revision,
-            me,
-            json.as_bytes(),
-        ))
-        .map_err(|e| RecordRefusal::Unreadable(e.0))?;
-    let signed = SignedRecord {
-        kind: T::KIND,
-        person: person.to_string(),
-        revision,
-        signer: me.to_string(),
-        body: json,
-        signature: e2e::hex(&signature),
-    };
-    let plain = serde_json::to_vec(&signed)
-        .map_err(|e| RecordRefusal::Unreadable(format!("it does not encode: {e}")))?;
-    let sealed = e2e::seal_to_person(
-        keys,
-        current_generation,
-        T::KIND.label(),
-        person.as_bytes(),
-        &plain,
-    )
-    .map_err(|e| RecordRefusal::Unreadable(e.0))?;
+    let json = serde_json::to_string(body).map_err(|e| RecordRefusal::Unreadable(format!("it does not encode: {e}")))?;
+    let signature = signing.sign_record(&signed_message(T::KIND, person, revision, me, json.as_bytes())).map_err(|e| RecordRefusal::Unreadable(e.0))?;
+    let signed = SignedRecord { kind: T::KIND, person: person.to_string(), revision, signer: me.to_string(), body: json, signature: e2e::hex(&signature) };
+    let plain = serde_json::to_vec(&signed).map_err(|e| RecordRefusal::Unreadable(format!("it does not encode: {e}")))?;
+    let sealed = e2e::seal_to_person(keys, current_generation, T::KIND.label(), person.as_bytes(), &plain).map_err(|e| RecordRefusal::Unreadable(e.0))?;
     if sealed.len() > MAX_SEALED {
-        return Err(RecordRefusal::Content(Refusal::Cap {
-            what: format!(
-                "the sealed {} record ({} bytes)",
-                T::KIND.wire(),
-                sealed.len()
-            ),
-            most: MAX_SEALED,
-        }));
+        return Err(RecordRefusal::Content(Refusal::Cap { what: format!("the sealed {} record ({} bytes)", T::KIND.wire(), sealed.len()), most: MAX_SEALED }));
     }
     Ok(sealed)
 }
@@ -1219,29 +1035,14 @@ pub struct OpenRecord<'a> {
 /// unreadable until rewritten. What vouches for a record is the signature
 /// of a device on the current list, which a removed device cannot make;
 /// writers always seal under the newest generation.
-pub fn open_record<T: Body>(
-    sealed: &[u8],
-    at: &OpenRecord<'_>,
-) -> Result<Opened<T>, RecordRefusal> {
+pub fn open_record<T: Body>(sealed: &[u8], at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let (signed, signer) = authenticate(sealed, T::KIND, at)?;
     if let Some(seen) = at.seen.filter(|&s| signed.revision < s) {
-        return Err(RecordRefusal::LowerRevision {
-            seen,
-            got: signed.revision,
-        });
+        return Err(RecordRefusal::LowerRevision { seen, got: signed.revision });
     }
-    let record: T = serde_json::from_str(&signed.body).map_err(|e| {
-        RecordRefusal::Unreadable(format!(
-            "its body does not decode: {}",
-            e.to_string().escape_debug()
-        ))
-    })?;
+    let record: T = serde_json::from_str(&signed.body).map_err(|e| RecordRefusal::Unreadable(format!("its body does not decode: {}", e.to_string().escape_debug())))?;
     record.check().map_err(RecordRefusal::Content)?;
-    Ok(Opened {
-        record,
-        revision: signed.revision,
-        signer,
-    })
+    Ok(Opened { record, revision: signed.revision, signer })
 }
 
 /// `sealed` opened as a record of `kind` and its signature checked, its
@@ -1249,70 +1050,31 @@ pub fn open_record<T: Body>(
 /// a device on the list that is not the recovery kit, under any user key
 /// generation this device holds (see `open_record`). What a device of the person's vouches for,
 /// whether or not this build can take its body.
-pub(crate) fn authenticate(
-    sealed: &[u8],
-    kind: RecordKind,
-    at: &OpenRecord<'_>,
-) -> Result<(SignedRecord, DeviceId), RecordRefusal> {
+pub(crate) fn authenticate(sealed: &[u8], kind: RecordKind, at: &OpenRecord<'_>) -> Result<(SignedRecord, DeviceId), RecordRefusal> {
     let unreadable = |why: String| RecordRefusal::Unreadable(why);
     if sealed.len() > MAX_SEALED {
-        return Err(RecordRefusal::Content(Refusal::Cap {
-            what: format!("the sealed {} record ({} bytes)", kind.wire(), sealed.len()),
-            most: MAX_SEALED,
-        }));
+        return Err(RecordRefusal::Content(Refusal::Cap { what: format!("the sealed {} record ({} bytes)", kind.wire(), sealed.len()), most: MAX_SEALED }));
     }
-    let plain = e2e::open_from_person(sealed, kind.label(), at.person.as_bytes(), at.keys)
-        .map_err(|e| unreadable(e.0))?;
-    let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|e| {
-        unreadable(format!(
-            "it does not decode: {}",
-            e.to_string().escape_debug()
-        ))
-    })?;
+    let plain = e2e::open_from_person(sealed, kind.label(), at.person.as_bytes(), at.keys).map_err(|e| unreadable(e.0))?;
+    let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|e| unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;
     if signed.kind != kind || signed.person != at.person {
-        return Err(unreadable(format!(
-            "it is another record than the {} of this person",
-            kind.wire()
-        )));
+        return Err(unreadable(format!("it is another record than the {} of this person", kind.wire())));
     }
-    let signer = DeviceId::parse(&signed.signer)
-        .filter(|d| d.to_string() == signed.signer)
-        .ok_or_else(|| unreadable("its signer is not a device id".into()))?;
-    let wrong = |why: &str| RecordRefusal::WrongSigner {
-        signer: signer.to_string(),
-        why: why.into(),
-    };
-    let listed = at
-        .chain
-        .devices()
-        .iter()
-        .find(|d| d.id() == signer)
-        .ok_or_else(|| wrong("it is not on your device list"))?;
+    let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| unreadable("its signer is not a device id".into()))?;
+    let wrong = |why: &str| RecordRefusal::WrongSigner { signer: signer.to_string(), why: why.into() };
+    let listed = at.chain.devices().iter().find(|d| d.id() == signer).ok_or_else(|| wrong("it is not on your device list"))?;
     if listed.kind == Kind::Recovery {
         return Err(wrong("it is your recovery kit, which writes nothing"));
     }
-    let signature = e2e::unhex(&signed.signature)
-        .ok_or_else(|| unreadable("its signature is not hex".into()))?;
-    let message = signed_message(
-        kind,
-        at.person,
-        signed.revision,
-        &signer,
-        signed.body.as_bytes(),
-    );
-    listed
-        .signing
-        .verify_record(&signature, &message)
-        .map_err(|_| wrong("its signature does not verify"))?;
+    let signature = e2e::unhex(&signed.signature).ok_or_else(|| unreadable("its signature is not hex".into()))?;
+    let message = signed_message(kind, at.person, signed.revision, &signer, signed.body.as_bytes());
+    listed.signing.verify_record(&signature, &message).map_err(|_| wrong("its signature does not verify"))?;
     Ok((signed, signer))
 }
 
 /// The assistant record `row`, as the registry answered it, opened by
 /// `open_record` and held to the revision the registry gave it.
-pub fn open_stored(
-    row: &Stored,
-    at: &OpenRecord<'_>,
-) -> Result<Opened<AssistantRecord>, RecordRefusal> {
+pub fn open_stored(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<AssistantRecord>, RecordRefusal> {
     stored::<AssistantRecord>(row, at)
 }
 
@@ -1323,12 +1085,7 @@ pub fn open_stored(
 /// an `off` then `on` taking over the notebook once, the previous
 /// designation's device under its epoch is accepted too, and only while
 /// the assistant is on.
-pub fn open_notebook(
-    row: &Stored,
-    at: &OpenRecord<'_>,
-    record: &AssistantRecord,
-    adopting: bool,
-) -> Result<Opened<Notebook>, RecordRefusal> {
+pub fn open_notebook(row: &Stored, at: &OpenRecord<'_>, record: &AssistantRecord, adopting: bool) -> Result<Opened<Notebook>, RecordRefusal> {
     let notebook = stored::<Notebook>(row, at)?;
     notebook_writer(&notebook, record, adopting)?;
     Ok(notebook)
@@ -1337,33 +1094,18 @@ pub fn open_notebook(
 /// `row` opened and held to the revision the registry gave it: a registry
 /// that relabels an old record with a higher revision would otherwise have
 /// the device take later real revisions for unchanged.
-pub(crate) fn stored<T: Body>(
-    row: &Stored,
-    at: &OpenRecord<'_>,
-) -> Result<Opened<T>, RecordRefusal> {
+pub(crate) fn stored<T: Body>(row: &Stored, at: &OpenRecord<'_>) -> Result<Opened<T>, RecordRefusal> {
     let opened = open_record::<T>(&row.sealed, at)?;
     if opened.revision != row.revision {
-        return Err(RecordRefusal::Unreadable(format!(
-            "it is signed at revision {} but the registry holds it as revision {}",
-            opened.revision, row.revision
-        )));
+        return Err(RecordRefusal::Unreadable(format!("it is signed at revision {} but the registry holds it as revision {}", opened.revision, row.revision)));
     }
     Ok(opened)
 }
 
-fn notebook_writer(
-    notebook: &Opened<Notebook>,
-    record: &AssistantRecord,
-    adopting: bool,
-) -> Result<(), RecordRefusal> {
+fn notebook_writer(notebook: &Opened<Notebook>, record: &AssistantRecord, adopting: bool) -> Result<(), RecordRefusal> {
     let signer = notebook.signer.to_string();
-    let wrong = |why: String| RecordRefusal::WrongSigner {
-        signer: signer.clone(),
-        why,
-    };
-    let Some(d) = record.designation.as_ref() else {
-        return Err(wrong("the assistant was never on".into()));
-    };
+    let wrong = |why: String| RecordRefusal::WrongSigner { signer: signer.clone(), why };
+    let Some(d) = record.designation.as_ref() else { return Err(wrong("the assistant was never on".into())) };
     if record.current().is_some() && d.device == signer && notebook.record.epoch == d.epoch {
         return Ok(());
     }
@@ -1377,14 +1119,8 @@ fn notebook_writer(
     }
     Err(wrong(match record.current() {
         None => "the assistant is off".into(),
-        Some(d) if d.device != signer => format!(
-            "the notebook's writer is the designated device {}",
-            d.device
-        ),
-        Some(d) => format!(
-            "it was written under epoch {}, not the current {}",
-            notebook.record.epoch, d.epoch
-        ),
+        Some(d) if d.device != signer => format!("the notebook's writer is the designated device {}", d.device),
+        Some(d) => format!("it was written under epoch {}, not the current {}", notebook.record.epoch, d.epoch),
     }))
 }
 
@@ -1508,13 +1244,7 @@ pub enum PutError {
 pub trait RecordStore {
     /// `sealed` stored as `kind`'s record at `revision`, only if the stored
     /// one is `replaces` (0: none).
-    fn put(
-        &self,
-        kind: RecordKind,
-        sealed: &[u8],
-        revision: u64,
-        replaces: u64,
-    ) -> Result<Stored, PutError>;
+    fn put(&self, kind: RecordKind, sealed: &[u8], revision: u64, replaces: u64) -> Result<Stored, PutError>;
     /// `kind`'s record, unless its revision is not above `known` (0: none
     /// held).
     fn get(&self, kind: RecordKind, known: u64) -> Result<Fetched, StoreRefusal>;
@@ -1524,15 +1254,10 @@ pub trait RecordStore {
 /// not empty, and nothing `lists::clean` takes out.
 fn name(what: &str, s: &str, most: usize) -> Result<(), Refusal> {
     if s.is_empty() || clean(s) != s {
-        return Err(Refusal::Invalid(format!(
-            "{what} is empty or not printable as given"
-        )));
+        return Err(Refusal::Invalid(format!("{what} is empty or not printable as given")));
     }
     if s.chars().count() > most {
-        return Err(Refusal::Cap {
-            what: format!("{what} ({} characters)", s.chars().count()),
-            most,
-        });
+        return Err(Refusal::Cap { what: format!("{what} ({} characters)", s.chars().count()), most });
     }
     Ok(())
 }
@@ -1541,38 +1266,24 @@ fn name(what: &str, s: &str, most: usize) -> Result<(), Refusal> {
 /// bidirectional character (`lists::clean`'s; a brief, `lines`, keeps its
 /// line breaks), not blank, within `most` characters.
 fn text(what: &str, s: &str, most: usize, lines: bool) -> Result<(), Refusal> {
-    if s.chars().any(|c| {
-        !(lines && c == '\n') && (c.is_control() || crate::device_chain::refused_in_name(c))
-    }) {
-        return Err(Refusal::Invalid(format!(
-            "{what} holds control or bidirectional characters"
-        )));
+    if s.chars().any(|c| !(lines && c == '\n') && (c.is_control() || crate::device_chain::refused_in_name(c))) {
+        return Err(Refusal::Invalid(format!("{what} holds control or bidirectional characters")));
     }
     if s.trim().is_empty() {
         return Err(Refusal::Invalid(format!("{what} is empty")));
     }
     if s.chars().count() > most {
-        return Err(Refusal::Cap {
-            what: format!("{what} ({} characters)", s.chars().count()),
-            most,
-        });
+        return Err(Refusal::Cap { what: format!("{what} ({} characters)", s.chars().count()), most });
     }
     Ok(())
 }
 
 fn labels(what: &str, labels: &[String]) -> Result<(), Refusal> {
     if labels.len() < MIN_OPTIONS || labels.len() > MAX_OPTIONS {
-        return Err(Refusal::Invalid(format!(
-            "{what} names {MIN_OPTIONS} to {MAX_OPTIONS} option labels, not {}",
-            labels.len()
-        )));
+        return Err(Refusal::Invalid(format!("{what} names {MIN_OPTIONS} to {MAX_OPTIONS} option labels, not {}", labels.len())));
     }
     if !labels.windows(2).all(|w| w[0] < w[1]) {
-        return Err(Refusal::Invalid(format!(
-            "{what}'s labels are not sorted, each once"
-        )));
+        return Err(Refusal::Invalid(format!("{what}'s labels are not sorted, each once")));
     }
-    labels
-        .iter()
-        .try_for_each(|l| name("an option label", l, MAX_OPTION))
+    labels.iter().try_for_each(|l| name("an option label", l, MAX_OPTION))
 }

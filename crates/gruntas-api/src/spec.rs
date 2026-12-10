@@ -1,7 +1,7 @@
 //! Measuring a file before it is declared: size, digest, and the content
 //! type that is signed into the upload URL.
 
-use crate::error::{Error, fail};
+use crate::error::{fail, Error};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -49,12 +49,7 @@ pub fn go_os_error(op: &str, path: &str, err: &std::io::Error) -> String {
 /// signed into the upload URL, which is what lets storage refuse corrupted
 /// bytes at the edge.
 pub fn inspect(path: &str) -> Result<Spec, Error> {
-    let unreadable = || {
-        fail(
-            "file_unreadable",
-            format!("cannot read `{path}` — paths resolve from the current directory"),
-        )
-    };
+    let unreadable = || fail("file_unreadable", format!("cannot read `{path}` — paths resolve from the current directory"));
     let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
     if !meta.is_file() {
         return Err(unreadable());
@@ -62,17 +57,10 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
     // The registry requires a size above zero, and saying so here beats a
     // signature error from storage.
     if meta.len() == 0 {
-        return Err(fail(
-            "empty_file",
-            format!("`{path}` is empty — there is nothing to upload"),
-        ));
+        return Err(fail("empty_file", format!("`{path}` is empty — there is nothing to upload")));
     }
-    let mut file = std::fs::File::open(path).map_err(|e| {
-        fail(
-            "file_unreadable",
-            format!("cannot read `{path}`: {}", go_os_error("open", path, &e)),
-        )
-    })?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| fail("file_unreadable", format!("cannot read `{path}`: {}", go_os_error("open", path, &e))))?;
     let mut digest = Sha256::new();
     let mut buf = vec![0u8; 64 << 10];
     loop {
@@ -83,11 +71,8 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
             Err(e) => {
                 return Err(fail(
                     "file_unreadable",
-                    format!(
-                        "could not read all of `{path}`: {}",
-                        go_os_error("read", path, &e)
-                    ),
-                ));
+                    format!("could not read all of `{path}`: {}", go_os_error("read", path, &e)),
+                ))
             }
         }
     }
@@ -104,11 +89,7 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
         filename: base(path),
         content_type: content_type_for(path, &head),
         byte_size: meta.len() as i64,
-        checksum: digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
+        checksum: digest.finalize().iter().map(|b| format!("{b:02x}")).collect(),
         ..Spec::default()
     })
 }
@@ -117,11 +98,7 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
 fn base(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
-        return if path.is_empty() {
-            ".".into()
-        } else {
-            "/".into()
-        };
+        return if path.is_empty() { ".".into() } else { "/".into() };
     }
     trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
 }
@@ -142,21 +119,14 @@ pub fn content_type(path: &str) -> String {
 /// audio-only recording stays audio and a screen recording does not.
 fn content_type_for(path: &str, head: &[u8]) -> String {
     let ext = ext(path).to_lowercase();
-    let found = CONTENT_TYPES
-        .binary_search_by(|(k, _)| k.cmp(&ext.as_str()))
-        .ok()
-        .map(|i| CONTENT_TYPES[i].1);
+    let found = CONTENT_TYPES.binary_search_by(|(k, _)| k.cmp(&ext.as_str())).ok().map(|i| CONTENT_TYPES[i].1);
     let t = found.unwrap_or("application/octet-stream");
     if !head.is_empty() && is_matroska_ext(path) && has_matroska_video_track(head) {
         if let Some(rest) = t.strip_prefix("audio/") {
             return format!("video/{rest}");
         }
         if t == "application/octet-stream" {
-            return if ext == ".mkv" {
-                "video/x-matroska".into()
-            } else {
-                "video/webm".into()
-            };
+            return if ext == ".mkv" { "video/x-matroska".into() } else { "video/webm".into() };
         }
     }
     t.to_string()
@@ -179,9 +149,7 @@ fn has_matroska_video_track(head: &[u8]) -> bool {
     if has_video_track_type(head) {
         return true;
     }
-    MATROSKA_VIDEO_CODECS
-        .iter()
-        .any(|codec| head.windows(codec.len()).any(|w| w == *codec))
+    MATROSKA_VIDEO_CODECS.iter().any(|codec| head.windows(codec.len()).any(|w| w == *codec))
 }
 
 /// A TrackType element (0x83) whose one-byte value is 1. The size is read as
@@ -193,21 +161,8 @@ fn has_video_track_type(head: &[u8]) -> bool {
 }
 
 const MATROSKA_VIDEO_CODECS: [&[u8]; 15] = [
-    b"V_MPEG1",
-    b"V_MPEG2",
-    b"V_MPEG4",
-    b"V_MPEGH",
-    b"V_MPEGI",
-    b"V_MS/VFW",
-    b"V_THEORA",
-    b"V_REAL",
-    b"V_QUICKTIME",
-    b"V_VP8",
-    b"V_VP9",
-    b"V_AV1",
-    b"V_VC1",
-    b"V_DIRAC",
-    b"V_PRORES",
+    b"V_MPEG1", b"V_MPEG2", b"V_MPEG4", b"V_MPEGH", b"V_MPEGI", b"V_MS/VFW", b"V_THEORA", b"V_REAL",
+    b"V_QUICKTIME", b"V_VP8", b"V_VP9", b"V_AV1", b"V_VC1", b"V_DIRAC", b"V_PRORES",
 ];
 
 /// gruntas's own extension table, sorted for lookup. The host's mime.types is
@@ -231,10 +186,7 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
     (".css", "text/css"),
     (".csv", "text/csv"),
     (".doc", "application/msword"),
-    (
-        ".docx",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ),
+    (".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     (".eot", "application/vnd.ms-fontobject"),
     (".epub", "application/epub+zip"),
     (".flac", "audio/x-flac"),
@@ -275,10 +227,7 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
     (".pdf", "application/pdf"),
     (".png", "image/png"),
     (".ppt", "application/vnd.ms-powerpoint"),
-    (
-        ".pptx",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    ),
+    (".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
     (".rar", "application/x-rar-compressed"),
     (".rs", "application/rls-services+xml"),
     (".rtf", "application/rtf"),
@@ -306,10 +255,7 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
     (".woff2", "font/woff2"),
     (".xhtml", "application/xhtml+xml"),
     (".xls", "application/vnd.ms-excel"),
-    (
-        ".xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ),
+    (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     (".xml", "application/xml"),
     (".xz", "application/x-xz"),
     (".zip", "application/zip"),
@@ -323,21 +269,12 @@ mod tests {
     fn the_table_answers_and_is_sorted() {
         assert!(CONTENT_TYPES.windows(2).all(|w| w[0].0 < w[1].0));
         for (name, want) in [
-            ("shot.png", "image/png"),
-            ("SHOT.PNG", "image/png"),
-            ("report.md", "text/markdown"),
-            ("notes.txt", "text/plain"),
-            ("build.log", "text/plain"),
-            ("page.html", "text/html"),
-            ("data.json", "application/json"),
-            ("app.js", "application/javascript"),
-            ("feed.xml", "application/xml"),
-            ("clip.mp4", "video/mp4"),
-            ("voice.webm", "audio/webm"),
-            ("voice.wav", "audio/x-wav"),
-            ("change.diff", "application/octet-stream"),
-            ("Makefile", "application/octet-stream"),
-            ("archive.zip", "application/zip"),
+            ("shot.png", "image/png"), ("SHOT.PNG", "image/png"), ("report.md", "text/markdown"),
+            ("notes.txt", "text/plain"), ("build.log", "text/plain"), ("page.html", "text/html"),
+            ("data.json", "application/json"), ("app.js", "application/javascript"),
+            ("feed.xml", "application/xml"), ("clip.mp4", "video/mp4"), ("voice.webm", "audio/webm"),
+            ("voice.wav", "audio/x-wav"), ("change.diff", "application/octet-stream"),
+            ("Makefile", "application/octet-stream"), ("archive.zip", "application/zip"),
             ("dir.d/file", "application/octet-stream"),
         ] {
             assert_eq!(content_type(name), want, "{name}");
@@ -360,28 +297,13 @@ mod tests {
 
     #[test]
     fn a_webm_with_a_video_track_is_video_and_one_without_stays_audio() {
-        assert_eq!(
-            content_type_for("clip.webm", &matroska(true, b"V_VP9")),
-            "video/webm"
-        );
-        assert_eq!(
-            content_type_for("CLIP.WEBM", &matroska(true, b"V_VP9")),
-            "video/webm"
-        );
+        assert_eq!(content_type_for("clip.webm", &matroska(true, b"V_VP9")), "video/webm");
+        assert_eq!(content_type_for("CLIP.WEBM", &matroska(true, b"V_VP9")), "video/webm");
         let codec_only = [&[0x1A, 0x45, 0xDF, 0xA3][..], b"webm", b"V_AV1"].concat();
         assert_eq!(content_type_for("codec.webm", &codec_only), "video/webm");
-        assert_eq!(
-            content_type_for("voice.webm", &matroska(false, b"")),
-            "audio/webm"
-        );
-        assert_eq!(
-            content_type_for("notes.webm", b"just text in a webm suit"),
-            "audio/webm"
-        );
-        assert_eq!(
-            content_type_for("clip.mkv", &matroska(true, b"V_AV1")),
-            "video/x-matroska"
-        );
+        assert_eq!(content_type_for("voice.webm", &matroska(false, b"")), "audio/webm");
+        assert_eq!(content_type_for("notes.webm", b"just text in a webm suit"), "audio/webm");
+        assert_eq!(content_type_for("clip.mkv", &matroska(true, b"V_AV1")), "video/x-matroska");
     }
 
     #[test]
@@ -392,23 +314,11 @@ mod tests {
         std::fs::write(&file, "hello").unwrap();
         let spec = inspect(file.to_str().unwrap()).unwrap();
         assert_eq!((spec.filename.as_str(), spec.byte_size), ("a.txt", 5));
-        assert_eq!(
-            spec.checksum,
-            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-        );
+        assert_eq!(spec.checksum, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
         std::fs::write(&file, "").unwrap();
-        assert_eq!(
-            inspect(file.to_str().unwrap()).unwrap_err().code(),
-            "empty_file"
-        );
-        assert_eq!(
-            inspect(dir.to_str().unwrap()).unwrap_err().code(),
-            "file_unreadable"
-        );
-        assert_eq!(
-            inspect("/nonexistent/x").unwrap_err().code(),
-            "file_unreadable"
-        );
+        assert_eq!(inspect(file.to_str().unwrap()).unwrap_err().code(), "empty_file");
+        assert_eq!(inspect(dir.to_str().unwrap()).unwrap_err().code(), "file_unreadable");
+        assert_eq!(inspect("/nonexistent/x").unwrap_err().code(), "file_unreadable");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

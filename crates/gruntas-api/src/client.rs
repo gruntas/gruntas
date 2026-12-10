@@ -15,11 +15,11 @@
 //! check is made on what is actually dialled, in the resolver, so a name that
 //! answers public for a check and internal for the dial gets nowhere.
 
-use crate::error::{Error, fail};
+use crate::error::{fail, Error};
 use crate::spec::Spec;
 use crate::types::*;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -53,33 +53,15 @@ fn proxy_for(base_url: &str) -> Option<ureq::Proxy> {
 }
 
 fn proxy_from(get: &dyn Fn(&str) -> Option<String>, base_url: &str) -> Option<ureq::Proxy> {
-    let var = |names: &[&str]| {
-        names
-            .iter()
-            .find_map(|n| get(n).filter(|v| !v.trim().is_empty()))
-    };
-    let raw = if base_url.starts_with("https://") {
-        var(&["HTTPS_PROXY", "https_proxy"])
-    } else {
-        var(&["HTTP_PROXY", "http_proxy"])
-    }?;
-    let raw = if raw.contains("://") {
-        raw
-    } else {
-        format!("http://{raw}")
-    };
+    let var = |names: &[&str]| names.iter().find_map(|n| get(n).filter(|v| !v.trim().is_empty()));
+    let raw = if base_url.starts_with("https://") { var(&["HTTPS_PROXY", "https_proxy"]) } else { var(&["HTTP_PROXY", "http_proxy"]) }?;
+    let raw = if raw.contains("://") { raw } else { format!("http://{raw}") };
     let parsed = ureq::Proxy::new(&raw).ok()?;
     let no_proxy = var(&["NO_PROXY", "no_proxy"]).unwrap_or_default();
-    let mut b = ureq::Proxy::builder(parsed.protocol())
-        .host(parsed.host())
-        .port(parsed.port());
+    let mut b = ureq::Proxy::builder(parsed.protocol()).host(parsed.host()).port(parsed.port());
     // One entry per call: ureq drops a comma-separated list whole.
     // ureq compares against the URI's host, which spells IPv6 bracketed.
-    let entries = ["localhost", "127.0.0.1", "[::1]"]
-        .into_iter()
-        .chain(no_proxy.split(','))
-        .map(str::trim)
-        .filter(|e| !e.is_empty());
+    let entries = ["localhost", "127.0.0.1", "[::1]"].into_iter().chain(no_proxy.split(',')).map(str::trim).filter(|e| !e.is_empty());
     for entry in entries {
         b = b.no_proxy(entry);
         if !entry.starts_with(['.', '*', '[']) && entry.parse::<std::net::IpAddr>().is_err() {
@@ -124,38 +106,17 @@ pub trait RequestSigner: Send + Sync {
 /// one per line. The last two bind the signature to the device it is sent
 /// as and the registry it is sent to. None of them can hold a newline, so
 /// the lines read one way only.
-pub fn signing_input(
-    method: &str,
-    target: &str,
-    timestamp: &str,
-    body: &[u8],
-    device: &str,
-    origin: &str,
-) -> Vec<u8> {
-    format!(
-        "{REGISTRY_V2_LABEL}\n{method}\n{target}\n{timestamp}\n{}\n{device}\n{origin}",
-        sha256_hex(body)
-    )
-    .into_bytes()
+pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], device: &str, origin: &str) -> Vec<u8> {
+    format!("{REGISTRY_V2_LABEL}\n{method}\n{target}\n{timestamp}\n{}\n{device}\n{origin}", sha256_hex(body)).into_bytes()
 }
 
 /// The origin of an API base, as the registry spells its own: scheme, host
 /// and a port only when it is not the scheme's default, lowercase, no path.
 fn api_origin(base_url: &str) -> String {
-    let Some(u) = parse(base_url) else {
-        return String::new();
-    };
-    let host = if u.host.contains(':') {
-        format!("[{}]", u.host)
-    } else {
-        u.host
-    };
+    let Some(u) = parse(base_url) else { return String::new() };
+    let host = if u.host.contains(':') { format!("[{}]", u.host) } else { u.host };
     let default = (u.scheme == "https" && u.port == 443) || (u.scheme == "http" && u.port == 80);
-    if default {
-        format!("{}://{host}", u.scheme)
-    } else {
-        format!("{}://{host}:{}", u.scheme, u.port)
-    }
+    if default { format!("{}://{host}", u.scheme) } else { format!("{}://{host}:{}", u.scheme, u.port) }
 }
 
 /// The millisecond a signed request carries: now, or one past the last this
@@ -177,11 +138,7 @@ fn signing_ms_at(last_used: &std::sync::atomic::AtomicI64, now: i64) -> i64 {
     use std::sync::atomic::Ordering;
     let mut last = last_used.load(Ordering::Relaxed);
     loop {
-        let next = if last - now > 1_000 {
-            now
-        } else {
-            now.max(last + 1)
-        };
+        let next = if last - now > 1_000 { now } else { now.max(last + 1) };
         match last_used.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => return next,
             Err(seen) => last = seen,
@@ -192,9 +149,7 @@ fn signing_ms_at(last_used: &std::sync::atomic::AtomicI64, now: i64) -> i64 {
 /// Up to `max` milliseconds, from the clock's nanoseconds and this
 /// process's id: enough to part two processes that pause alike.
 fn jitter_ms(max: u64) -> u64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     (u64::from(nanos) ^ u64::from(std::process::id()).wrapping_mul(0x9e37_79b9)) % (max + 1)
 }
 
@@ -232,36 +187,14 @@ struct Limits {
 impl Client {
     /// A client against `base_url` (the public registry when empty).
     pub fn new(base_url: &str, token: &str) -> Client {
-        Client::within(
-            base_url,
-            token,
-            Limits {
-                global: Duration::from_secs(300),
-                connect: Duration::from_secs(30),
-                quiet: QUIET,
-            },
-        )
+        Client::within(base_url, token, Limits { global: Duration::from_secs(300), connect: Duration::from_secs(30), quiet: QUIET })
     }
 
     /// `new`, each call given up after `limits`.
     fn within(base_url: &str, token: &str, limits: Limits) -> Client {
-        let base_url = if base_url.is_empty() {
-            crate::DEFAULT_BASE_URL
-        } else {
-            base_url
-        }
-        .trim_end_matches('/')
-        .to_string();
+        let base_url = if base_url.is_empty() { crate::DEFAULT_BASE_URL } else { base_url }.trim_end_matches('/').to_string();
         let agent = agent(&base_url, limits);
-        Client {
-            base_url,
-            token: token.to_string(),
-            agent,
-            sleep: std::thread::sleep,
-            signer: None,
-            user: std::sync::OnceLock::new(),
-            limits,
-        }
+        Client { base_url, token: token.to_string(), agent, sleep: std::thread::sleep, signer: None, user: std::sync::OnceLock::new(), limits }
     }
 
     /// This client, giving a call up once nothing has moved for `quiet`
@@ -293,10 +226,7 @@ impl Client {
         }
         let id = self.verify_key()?.user_id;
         if id.is_empty() {
-            return Err(fail(
-                "service_key",
-                "this key names no person, and sync is a person's — sign in with `gruntas auth login`",
-            ));
+            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas auth login`"));
         }
         let _ = self.user.set(id.clone());
         Ok(id)
@@ -314,27 +244,13 @@ impl Client {
     }
 
     pub(crate) fn keyless(&self) -> Client {
-        Client {
-            sleep: self.sleep,
-            ..Client::within(&self.base_url, "", self.limits)
-        }
+        Client { sleep: self.sleep, ..Client::within(&self.base_url, "", self.limits) }
     }
 
     /// `keyless`, every call given up after `limit`: for a call its caller
     /// can do without, which must not hold it up.
     pub(crate) fn keyless_within(&self, limit: Duration) -> Client {
-        Client {
-            sleep: self.sleep,
-            ..Client::within(
-                &self.base_url,
-                "",
-                Limits {
-                    global: limit,
-                    connect: limit,
-                    quiet: self.limits.quiet,
-                },
-            )
-        }
+        Client { sleep: self.sleep, ..Client::within(&self.base_url, "", Limits { global: limit, connect: limit, quiet: self.limits.quiet }) }
     }
 
     /// Reads back the key the client holds. A key the registry will not take
@@ -359,14 +275,9 @@ impl Client {
     /// for, so the approval page can name both and the key is named after the
     /// machine. Both go in the query string, which a registry that does not
     /// know them ignores; an empty `machine` is left out.
-    pub fn start_cli_authorization(
-        &self,
-        action: LoginAction,
-        machine: &str,
-    ) -> Result<CliAuthorization, Error> {
+    pub fn start_cli_authorization(&self, action: LoginAction, machine: &str) -> Result<CliAuthorization, Error> {
         let path = authorization_path(action, machine);
-        let (auth, status): (CliAuthorization, u16) =
-            self.call("POST", &path, None, MAX_ATTEMPTS, None)?;
+        let (auth, status): (CliAuthorization, u16) = self.call("POST", &path, None, MAX_ATTEMPTS, None)?;
         if auth.slug.is_empty() || auth.code.is_empty() {
             return Err(malformed(
                 status,
@@ -386,11 +297,7 @@ impl Client {
         // Checked before the bytes move — the only moment it can be. A registry
         // that ignored the field would publish what the caller asked to keep in.
         if !spec.visibility.is_empty() && prepared.visibility != spec.visibility {
-            let got = if prepared.visibility.is_empty() {
-                "no visibility at all"
-            } else {
-                &prepared.visibility
-            };
+            let got = if prepared.visibility.is_empty() { "no visibility at all" } else { &prepared.visibility };
             return Err(fail(
                 "visibility_not_applied",
                 format!(
@@ -410,15 +317,7 @@ impl Client {
     /// Idempotency-Key so a retry after a lost response is the same declare.
     pub fn prepare_artifact(&self, spec: &Spec) -> Result<Artifact, Error> {
         let body = json!({ "artifact": spec });
-        Ok(self
-            .call(
-                "POST",
-                "/artifacts",
-                Some(body),
-                MAX_ATTEMPTS,
-                Some(idempotency_key()?),
-            )?
-            .0)
+        Ok(self.call("POST", "/artifacts", Some(body), MAX_ATTEMPTS, Some(idempotency_key()?))?.0)
     }
 
     /// Mints the upload again over the same slug. A keyless caller's authority
@@ -429,28 +328,11 @@ impl Client {
         if claim_token.is_empty() {
             return Ok(self.call("POST", &path, None, MAX_ATTEMPTS, None)?.0);
         }
-        Ok(self
-            .keyless()
-            .call(
-                "POST",
-                &path,
-                Some(json!({ "claim_token": claim_token })),
-                MAX_ATTEMPTS,
-                None,
-            )?
-            .0)
+        Ok(self.keyless().call("POST", &path, Some(json!({ "claim_token": claim_token })), MAX_ATTEMPTS, None)?.0)
     }
 
     pub fn finalize_artifact(&self, slug: &str) -> Result<Artifact, Error> {
-        Ok(self
-            .call(
-                "PUT",
-                &format!("/artifacts/{}/finalization", slug_path(slug)),
-                None,
-                MAX_ATTEMPTS,
-                None,
-            )?
-            .0)
+        Ok(self.call("PUT", &format!("/artifacts/{}/finalization", slug_path(slug)), None, MAX_ATTEMPTS, None)?.0)
     }
 
     pub fn show_artifact(&self, slug: &str) -> Result<Artifact, Error> {
@@ -472,39 +354,19 @@ impl Client {
     /// What one run produced — a collection of the run, so an unknown slug is
     /// a 404 rather than an empty page.
     pub fn list_run_artifacts(&self, run: &str, before: &str, limit: i64) -> Result<Page, Error> {
-        self.get(&paged(
-            &format!("/runs/{}/artifacts", slug_path(run)),
-            before,
-            limit,
-        ))
+        self.get(&paged(&format!("/runs/{}/artifacts", slug_path(run)), before, limit))
     }
 
     /// Spends a claim token to move an anonymous artifact into the key's workspace.
     pub fn claim_artifact(&self, slug: &str, claim_token: &str) -> Result<Artifact, Error> {
         let body = json!({ "claim_token": claim_token });
-        Ok(self
-            .call(
-                "POST",
-                &format!("/artifacts/{}/claim", slug_path(slug)),
-                Some(body),
-                MAX_ATTEMPTS,
-                None,
-            )?
-            .0)
+        Ok(self.call("POST", &format!("/artifacts/{}/claim", slug_path(slug)), Some(body), MAX_ATTEMPTS, None)?.0)
     }
 
     /// Puts an artifact under a run afterwards.
     pub fn attach_run(&self, artifact: &str, run: &str) -> Result<Artifact, Error> {
         let body = json!({ "run": run });
-        Ok(self
-            .call(
-                "PUT",
-                &format!("/artifacts/{}/run", slug_path(artifact)),
-                Some(body),
-                MAX_ATTEMPTS,
-                None,
-            )?
-            .0)
+        Ok(self.call("PUT", &format!("/artifacts/{}/run", slug_path(artifact)), Some(body), MAX_ATTEMPTS, None)?.0)
     }
 
     /// Removes an artifact's bytes and leaves a tombstone. A claim token is the
@@ -514,62 +376,26 @@ impl Client {
         let path = format!("/artifacts/{}", slug_path(slug));
         // Nothing comes back but a 204, so any success is one: a proxy that
         // answers a DELETE with a text body has not undone the takedown.
-        let (client, body) = if claim_token.is_empty() {
-            (None, None)
-        } else {
-            (
-                Some(self.keyless()),
-                Some(json!({ "claim_token": claim_token })),
-            )
-        };
+        let (client, body) = if claim_token.is_empty() { (None, None) } else { (Some(self.keyless()), Some(json!({ "claim_token": claim_token }))) };
         let client = client.as_ref().unwrap_or(self);
-        client
-            .request_raw(
-                "DELETE",
-                &format!("{}{path}", client.base_url),
-                body,
-                MAX_ATTEMPTS,
-                None,
-            )
-            .map(|_| ())
+        client.request_raw("DELETE", &format!("{}{path}", client.base_url), body, MAX_ATTEMPTS, None).map(|_| ())
     }
 
     /// Opens a run, under an Idempotency-Key so a retry is the same run.
     pub fn create_run(&self, metadata: &Value) -> Result<Run, Error> {
         let body = json!({ "run": { "metadata": metadata } });
-        Ok(self
-            .call(
-                "POST",
-                "/runs",
-                Some(body),
-                MAX_ATTEMPTS,
-                Some(idempotency_key()?),
-            )?
-            .0)
+        Ok(self.call("POST", "/runs", Some(body), MAX_ATTEMPTS, Some(idempotency_key()?))?.0)
     }
 
     pub fn finish_run(&self, slug: &str) -> Result<Run, Error> {
-        Ok(self
-            .call(
-                "PUT",
-                &format!("/runs/{}/completion", slug_path(slug)),
-                None,
-                MAX_ATTEMPTS,
-                None,
-            )?
-            .0)
+        Ok(self.call("PUT", &format!("/runs/{}/completion", slug_path(slug)), None, MAX_ATTEMPTS, None)?.0)
     }
 
     /// The service descriptor at the host root, one level above /v1 — how
     /// doctor tells a registry from something else that answers.
     pub fn root(&self) -> Result<Service, Error> {
-        let url = format!(
-            "{}/",
-            self.base_url.strip_suffix("/v1").unwrap_or(&self.base_url)
-        );
-        Ok(self
-            .request_url("GET", &url, None, MAX_ATTEMPTS, None, None)?
-            .0)
+        let url = format!("{}/", self.base_url.strip_suffix("/v1").unwrap_or(&self.base_url));
+        Ok(self.request_url("GET", &url, None, MAX_ATTEMPTS, None, None)?.0)
     }
 
     pub(crate) fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -584,14 +410,7 @@ impl Client {
         attempts: u32,
         idempotency: Option<String>,
     ) -> Result<(T, u16), Error> {
-        self.request_url(
-            method,
-            &format!("{}{path}", self.base_url),
-            body,
-            attempts,
-            idempotency,
-            None,
-        )
+        self.request_url(method, &format!("{}{path}", self.base_url), body, attempts, idempotency, None)
     }
 
     /// A call that acts as this machine's device, signed by its key. Refused
@@ -604,21 +423,12 @@ impl Client {
         attempts: u32,
         idempotency: Option<String>,
     ) -> Result<(T, u16), Error> {
-        self.request_url(
-            method,
-            &format!("{}{path}", self.base_url),
-            body,
-            attempts,
-            idempotency,
-            Some(self.device_signer()?),
-        )
+        self.request_url(method, &format!("{}{path}", self.base_url), body, attempts, idempotency, Some(self.device_signer()?))
     }
 
     /// A read that acts as this machine's device, signed by its key.
     pub(crate) fn get_as_device<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
-        Ok(self
-            .call_as_device("GET", path, None, MAX_ATTEMPTS, None)?
-            .0)
+        Ok(self.call_as_device("GET", path, None, MAX_ATTEMPTS, None)?.0)
     }
 
     pub(crate) fn device_signer(&self) -> Result<&dyn RequestSigner, Error> {
@@ -639,28 +449,18 @@ impl Client {
         idempotency: Option<String>,
         signer: Option<&dyn RequestSigner>,
     ) -> Result<(T, u16), Error> {
-        let (status, bytes) =
-            self.request_signed(method, url, body, attempts, idempotency, signer)?;
+        let (status, bytes) = self.request_signed(method, url, body, attempts, idempotency, signer)?;
         let value = if bytes.iter().all(u8::is_ascii_whitespace) {
             // A 204 carries nothing, which reads as an empty record.
             Value::Object(Map::new())
         } else {
             serde_json::from_slice(&bytes).map_err(|_| malformed_success(status))?
         };
-        serde_json::from_value(value)
-            .map(|v| (v, status))
-            .map_err(|_| malformed_success(status))
+        serde_json::from_value(value).map(|v| (v, status)).map_err(|_| malformed_success(status))
     }
 
     /// The status and body of a success, retried; the body not read as anything.
-    pub(crate) fn request_raw(
-        &self,
-        method: &str,
-        url: &str,
-        body: Option<Value>,
-        attempts: u32,
-        idempotency: Option<String>,
-    ) -> Result<(u16, Vec<u8>), Error> {
+    pub(crate) fn request_raw(&self, method: &str, url: &str, body: Option<Value>, attempts: u32, idempotency: Option<String>) -> Result<(u16, Vec<u8>), Error> {
         self.request_signed(method, url, body, attempts, idempotency, None)
     }
 
@@ -679,13 +479,7 @@ impl Client {
         let payload = body.map(|b| serde_json::to_vec(&b).expect("request body serializes"));
         let mut last = None;
         for attempt in 1..=attempts {
-            match self.once(
-                method,
-                url,
-                payload.as_deref(),
-                idempotency.as_deref(),
-                signer,
-            ) {
+            match self.once(method, url, payload.as_deref(), idempotency.as_deref(), signer) {
                 Ok(success) => return Ok(success),
                 // A signature is deterministic, so a read of the same shape
                 // signed in the same millisecond as another — two processes on
@@ -693,21 +487,14 @@ impl Client {
                 // signature, which the registry refuses as a replay. A read
                 // changes nothing, so it is signed again a moment later; a
                 // write never is.
-                Err(e)
-                    if method == "GET"
-                        && signer.is_some()
-                        && e.code() == "signature_replayed"
-                        && attempt < attempts =>
-                {
+                Err(e) if method == "GET" && signer.is_some() && e.code() == "signature_replayed" && attempt < attempts => {
                     // A moment unlike the other's: two processes that
                     // collided, both signing again after the same pause,
                     // would collide again.
                     (self.sleep)(std::time::Duration::from_millis(2 + jitter_ms(20)));
                     last = Some(e);
                 }
-                Err(e) if attempts == 1 && method != "GET" && e.body.contains_key("stalled") => {
-                    return Err(sent_once(e));
-                }
+                Err(e) if attempts == 1 && method != "GET" && e.body.contains_key("stalled") => return Err(sent_once(e)),
                 Err(e) => {
                     if !e.retryable() || attempt == attempts {
                         return Err(e);
@@ -721,20 +508,10 @@ impl Client {
     }
 
     /// One attempt: the status and body of a success, or the failure flattened.
-    fn once(
-        &self,
-        method: &str,
-        url: &str,
-        payload: Option<&[u8]>,
-        idempotency: Option<&str>,
-        signer: Option<&dyn RequestSigner>,
-    ) -> Result<(u16, Vec<u8>), Error> {
+    fn once(&self, method: &str, url: &str, payload: Option<&[u8]>, idempotency: Option<&str>, signer: Option<&dyn RequestSigner>) -> Result<(u16, Vec<u8>), Error> {
         let mut url = url.to_string();
         for hop in 0..=10 {
-            let mut req = ureq::http::Request::builder()
-                .method(method)
-                .uri(&url)
-                .header("Accept", "application/json");
+            let mut req = ureq::http::Request::builder().method(method).uri(&url).header("Accept", "application/json");
             if payload.is_some() {
                 req = req.header("Content-Type", "application/json");
             }
@@ -753,30 +530,16 @@ impl Client {
                 let device = signer.device().to_ascii_lowercase();
                 let origin = api_origin(&self.base_url);
                 let (target, body) = (request_target(&url), payload.unwrap_or_default());
-                let signature =
-                    signer.sign(&signing_input(method, target, &at, body, &device, &origin));
-                req = req
-                    .header(DEVICE_HEADER, device)
-                    .header(TIMESTAMP_HEADER, at)
-                    .header(SIGNATURE_HEADER, hex(&signature))
-                    .header(SIGNATURE_VERSION_HEADER, "2");
+                let signature = signer.sign(&signing_input(method, target, &at, body, &device, &origin));
+                req = req.header(DEVICE_HEADER, device).header(TIMESTAMP_HEADER, at).header(SIGNATURE_HEADER, hex(&signature)).header(SIGNATURE_VERSION_HEADER, "2");
             }
-            let req = req
-                .body(payload.map(<[u8]>::to_vec).unwrap_or_default())
-                .map_err(|e| fail("bad_request", e.to_string()))?;
-            let mut res = self
-                .agent
-                .run(req)
-                .map_err(|e| self.transport(method, &url, e, "network_unreachable"))?;
+            let req = req.body(payload.map(<[u8]>::to_vec).unwrap_or_default()).map_err(|e| fail("bad_request", e.to_string()))?;
+            let mut res = self.agent.run(req).map_err(|e| self.transport(method, &url, e, "network_unreachable"))?;
             let status = res.status().as_u16();
             let mut bytes = Vec::new();
             // A body that broke off reads as what arrived, as it always has;
             // one that went quiet is a call to give up, and maybe make again.
-            if let Err(e) = res
-                .body_mut()
-                .as_reader()
-                .take(MAX_BODY)
-                .read_to_end(&mut bytes)
+            if let Err(e) = res.body_mut().as_reader().take(MAX_BODY).read_to_end(&mut bytes)
                 && stalled(&e)
             {
                 return Err(self.transport(method, &url, e.into(), "network_unreachable"));
@@ -815,24 +578,15 @@ impl Client {
             }
             return Ok((status, bytes));
         }
-        Err(fail(
-            "too_many_redirects",
-            "gave up after 10 redirects — the registry is looping",
-        ))
+        Err(fail("too_many_redirects", "gave up after 10 redirects — the registry is looping"))
     }
 
     /// Where a redirect off `from` may go: only a request that began on the API's
     /// own origin follows one, it stays on that host, and never downgrades from
     /// https — the token would go in the clear.
     fn next_hop(&self, from: &str, location: &str, hop: usize) -> Result<Option<String>, Error> {
-        let Some(next) = resolve_location(from, location) else {
-            return Ok(None);
-        };
-        let (Some(base), Some(from_u), Some(next_u)) =
-            (parse(&self.base_url), parse(from), parse(&next))
-        else {
-            return Ok(None);
-        };
+        let Some(next) = resolve_location(from, location) else { return Ok(None) };
+        let (Some(base), Some(from_u), Some(next_u)) = (parse(&self.base_url), parse(from), parse(&next)) else { return Ok(None) };
         if !self.on_api_origin(&from_u) {
             return Err(fail(
                 "upload_redirected",
@@ -854,19 +608,13 @@ impl Client {
         if from_u.scheme == "https" && next_u.scheme != "https" {
             return Err(fail(
                 "insecure_redirect",
-                format!(
-                    "the registry redirected from https to {} — refusing, the token would go in the clear",
-                    next_u.scheme
-                ),
+                format!("the registry redirected from https to {} — refusing, the token would go in the clear", next_u.scheme),
             ));
         }
         if hop >= 10 {
             return Err(fail(
                 "too_many_redirects",
-                format!(
-                    "gave up after 10 redirects from {} — the registry is looping",
-                    from_u.authority
-                ),
+                format!("gave up after 10 redirects from {} — the registry is looping", from_u.authority),
             ));
         }
         Ok(self.on_api_origin(&next_u).then_some(next))
@@ -886,27 +634,16 @@ impl Client {
         body.insert("error".into(), json!(code));
         // Spelled as Go's net/http spells it — `Get "url": cause` — so the
         // detail reads the same whichever build wrote it.
-        let op = method
-            .chars()
-            .next()
-            .map(|c| c.to_ascii_uppercase().to_string() + &method[1..].to_ascii_lowercase())
-            .unwrap_or_default();
+        let op = method.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &method[1..].to_ascii_lowercase()).unwrap_or_default();
         if let ureq::Error::Other(inner) = &e
             && inner.is::<Stalled>()
         {
             // The code stays the transport's, which callers read as "the
             // network", and the exit code with it; what is new is that a
             // retry could help, and that the words say what happened.
-            let who = if code == "network_unreachable" {
-                "the registry"
-            } else {
-                "object storage"
-            };
+            let who = if code == "network_unreachable" { "the registry" } else { "object storage" };
             let quiet = spoken(self.limits.quiet);
-            body.insert(
-                "detail".into(),
-                json!(format!("{op} {url:?}: nothing arrived for {quiet}")),
-            );
+            body.insert("detail".into(), json!(format!("{op} {url:?}: nothing arrived for {quiet}")));
             if code == "network_unreachable" {
                 body.insert("endpoint".into(), json!(url));
             }
@@ -939,10 +676,7 @@ impl Client {
     /// the old one dead and advice to push again, which would mint a new link.
     pub fn put_bytes(&self, prepared: &mut Artifact, spec: &Spec) -> Result<(), Error> {
         let Some(upload) = prepared.upload.as_ref().filter(|u| !u.url.is_empty()) else {
-            return Err(fail(
-                "no_upload_url",
-                "the registry accepted the artifact but did not say where to put the bytes",
-            ));
+            return Err(fail("no_upload_url", "the registry accepted the artifact but did not say where to put the bytes"));
         };
         let mut endpoint = self.storage_origin(&upload.url)?;
         let mut last = None;
@@ -957,8 +691,7 @@ impl Client {
             match self.put_once(&endpoint, prepared.upload.as_ref(), spec) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
-                    let signature_refused =
-                        e.status == 403 && e.code() == "storage_rejected_upload";
+                    let signature_refused = e.status == 403 && e.code() == "storage_rejected_upload";
                     if signature_refused && !prepared.slug.is_empty() && attempt < MAX_ATTEMPTS {
                         // The registry's account of why these bytes have no URL
                         // beats storage's 403.
@@ -982,10 +715,7 @@ impl Client {
         let Some(upload) = fresh.upload.filter(|u| !u.url.is_empty()) else {
             return Err(fail(
                 "no_upload_url",
-                format!(
-                    "the registry re-presigned {} without saying where to put the bytes",
-                    prepared.slug
-                ),
+                format!("the registry re-presigned {} without saying where to put the bytes", prepared.slug),
             ));
         };
         let endpoint = self.storage_origin(&upload.url)?;
@@ -999,22 +729,10 @@ impl Client {
     /// body choose the method would hand a compromised registry the whole
     /// request this process makes.
     fn put_once(&self, endpoint: &str, upload: Option<&Upload>, spec: &Spec) -> Result<(), Error> {
-        let mut file = std::fs::File::open(&spec.path).map_err(|e| {
-            fail(
-                "file_unreadable",
-                format!(
-                    "cannot read `{}`: {}",
-                    spec.path,
-                    crate::spec::go_os_error("open", &spec.path, &e)
-                ),
-            )
-        })?;
+        let mut file = std::fs::File::open(&spec.path)
+            .map_err(|e| fail("file_unreadable", format!("cannot read `{}`: {}", spec.path, crate::spec::go_os_error("open", &spec.path, &e))))?;
         let mut req = ureq::http::Request::builder().method("PUT").uri(endpoint);
-        for (k, v) in upload
-            .and_then(|u| u.headers.as_ref())
-            .into_iter()
-            .flatten()
-        {
+        for (k, v) in upload.and_then(|u| u.headers.as_ref()).into_iter().flatten() {
             // Content-Length is signed too, and comes off the body's own size.
             // The hop-by-hop and routing headers are the transport's, never a
             // response body's: a registry-chosen Host picks which site answers
@@ -1026,23 +744,15 @@ impl Client {
         }
         req = req.header("Content-Length", spec.byte_size.to_string());
         let body = ureq::SendBody::from_reader(&mut file);
-        let req = req
-            .body(body)
-            .map_err(|e| fail("bad_upload_url", e.to_string()))?;
-        let mut res = self
-            .agent
-            .run(req)
-            .map_err(|e| self.transport("PUT", endpoint, e, "storage_unreachable"))?;
+        let req = req.body(body).map_err(|e| fail("bad_upload_url", e.to_string()))?;
+        let mut res = self.agent.run(req).map_err(|e| self.transport("PUT", endpoint, e, "storage_unreachable"))?;
         let status = res.status().as_u16();
         if (300..400).contains(&status) {
             let location = header(&res, "location");
             // A presigned URL is a final destination; the API's own origin may
             // redirect, but an upload is never carried off it.
             if !self.on_api_origin(&parse(endpoint).unwrap_or_default()) {
-                let next = resolve_location(endpoint, &location)
-                    .and_then(|n| parse(&n))
-                    .map(|u| u.authority)
-                    .unwrap_or(location.clone());
+                let next = resolve_location(endpoint, &location).and_then(|n| parse(&n)).map(|u| u.authority).unwrap_or(location.clone());
                 return Err(fail(
                     "upload_redirected",
                     format!(
@@ -1054,11 +764,7 @@ impl Client {
             return Err(unexpected_redirect(status, endpoint, &location));
         }
         let mut snippet = Vec::new();
-        let _ = res
-            .body_mut()
-            .as_reader()
-            .take(2048)
-            .read_to_end(&mut snippet);
+        let _ = res.body_mut().as_reader().take(2048).read_to_end(&mut snippet);
         if status < 400 {
             return Ok(());
         }
@@ -1066,10 +772,7 @@ impl Client {
         // rather than a code this side would be inventing.
         let mut body = BTreeMap::new();
         body.insert("error".into(), json!("storage_rejected_upload"));
-        body.insert(
-            "detail".into(),
-            json!(clip(String::from_utf8_lossy(&snippet).trim(), 300)),
-        );
+        body.insert("detail".into(), json!(clip(String::from_utf8_lossy(&snippet).trim(), 300)));
         body.insert(
             "fix".into(),
             json!("object storage refused the bytes — most often the file changed after it was measured, so it no longer matches the size and digest the URL was signed for"),
@@ -1093,10 +796,7 @@ impl Client {
                     req = req.header(k.as_str(), v.as_str());
                 }
             }
-            let req = req
-                .header("Content-Length", bytes.len().to_string())
-                .body(bytes.to_vec())
-                .map_err(|e| fail("bad_upload_url", e.to_string()))?;
+            let req = req.header("Content-Length", bytes.len().to_string()).body(bytes.to_vec()).map_err(|e| fail("bad_upload_url", e.to_string()))?;
             let status = match self.agent.run(req) {
                 Ok(res) => res.status().as_u16(),
                 Err(e) => {
@@ -1113,14 +813,7 @@ impl Client {
                 return Ok(());
             }
             let mut body = BTreeMap::new();
-            body.insert(
-                "error".into(),
-                json!(if (300..400).contains(&status) {
-                    "upload_redirected"
-                } else {
-                    "storage_rejected_upload"
-                }),
-            );
+            body.insert("error".into(), json!(if (300..400).contains(&status) { "upload_redirected" } else { "storage_rejected_upload" }));
             body.insert("fix".into(), json!("object storage refused the chunk — declare it again for a fresh URL, and report it if it persists"));
             body.insert("retryable".into(), json!(status >= 500));
             let e = Error { status, body };
@@ -1142,9 +835,7 @@ impl Client {
         let mut attempt = 1;
         loop {
             match self.get_blob_once(&endpoint, limit) {
-                Err(e) if e.body.contains_key("stalled") && attempt < MAX_ATTEMPTS => {
-                    (self.sleep)(Duration::from_millis(250 << attempt))
-                }
+                Err(e) if e.body.contains_key("stalled") && attempt < MAX_ATTEMPTS => (self.sleep)(Duration::from_millis(250 << attempt)),
                 done => return done,
             }
             attempt += 1;
@@ -1152,36 +843,16 @@ impl Client {
     }
 
     fn get_blob_once(&self, endpoint: &str, limit: u64) -> Result<Vec<u8>, Error> {
-        let req = ureq::http::Request::builder()
-            .method("GET")
-            .uri(endpoint)
-            .body(())
-            .map_err(|e| fail("bad_download_url", e.to_string()))?;
-        let mut res = self
-            .agent
-            .run(req)
-            .map_err(|e| self.transport("GET", endpoint, e, "storage_unreachable"))?;
+        let req = ureq::http::Request::builder().method("GET").uri(endpoint).body(()).map_err(|e| fail("bad_download_url", e.to_string()))?;
+        let mut res = self.agent.run(req).map_err(|e| self.transport("GET", endpoint, e, "storage_unreachable"))?;
         let status = res.status().as_u16();
         if status != 200 {
-            return Err(fail(
-                "storage_read_failed",
-                format!(
-                    "object storage answered {status} for a chunk the registry listed — list the chunks again, and report it if it persists"
-                ),
-            ));
+            return Err(fail("storage_read_failed", format!("object storage answered {status} for a chunk the registry listed — list the chunks again, and report it if it persists")));
         }
         let mut bytes = Vec::new();
-        res.body_mut()
-            .as_reader()
-            .take(limit)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                if stalled(&e) {
-                    self.transport("GET", endpoint, e.into(), "storage_unreachable")
-                } else {
-                    fail("storage_read_failed", e.to_string())
-                }
-            })?;
+        res.body_mut().as_reader().take(limit).read_to_end(&mut bytes).map_err(|e| {
+            if stalled(&e) { self.transport("GET", endpoint, e.into(), "storage_unreachable") } else { fail("storage_read_failed", e.to_string()) }
+        })?;
         Ok(bytes)
     }
 
@@ -1190,34 +861,21 @@ impl Client {
     /// API's own origin is trusted on the API's terms; anything else must be
     /// https and outside this machine and its network.
     pub fn storage_origin(&self, raw: &str) -> Result<String, Error> {
-        let not_http = || {
-            fail(
-                "bad_upload_url",
-                format!("the registry returned an upload URL that is not http(s): {raw}"),
-            )
-        };
-        let u = parse(raw)
-            .filter(|u| !u.host.is_empty() && (u.scheme == "http" || u.scheme == "https"))
-            .ok_or_else(not_http)?;
+        let not_http = || fail("bad_upload_url", format!("the registry returned an upload URL that is not http(s): {raw}"));
+        let u = parse(raw).filter(|u| !u.host.is_empty() && (u.scheme == "http" || u.scheme == "https")).ok_or_else(not_http)?;
         if self.is_local() || self.on_api_origin(&u) {
             return Ok(raw.to_string());
         }
         if u.scheme != "https" {
             return Err(fail(
                 "insecure_upload_url",
-                format!(
-                    "the registry asked for a plaintext upload to {} — refusing to send the artifact over http",
-                    u.authority
-                ),
+                format!("the registry asked for a plaintext upload to {} — refusing to send the artifact over http", u.authority),
             ));
         }
         if internal_host(&u.host) {
             return Err(fail(
                 "untrusted_endpoint",
-                format!(
-                    "the registry pointed the upload at {}, which is inside this machine or its network — refusing",
-                    u.authority
-                ),
+                format!("the registry pointed the upload at {}, which is inside this machine or its network — refusing", u.authority),
             ));
         }
         Ok(raw.to_string())
@@ -1230,25 +888,12 @@ impl Client {
 
 fn transport_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "content-length"
-            | "host"
-            | "transfer-encoding"
-            | "connection"
-            | "te"
-            | "upgrade"
-            | "keep-alive"
-            | "trailer"
-    ) || name.starts_with("proxy-")
+    matches!(name.as_str(), "content-length" | "host" | "transfer-encoding" | "connection" | "te" | "upgrade" | "keep-alive" | "trailer")
+        || name.starts_with("proxy-")
 }
 
 fn header(res: &ureq::http::Response<ureq::Body>, name: &str) -> String {
-    res.headers()
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string()
+    res.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()
 }
 
 fn unexpected_redirect(status: u16, endpoint: &str, location: &str) -> Error {
@@ -1269,9 +914,7 @@ fn unexpected_redirect(status: u16, endpoint: &str, location: &str) -> Error {
 /// registry may have acted on it, so "try again" is not the advice.
 fn sent_once(mut e: Error) -> Error {
     let fix = e.fix();
-    let said = fix
-        .split_once("; try again")
-        .map_or(fix.as_str(), |(said, _)| said);
+    let said = fix.split_once("; try again").map_or(fix.as_str(), |(said, _)| said);
     e.body.insert("fix".into(), json!(format!("{said}; it may have been acted on, so it was not sent again — check the network or any proxy in between")));
     e.body.insert("retryable".into(), json!(false));
     e
@@ -1297,24 +940,13 @@ fn malformed_success(status: u16) -> Error {
 fn response_error(status: u16, payload: &[u8], retry_after: &str) -> Error {
     let mut body = BTreeMap::new();
     let parsed: Option<Value> = serde_json::from_slice(payload).ok();
-    let envelope = parsed.as_ref().and_then(|v| v.get("error")).filter(|e| {
-        e.get("code")
-            .and_then(Value::as_str)
-            .is_some_and(|c| !c.is_empty())
-    });
+    let envelope = parsed.as_ref().and_then(|v| v.get("error")).filter(|e| e.get("code").and_then(Value::as_str).is_some_and(|c| !c.is_empty()));
     if let Some(e) = envelope {
         body.insert("error".into(), e["code"].clone());
-        if let Some(m) = e
-            .get("message")
-            .and_then(Value::as_str)
-            .filter(|m| !m.is_empty())
-        {
+        if let Some(m) = e.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()) {
             body.insert("message".into(), json!(m));
         }
-        if let Some(d) = e
-            .get("details")
-            .filter(|d| d.as_object().is_some_and(|o| !o.is_empty()))
-        {
+        if let Some(d) = e.get("details").filter(|d| d.as_object().is_some_and(|o| !o.is_empty())) {
             body.insert("details".into(), d.clone());
         }
     } else {
@@ -1324,11 +956,7 @@ fn response_error(status: u16, payload: &[u8], retry_after: &str) -> Error {
         if !snippet.is_empty() {
             // An HTML body is a page — most often Rails' own 404 — and quoting
             // it buries the one fact that matters.
-            let detail = if snippet.starts_with('<') {
-                "the registry answered with an HTML page rather than JSON".to_string()
-            } else {
-                clip(snippet, 300)
-            };
+            let detail = if snippet.starts_with('<') { "the registry answered with an HTML page rather than JSON".to_string() } else { clip(snippet, 300) };
             body.insert("detail".into(), json!(detail));
         }
     }
@@ -1423,9 +1051,8 @@ fn fix_for(code: &str, status: u16) -> String {
 fn retryable_for(code: &str) -> Option<bool> {
     match code {
         "upload_missing" | "storage_unavailable" => Some(true),
-        "invalid" | "parameter_missing" | "unauthorized" | "not_found" | "expired"
-        | "taken_down" | "checksum_mismatch" | "empty_upload" | "run_needs_key"
-        | "already_finalized" | "bad_request" | "no_such_endpoint" => Some(false),
+        "invalid" | "parameter_missing" | "unauthorized" | "not_found" | "expired" | "taken_down" | "checksum_mismatch"
+        | "empty_upload" | "run_needs_key" | "already_finalized" | "bad_request" | "no_such_endpoint" => Some(false),
         _ => None,
     }
 }
@@ -1433,11 +1060,7 @@ fn retryable_for(code: &str) -> Option<bool> {
 /// Retry-After when the registry sends one (seconds, or an HTTP date), capped
 /// at a minute; else 500ms, 1s, 2s.
 fn backoff(e: &Error, attempt: u32) -> Duration {
-    e.body
-        .get("retry_after")
-        .and_then(Value::as_str)
-        .and_then(retry_after)
-        .unwrap_or(Duration::from_millis(250 << attempt))
+    e.body.get("retry_after").and_then(Value::as_str).and_then(retry_after).unwrap_or(Duration::from_millis(250 << attempt))
 }
 
 /// The wait a failure asked for, capped: a "come back in a week" must not wedge
@@ -1451,18 +1074,8 @@ pub fn retry_after(v: &str) -> Option<Duration> {
     // HTTP allows three date spellings: IMF-fixdate, RFC 850 and asctime.
     let at = jiff::fmt::rfc2822::parse(v)
         .map(|z| z.timestamp())
-        .or_else(|_| {
-            jiff::fmt::strtime::parse("%A, %d-%b-%y %H:%M:%S GMT", v)
-                .and_then(|t| t.to_datetime())
-                .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC))
-                .map(|z| z.timestamp())
-        })
-        .or_else(|_| {
-            jiff::fmt::strtime::parse("%a %b %e %H:%M:%S %Y", v)
-                .and_then(|t| t.to_datetime())
-                .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC))
-                .map(|z| z.timestamp())
-        })
+        .or_else(|_| jiff::fmt::strtime::parse("%A, %d-%b-%y %H:%M:%S GMT", v).and_then(|t| t.to_datetime()).and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC)).map(|z| z.timestamp()))
+        .or_else(|_| jiff::fmt::strtime::parse("%a %b %e %H:%M:%S %Y", v).and_then(|t| t.to_datetime()).and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC)).map(|z| z.timestamp()))
         .ok()?;
     let wait = at.duration_since(jiff::Timestamp::now());
     (wait.is_positive()).then(|| Duration::try_from(wait).unwrap_or(MAX).min(MAX))
@@ -1470,10 +1083,7 @@ pub fn retry_after(v: &str) -> Option<Duration> {
 
 /// The wait a failed call asked for, for a caller pacing a loop of its own.
 pub fn retry_after_for(e: &Error) -> Option<Duration> {
-    e.body
-        .get("retry_after")
-        .and_then(Value::as_str)
-        .and_then(retry_after)
+    e.body.get("retry_after").and_then(Value::as_str).and_then(retry_after)
 }
 
 fn lapsed(upload: Option<&Upload>) -> bool {
@@ -1503,33 +1113,18 @@ pub(crate) fn hex(b: &[u8]) -> String {
 
 pub(crate) fn sha256_hex(b: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
 pub fn idempotency_key() -> Result<String, Error> {
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|_| {
-            fail(
-                "no_idempotency_key",
-                "this machine's random source is unreadable, so a retry could not be named safely",
-            )
-        })?;
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|_| {
+        fail("no_idempotency_key", "this machine's random source is unreadable, so a retry could not be named safely")
+    })?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    ))
+    Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
 }
 
 /// A slug as one URL path segment: `#`, `?` and `/` in what a caller typed
@@ -1541,13 +1136,7 @@ pub fn slug_path(slug: &str) -> String {
 
 fn escape(s: &str, keep: &[u8]) -> String {
     s.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || keep.contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
+        .map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
 }
 
@@ -1583,11 +1172,7 @@ pub(crate) fn paged(path: &str, before: &str, limit: i64) -> String {
     if limit > 0 {
         query.push(format!("limit={limit}"));
     }
-    if query.is_empty() {
-        path.into()
-    } else {
-        format!("{path}?{}", query.join("&"))
-    }
+    if query.is_empty() { path.into() } else { format!("{path}?{}", query.join("&")) }
 }
 
 /// The parts of a URL the boundary judges.
@@ -1604,25 +1189,9 @@ fn parse(raw: &str) -> Option<Url> {
     let uri: Uri = raw.parse().ok()?;
     let scheme = uri.scheme_str()?.to_ascii_lowercase();
     let authority = uri.authority()?;
-    let host = authority
-        .host()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
-    let port = authority
-        .port_u16()
-        .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    Some(Url {
-        scheme,
-        host,
-        port,
-        authority: authority
-            .as_str()
-            .rsplit('@')
-            .next()
-            .unwrap_or_default()
-            .to_string(),
-    })
+    let host = authority.host().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let port = authority.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some(Url { scheme, host, port, authority: authority.as_str().rsplit('@').next().unwrap_or_default().to_string() })
 }
 
 /// Whether `u` is on `base`'s origin, counting the https upgrade of an http
@@ -1631,8 +1200,7 @@ fn on_origin(base: &Url, u: &Url) -> bool {
     if base.host.is_empty() || u.host != base.host {
         return false;
     }
-    (u.scheme == base.scheme && u.port == base.port)
-        || (base.scheme == "http" && u.scheme == "https" && u.port == 443)
+    (u.scheme == base.scheme && u.port == base.port) || (base.scheme == "http" && u.scheme == "https" && u.port == 443)
 }
 
 /// A Location resolved against the URL it came back on, per RFC 3986: an
@@ -1643,15 +1211,8 @@ fn resolve_location(from: &str, location: &str) -> Option<String> {
         return None;
     }
     let is_absolute = location.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            && !scheme.contains('/')
-    }) && location
-        .split(['/', '?', '#'])
-        .next()
-        .is_some_and(|first| first.contains(':'));
+        !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !scheme.contains('/')
+    }) && location.split(['/', '?', '#']).next().is_some_and(|first| first.contains(':'));
     if is_absolute {
         return Some(location.to_string());
     }
@@ -1660,11 +1221,7 @@ fn resolve_location(from: &str, location: &str) -> Option<String> {
         return Some(format!("{}://{rest}", u.scheme));
     }
     let origin = format!("{}://{}", u.scheme, u.authority);
-    let path = from
-        .split_once("://")
-        .map(|(_, r)| r)
-        .and_then(|r| r.find('/').map(|i| &r[i..]))
-        .unwrap_or("/");
+    let path = from.split_once("://").map(|(_, r)| r).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
     let path = path.split(['?', '#']).next().unwrap_or("/");
     Some(if location.starts_with('/') {
         format!("{origin}{location}")
@@ -1672,10 +1229,7 @@ fn resolve_location(from: &str, location: &str) -> Option<String> {
         format!("{origin}{path}{location}")
     } else {
         let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-        format!(
-            "{origin}{}{location}",
-            if dir.is_empty() { "/" } else { dir }
-        )
+        format!("{origin}{}{location}", if dir.is_empty() { "/" } else { dir })
     })
 }
 
@@ -1690,10 +1244,7 @@ fn internal_host(host: &str) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return reserved_ip(ip);
     }
-    (host, 443)
-        .to_socket_addrs()
-        .map(|mut addrs| addrs.any(|a| reserved_ip(a.ip())))
-        .unwrap_or(false)
+    (host, 443).to_socket_addrs().map(|mut addrs| addrs.any(|a| reserved_ip(a.ip()))).unwrap_or(false)
 }
 
 /// Loopback, private, link-local, unspecified, multicast — and what the
@@ -1748,33 +1299,19 @@ impl Guard {
         if base.as_ref().is_some_and(|b| is_loopback(&b.host)) || !reserved_ip(addr.ip()) {
             return Ok(());
         }
-        let host = uri
-            .host()
-            .unwrap_or_default()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase();
+        let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
         // The registry's own host, on its own port — or 443 for the https
         // upgrade of an http base. Any other port on that host is somewhere else.
-        if base.as_ref().is_some_and(|b| {
-            b.host == host && (addr.port() == b.port || (b.scheme == "http" && addr.port() == 443))
-        }) {
+        if base.as_ref().is_some_and(|b| b.host == host && (addr.port() == b.port || (b.scheme == "http" && addr.port() == 443))) {
             return Ok(());
         }
         // The proxy, on its own port. ureq resolves the proxy's URI only when it
         // is dialling the proxy; a request NO_PROXY sent direct resolves its
         // target, and naming the proxy's host on another port earns nothing.
-        if self
-            .proxy
-            .as_ref()
-            .is_some_and(|(h, p)| h.eq_ignore_ascii_case(&host) && addr.port() == *p)
-        {
+        if self.proxy.as_ref().is_some_and(|(h, p)| h.eq_ignore_ascii_case(&host) && addr.port() == *p) {
             return Ok(());
         }
-        Err(fail(
-            "untrusted_endpoint",
-            format!("refusing to connect to {addr}, which is inside this machine or its network"),
-        ))
+        Err(fail("untrusted_endpoint", format!("refusing to connect to {addr}, which is inside this machine or its network")))
     }
 }
 
@@ -1794,9 +1331,7 @@ impl ureq::unversioned::resolver::Resolver for GuardResolver {
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let addrs = self.inner.resolve(uri, config, timeout)?;
         for addr in addrs.iter() {
-            self.guard
-                .permit(uri, *addr)
-                .map_err(|e| ureq::Error::Other(Box::new(e)))?;
+            self.guard.permit(uri, *addr).map_err(|e| ureq::Error::Other(Box::new(e)))?;
         }
         Ok(addrs)
     }
@@ -1806,10 +1341,7 @@ impl ureq::unversioned::resolver::Resolver for GuardResolver {
 /// the resolver, the quiet limit on the transport.
 fn agent(base_url: &str, limits: Limits) -> ureq::Agent {
     let proxy = proxy_for(base_url);
-    let guard = Guard {
-        base: base_url.to_string(),
-        proxy: proxy.as_ref().map(|p| (p.host().to_string(), p.port())),
-    };
+    let guard = Guard { base: base_url.to_string(), proxy: proxy.as_ref().map(|p| (p.host().to_string(), p.port())) };
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         // Redirects are judged here, hop by hop, never followed blind.
@@ -1817,24 +1349,11 @@ fn agent(base_url: &str, limits: Limits) -> ureq::Agent {
         .timeout_global(Some(limits.global))
         .timeout_connect(Some(limits.connect))
         .proxy(proxy)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .user_agent(format!(
-            "gruntas-cli/{}",
-            option_env!("GRUNTAS_VERSION").unwrap_or("dev")
-        ))
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .user_agent(format!("gruntas-cli/{}", option_env!("GRUNTAS_VERSION").unwrap_or("dev")))
         .build();
-    let resolver = GuardResolver {
-        guard: Arc::new(guard),
-        inner: ureq::unversioned::resolver::DefaultResolver::default(),
-    };
-    let connector = QuietConnector {
-        inner: net::DefaultConnector::default(),
-        quiet: limits.quiet,
-    };
+    let resolver = GuardResolver { guard: Arc::new(guard), inner: ureq::unversioned::resolver::DefaultResolver::default() };
+    let connector = QuietConnector { inner: net::DefaultConnector::default(), quiet: limits.quiet };
     ureq::Agent::with_parts(config, connector, resolver)
 }
 
@@ -1852,18 +1371,12 @@ impl std::error::Error for Stalled {}
 
 /// Whether a body read failed because the connection went quiet.
 fn stalled(e: &std::io::Error) -> bool {
-    e.get_ref()
-        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-        .is_some_and(|u| matches!(u, ureq::Error::Other(o) if o.is::<Stalled>()))
+    e.get_ref().and_then(|inner| inner.downcast_ref::<ureq::Error>()).is_some_and(|u| matches!(u, ureq::Error::Other(o) if o.is::<Stalled>()))
 }
 
 /// A limit as the person reads it: `30 s`, or milliseconds below a second.
 fn spoken(d: Duration) -> String {
-    if d.as_millis().is_multiple_of(1000) {
-        format!("{} s", d.as_secs())
-    } else {
-        format!("{} ms", d.as_millis())
-    }
+    if d.as_millis().is_multiple_of(1000) { format!("{} s", d.as_secs()) } else { format!("{} ms", d.as_millis()) }
 }
 
 /// The default connector, its every connection given up once nothing has
@@ -1886,15 +1399,8 @@ struct QuietConnector {
 impl net::Connector for QuietConnector {
     type Out = Quiet;
 
-    fn connect(
-        &self,
-        details: &net::ConnectionDetails,
-        chained: Option<()>,
-    ) -> Result<Option<Quiet>, ureq::Error> {
-        Ok(self.inner.connect(details, chained)?.map(|inner| Quiet {
-            inner,
-            quiet: self.quiet,
-        }))
+    fn connect(&self, details: &net::ConnectionDetails, chained: Option<()>) -> Result<Option<Quiet>, ureq::Error> {
+        Ok(self.inner.connect(details, chained)?.map(|inner| Quiet { inner, quiet: self.quiet }))
     }
 }
 
@@ -1911,13 +1417,7 @@ impl Quiet {
         if *timeout.after <= self.quiet {
             return (timeout, false);
         }
-        (
-            net::NextTimeout {
-                after: net::time::Duration::Exact(self.quiet),
-                reason: timeout.reason,
-            },
-            true,
-        )
+        (net::NextTimeout { after: net::time::Duration::Exact(self.quiet), reason: timeout.reason }, true)
     }
 }
 
@@ -1934,22 +1434,14 @@ impl net::Transport for Quiet {
         self.inner.buffers()
     }
 
-    fn transmit_output(
-        &mut self,
-        amount: usize,
-        timeout: net::NextTimeout,
-    ) -> Result<(), ureq::Error> {
+    fn transmit_output(&mut self, amount: usize, timeout: net::NextTimeout) -> Result<(), ureq::Error> {
         let (timeout, held) = self.held(timeout);
-        self.inner
-            .transmit_output(amount, timeout)
-            .map_err(|e| quiet_or(e, held))
+        self.inner.transmit_output(amount, timeout).map_err(|e| quiet_or(e, held))
     }
 
     fn await_input(&mut self, timeout: net::NextTimeout) -> Result<bool, ureq::Error> {
         let (timeout, held) = self.held(timeout);
-        self.inner
-            .await_input(timeout)
-            .map_err(|e| quiet_or(e, held))
+        self.inner.await_input(timeout).map_err(|e| quiet_or(e, held))
     }
 
     fn is_open(&mut self) -> bool {
@@ -1970,10 +1462,7 @@ mod tests {
     #[test]
     fn the_chunk_exists_fix_continues_the_log_rather_than_skipping() {
         let fix = fix_for("chunk_exists", 409);
-        assert!(
-            fix.contains("last ready index + 1") && !fix.contains("write the next index"),
-            "{fix}"
-        );
+        assert!(fix.contains("last ready index + 1") && !fix.contains("write the next index"), "{fix}");
     }
 
     /// A hostile registry answering `account_key_mismatch` with a key it
@@ -1984,30 +1473,12 @@ mod tests {
     fn the_account_key_mismatch_fix_never_points_at_join() {
         let fix = fix_for("account_key_mismatch", 409);
         assert!(!fix.contains("sync join"), "{fix}");
-        assert!(
-            fix.contains("gruntas machines")
-                && fix.contains("never with an id in an error message"),
-            "{fix}"
-        );
+        assert!(fix.contains("gruntas machines") && fix.contains("never with an id in an error message"), "{fix}");
     }
 
     #[test]
     fn reserved_addresses_are_the_ones_inside_a_network() {
-        for ip in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "240.0.0.1",
-            "::1",
-            "fe80::1",
-            "fd00::1",
-            "64:ff9b::a9fe:a9fe",
-            "::ffff:10.0.0.1",
-        ] {
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "240.0.0.1", "::1", "fe80::1", "fd00::1", "64:ff9b::a9fe:a9fe", "::ffff:10.0.0.1"] {
             assert!(reserved_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["1.1.1.1", "8.8.8.8", "2606:4700::1111", "100.128.0.1"] {
@@ -2018,44 +1489,15 @@ mod tests {
     #[test]
     fn upload_targets_must_be_public_https_unless_the_user_chose_otherwise() {
         let prod = Client::new("https://api.gruntas.com/v1", "");
-        assert!(
-            prod.storage_origin("https://bucket.r2.cloudflarestorage.com/x")
-                .is_ok()
-        );
-        assert_eq!(
-            prod.storage_origin("http://bucket.example.com/x")
-                .unwrap_err()
-                .code(),
-            "insecure_upload_url"
-        );
-        assert_eq!(
-            prod.storage_origin("https://10.0.0.1/x")
-                .unwrap_err()
-                .code(),
-            "untrusted_endpoint"
-        );
-        assert_eq!(
-            prod.storage_origin("file:///etc/passwd")
-                .unwrap_err()
-                .code(),
-            "bad_upload_url"
-        );
-        assert!(
-            prod.storage_origin("https://api.gruntas.com/_storage/x")
-                .is_ok()
-        );
+        assert!(prod.storage_origin("https://bucket.r2.cloudflarestorage.com/x").is_ok());
+        assert_eq!(prod.storage_origin("http://bucket.example.com/x").unwrap_err().code(), "insecure_upload_url");
+        assert_eq!(prod.storage_origin("https://10.0.0.1/x").unwrap_err().code(), "untrusted_endpoint");
+        assert_eq!(prod.storage_origin("file:///etc/passwd").unwrap_err().code(), "bad_upload_url");
+        assert!(prod.storage_origin("https://api.gruntas.com/_storage/x").is_ok());
         let local = Client::new("http://127.0.0.1:8787/v1", "");
-        assert!(
-            local
-                .storage_origin("http://127.0.0.1:8787/_storage/x")
-                .is_ok()
-        );
+        assert!(local.storage_origin("http://127.0.0.1:8787/_storage/x").is_ok());
         let private = Client::new("http://10.0.0.5/v1", "");
-        assert!(
-            private
-                .storage_origin("https://10.0.0.5/_storage/x")
-                .is_ok()
-        );
+        assert!(private.storage_origin("https://10.0.0.5/_storage/x").is_ok());
     }
 
     #[test]
@@ -2092,40 +1534,18 @@ mod tests {
         assert!(!name.chars().any(char::is_control), "{name:?}");
         assert!(name.starts_with("laptop[31mxé"), "{name:?}");
         assert!(!sent.contains(['&', '#', ' ', '?']), "{sent}");
-        assert!(
-            path.starts_with("/cli/authorizations?action=login&machine="),
-            "{path}"
-        );
-        assert_eq!(
-            authorization_path(LoginAction::StartOver, " \n "),
-            "/cli/authorizations?action=start_over"
-        );
-        assert_eq!(
-            authorization_path(LoginAction::Login, "a&b=c"),
-            "/cli/authorizations?action=login&machine=a%26b%3Dc"
-        );
+        assert!(path.starts_with("/cli/authorizations?action=login&machine="), "{path}");
+        assert_eq!(authorization_path(LoginAction::StartOver, " \n "), "/cli/authorizations?action=start_over");
+        assert_eq!(authorization_path(LoginAction::Login, "a&b=c"), "/cli/authorizations?action=login&machine=a%26b%3Dc");
     }
 
     #[test]
     fn registry_failures_flatten_with_the_fix_this_client_knows() {
-        let e = response_error(
-            404,
-            br#"{"error":{"code":"not_found","message":"No such artifact."}}"#,
-            "",
-        );
-        assert_eq!(
-            (e.code(), e.status, e.retryable()),
-            ("not_found".into(), 404, false)
-        );
+        let e = response_error(404, br#"{"error":{"code":"not_found","message":"No such artifact."}}"#, "");
+        assert_eq!((e.code(), e.status, e.retryable()), ("not_found".into(), 404, false));
         assert!(e.fix().starts_with("no such artifact"));
         let html = response_error(502, b"<html>bad gateway</html>", "3");
-        assert_eq!(
-            (html.code().as_str(), html.body["detail"].as_str()),
-            (
-                "http_502",
-                Some("the registry answered with an HTML page rather than JSON")
-            )
-        );
+        assert_eq!((html.code().as_str(), html.body["detail"].as_str()), ("http_502", Some("the registry answered with an HTML page rather than JSON")));
         assert_eq!(backoff(&html, 1), Duration::from_secs(3));
         assert_eq!(retry_after("99999"), Some(Duration::from_secs(60)));
         assert_eq!(retry_after("-1"), None);
@@ -2167,11 +1587,7 @@ mod boundary {
         /// Reads the request's head and nothing more, so an upload backs up.
         Deaf,
         /// The head, then the body in `n` pieces `every` apart.
-        Trickle {
-            body: Vec<u8>,
-            n: usize,
-            every: Duration,
-        },
+        Trickle { body: Vec<u8>, n: usize, every: Duration },
     }
 
     /// `server`, with each connection given the next act (the last repeats).
@@ -2184,15 +1600,7 @@ mod boundary {
             use std::os::fd::AsRawFd;
             let size: libc::c_int = 4096;
             // SAFETY: a valid socket, and an option value of the size given.
-            let set = unsafe {
-                libc::setsockopt(
-                    listener.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_RCVBUF,
-                    (&size as *const libc::c_int).cast(),
-                    std::mem::size_of_val(&size) as libc::socklen_t,
-                )
-            };
+            let set = unsafe { libc::setsockopt(listener.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, (&size as *const libc::c_int).cast(), std::mem::size_of_val(&size) as libc::socklen_t) };
             assert_eq!(set, 0);
         }
         let port = listener.local_addr().unwrap().port();
@@ -2218,9 +1626,7 @@ mod boundary {
                 }
                 let mut body = vec![0; if matches!(act, Act::Deaf) { 0 } else { length }];
                 let _ = std::io::Read::read_exact(&mut reader, &mut body);
-                seen.lock()
-                    .unwrap()
-                    .push(format!("{head}\n{}", String::from_utf8_lossy(&body)));
+                seen.lock().unwrap().push(format!("{head}\n{}", String::from_utf8_lossy(&body)));
                 match act {
                     Act::Answer(response) => {
                         let _ = stream.write_all(response.as_bytes());
@@ -2232,11 +1638,7 @@ mod boundary {
                     }
                     Act::Trickle { body, n, every } => {
                         std::thread::spawn(move || {
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
+                            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                             for piece in body.chunks(body.len().div_ceil(n)) {
                                 std::thread::sleep(every);
                                 let _ = stream.write_all(piece);
@@ -2250,10 +1652,7 @@ mod boundary {
     }
 
     fn respond(status: &str, headers: &str, body: &str) -> String {
-        format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
-            body.len()
-        )
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len())
     }
 
     fn no_wait(mut c: Client) -> Client {
@@ -2262,10 +1661,7 @@ mod boundary {
     }
 
     fn guard(base: &str, proxy: Option<(&str, u16)>) -> Guard {
-        Guard {
-            base: base.into(),
-            proxy: proxy.map(|(h, p)| (h.into(), p)),
-        }
+        Guard { base: base.into(), proxy: proxy.map(|(h, p)| (h.into(), p)) }
     }
 
     fn uri(s: &str) -> Uri {
@@ -2275,78 +1671,21 @@ mod boundary {
     #[test]
     fn the_api_host_is_exempt_on_its_own_port_and_the_https_upgrade_only() {
         let g = guard("https://api.example.com/v1", None);
-        assert!(
-            g.permit(
-                &uri("https://api.example.com/x"),
-                "10.0.0.1:443".parse().unwrap()
-            )
-            .is_ok()
-        );
-        assert!(
-            g.permit(
-                &uri("https://api.example.com:6379/x"),
-                "10.0.0.1:6379".parse().unwrap()
-            )
-            .is_err()
-        );
+        assert!(g.permit(&uri("https://api.example.com/x"), "10.0.0.1:443".parse().unwrap()).is_ok());
+        assert!(g.permit(&uri("https://api.example.com:6379/x"), "10.0.0.1:6379".parse().unwrap()).is_err());
         let plain = guard("http://registry.internal/v1", None);
-        assert!(
-            plain
-                .permit(
-                    &uri("http://registry.internal/x"),
-                    "10.0.0.1:80".parse().unwrap()
-                )
-                .is_ok()
-        );
-        assert!(
-            plain
-                .permit(
-                    &uri("https://registry.internal/x"),
-                    "10.0.0.1:443".parse().unwrap()
-                )
-                .is_ok()
-        );
-        assert!(
-            plain
-                .permit(
-                    &uri("http://registry.internal:8080/x"),
-                    "10.0.0.1:8080".parse().unwrap()
-                )
-                .is_err()
-        );
-        assert!(
-            g.permit(
-                &uri("https://cdn.example.com/x"),
-                "1.1.1.1:443".parse().unwrap()
-            )
-            .is_ok()
-        );
-        assert!(
-            g.permit(
-                &uri("https://cdn.example.com/x"),
-                "169.254.169.254:443".parse().unwrap()
-            )
-            .is_err()
-        );
+        assert!(plain.permit(&uri("http://registry.internal/x"), "10.0.0.1:80".parse().unwrap()).is_ok());
+        assert!(plain.permit(&uri("https://registry.internal/x"), "10.0.0.1:443".parse().unwrap()).is_ok());
+        assert!(plain.permit(&uri("http://registry.internal:8080/x"), "10.0.0.1:8080".parse().unwrap()).is_err());
+        assert!(g.permit(&uri("https://cdn.example.com/x"), "1.1.1.1:443".parse().unwrap()).is_ok());
+        assert!(g.permit(&uri("https://cdn.example.com/x"), "169.254.169.254:443".parse().unwrap()).is_err());
     }
 
     #[test]
     fn the_proxy_is_exempt_on_its_own_port_only() {
         let g = guard("https://api.gruntas.com/v1", Some(("proxy.corp", 3128)));
-        assert!(
-            g.permit(
-                &uri("http://proxy.corp:3128"),
-                "10.0.0.2:3128".parse().unwrap()
-            )
-            .is_ok()
-        );
-        assert!(
-            g.permit(
-                &uri("http://proxy.corp:9999/secret"),
-                "10.0.0.2:9999".parse().unwrap()
-            )
-            .is_err()
-        );
+        assert!(g.permit(&uri("http://proxy.corp:3128"), "10.0.0.2:3128".parse().unwrap()).is_ok());
+        assert!(g.permit(&uri("http://proxy.corp:9999/secret"), "10.0.0.2:9999".parse().unwrap()).is_err());
     }
 
     #[test]
@@ -2357,38 +1696,19 @@ mod boundary {
             _ => None,
         };
         let proxy = proxy_from(&env, "http://registry.example/v1").unwrap();
-        for host in [
-            "registry.example",
-            "api.registry.example",
-            "a.corp",
-            "127.0.0.1",
-            "localhost",
-            "[::1]",
-        ] {
-            assert!(
-                proxy.is_no_proxy(&format!("http://{host}/x").parse().unwrap()),
-                "{host}"
-            );
+        for host in ["registry.example", "api.registry.example", "a.corp", "127.0.0.1", "localhost", "[::1]"] {
+            assert!(proxy.is_no_proxy(&format!("http://{host}/x").parse().unwrap()), "{host}");
         }
         assert!(!proxy.is_no_proxy(&"http://elsewhere.example/x".parse().unwrap()));
-        assert!(
-            proxy_from(&env, "https://registry.example/v1").is_none(),
-            "HTTP_PROXY is not an https registry's proxy"
-        );
+        assert!(proxy_from(&env, "https://registry.example/v1").is_none(), "HTTP_PROXY is not an https registry's proxy");
     }
 
     #[test]
     fn a_public_registry_never_dials_loopback_however_it_is_spelled() {
         let (port, _) = server(vec![respond("200 OK", "", "{}")]);
         let c = no_wait(Client::new("https://api.gruntas.com/v1", ""));
-        for target in [
-            format!("http://127.0.0.1:{port}/"),
-            format!("http://[::1]:{port}/"),
-            format!("http://localhost:{port}/"),
-        ] {
-            let e = c
-                .request_url::<Value>("GET", &target, None, 1, None, None)
-                .unwrap_err();
+        for target in [format!("http://127.0.0.1:{port}/"), format!("http://[::1]:{port}/"), format!("http://localhost:{port}/")] {
+            let e = c.request_url::<Value>("GET", &target, None, 1, None, None).unwrap_err();
             assert_eq!(e.code(), "untrusted_endpoint", "{target}");
         }
     }
@@ -2399,52 +1719,14 @@ mod boundary {
         let (port, log) = server(vec![
             respond("302 Found", "Location: /v1/moved\r\n", ""),
             respond("200 OK", "", "{}"),
-            respond(
-                "302 Found",
-                &format!("Location: http://127.0.0.1:{other}/x\r\n"),
-                "",
-            ),
+            respond("302 Found", &format!("Location: http://127.0.0.1:{other}/x\r\n"), ""),
             respond("302 Found", "Location: http://evil.example/x\r\n", ""),
         ]);
         let c = no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), ""));
-        assert!(
-            c.request_url::<Value>(
-                "GET",
-                &format!("http://127.0.0.1:{port}/v1/x"),
-                None,
-                1,
-                None,
-                None
-            )
-            .is_ok()
-        );
+        assert!(c.request_url::<Value>("GET", &format!("http://127.0.0.1:{port}/v1/x"), None, 1, None, None).is_ok());
         assert!(log.lock().unwrap()[1].starts_with("GET /v1/moved "));
-        assert_eq!(
-            c.request_url::<Value>(
-                "GET",
-                &format!("http://127.0.0.1:{port}/v1/x"),
-                None,
-                1,
-                None,
-                None
-            )
-            .unwrap_err()
-            .code(),
-            "unexpected_redirect"
-        );
-        assert_eq!(
-            c.request_url::<Value>(
-                "GET",
-                &format!("http://127.0.0.1:{port}/v1/x"),
-                None,
-                1,
-                None,
-                None
-            )
-            .unwrap_err()
-            .code(),
-            "untrusted_redirect"
-        );
+        assert_eq!(c.request_url::<Value>("GET", &format!("http://127.0.0.1:{port}/v1/x"), None, 1, None, None).unwrap_err().code(), "unexpected_redirect");
+        assert_eq!(c.request_url::<Value>("GET", &format!("http://127.0.0.1:{port}/v1/x"), None, 1, None, None).unwrap_err().code(), "untrusted_redirect");
     }
 
     fn prepared(storage: u16, path: &str, headers: &[(&str, &str)]) -> Artifact {
@@ -2453,12 +1735,7 @@ mod boundary {
             upload: Some(Upload {
                 method: "POST".into(),
                 url: format!("http://127.0.0.1:{storage}{path}"),
-                headers: Some(
-                    headers
-                        .iter()
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect(),
-                ),
+                headers: Some(headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
                 expires_at: String::new(),
             }),
             ..Artifact::default()
@@ -2468,58 +1745,26 @@ mod boundary {
     fn spec() -> Spec {
         let path = std::env::temp_dir().join(format!("gruntas-boundary-{}", std::process::id()));
         std::fs::write(&path, "hello").unwrap();
-        Spec {
-            path: path.display().to_string(),
-            byte_size: 5,
-            ..Spec::default()
-        }
+        Spec { path: path.display().to_string(), byte_size: 5, ..Spec::default() }
     }
 
     #[test]
     fn an_upload_is_a_put_never_redirected_and_carries_no_transport_headers_from_the_registry() {
-        let (storage, log) = server(vec![
-            respond("200 OK", "", ""),
-            respond(
-                "307 Temporary Redirect",
-                "Location: http://127.0.0.1:1/x\r\n",
-                "",
-            ),
-        ]);
+        let (storage, log) = server(vec![respond("200 OK", "", ""), respond("307 Temporary Redirect", "Location: http://127.0.0.1:1/x\r\n", "")]);
         let (api, _) = server(vec![respond("200 OK", "", "{}")]);
         let c = no_wait(Client::new(&format!("http://127.0.0.1:{api}/v1"), ""));
-        let mut a = prepared(
-            storage,
-            "/put",
-            &[
-                ("Host", "evil.example"),
-                ("Transfer-Encoding", "chunked"),
-                ("x-amz-meta-k", "v"),
-            ],
-        );
+        let mut a = prepared(storage, "/put", &[("Host", "evil.example"), ("Transfer-Encoding", "chunked"), ("x-amz-meta-k", "v")]);
         c.put_bytes(&mut a, &spec()).unwrap();
         let first = log.lock().unwrap()[0].to_ascii_lowercase();
         assert!(first.starts_with("put /put "), "{first}");
-        assert!(
-            !first.contains("evil.example")
-                && !first.contains("transfer-encoding")
-                && first.contains("x-amz-meta-k: v"),
-            "{first}"
-        );
-        assert_eq!(
-            c.put_bytes(&mut a, &spec()).unwrap_err().code(),
-            "upload_redirected"
-        );
+        assert!(!first.contains("evil.example") && !first.contains("transfer-encoding") && first.contains("x-amz-meta-k: v"), "{first}");
+        assert_eq!(c.put_bytes(&mut a, &spec()).unwrap_err().code(), "upload_redirected");
     }
 
     #[test]
     fn a_refused_signature_is_presigned_again_over_the_same_slug() {
-        let (storage, log) = server(vec![
-            respond("403 Forbidden", "", "<Error/>"),
-            respond("200 OK", "", ""),
-        ]);
-        let fresh = format!(
-            r#"{{"slug":"art_x","upload":{{"method":"PUT","url":"http://127.0.0.1:{storage}/second","headers":{{}}}}}}"#
-        );
+        let (storage, log) = server(vec![respond("403 Forbidden", "", "<Error/>"), respond("200 OK", "", "")]);
+        let fresh = format!(r#"{{"slug":"art_x","upload":{{"method":"PUT","url":"http://127.0.0.1:{storage}/second","headers":{{}}}}}}"#);
         let (api, api_log) = server(vec![respond("200 OK", "", &fresh)]);
         let c = no_wait(Client::new(&format!("http://127.0.0.1:{api}/v1"), ""));
         let mut a = prepared(storage, "/first", &[]);
@@ -2532,57 +1777,29 @@ mod boundary {
     #[test]
     fn one_idempotency_key_per_call_carried_by_every_attempt() {
         let run = r#"{"slug":"run_x","status":"open"}"#;
-        let (api, log) = server(vec![
-            respond("503 Service Unavailable", "", ""),
-            respond("503 Service Unavailable", "", ""),
-            respond("201 Created", "", run),
-        ]);
-        let c = no_wait(Client::new(
-            &format!("http://127.0.0.1:{api}/v1"),
-            "krowk_sk_test",
-        ));
+        let (api, log) = server(vec![respond("503 Service Unavailable", "", ""), respond("503 Service Unavailable", "", ""), respond("201 Created", "", run)]);
+        let c = no_wait(Client::new(&format!("http://127.0.0.1:{api}/v1"), "krowk_sk_test"));
         c.create_run(&json!({})).unwrap();
         c.create_run(&json!({})).unwrap();
         let keys: Vec<String> = log
             .lock()
             .unwrap()
             .iter()
-            .map(|r| {
-                r.lines()
-                    .find(|l| l.to_ascii_lowercase().starts_with("idempotency-key:"))
-                    .unwrap()
-                    .to_string()
-            })
+            .map(|r| r.lines().find(|l| l.to_ascii_lowercase().starts_with("idempotency-key:")).unwrap().to_string())
             .collect();
         assert_eq!(keys.len(), 4);
-        assert!(
-            keys[0] == keys[1] && keys[1] == keys[2] && keys[2] != keys[3],
-            "{keys:?}"
-        );
+        assert!(keys[0] == keys[1] && keys[1] == keys[2] && keys[2] != keys[3], "{keys:?}");
     }
 
     #[test]
     fn a_claim_token_is_sent_instead_of_the_key_never_beside_it() {
-        let (api, log) = server(vec![
-            respond("204 No Content", "", ""),
-            respond("200 OK", "", "not json"),
-        ]);
-        let c = no_wait(Client::new(
-            &format!("http://127.0.0.1:{api}/v1"),
-            "krowk_sk_test",
-        ));
+        let (api, log) = server(vec![respond("204 No Content", "", ""), respond("200 OK", "", "not json")]);
+        let c = no_wait(Client::new(&format!("http://127.0.0.1:{api}/v1"), "krowk_sk_test"));
         c.take_down_artifact("art_x", "krowk_claim_y").unwrap();
         c.take_down_artifact("art_x", "").unwrap();
         let log = log.lock().unwrap();
-        assert!(
-            !log[0].to_ascii_lowercase().contains("authorization:")
-                && log[0].contains("krowk_claim_y")
-        );
-        assert!(
-            log[1]
-                .to_ascii_lowercase()
-                .contains("authorization: bearer krowk_sk_test")
-        );
+        assert!(!log[0].to_ascii_lowercase().contains("authorization:") && log[0].contains("krowk_claim_y"));
+        assert!(log[1].to_ascii_lowercase().contains("authorization: bearer krowk_sk_test"));
     }
 
     #[test]
@@ -2594,10 +1811,7 @@ mod boundary {
             utc.strftime("%A, %d-%b-%y %H:%M:%S GMT").to_string(),
             utc.strftime("%a %b %e %H:%M:%S %Y").to_string(),
         ] {
-            assert!(
-                retry_after(&spelled).is_some_and(|d| d > Duration::from_secs(20)),
-                "{spelled}"
-            );
+            assert!(retry_after(&spelled).is_some_and(|d| d > Duration::from_secs(20)), "{spelled}");
         }
         let from = "https://api.gruntas.com/v1/runs/x?y=1";
         for (location, want) in [
@@ -2608,11 +1822,7 @@ mod boundary {
             ("?q=1", "https://api.gruntas.com/v1/runs/x?q=1"),
             ("/r?to=https://x", "https://api.gruntas.com/r?to=https://x"),
         ] {
-            assert_eq!(
-                resolve_location(from, location).as_deref(),
-                Some(want),
-                "{location}"
-            );
+            assert_eq!(resolve_location(from, location).as_deref(), Some(want), "{location}");
         }
     }
 
@@ -2623,49 +1833,20 @@ mod boundary {
     #[test]
     fn a_signed_call_signs_the_registrys_lines_over_the_target_as_sent() {
         let target = "/v1/sessions/x/relay_ticket?device=ab&env=production";
-        let lines = String::from_utf8(signing_input(
-            "GET",
-            target,
-            "1790000000000",
-            b"",
-            "0123456789abcdef0123456789abcdef",
-            "https://api.gruntas.com",
-        ))
-        .unwrap();
+        let lines = String::from_utf8(signing_input("GET", target, "1790000000000", b"", "0123456789abcdef0123456789abcdef", "https://api.gruntas.com")).unwrap();
         assert_eq!(
             lines,
             "krowk/registry/v2\nGET\n/v1/sessions/x/relay_ticket?device=ab&env=production\n1790000000000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n0123456789abcdef0123456789abcdef\nhttps://api.gruntas.com"
         );
-        assert_eq!(
-            api_origin(crate::DEFAULT_BASE_URL),
-            "https://api.gruntas.com"
-        );
-        assert_eq!(
-            api_origin("HTTPS://API.gruntas.com:443/v1"),
-            "https://api.gruntas.com"
-        );
-        assert_eq!(
-            api_origin("http://api.gruntas.localhost:3000/v1"),
-            "http://api.gruntas.localhost:3000"
-        );
+        assert_eq!(api_origin(crate::DEFAULT_BASE_URL), "https://api.gruntas.com");
+        assert_eq!(api_origin("HTTPS://API.gruntas.com:443/v1"), "https://api.gruntas.com");
+        assert_eq!(api_origin("http://api.gruntas.localhost:3000/v1"), "http://api.gruntas.localhost:3000");
         assert_eq!(api_origin("http://[::1]:4000/v1"), "http://[::1]:4000");
-        assert_eq!(
-            request_target("https://api.gruntas.com/v1/devices"),
-            "/v1/devices"
-        );
-        assert_eq!(
-            request_target("http://127.0.0.1:4000/v1/sessions/x?after=1"),
-            "/v1/sessions/x?after=1"
-        );
+        assert_eq!(request_target("https://api.gruntas.com/v1/devices"), "/v1/devices");
+        assert_eq!(request_target("http://127.0.0.1:4000/v1/sessions/x?after=1"), "/v1/sessions/x?after=1");
         assert_eq!(request_target("https://api.gruntas.com"), "/");
         let unsigned = Client::new("https://api.gruntas.com/v1", "krowk_sk_x");
-        assert_eq!(
-            unsigned
-                .acquire_lease("x", "ab", 60, "production")
-                .unwrap_err()
-                .code(),
-            "device_signature_missing"
-        );
+        assert_eq!(unsigned.acquire_lease("x", "ab", 60, "production").unwrap_err().code(), "device_signature_missing");
     }
 
     /// The quiet limit in these tests: a hundredth of `QUIET`, so a stall
@@ -2713,30 +1894,13 @@ mod boundary {
                         }
                         head.push(line.trim_end().to_string());
                     }
-                    let header = |n: &str| {
-                        head.iter()
-                            .find_map(|l| {
-                                l.split_once(':')
-                                    .filter(|(k, _)| k.eq_ignore_ascii_case(n))
-                                    .map(|(_, v)| v.trim().to_string())
-                            })
-                            .unwrap_or_default()
-                    };
-                    let key = format!(
-                        "{}\n{}\n{}",
-                        header("X-Krowk-Device"),
-                        head[0],
-                        header("X-Krowk-Timestamp")
-                    );
+                    let header = |n: &str| head.iter().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
+                    let key = format!("{}\n{}\n{}", header("X-Krowk-Device"), head[0], header("X-Krowk-Timestamp"));
                     let answer = if seen.lock().unwrap().insert(key) {
                         respond("200 OK", "", "{}")
                     } else {
                         *refused.lock().unwrap() += 1;
-                        respond(
-                            "401 Unauthorized",
-                            "",
-                            r#"{"error":{"code":"signature_replayed","message":"already accepted once"}}"#,
-                        )
+                        respond("401 Unauthorized", "", r#"{"error":{"code":"signature_replayed","message":"already accepted once"}}"#)
                     };
                     let _ = stream.write_all(answer.as_bytes());
                 });
@@ -2755,64 +1919,25 @@ mod boundary {
     #[test]
     fn r_e2e_2_tasks_of_one_process_reading_alike_at_once_are_never_a_replay() {
         let (port, refused) = replay_checking();
-        let c = Arc::new(
-            no_wait(Client::new(
-                &format!("http://127.0.0.1:{port}/v1"),
-                "krowk_sk_test",
-            ))
-            .signed_by(Arc::new(Signer)),
-        );
+        let c = Arc::new(no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), "krowk_sk_test")).signed_by(Arc::new(Signer)));
         let reads: Vec<_> = (0..8)
             .map(|_| {
                 let c = Arc::clone(&c);
-                std::thread::spawn(move || {
-                    (0..25)
-                        .map(|_| c.get_as_device::<Value>("/sessions/s1").map(|_| ()))
-                        .collect::<Vec<_>>()
-                })
+                std::thread::spawn(move || (0..25).map(|_| c.get_as_device::<Value>("/sessions/s1").map(|_| ())).collect::<Vec<_>>())
             })
             .collect();
-        let failed: Vec<Error> = reads
-            .into_iter()
-            .flat_map(|t| t.join().unwrap())
-            .filter_map(Result::err)
-            .collect();
-        assert!(
-            failed.is_empty(),
-            "{} of 200 reads failed, the first: {}",
-            failed.len(),
-            failed[0]
-        );
-        assert_eq!(
-            *refused.lock().unwrap(),
-            0,
-            "no request was signed in a millisecond another had"
-        );
+        let failed: Vec<Error> = reads.into_iter().flat_map(|t| t.join().unwrap()).filter_map(Result::err).collect();
+        assert!(failed.is_empty(), "{} of 200 reads failed, the first: {}", failed.len(), failed[0]);
+        assert_eq!(*refused.lock().unwrap(), 0, "no request was signed in a millisecond another had");
     }
 
     /// R-E2E-2: a write refused as a replay may have been the registry's
     /// to act on once already, so it is never sent again, retries or not.
     #[test]
     fn r_e2e_2_a_write_refused_as_a_replay_is_sent_once() {
-        let (port, log) = server(vec![respond(
-            "401 Unauthorized",
-            "",
-            r#"{"error":{"code":"signature_replayed","message":"already accepted once"}}"#,
-        )]);
-        let c = no_wait(Client::new(
-            &format!("http://127.0.0.1:{port}/v1"),
-            "krowk_sk_test",
-        ))
-        .signed_by(Arc::new(Signer));
-        let e = c
-            .call_as_device::<Value>(
-                "PUT",
-                "/sessions/s1",
-                Some(json!({})),
-                MAX_ATTEMPTS,
-                Some("key".into()),
-            )
-            .unwrap_err();
+        let (port, log) = server(vec![respond("401 Unauthorized", "", r#"{"error":{"code":"signature_replayed","message":"already accepted once"}}"#)]);
+        let c = no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), "krowk_sk_test")).signed_by(Arc::new(Signer));
+        let e = c.call_as_device::<Value>("PUT", "/sessions/s1", Some(json!({})), MAX_ATTEMPTS, Some("key".into())).unwrap_err();
         assert_eq!(e.code(), "signature_replayed");
         assert_eq!(log.lock().unwrap().len(), 1, "sent once");
     }
@@ -2822,14 +1947,9 @@ mod boundary {
     #[test]
     fn r_e2e_2_each_signed_request_has_a_millisecond_of_its_own() {
         let last = std::sync::atomic::AtomicI64::new(0);
-        let stamps: Vec<i64> = (0..1000)
-            .map(|_| signing_ms_at(&last, jiff::Timestamp::now().as_millisecond()))
-            .collect();
+        let stamps: Vec<i64> = (0..1000).map(|_| signing_ms_at(&last, jiff::Timestamp::now().as_millisecond())).collect();
         assert!(stamps.windows(2).all(|w| w[1] > w[0]), "rising");
-        assert!(
-            stamps[999] - jiff::Timestamp::now().as_millisecond() < 2000,
-            "within seconds of the clock"
-        );
+        assert!(stamps[999] - jiff::Timestamp::now().as_millisecond() < 2000, "within seconds of the clock");
     }
 
     /// R-E2E-2: a clock stepped back — a fast one corrected — is used at
@@ -2841,11 +1961,7 @@ mod boundary {
         assert!(signing_ms_at(&last, fast) >= fast);
         let fixed = jiff::Timestamp::now().as_millisecond();
         let after = signing_ms_at(&last, fixed);
-        assert!(
-            after - fixed < 1_000,
-            "the corrected clock, not ten minutes ahead: {}",
-            after - fixed
-        );
+        assert!(after - fixed < 1_000, "the corrected clock, not ten minutes ahead: {}", after - fixed);
     }
 
     /// R-REG-1: a call has five minutes in all and thirty seconds to
@@ -2854,23 +1970,10 @@ mod boundary {
     #[test]
     fn r_reg_1_the_limits_are_thirty_seconds_of_quiet_under_five_minutes() {
         let c = Client::new("https://api.gruntas.com/v1", "");
-        assert_eq!(
-            (c.limits.global, c.limits.connect, c.limits.quiet),
-            (
-                Duration::from_secs(300),
-                Duration::from_secs(30),
-                Duration::from_secs(30)
-            )
-        );
+        assert_eq!((c.limits.global, c.limits.connect, c.limits.quiet), (Duration::from_secs(300), Duration::from_secs(30), Duration::from_secs(30)));
         let k = c.keyless_within(Duration::from_secs(5)).limits;
-        assert_eq!(
-            (k.global, k.connect),
-            (Duration::from_secs(5), Duration::from_secs(5))
-        );
-        assert_eq!(
-            (spoken(QUIET), spoken(SHORT)),
-            ("30 s".to_string(), "300 ms".to_string())
-        );
+        assert_eq!((k.global, k.connect), (Duration::from_secs(5), Duration::from_secs(5)));
+        assert_eq!((spoken(QUIET), spoken(SHORT)), ("30 s".to_string(), "300 ms".to_string()));
     }
 
     /// R-REG-1: a chunk read that storage answers with nothing — first
@@ -2881,24 +1984,16 @@ mod boundary {
         let sealed = "sealed-chunk-bytes";
         let (port, log) = scripted(vec![
             Act::Silent,
-            Act::Part(format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nsealed",
-                sealed.len()
-            )),
+            Act::Part(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nsealed", sealed.len())),
             Act::Answer(respond("200 OK", "", sealed)),
         ]);
         let c = hushed(port, "");
         let started = std::time::Instant::now();
-        let got = c
-            .get_blob(&format!("http://127.0.0.1:{port}/_storage/chunk"), 1 << 20)
-            .unwrap();
+        let got = c.get_blob(&format!("http://127.0.0.1:{port}/_storage/chunk"), 1 << 20).unwrap();
         let took = started.elapsed();
         assert_eq!(got, sealed.as_bytes());
         assert_eq!(log.lock().unwrap().len(), 3, "read three times");
-        assert!(
-            took >= SHORT * 2 && took < SHORT * 2 + Duration::from_secs(3),
-            "{took:?}"
-        );
+        assert!(took >= SHORT * 2 && took < SHORT * 2 + Duration::from_secs(3), "{took:?}");
     }
 
     /// R-REG-1: a download that keeps coming, however slowly, is never cut:
@@ -2908,18 +2003,10 @@ mod boundary {
     #[test]
     fn r_reg_1_a_download_that_keeps_coming_slowly_is_never_cut() {
         let body: Vec<u8> = (0..24 * 1024).map(|i| (i % 251) as u8).collect();
-        let (port, log) = scripted(vec![Act::Trickle {
-            body: body.clone(),
-            n: 24,
-            every: SHORT / 4,
-        }]);
+        let (port, log) = scripted(vec![Act::Trickle { body: body.clone(), n: 24, every: SHORT / 4 }]);
         let c = hushed(port, "");
         let started = std::time::Instant::now();
-        assert_eq!(
-            c.get_blob(&format!("http://127.0.0.1:{port}/_storage/big"), 1 << 20)
-                .unwrap(),
-            body
-        );
+        assert_eq!(c.get_blob(&format!("http://127.0.0.1:{port}/_storage/big"), 1 << 20).unwrap(), body);
         assert!(started.elapsed() > SHORT * 5, "{:?}", started.elapsed());
         assert_eq!(log.lock().unwrap().len(), 1, "read once");
     }
@@ -2929,28 +2016,9 @@ mod boundary {
     #[test]
     fn r_reg_1_a_create_that_goes_quiet_is_made_again_under_the_same_key() {
         let run = r#"{"slug":"run_x","status":"open"}"#;
-        let (port, log) = scripted(vec![
-            Act::Silent,
-            Act::Answer(respond("201 Created", "", run)),
-        ]);
-        assert_eq!(
-            hushed(port, "krowk_sk_test")
-                .create_run(&json!({}))
-                .unwrap()
-                .slug,
-            "run_x"
-        );
-        let keys: Vec<String> = log
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                r.lines()
-                    .find(|l| l.to_ascii_lowercase().starts_with("idempotency-key:"))
-                    .unwrap()
-                    .to_string()
-            })
-            .collect();
+        let (port, log) = scripted(vec![Act::Silent, Act::Answer(respond("201 Created", "", run))]);
+        assert_eq!(hushed(port, "krowk_sk_test").create_run(&json!({})).unwrap().slug, "run_x");
+        let keys: Vec<String> = log.lock().unwrap().iter().map(|r| r.lines().find(|l| l.to_ascii_lowercase().starts_with("idempotency-key:")).unwrap().to_string()).collect();
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0], keys[1]);
     }
@@ -2961,35 +2029,21 @@ mod boundary {
     /// the registry stopped answering, under the network's code, and with
     /// no advice to try again, since the registry may have acted on it.
     #[test]
-    fn r_reg_1_a_lease_acquire_that_goes_quiet_is_sent_once_and_says_the_registry_stopped_answering()
-     {
+    fn r_reg_1_a_lease_acquire_that_goes_quiet_is_sent_once_and_says_the_registry_stopped_answering() {
         let (port, log) = scripted(vec![Act::Silent, Act::Answer(respond("200 OK", "", "{}"))]);
         let c = hushed(port, "krowk_sk_test").signed_by(Arc::new(Signer));
         let e = c.acquire_lease("x", "ab", 60, "production").unwrap_err();
         assert_eq!(log.lock().unwrap().len(), 1, "sent once");
-        assert_eq!(
-            (
-                e.code().as_str(),
-                e.status,
-                e.retryable(),
-                e.body.get("stalled")
-            ),
-            ("network_unreachable", 0, false, Some(&json!(true)))
-        );
+        assert_eq!((e.code().as_str(), e.status, e.retryable(), e.body.get("stalled")), ("network_unreachable", 0, false, Some(&json!(true))));
         assert_eq!(
             e.fix(),
             "the registry stopped answering — nothing arrived for 300 ms, so the call was given up; it may have been acted on, so it was not sent again — check the network or any proxy in between"
         );
         // A body that goes quiet part way is the same stall, not a body
         // this client could not read.
-        let (port, _) = scripted(vec![Act::Part(
-            "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"slug\":".into(),
-        )]);
+        let (port, _) = scripted(vec![Act::Part("HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"slug\":".into())]);
         let e = hushed(port, "").show_run("run_x").unwrap_err();
-        assert!(
-            e.fix().starts_with("the registry stopped answering"),
-            "{e:?}"
-        );
+        assert!(e.fix().starts_with("the registry stopped answering"), "{e:?}");
     }
 
     /// R-REG-1: an upload the far end stopped taking is a stall too, and a
@@ -2998,12 +2052,7 @@ mod boundary {
     fn r_reg_1_an_upload_the_far_end_stopped_taking_is_given_up_and_made_again() {
         let (port, log) = scripted(vec![Act::Deaf, Act::Answer(respond("200 OK", "", ""))]);
         let c = hushed(port, "");
-        let upload = Upload {
-            method: "PUT".into(),
-            url: format!("http://127.0.0.1:{port}/_storage/chunk"),
-            headers: None,
-            expires_at: String::new(),
-        };
+        let upload = Upload { method: "PUT".into(), url: format!("http://127.0.0.1:{port}/_storage/chunk"), headers: None, expires_at: String::new() };
         // More than the two ends' buffers hold, so the writes back up.
         c.put_blob(&upload, &vec![7u8; 16 << 20]).unwrap();
         assert_eq!(log.lock().unwrap().len(), 2, "put twice");

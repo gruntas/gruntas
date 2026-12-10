@@ -7,7 +7,7 @@
 
 #![cfg(feature = "harness")]
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -21,19 +21,12 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
-        let root =
-            std::env::temp_dir().join(format!("gruntas-config-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gruntas-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
-        std::fs::write(
-            root.join("repo/README.md"),
-            "# gruntas\n\nPermalinks for agent output.\n",
-        )
-        .unwrap();
-        Sandbox {
-            root: root.canonicalize().unwrap(),
-        }
+        std::fs::write(root.join("repo/README.md"), "# gruntas\n\nPermalinks for agent output.\n").unwrap();
+        Sandbox { root: root.canonicalize().unwrap() }
     }
 
     fn gruntas(&self, args: &[&str]) -> Output {
@@ -47,14 +40,7 @@ impl Sandbox {
         c.args(args)
             .env_clear()
             // The fake `claude` first on PATH, for the session that runs.
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.root.join("bin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
+            .env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
             .env("HOME", self.root.join("home"))
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))
@@ -68,12 +54,7 @@ impl Sandbox {
 
     fn ok(&self, args: &[&str]) -> Value {
         let out = self.gruntas(args);
-        assert!(
-            out.status.success(),
-            "gruntas {args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "gruntas {args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("gruntas {args:?}: {e}"))
     }
 
@@ -87,19 +68,12 @@ impl Sandbox {
 
     fn get(&self, key: &str) -> (String, String) {
         let v = self.ok(&["config", "get", key, "--json"]);
-        (
-            v["data"]["value"].as_str().unwrap().into(),
-            v["data"]["source"].as_str().unwrap().into(),
-        )
+        (v["data"]["value"].as_str().unwrap().into(), v["data"]["source"].as_str().unwrap().into())
     }
 
     fn trust_repo(&self) {
         std::fs::create_dir_all(self.root.join("home/.gruntas")).unwrap();
-        std::fs::write(
-            self.root.join("home/.gruntas/trusted.json"),
-            json!({"directories": [self.root.join("repo")]}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(self.root.join("home/.gruntas/trusted.json"), json!({"directories": [self.root.join("repo")]}).to_string()).unwrap();
     }
 }
 
@@ -112,51 +86,27 @@ impl Drop for Sandbox {
 #[test]
 fn r_cut_6_default_mode_is_set_nested_in_the_global_config_and_read_back() {
     let b = Sandbox::new("mode");
-    assert_eq!(
-        b.get("defaultMode"),
-        ("default".into(), "default".into()),
-        "nothing set runs as default"
-    );
+    assert_eq!(b.get("defaultMode"), ("default".into(), "default".into()), "nothing set runs as default");
 
     std::fs::create_dir_all(b.global().parent().unwrap()).unwrap();
-    std::fs::write(
-        b.global(),
-        json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"]}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(b.global(), json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"]}}).to_string()).unwrap();
     let wrote = b.ok(&["config", "set", "defaultMode", "unhinged", "--json"]);
     assert_eq!(wrote["data"]["value"], "unhinged");
-    assert_eq!(
-        b.read_global(),
-        json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"], "defaultMode": "unhinged"}}),
-        "nested, and the tui.* key is untouched"
-    );
+    assert_eq!(b.read_global(), json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"], "defaultMode": "unhinged"}}), "nested, and the tui.* key is untouched");
     assert_eq!(b.get("defaultMode"), ("unhinged".into(), "global".into()));
-    assert!(
-        !b.root.join("repo/.gruntas/config.json").exists(),
-        "never the repo's"
-    );
+    assert!(!b.root.join("repo/.gruntas/config.json").exists(), "never the repo's");
 }
 
 #[test]
 fn r_cut_6_an_invalid_value_is_refused_naming_the_valid_ones() {
     let b = Sandbox::new("invalid");
-    for (key, bad, valid) in [
-        ("defaultMode", "plan", "default, unhinged"),
-        ("rollover", "sometimes", "auto, offer, off"),
-    ] {
+    for (key, bad, valid) in [("defaultMode", "plan", "default, unhinged"), ("rollover", "sometimes", "auto, offer, off")] {
         let out = b.gruntas(&["config", "set", key, bad]);
-        let err = String::from_utf8_lossy(&out.stderr).into_owned()
-            + &String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
         assert!(!out.status.success() && err.contains(valid), "{key}: {err}");
     }
     let out = b.gruntas(&["config", "set", "rollover"]);
-    assert!(
-        !out.status.success()
-            && (String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout))
-                .contains("auto|offer|off"),
-        "a missing value names them too"
-    );
+    assert!(!out.status.success() && (String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout)).contains("auto|offer|off"), "a missing value names them too");
     let out = b.gruntas(&["config", "unset", "defaultMode"]);
     assert!(!out.status.success(), "these two are set, not removed");
     assert!(!b.global().exists(), "nothing was written");
@@ -169,26 +119,14 @@ fn r_cut_7_rollover_source_is_repo_when_trusted_else_global_else_default() {
 
     // Accepted once already, so it sets without a terminal.
     std::fs::create_dir_all(b.global().parent().unwrap()).unwrap();
-    std::fs::write(
-        b.global(),
-        json!({"rolloverAcknowledged": "2026-11-01"}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(b.global(), json!({"rolloverAcknowledged": "2026-11-01"}).to_string()).unwrap();
     b.ok(&["config", "set", "rollover", "auto"]);
     assert_eq!(b.read_global()["rollover"], "auto");
     assert_eq!(b.get("rollover"), ("auto".into(), "global".into()));
 
     std::fs::create_dir_all(b.root.join("repo/.gruntas")).unwrap();
-    std::fs::write(
-        b.root.join("repo/.gruntas/config.json"),
-        json!({"rollover": "off"}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        b.get("rollover"),
-        ("auto".into(), "global".into()),
-        "an untrusted repo's value is not believed"
-    );
+    std::fs::write(b.root.join("repo/.gruntas/config.json"), json!({"rollover": "off"}).to_string()).unwrap();
+    assert_eq!(b.get("rollover"), ("auto".into(), "global".into()), "an untrusted repo's value is not believed");
 
     b.trust_repo();
     assert_eq!(b.get("rollover"), ("off".into(), "repo".into()));
@@ -199,16 +137,9 @@ fn r_cut_7_get_reads_workspace_and_refuses_an_unknown_key() {
     let b = Sandbox::new("workspace");
     assert_eq!(b.get("workspace").1, "none");
     b.ok(&["config", "set", "workspace", "ws_one", "--global"]);
-    assert_eq!(
-        b.get("workspace"),
-        ("ws_one".into(), "global config".into())
-    );
+    assert_eq!(b.get("workspace"), ("ws_one".into(), "global config".into()));
     let out = b.gruntas(&["config", "get", "nonsense"]);
-    assert!(
-        !out.status.success()
-            && (String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout))
-                .contains("workspace, defaultMode, rollover")
-    );
+    assert!(!out.status.success() && (String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout)).contains("workspace, defaultMode, rollover"));
 }
 
 /// A session on Claude Code (the fake `claude`, signed in to the default
@@ -220,12 +151,7 @@ fn r_cut_7_get_reads_workspace_and_refuses_an_unknown_key() {
 fn r_cut_6_a_session_started_after_config_set_uses_the_default_mode() {
     let b = Sandbox::new("session");
     std::fs::create_dir_all(b.root.join("bin")).unwrap();
-    std::os::unix::fs::symlink(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../gruntas-harness/tests/fixtures/claude/fake-claude"),
-        b.root.join("bin/claude"),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), b.root.join("bin/claude")).unwrap();
     std::fs::create_dir_all(b.root.join("home/.claude")).unwrap();
     std::fs::write(b.root.join("home/.claude/fake-login"), "").unwrap();
     b.trust_repo();
@@ -233,37 +159,15 @@ fn r_cut_6_a_session_started_after_config_set_uses_the_default_mode() {
     let call = json!({"type": "assistant", "message": {"id": "msg_rm", "model": "{{MODEL}}", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_rm", "name": "Bash", "input": input}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"});
     let ask = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": input, "tool_use_id": "toolu_rm"});
     let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"{{SESSION}}"}"#;
-    std::fs::write(
-        b.root.join("scenario.jsonl"),
-        format!("{call}\n@ask {ask}\n@tool_result toolu_rm\n{done}\n"),
-    )
-    .unwrap();
+    std::fs::write(b.root.join("scenario.jsonl"), format!("{call}\n@ask {ask}\n@tool_result toolu_rm\n{done}\n")).unwrap();
     b.ok(&["config", "set", "defaultMode", "unhinged"]);
-    let out = b.gruntas(&[
-        "-p",
-        "read README.md and summarise it in one line",
-        "--model",
-        "claude/sonnet",
-        "--output-format",
-        "stream-json",
-    ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = b.gruntas(&["-p", "read README.md and summarise it in one line", "--model", "claude/sonnet", "--output-format", "stream-json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let started = stdout
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .find(|l| l["type"] == "turn.started")
-        .expect("turn.started");
+    let started = stdout.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|l| l["type"] == "turn.started").expect("turn.started");
     assert_eq!(started["permissionMode"], "unhinged");
     let fake = std::fs::read_to_string(b.root.join("fake.log")).unwrap();
-    let answer = fake
-        .lines()
-        .find(|l| l.starts_with("answer ") && l.contains("fake_3"))
-        .unwrap_or_else(|| panic!("the ask was answered: {fake}"));
+    let answer = fake.lines().find(|l| l.starts_with("answer ") && l.contains("fake_3")).unwrap_or_else(|| panic!("the ask was answered: {fake}"));
     assert!(answer.contains(r#""behavior":"allow""#), "{answer}");
 }
 
@@ -283,11 +187,7 @@ fn r_sec_5_config_get_steer_prints_the_value_and_its_source() {
     assert_eq!(b.get("steer"), ("children".into(), "global".into()));
     std::fs::write(b.global(), json!({"steer": "everyone"}).to_string()).unwrap();
     let out = b.gruntas(&["config", "get", "steer"]);
-    assert!(
-        !out.status.success() && said(&out).contains("everyone"),
-        "{}",
-        said(&out)
-    );
+    assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
 }
 
 /// R-SEC-5, D6: without a terminal `config set steer` is refused and writes
@@ -298,11 +198,7 @@ fn r_sec_5_config_set_steer_without_a_terminal_is_refused() {
     let b = Sandbox::new("steer-pipe");
     for value in ["any", "children", "attended"] {
         let out = b.gruntas(&["config", "set", "steer", value]);
-        assert!(
-            !out.status.success() && said(&out).contains("terminal"),
-            "{value}: {}",
-            said(&out)
-        );
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{value}: {}", said(&out));
     }
     // A stand-in answer in the environment never stands in for the person.
     let mut c = b.command(&["config", "set", "steer", "any"]);
@@ -326,61 +222,22 @@ fn r_sec_5_config_set_steer_on_a_terminal_asks_and_a_yes_writes() {
     std::fs::write(b.global(), json!({"rollover": "off"}).to_string()).unwrap();
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "steer", "any"]), 120, 40);
-    assert!(
-        t.wait_for("Set steer to any? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("every agent steer every session"),
-        "it says what the value allows: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set steer to any? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("every agent steer every session"), "it says what the value allows: {:?}", t.text());
     t.write(b"n\r");
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
-    assert_eq!(
-        b.read_global(),
-        json!({"rollover": "off"}),
-        "a no changes nothing"
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert_eq!(b.read_global(), json!({"rollover": "off"}), "a no changes nothing");
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "steer", "children"]), 120, 40);
-    assert!(
-        t.wait_for("Set steer to children? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set steer to children? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
     t.write(b"y\r");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "{:?}",
-        t.text()
-    );
-    assert_eq!(
-        b.read_global(),
-        json!({"rollover": "off", "steer": "children"})
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
+    assert_eq!(b.read_global(), json!({"rollover": "off", "steer": "children"}));
     assert_eq!(b.get("steer"), ("children".into(), "global".into()));
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "steer", "everyone"]), 120, 40);
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("children, attended, any") && !t.text().contains("[y/N]"),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("children, attended, any") && !t.text().contains("[y/N]"), "{:?}", t.text());
 }
 
 /// LD04 (lists-and-decisions R-DEC-5, D9): `config get decide` prints the
@@ -393,81 +250,35 @@ fn ld04_config_set_decide_asks_on_a_terminal_and_refuses_off_one() {
     assert_eq!(b.get("decide"), ("attended".into(), "default".into()));
     for value in ["any", "children"] {
         let out = b.gruntas(&["config", "set", "decide", value]);
-        assert!(
-            !out.status.success() && said(&out).contains("terminal"),
-            "{value}: {}",
-            said(&out)
-        );
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{value}: {}", said(&out));
     }
     let mut c = b.command(&["config", "set", "decide", "any"]);
     c.env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped());
-    assert!(
-        !c.output().unwrap().status.success(),
-        "a stand-in answer never stands in for the person"
-    );
-    assert!(
-        !b.gruntas(&["config", "unset", "decide"]).status.success(),
-        "it is set, never removed"
-    );
+    assert!(!c.output().unwrap().status.success(), "a stand-in answer never stands in for the person");
+    assert!(!b.gruntas(&["config", "unset", "decide"]).status.success(), "it is set, never removed");
     assert!(!b.global().exists(), "nothing was written");
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "any"]), 120, 40);
-    assert!(
-        t.wait_for("Set decide to any? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("every agent answer every decision"),
-        "it says what the value allows: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set decide to any? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("every agent answer every decision"), "it says what the value allows: {:?}", t.text());
     t.write(b"n\r");
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
     assert!(!b.global().exists(), "a no changes nothing");
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "children"]), 120, 40);
-    assert!(
-        t.wait_for("Set decide to children? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set decide to children? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
     t.write(b"y\r");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
     assert_eq!(b.read_global(), json!({"decide": "children"}));
     assert_eq!(b.get("decide"), ("children".into(), "global".into()));
     assert_eq!(b.get("steer"), ("attended".into(), "default".into()));
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "decide", "everyone"]), 120, 40);
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("not a decide setting") && !t.text().contains("[y/N]"),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("not a decide setting") && !t.text().contains("[y/N]"), "{:?}", t.text());
     std::fs::write(b.global(), json!({"decide": "everyone"}).to_string()).unwrap();
     let out = b.gruntas(&["config", "get", "decide"]);
-    assert!(
-        !out.status.success() && said(&out).contains("everyone"),
-        "{}",
-        said(&out)
-    );
+    assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
 }
 
 /// TG02 (Telegram spec, D10, D11, R-TG-8): `config get remote` is steer by
@@ -479,96 +290,38 @@ fn ld04_config_set_decide_asks_on_a_terminal_and_refuses_off_one() {
 fn tg02_config_set_remote_asks_on_a_terminal_and_refuses_off_one() {
     let b = Sandbox::new("remote");
     assert_eq!(b.get("remote"), ("steer".into(), "default".into()));
-    for args in [
-        &["config", "set", "remote", "full"][..],
-        &["config", "set", "remote", "off"],
-        &["remote", "full"],
-    ] {
+    for args in [&["config", "set", "remote", "full"][..], &["config", "set", "remote", "off"], &["remote", "full"]] {
         let out = b.gruntas(args);
-        assert!(
-            !out.status.success() && said(&out).contains("terminal"),
-            "{args:?}: {}",
-            said(&out)
-        );
+        assert!(!out.status.success() && said(&out).contains("terminal"), "{args:?}: {}", said(&out));
     }
     let mut c = b.command(&["remote", "full"]);
     c.env("GRUNTAS_TEST_ANSWERS", "y").stdin(Stdio::piped());
-    assert!(
-        !c.output().unwrap().status.success(),
-        "a stand-in answer never stands in for the person"
-    );
-    assert!(
-        !b.gruntas(&["config", "unset", "remote"]).status.success(),
-        "it is set, never removed"
-    );
+    assert!(!c.output().unwrap().status.success(), "a stand-in answer never stands in for the person");
+    assert!(!b.gruntas(&["config", "unset", "remote"]).status.success(), "it is set, never removed");
     assert!(!b.global().exists(), "nothing was written");
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "remote", "full"]), 120, 40);
-    assert!(
-        t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("assistantRequest, read, changes, ledger"),
-        "it says what the level lets a browser send: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("assistantRequest, read, changes, ledger"), "it says what the level lets a browser send: {:?}", t.text());
     t.write(b"n\r");
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
     assert!(!b.global().exists(), "a no changes nothing");
 
     let mut t = pty::Pty::spawn(b.command(&["remote", "full"]), 120, 40);
-    assert!(
-        t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait_for("Set remote to full? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
     t.write(b"y\r");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
     assert_eq!(b.read_global(), json!({"remote": "full"}));
     assert_eq!(b.get("remote"), ("full".into(), "global".into()));
     let out = b.gruntas(&["remote"]);
-    assert!(
-        out.status.success() && said(&out).contains("full"),
-        "{}",
-        said(&out)
-    );
+    assert!(out.status.success() && said(&out).contains("full"), "{}", said(&out));
 
-    let mut t = pty::Pty::spawn(
-        b.command(&["config", "set", "remote", "everything"]),
-        120,
-        40,
-    );
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
-    assert!(
-        t.text().contains("off, answer, steer, full") && !t.text().contains("[y/N]"),
-        "{:?}",
-        t.text()
-    );
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "remote", "everything"]), 120, 40);
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
+    assert!(t.text().contains("off, answer, steer, full") && !t.text().contains("[y/N]"), "{:?}", t.text());
     std::fs::write(b.global(), json!({"remote": "everything"}).to_string()).unwrap();
     let out = b.gruntas(&["config", "get", "remote"]);
-    assert!(
-        !out.status.success() && said(&out).contains("everything"),
-        "{}",
-        said(&out)
-    );
+    assert!(!out.status.success() && said(&out).contains("everything"), "{}", said(&out));
 }
 
 /// R-RUN-6, D6: the first `config set rollover auto` shows the liability
@@ -578,60 +331,27 @@ fn tg02_config_set_remote_asks_on_a_terminal_and_refuses_off_one() {
 fn r_run_6_auto_rollover_is_acknowledged_once_at_a_terminal_with_its_date() {
     let b = Sandbox::new("rollover-ack");
     let out = b.gruntas(&["config", "set", "rollover", "auto"]);
-    assert!(
-        !out.status.success() && said(&out).contains("terminal"),
-        "{}",
-        said(&out)
-    );
+    assert!(!out.status.success() && said(&out).contains("terminal"), "{}", said(&out));
     assert!(!b.global().exists(), "nothing was written");
 
     let terms = "responsible for how your accounts are used under each vendor's terms";
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "rollover", "auto"]), 120, 40);
-    assert!(
-        t.wait_for("set rollover to auto? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait_for("set rollover to auto? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
     assert!(t.text().contains(terms), "{:?}", t.text());
     t.write(b"n\r");
-    assert!(
-        t.wait(Duration::from_secs(20))
-            .is_some_and(|s| !s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| !s.success()), "{:?}", t.text());
     assert!(!b.global().exists(), "a no changes nothing");
 
     let mut t = pty::Pty::spawn(b.command(&["config", "set", "rollover", "auto"]), 120, 40);
-    assert!(
-        t.wait_for("set rollover to auto? [y/N]", Duration::from_secs(20))
-            .is_some(),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait_for("set rollover to auto? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
     t.write(b"y\r");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
     let today = jiff::Zoned::now().date().to_string();
-    assert_eq!(
-        b.read_global(),
-        json!({"rollover": "auto", "rolloverAcknowledged": today})
-    );
+    assert_eq!(b.read_global(), json!({"rollover": "auto", "rolloverAcknowledged": today}));
 
     // Once: later sets never ask, on a terminal or off one.
     b.ok(&["config", "set", "rollover", "off"]);
     let out = b.gruntas(&["config", "set", "rollover", "auto"]);
-    assert!(
-        out.status.success() && !said(&out).contains(terms),
-        "{}",
-        said(&out)
-    );
-    assert_eq!(
-        b.read_global(),
-        json!({"rollover": "auto", "rolloverAcknowledged": today})
-    );
+    assert!(out.status.success() && !said(&out).contains(terms), "{}", said(&out));
+    assert_eq!(b.read_global(), json!({"rollover": "auto", "rolloverAcknowledged": today}));
 }

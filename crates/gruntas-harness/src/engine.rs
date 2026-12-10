@@ -33,19 +33,15 @@
 //!   with steering left untaken.
 
 use crate::budget::Budget;
-use crate::catalog::ModelInfo;
 use crate::evidence::Evidence;
+use crate::catalog::ModelInfo;
 use crate::neutral;
-use crate::protocol::{
-    ApprovalDecision, ApprovalRequest, BackendAgent, Billing, Delta, Effort, ErrorInfo,
-    HandoffKind, ImageRef, Item, ItemKind, LimitStatus, ModelRef, Origin, PermissionMode,
-    ToolDefinition, Usage, WireApi,
-};
+use crate::protocol::{Origin, ApprovalDecision, ApprovalRequest, BackendAgent, Billing, Delta, Effort, ErrorInfo, HandoffKind, ImageRef, Item, ItemKind, LimitStatus, ModelRef, PermissionMode, ToolDefinition, Usage, WireApi};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 
 /// A boxed future that can move between threads: what a dyn-compatible
 /// async trait method returns.
@@ -55,110 +51,52 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
     /// The system prompt and tools the turn's model calls carry.
-    Context {
-        system: String,
-        tools: Vec<ToolDefinition>,
-    },
-    ItemStarted {
-        item_id: String,
-        kind: ItemKind,
-    },
-    ItemDelta {
-        item_id: String,
-        delta: Delta,
-    },
-    ItemCompleted {
-        item_id: String,
-        item: Item,
-    },
-    ResponseCompleted {
-        response_id: Option<String>,
-        model: String,
-        usage: Usage,
-        stop_reason: Option<String>,
-        item_ids: Vec<String>,
-    },
+    Context { system: String, tools: Vec<ToolDefinition> },
+    ItemStarted { item_id: String, kind: ItemKind },
+    ItemDelta { item_id: String, delta: Delta },
+    ItemCompleted { item_id: String, item: Item },
+    ResponseCompleted { response_id: Option<String>, model: String, usage: Usage, stop_reason: Option<String>, item_ids: Vec<String> },
     /// A backend's own session: its id, which a later turn resumes, where
     /// the vendor keeps its transcript, and what it is billed to. The host
     /// logs it when it is new or has changed.
-    BackendSession {
-        backend: String,
-        session_id: String,
-        transcript: Option<String>,
-        billing: Option<Billing>,
-    },
+    BackendSession { backend: String, session_id: String, transcript: Option<String>, billing: Option<Billing> },
     /// `publish` opened the session's gruntas run: the host logs it, so every
     /// later publish — this session's next turn's too — attaches to it.
-    RunOpened {
-        run: String,
-    },
+    RunOpened { run: String },
     /// A call a backend's own subagent made: metered for the budget and the
     /// session's cost, and kept out of this conversation.
-    SubagentResponse {
-        response_id: Option<String>,
-        model: String,
-        usage: Usage,
-    },
+    SubagentResponse { response_id: Option<String>, model: String, usage: Usage },
     /// What a backend said the whole turn cost (Claude Code's
     /// `total_cost_usd`), which counts calls gruntas may not have seen.
-    ReportedCost {
-        usd: f64,
-    },
+    ReportedCost { usd: f64 },
     /// Something for the person and nobody else — never logged, never sent
     /// to a model: an anonymous upload's claim command.
-    Notice {
-        text: String,
-    },
+    Notice { text: String },
     /// A call waits for a person's say: the host sends it to the session's
     /// clients as `approval.requested`.
     Approval(ApprovalRequest),
     /// It was answered.
-    ApprovalResolved {
-        request_id: String,
-        decision: ApprovalDecision,
-    },
+    ApprovalResolved { request_id: String, decision: ApprovalDecision },
     /// A subagent started, as the child session `session_id`, answering
     /// the tool call `call_id`: the host logs the link, with who runs it
     /// and the backend's own id for it (R-SUB-7).
-    SubagentStarted {
-        call_id: String,
-        session_id: String,
-        description: String,
-        agent: Option<String>,
-        model: ModelRef,
-        ran_by: crate::protocol::RanBy,
-        backend_id: Option<String>,
-    },
+    SubagentStarted { call_id: String, session_id: String, description: String, agent: Option<String>, model: ModelRef, ran_by: crate::protocol::RanBy, backend_id: Option<String> },
     /// How close the instance is to its rate or usage limit, as its
     /// provider just said (R-INST-6).
     Limits(LimitStatus),
     /// Who a backend's instance is signed in as, and the models it listed
     /// when it started: the host saves both beside the usage (R-ROLL-2).
-    Account {
-        login: Option<String>,
-        models: Vec<String>,
-    },
+    Account { login: Option<String>, models: Vec<String> },
     /// A backend was brought up to date with turns it did not run
     /// (R-SWITCH-2, R-INST-4): how, and exactly what it was sent. Reported
     /// before the turn's `Context`, so the context record carries it.
-    Handoff {
-        how: HandoffKind,
-        from_instance: Option<String>,
-        summarized_turns: u32,
-        recent_turns: u32,
-        fell_back: Option<String>,
-        text: String,
-    },
+    Handoff { how: HandoffKind, from_instance: Option<String>, summarized_turns: u32, recent_turns: u32, fell_back: Option<String>, text: String },
     /// The agents a backend runs by itself, whole, when the list changed:
     /// the host sends them on as `backend.agents`.
-    BackendAgents {
-        agents: Vec<BackendAgent>,
-    },
+    BackendAgents { agents: Vec<BackendAgent> },
     /// Between turns only, through `Idle`: the backend began a turn by
     /// itself, and it waits for `Command::Continue` (`turn.unprompted`).
-    Unprompted {
-        reason: String,
-    },
+    Unprompted { reason: String },
     /// Through `Idle` only: a turn took the process from between turns.
     /// What was said through `Idle` before it came before the turn's
     /// events; what is said after it comes after them, the turn over.
@@ -169,14 +107,7 @@ pub enum EngineEvent {
     /// background, outliving the turn. Its `BackendChild` events follow,
     /// the prompt first, then its `BackendChildEnded`; in a turn's stream
     /// or, between turns, through `Idle`.
-    BackendChildStarted {
-        task_id: String,
-        call_id: String,
-        description: String,
-        agent: Option<String>,
-        prompt: String,
-        background: bool,
-    },
+    BackendChildStarted { task_id: String, call_id: String, description: String, agent: Option<String>, prompt: String, background: bool },
     /// One event of that agent's own conversation, in order: its items,
     /// whole (a `ToolCall` completing is when its tool starts, the
     /// `ToolResult` when it ends; each item's started and completed come
@@ -184,30 +115,18 @@ pub enum EngineEvent {
     /// metered once, as the parent's `SubagentResponse`. Its `Approval` and
     /// `ApprovalResolved` too: a call it asks about is its own, sent under
     /// its session (R-SUB-9), and its `Progress`.
-    BackendChild {
-        task_id: String,
-        event: Box<EngineEvent>,
-    },
+    BackendChild { task_id: String, event: Box<EngineEvent> },
     /// Only inside `BackendChild`: the tokens the agent has used so far, as
     /// the backend counts them (Claude Code's `task_progress`), which its
     /// responses, carrying no usage, do not say.
-    Progress {
-        tokens: i64,
-    },
+    Progress { tokens: i64 },
     /// Only inside `BackendChild`, right before its `Approval`: the call
     /// the request `request_id` asks about (Claude Code's `tool_use_id`),
     /// whose clock starts again once it is answered.
-    AskedFor {
-        request_id: String,
-        call_id: String,
-    },
+    AskedFor { request_id: String, call_id: String },
     /// It ended, and nothing more of it follows: how, and why when the
     /// backend or gruntas said.
-    BackendChildEnded {
-        task_id: String,
-        status: crate::protocol::ChildState,
-        error: Option<String>,
-    },
+    BackendChildEnded { task_id: String, status: crate::protocol::ChildState, error: Option<String> },
 }
 
 /// A turn a backend began by itself, waiting for `Command::Continue`.
@@ -318,21 +237,13 @@ pub struct Steer {
 
 impl From<&str> for Steer {
     fn from(text: &str) -> Steer {
-        Steer {
-            text: text.to_string(),
-            images: Vec::new(),
-            origin: None,
-        }
+        Steer { text: text.to_string(), images: Vec::new(), origin: None }
     }
 }
 
 impl Steer {
     pub fn item(self) -> Item {
-        Item::UserText {
-            text: self.text,
-            images: self.images,
-            origin: self.origin,
-        }
+        Item::UserText { text: self.text, images: self.images, origin: self.origin }
     }
 
     /// What the engine reads: the raw text when no origin came with it
@@ -441,12 +352,7 @@ pub struct EngineError {
 
 impl EngineError {
     pub fn new(code: &str, message: impl Into<String>) -> EngineError {
-        EngineError {
-            code: code.into(),
-            message: message.into(),
-            status: 0,
-            resets_at_ms: None,
-        }
+        EngineError { code: code.into(), message: message.into(), status: 0, resets_at_ms: None }
     }
 
     pub fn with_status(self, status: u16) -> EngineError {
@@ -454,10 +360,7 @@ impl EngineError {
     }
 
     pub fn with_resets(self, resets_at_ms: Option<i64>) -> EngineError {
-        EngineError {
-            resets_at_ms,
-            ..self
-        }
+        EngineError { resets_at_ms, ..self }
     }
 
     /// The instance hit its rate or usage limit: the failure a switch to
@@ -467,12 +370,7 @@ impl EngineError {
     }
 
     pub fn info(&self) -> ErrorInfo {
-        ErrorInfo {
-            code: self.code.clone(),
-            message: self.message.clone(),
-            http_status: (self.status != 0).then_some(self.status),
-            resets_at_ms: self.resets_at_ms,
-        }
+        ErrorInfo { code: self.code.clone(), message: self.message.clone(), http_status: (self.status != 0).then_some(self.status), resets_at_ms: self.resets_at_ms }
     }
 }
 
@@ -490,11 +388,7 @@ pub trait Engine: Send + Sync {
     fn wire_api(&self) -> WireApi;
     /// Runs one turn to its end. Items produced before a failure were
     /// already sent and stay in the log.
-    fn run_turn<'a>(
-        &'a self,
-        ctx: TurnContext,
-        events: Events,
-    ) -> BoxFuture<'a, Result<TurnEnd, EngineError>>;
+    fn run_turn<'a>(&'a self, ctx: TurnContext, events: Events) -> BoxFuture<'a, Result<TurnEnd, EngineError>>;
     /// Lets go of whatever outlives a turn — a backend's process — cleanly,
     /// before the host goes away. Nothing, for an engine that keeps nothing.
     fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -516,14 +410,7 @@ pub trait Engine: Send + Sync {
     /// as its events say. A backend that cannot answers `not_stoppable`,
     /// with why.
     fn stop_task<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<(), EngineError>> {
-        Box::pin(async move {
-            Err(EngineError::new(
-                "not_stoppable",
-                format!(
-                    "this backend cannot stop one of its agents ({task_id}) alone — interrupt the session that started it to stop it with that turn"
-                ),
-            ))
-        })
+        Box::pin(async move { Err(EngineError::new("not_stoppable", format!("this backend cannot stop one of its agents ({task_id}) alone — interrupt the session that started it to stop it with that turn"))) })
     }
 }
 
@@ -554,10 +441,7 @@ pub fn estimate_tokens(text: &str) -> u64 {
 /// The tool definitions' estimated tokens, over the JSON a provider is sent
 /// for them.
 pub fn tools_tokens(tools: &[ToolDefinition]) -> u64 {
-    tools
-        .iter()
-        .map(|t| estimate_tokens(&serde_json::to_string(t).expect("a definition serializes")))
-        .sum()
+    tools.iter().map(|t| estimate_tokens(&serde_json::to_string(t).expect("a definition serializes"))).sum()
 }
 
 /// Runs every future to its end at once, and answers in their order: a
@@ -574,16 +458,10 @@ pub(crate) async fn join_all<T>(mut futs: Vec<BoxFuture<'_, T>>) -> Vec<T> {
                 }
             }
         }
-        if pending {
-            std::task::Poll::Pending
-        } else {
-            std::task::Poll::Ready(())
-        }
+        if pending { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
     })
     .await;
-    done.into_iter()
-        .map(|v| v.expect("every future finished"))
-        .collect()
+    done.into_iter().map(|v| v.expect("every future finished")).collect()
 }
 
 #[cfg(test)]
@@ -601,19 +479,11 @@ mod tests {
         assert!(!s.close_if_empty(), "steering waiting: the turn goes on");
         assert_eq!(texts(s.take()), ["first"]);
         assert!(s.close_if_empty(), "nothing waiting: the turn may end");
-        assert_eq!(
-            s.push("too late".into()),
-            Err("too late".into()),
-            "refused, and handed back"
-        );
+        assert_eq!(s.push("too late".into()), Err("too late".into()), "refused, and handed back");
         assert!(s.take().is_empty());
         let t = Steers::default();
         t.push("never read".into()).unwrap();
-        assert_eq!(
-            texts(t.close()),
-            ["never read"],
-            "a turn that stops early returns what it never took"
-        );
+        assert_eq!(texts(t.close()), ["never read"], "a turn that stops early returns what it never took");
         assert!(t.push("x".into()).is_err());
     }
 
@@ -624,28 +494,17 @@ mod tests {
     async fn r_steer_1_a_steer_pushed_before_the_wait_still_wakes_it() {
         let soon = std::time::Duration::from_millis(50);
         let s = Steers::default();
-        assert!(
-            tokio::time::timeout(soon, s.arrived()).await.is_err(),
-            "nothing pushed: no wake"
-        );
+        assert!(tokio::time::timeout(soon, s.arrived()).await.is_err(), "nothing pushed: no wake");
         s.push("between".into()).unwrap();
-        tokio::time::timeout(soon, s.arrived())
-            .await
-            .expect("pushed before the wait: woken at once");
-        assert!(
-            tokio::time::timeout(soon, s.arrived()).await.is_err(),
-            "one push, one wake"
-        );
+        tokio::time::timeout(soon, s.arrived()).await.expect("pushed before the wait: woken at once");
+        assert!(tokio::time::timeout(soon, s.arrived()).await.is_err(), "one push, one wake");
         let waiter = tokio::spawn({
             let s = s.clone();
             async move { s.arrived().await }
         });
         tokio::task::yield_now().await;
         s.push("during".into()).unwrap();
-        tokio::time::timeout(soon * 20, waiter)
-            .await
-            .expect("pushed during the wait: woken")
-            .unwrap();
+        tokio::time::timeout(soon * 20, waiter).await.expect("pushed during the wait: woken").unwrap();
         assert_eq!(s.take().len(), 2);
     }
 }

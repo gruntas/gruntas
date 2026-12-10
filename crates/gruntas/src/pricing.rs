@@ -60,16 +60,8 @@ impl Rates {
     /// model publishes none of its own; negative counts cost nothing.
     pub fn cost(&self, t: Tokens) -> f64 {
         let n = |x: i64| x.max(0) as f64 / 1e6;
-        let reasoning = if self.has_reasoning {
-            self.reasoning
-        } else {
-            self.output
-        };
-        n(t.input) * self.input
-            + n(t.output) * self.output
-            + n(t.cache_read) * self.cache_read
-            + n(t.cache_write) * self.cache_write
-            + n(t.reasoning) * reasoning
+        let reasoning = if self.has_reasoning { self.reasoning } else { self.output };
+        n(t.input) * self.input + n(t.output) * self.output + n(t.cache_read) * self.cache_read + n(t.cache_write) * self.cache_write + n(t.reasoning) * reasoning
     }
 }
 
@@ -88,15 +80,9 @@ impl Basis {
     /// The footnote a priced figure carries.
     pub fn note(&self) -> String {
         match self {
-            Basis::Cache {
-                fetched_at_ms: Some(ms),
-            } => format!("models.dev prices fetched {}", date_of(*ms)),
-            Basis::Cache {
-                fetched_at_ms: None,
-            } => "models.dev prices from the refreshed cache".into(),
-            Basis::Snapshot => {
-                format!("models.dev snapshot {SNAPSHOT_DATE} embedded in this build")
-            }
+            Basis::Cache { fetched_at_ms: Some(ms) } => format!("models.dev prices fetched {}", date_of(*ms)),
+            Basis::Cache { fetched_at_ms: None } => "models.dev prices from the refreshed cache".into(),
+            Basis::Snapshot => format!("models.dev snapshot {SNAPSHOT_DATE} embedded in this build"),
         }
     }
 }
@@ -107,23 +93,16 @@ pub fn basis_note(bases: &std::collections::BTreeSet<Basis>) -> String {
     if notes.is_empty() {
         return String::new();
     }
-    format!(
-        "priced at current rates ({}), not the rates in force at the time",
-        notes.join(" and ")
-    )
+    format!("priced at current rates ({}), not the rates in force at the time", notes.join(" and "))
 }
 
 fn date_of(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms)
-        .map(|t| t.strftime("%Y-%m-%d").to_string())
-        .unwrap_or_else(|_| "at an unknown date".into())
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.strftime("%Y-%m-%d").to_string()).unwrap_or_else(|_| "at an unknown date".into())
 }
 
 /// `cache/models.json` in gruntas's home; none without one.
 pub fn cache_path(env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
-    gruntas_api::home::dir(env)
-        .ok()
-        .map(|h| h.join(gruntas_api::home::CACHE).join("models.json"))
+    gruntas_api::home::dir(env).ok().map(|h| h.join(gruntas_api::home::CACHE).join("models.json"))
 }
 
 pub fn meta_path(cache: &Path) -> PathBuf {
@@ -142,11 +121,7 @@ pub fn price(env: &dyn Fn(&str) -> String, provider: &str, model: &str) -> Optio
 }
 
 /// `price`, and which of the two sources answered.
-pub fn price_with_basis(
-    env: &dyn Fn(&str) -> String,
-    provider: &str,
-    model: &str,
-) -> Option<(Rates, Basis)> {
+pub fn price_with_basis(env: &dyn Fn(&str) -> String, provider: &str, model: &str) -> Option<(Rates, Basis)> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     let (cache, embedded) = loaded.get_or_insert_with(|| {
         let cache = cache_path(env).and_then(|p| {
@@ -159,12 +134,7 @@ pub fn price_with_basis(
     if let Some((table, fetched)) = cache
         && let Some(r) = table.get(&key)
     {
-        return Some((
-            *r,
-            Basis::Cache {
-                fetched_at_ms: *fetched,
-            },
-        ));
+        return Some((*r, Basis::Cache { fetched_at_ms: *fetched }));
     }
     embedded.get(&key).map(|r| (*r, Basis::Snapshot))
 }
@@ -183,37 +153,19 @@ fn parse_rates(raw: &[u8]) -> Option<Table> {
     let top: HashMap<String, &RawValue> = serde_json::from_slice(raw).ok()?;
     let mut out = Table::new();
     for (provider, fields) in top {
-        let Ok(fields) = serde_json::from_str::<HashMap<String, &RawValue>>(fields.get()) else {
-            continue;
-        };
+        let Ok(fields) = serde_json::from_str::<HashMap<String, &RawValue>>(fields.get()) else { continue };
         let full: Vec<(String, Map<String, Value>)> = fields
             .get("models")
             .and_then(|m| serde_json::from_str::<HashMap<String, &RawValue>>(m.get()).ok())
             .map(|models| {
                 models
                     .into_iter()
-                    .filter_map(|(m, v)| {
-                        Some((
-                            m,
-                            serde_json::from_str::<FullModel>(v.get())
-                                .ok()?
-                                .cost
-                                .filter(|c| !c.is_empty())?,
-                        ))
-                    })
+                    .filter_map(|(m, v)| Some((m, serde_json::from_str::<FullModel>(v.get()).ok()?.cost.filter(|c| !c.is_empty())?)))
                     .collect()
             })
             .unwrap_or_default();
         let entries: Vec<(String, Map<String, Value>)> = if full.is_empty() {
-            fields
-                .iter()
-                .filter_map(|(m, v)| {
-                    Some((
-                        m.clone(),
-                        serde_json::from_str::<Map<String, Value>>(v.get()).ok()?,
-                    ))
-                })
-                .collect()
+            fields.iter().filter_map(|(m, v)| Some((m.clone(), serde_json::from_str::<Map<String, Value>>(v.get()).ok()?))).collect()
         } else {
             full
         };
@@ -267,28 +219,16 @@ pub fn refresh(env: &dyn Fn(&str) -> String, url: &str) -> Result<Outcome, Strin
 
 /// `refresh` bounded by `timeout`: sync's is tighter, since a scheduled sync
 /// is not a place to wait on a slow network.
-pub fn refresh_within(
-    env: &dyn Fn(&str) -> String,
-    url: &str,
-    timeout: Duration,
-) -> Result<Outcome, String> {
+pub fn refresh_within(env: &dyn Fn(&str) -> String, url: &str, timeout: Duration) -> Result<Outcome, String> {
     let path = cache_path(env).ok_or("pricing: no cache directory in environment")?;
     // The ETag is only worth sending for a cache that still holds prices: a
     // 304 against a deleted or corrupt file would confirm prices nobody has.
-    let etag = if cache_readable(&path) {
-        load_etag(&path)
-    } else {
-        String::new()
-    };
+    let etag = if cache_readable(&path) { load_etag(&path) } else { String::new() };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .http_status_as_error(false)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into();
     let mut req = agent.get(if url.is_empty() { MODELS_URL } else { url });
@@ -299,68 +239,36 @@ pub fn refresh_within(
         Ok(res) => res,
         // The transport error names an errno that differs by platform; the
         // news is the same.
-        Err(_) => {
-            return Ok(Outcome::Unreachable(
-                "models.dev could not be reached".into(),
-            ));
-        }
+        Err(_) => return Ok(Outcome::Unreachable("models.dev could not be reached".into())),
     };
     match res.status().as_u16() {
         304 if !etag.is_empty() => {
-            stamp_meta(&path, &etag)
-                .map_err(|e| format!("pricing: stamp {}: {e}", meta_path(&path).display()))?;
+            stamp_meta(&path, &etag).map_err(|e| format!("pricing: stamp {}: {e}", meta_path(&path).display()))?;
             Ok(Outcome::Unchanged)
         }
         200 => {
-            let new_etag = sanitize_etag(
-                res.headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default(),
-            );
+            let new_etag = sanitize_etag(res.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or_default());
             let mut body = Vec::new();
-            if std::io::Read::read_to_end(
-                &mut std::io::Read::take(res.body_mut().as_reader(), MAX_BODY + 1),
-                &mut body,
-            )
-            .is_err()
+            if std::io::Read::read_to_end(&mut std::io::Read::take(res.body_mut().as_reader(), MAX_BODY + 1), &mut body).is_err()
                 || body.len() as u64 > MAX_BODY
             {
-                return Ok(Outcome::Unreachable(
-                    "models.dev answered with a body gruntas could not read".into(),
-                ));
+                return Ok(Outcome::Unreachable("models.dev answered with a body gruntas could not read".into()));
             }
             if parse_rates(&body).is_none_or(|t| t.is_empty()) {
-                return Ok(Outcome::Unreachable(
-                    "models.dev answered with something that is not a price file".into(),
-                ));
+                return Ok(Outcome::Unreachable("models.dev answered with something that is not a price file".into()));
             }
-            write_atomic(&path, &body)
-                .map_err(|e| format!("pricing: write {}: {e}", path.display()))?;
-            stamp_meta(
-                &path,
-                if new_etag.is_empty() {
-                    &etag
-                } else {
-                    &new_etag
-                },
-            )
-            .map_err(|e| format!("pricing: stamp {}: {e}", meta_path(&path).display()))?;
+            write_atomic(&path, &body).map_err(|e| format!("pricing: write {}: {e}", path.display()))?;
+            stamp_meta(&path, if new_etag.is_empty() { &etag } else { &new_etag }).map_err(|e| format!("pricing: stamp {}: {e}", meta_path(&path).display()))?;
             *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
             Ok(Outcome::Refreshed)
         }
-        s => Ok(Outcome::Unreachable(format!(
-            "models.dev answered HTTP {s}"
-        ))),
+        s => Ok(Outcome::Unreachable(format!("models.dev answered HTTP {s}"))),
     }
 }
 
 /// Whether the cache file holds prices at all.
 fn cache_readable(cache: &Path) -> bool {
-    std::fs::read(cache)
-        .ok()
-        .and_then(|raw| parse_rates(&raw))
-        .is_some_and(|t| !t.is_empty())
+    std::fs::read(cache).ok().and_then(|raw| parse_rates(&raw)).is_some_and(|t| !t.is_empty())
 }
 
 /// How old the prices are.
@@ -377,15 +285,11 @@ pub enum Freshness {
 
 impl Freshness {
     pub fn of(env: &dyn Fn(&str) -> String) -> Freshness {
-        let Some(cache) = cache_path(env).filter(|p| p.exists()) else {
-            return Freshness::SnapshotOnly;
-        };
+        let Some(cache) = cache_path(env).filter(|p| p.exists()) else { return Freshness::SnapshotOnly };
         if !cache_readable(&cache) {
             return Freshness::Unreadable;
         }
-        Freshness::Cache {
-            fetched_at_ms: fetched_at_ms(&cache),
-        }
+        Freshness::Cache { fetched_at_ms: fetched_at_ms(&cache) }
     }
 
     pub fn fetched_at_ms(&self) -> Option<i64> {
@@ -398,30 +302,17 @@ impl Freshness {
     /// Whole days since the last fetch; none when unknown, or when the fetch
     /// is in the future — a clock that is off, which no age describes.
     pub fn age_days(&self, now_ms: i64) -> Option<i64> {
-        self.fetched_at_ms()
-            .filter(|f| *f <= now_ms)
-            .map(|f| (now_ms - f) / 86_400_000)
+        self.fetched_at_ms().filter(|f| *f <= now_ms).map(|f| (now_ms - f) / 86_400_000)
     }
 
     /// "models.dev prices fetched 2026-09-10, 15 days ago", or what answers instead.
     pub fn describe(&self, now_ms: i64) -> String {
         match self {
-            Freshness::SnapshotOnly => format!(
-                "no price cache — prices come from the models.dev snapshot {SNAPSHOT_DATE} embedded in this build"
-            ),
-            Freshness::Unreadable => format!(
-                "the price cache holds no prices — the models.dev snapshot {SNAPSHOT_DATE} embedded in this build prices everything"
-            ),
-            Freshness::Cache {
-                fetched_at_ms: None,
-            } => "a price cache of unknown age — its fetch time was not recorded".into(),
-            Freshness::Cache {
-                fetched_at_ms: Some(ms),
-            } => match self.age_days(now_ms) {
-                None => format!(
-                    "models.dev prices fetched {}, which is in the future — this machine's clock is off",
-                    date_of(*ms)
-                ),
+            Freshness::SnapshotOnly => format!("no price cache — prices come from the models.dev snapshot {SNAPSHOT_DATE} embedded in this build"),
+            Freshness::Unreadable => format!("the price cache holds no prices — the models.dev snapshot {SNAPSHOT_DATE} embedded in this build prices everything"),
+            Freshness::Cache { fetched_at_ms: None } => "a price cache of unknown age — its fetch time was not recorded".into(),
+            Freshness::Cache { fetched_at_ms: Some(ms) } => match self.age_days(now_ms) {
+                None => format!("models.dev prices fetched {}, which is in the future — this machine's clock is off", date_of(*ms)),
                 Some(0) => format!("models.dev prices fetched {}, today", date_of(*ms)),
                 Some(1) => format!("models.dev prices fetched {}, 1 day ago", date_of(*ms)),
                 Some(d) => format!("models.dev prices fetched {}, {d} days ago", date_of(*ms)),
@@ -446,17 +337,14 @@ fn load_etag(cache: &Path) -> String {
 
 /// An ETag is visible ASCII and bounded, or it is not replayed.
 fn sanitize_etag(etag: &str) -> String {
-    if etag.is_empty() || etag.len() > MAX_ETAG || !etag.bytes().all(|b| (0x21..=0x7e).contains(&b))
-    {
+    if etag.is_empty() || etag.len() > MAX_ETAG || !etag.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         return String::new();
     }
     etag.to_string()
 }
 
 fn stamp_meta(cache: &Path, etag: &str) -> std::io::Result<()> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let meta = serde_json::json!({ "etag": etag, "fetched_at_ms": now });
     write_atomic(&meta_path(cache), format!("{meta}\n").as_bytes())
 }
@@ -479,30 +367,14 @@ mod tests {
     fn both_price_shapes_parse_and_reasoning_falls_back_to_output() {
         let snapshot = parse_rates(EMBEDDED.as_bytes()).unwrap();
         assert!(snapshot.contains_key(&("anthropic".into(), "claude-sonnet-4-6".into())));
-        let full = parse_rates(
-            br#"{"p":{"models":{"m":{"cost":{"input":1,"output":2,"reasoning":null}}}}}"#,
-        )
-        .unwrap();
+        let full = parse_rates(br#"{"p":{"models":{"m":{"cost":{"input":1,"output":2,"reasoning":null}}}}}"#).unwrap();
         let r = full[&("p".into(), "m".into())];
         assert!(!r.has_reasoning);
-        let cost = r.cost(Tokens {
-            input: 1_000_000,
-            output: 500_000,
-            reasoning: 500_000,
-            cache_read: -5,
-            ..Tokens::default()
-        });
+        let cost = r.cost(Tokens { input: 1_000_000, output: 500_000, reasoning: 500_000, cache_read: -5, ..Tokens::default() });
         assert!((cost - 3.0).abs() < 1e-9);
         assert!(parse_rates(b"not json").is_none());
-        let bad_neighbours = parse_rates(
-            br#"{"p":{"models":{"m":{"cost":{"input":1}},"n":null,"o":{"cost":"free"}}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            bad_neighbours.len(),
-            1,
-            "a bad entry costs itself, not its provider"
-        );
+        let bad_neighbours = parse_rates(br#"{"p":{"models":{"m":{"cost":{"input":1}},"n":null,"o":{"cost":"free"}}}}"#).unwrap();
+        assert_eq!(bad_neighbours.len(), 1, "a bad entry costs itself, not its provider");
         assert_eq!(sanitize_etag("W/\"abc\""), "W/\"abc\"");
         assert_eq!(sanitize_etag("bad etag"), "");
     }

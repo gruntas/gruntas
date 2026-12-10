@@ -81,15 +81,25 @@ fn state(l: &PeopleList) -> Value {
     })
 }
 
+/// Every field of a cluster record, as the file writes it.
+fn record_json(r: &gruntas_core::cluster::Record) -> Value {
+    json!({"workspace": r.workspace, "cluster": r.cluster, "machine": hex(&r.machine.0), "revision": r.revision,
+        "state": match r.state { gruntas_core::cluster::State::In => "in", gruntas_core::cluster::State::Left => "left" },
+        "slots": r.slots, "instances": r.instances, "time": r.time, "owner": hex(&r.owner), "signer": hex(&r.signer.0)})
+}
+
 #[test]
 fn cl01_the_valid_list_verifies_to_its_state_and_every_link_chains() {
     let v = vectors();
     let cs: Vec<Chain> = chains(&v).into_iter().map(|(_, c)| c).collect();
     let es = entries(&v["list"]);
-    let l = PeopleList::verify(&es, None, &cs).unwrap();
+    let ws = v["state"]["workspace"].as_str().unwrap();
+    let l = PeopleList::verify(&es, None, &cs, ws).unwrap();
     assert_eq!(state(&l), v["state"]);
+    // Another workspace's reader refuses it.
+    assert_eq!(PeopleList::verify(&es, None, &cs, "ws_other").unwrap_err().code(), "unchained");
     // Pinned at its own head, at an earlier entry, and extended one by one.
-    assert_eq!(PeopleList::verify(&es, Some(l.head()), &cs).unwrap(), l);
+    assert_eq!(PeopleList::verify(&es, Some(l.head()), &cs, ws).unwrap(), l);
     assert!(
         PeopleList::verify(
             &es,
@@ -97,11 +107,12 @@ fn cl01_the_valid_list_verifies_to_its_state_and_every_link_chains() {
                 seq: 3,
                 hash: es[3].hash()
             }),
-            &cs
+            &cs,
+            ws
         )
         .is_ok()
     );
-    let mut grown = PeopleList::verify(&es[..1], None, &cs).unwrap();
+    let mut grown = PeopleList::verify(&es[..1], None, &cs, ws).unwrap();
     for (i, e) in es.iter().enumerate().skip(1) {
         let (seq, prev) = people_list::link(&e.bytes).unwrap();
         assert_eq!((seq, prev), (i as u64, es[i - 1].hash()), "entry {i}");
@@ -112,6 +123,9 @@ fn cl01_the_valid_list_verifies_to_its_state_and_every_link_chains() {
     // Freshness reads the head's time.
     assert!(!l.stale(l.time() + people_list::STALE_AFTER));
     assert!(l.stale(l.time() + people_list::STALE_AFTER + 1));
+    // A head dated far ahead of the reader's clock is not fresh either.
+    assert!(!l.stale(l.time() - people_list::CLOCK_SKEW));
+    assert!(l.stale(l.time() - people_list::CLOCK_SKEW - 1));
     // The default cluster is everyone on the list; a named one its people.
     let carol: [u8; 32] = unhex(&v["state"]["people"][2]["root"]).try_into().unwrap();
     let bob: [u8; 32] = unhex(&v["state"]["people"][1]["root"]).try_into().unwrap();
@@ -127,7 +141,8 @@ fn cl01_every_refused_list_is_refused_with_its_own_code() {
     let cs: Vec<Chain> = chains(&v).into_iter().map(|(_, c)| c).collect();
     let mut codes = std::collections::BTreeSet::new();
     for c in v["refusals"].as_array().unwrap() {
-        let got = PeopleList::verify(&entries(&c["entries"]), pin(&c["pin"]), &cs);
+        let ws = v["state"]["workspace"].as_str().unwrap();
+        let got = PeopleList::verify(&entries(&c["entries"]), pin(&c["pin"]), &cs, ws);
         let want = c["code"].as_str().unwrap();
         assert_eq!(
             got.as_ref().map_err(|e| e.code()).err(),
@@ -168,33 +183,7 @@ fn cl01_every_cluster_record_verifies_or_is_refused_with_its_own_code() {
         match c["expect"].as_str().unwrap() {
             "ok" => {
                 let r = got.unwrap_or_else(|e| panic!("{}: {e}", c["case"]));
-                let want = &c["record"];
-                assert_eq!(
-                    (
-                        r.workspace.as_str(),
-                        r.cluster.as_str(),
-                        r.revision,
-                        r.slots
-                    ),
-                    (
-                        want["workspace"].as_str().unwrap(),
-                        want["cluster"].as_str().unwrap(),
-                        want["revision"].as_u64().unwrap(),
-                        want["slots"].as_u64().unwrap() as u32
-                    ),
-                    "{}",
-                    c["case"]
-                );
-                assert_eq!(
-                    r.instances,
-                    want["instances"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|i| i.as_str().unwrap())
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(hex(&r.machine.0), want["machine"].as_str().unwrap());
+                assert_eq!(record_json(&r), c["record"], "{}", c["case"]);
             }
             code => assert_eq!(got.map_err(|e| e.code).err(), Some(code), "{}", c["case"]),
         }
@@ -331,6 +320,7 @@ mod native {
                 Person {
                     root: self.root(),
                     epoch: 1,
+                    device_seq: self.chain.head().seq,
                     user: format!("user_{}", self.name),
                     name: self.name[..1].to_uppercase() + &self.name[1..],
                 }
@@ -356,8 +346,9 @@ mod native {
             let mut alice = Who::new(1, "alice");
             alice.add(2, "laptop");
             alice.remove(1);
-            let (bob, carol, dave) = (
-                Who::new(3, "bob"),
+            let mut bob = Who::new(3, "bob");
+            bob.add(6, "laptop");
+            let (carol, dave) = (
                 Who::new(4, "carol"),
                 Who::new(5, "dave"),
             );
@@ -386,7 +377,7 @@ mod native {
             // Started while alice's device list was at entry 0.
             let (_, start) = PeopleList::start(
                 WS,
-                a.person(),
+                Person { device_seq: 0, ..a.person() },
                 &Chain::verify(&a.entries[..1], None).unwrap(),
                 a.devs[0].id(),
                 &a.devs[0].signing,
@@ -398,17 +389,17 @@ mod native {
                 (Change::Add(b.person()), a, 1, 1),
                 (Change::Add(w.carol.person()), a, 0, 1),
                 (Change::AdminOn(b.root()), a, 0, 1),
-                (Change::CreateCluster("design".into()), b, 0, 0),
-                (Change::ClusterAdd("design".into(), w.carol.root()), b, 0, 0),
-                (Change::ClusterAdd("design".into(), b.root()), b, 0, 0),
-                (Change::ClusterRemove("design".into(), b.root()), b, 0, 0),
+                (Change::CreateCluster("design".into()), b, 0, 1),
+                (Change::ClusterAdd("design".into(), w.carol.root()), b, 0, 1),
+                (Change::ClusterAdd("design".into(), b.root()), b, 0, 1),
+                (Change::ClusterRemove("design".into(), b.root()), b, 0, 1),
                 (Change::AdminOff(b.root()), a, 0, 2),
                 (Change::Add(w.dave.person()), a, 0, 2),
                 (Change::Remove(w.dave.root()), a, 0, 2),
                 (Change::Refresh, a, 0, 2),
             ];
             for (i, (change, who, dev, seq)) in steps.into_iter().enumerate() {
-                let l = PeopleList::verify(&es, None, &w.chains).unwrap();
+                let l = PeopleList::verify(&es, None, &w.chains, WS).unwrap();
                 es.push(
                     l.next_entry(change, who.signer(dev, seq), T + 10 * (i as u64 + 1))
                         .sign(&who.devs[dev].signing)
@@ -428,7 +419,7 @@ mod native {
             dev: usize,
             seq: u64,
         ) -> Vec<SignedEntry> {
-            let l = PeopleList::verify(&es[..prefix], None, &w.chains).unwrap();
+            let l = PeopleList::verify(&es[..prefix], None, &w.chains, WS).unwrap();
             let mut out = es[..prefix].to_vec();
             out.push(
                 l.next_entry(change, who.signer(dev, seq), T + 1000)
@@ -456,7 +447,7 @@ mod native {
                 Change::ClusterAdd("design".into(), a.root()),
                 b,
                 0,
-                0,
+                1,
             );
             cases.push((
                 "another entry at the pinned seq: a fork",
@@ -472,7 +463,7 @@ mod native {
             ));
             cases.push((
                 "an admin who is not the owner makes an admin",
-                then(w, es, 4, Change::AdminOn(c.root()), b, 0, 0),
+                then(w, es, 4, Change::AdminOn(c.root()), b, 0, 1),
                 Value::Null,
                 "not_admin",
             ));
@@ -496,7 +487,7 @@ mod native {
             let mut skip = es[..3].to_vec();
             skip.push(es[4].clone());
             cases.push(("an entry that skips one", skip, Value::Null, "unchained"));
-            let l2 = PeopleList::verify(&es[..2], None, &w.chains).unwrap();
+            let l2 = PeopleList::verify(&es[..2], None, &w.chains, WS).unwrap();
             let mut bad_prev = l2.next_entry(Change::Add(c.person()), a.signer(0, 1), T + 1000);
             bad_prev.prev = [0x55; 32];
             cases.push((
@@ -584,7 +575,32 @@ mod native {
             ));
             cases.push((
                 "the owner is removed",
-                then(w, es, 4, Change::Remove(a.root()), b, 0, 0),
+                then(w, es, 4, Change::Remove(a.root()), a, 0, 1),
+                Value::Null,
+                "invalid",
+            ));
+            cases.push((
+                "an admin who is not the owner removes an admin",
+                then(w, es, 4, Change::Remove(a.root()), b, 0, 1),
+                Value::Null,
+                "not_admin",
+            ));
+            cases.push((
+                "a new admin signs below the device seq they were added at",
+                then(w, es, 4, Change::Refresh, b, 0, 0),
+                Value::Null,
+                "unknown_signer",
+            ));
+            let l3 = PeopleList::verify(&es[..3], None, &w.chains, WS).unwrap();
+            cases.push((
+                "an entry dated before the one it follows",
+                [es[..3].to_vec(), vec![l3.next_entry(Change::Refresh, a.signer(0, 1), T).sign(&a.devs[0].signing).unwrap()]].concat(),
+                Value::Null,
+                "invalid",
+            ));
+            cases.push((
+                "a registry user already on the list, under another device list",
+                then(w, es, 3, Change::Add(Person { user: "user_bob".into(), ..mallory.person() }), a, 0, 1),
                 Value::Null,
                 "invalid",
             ));
@@ -603,7 +619,7 @@ mod native {
                     Change::ClusterAdd("ops".into(), c.root()),
                     b,
                     0,
-                    0,
+                    1,
                 ),
                 Value::Null,
                 "invalid",
@@ -642,7 +658,7 @@ mod native {
             let wire = |case: &str, r: &Record, by: &SigningKey, against: &str, expect: &str| {
                 let s = r.sign(by).unwrap();
                 json!({"case": case, "bytes": hex(&s.bytes), "signature": hex(&s.signature), "verifiedAgainst": against, "expect": expect,
-                    "record": {"workspace": r.workspace, "cluster": r.cluster, "machine": hex(&r.machine.0), "revision": r.revision, "slots": r.slots, "instances": r.instances}})
+                    "record": record_json(r)})
             };
             let left = Record {
                 revision: 2,
@@ -734,13 +750,41 @@ mod native {
             );
             trailing["bytes"] = json!(format!("{}00", trailing["bytes"].as_str().unwrap()));
             out.push(trailing);
+            // Bytes no writer makes, laid out by hand: each refused before
+            // its signature is looked at, so it carries none that verifies.
+            let raw = |r: &Record, state: u8, instances: &[&str]| {
+                let text = |b: &mut Vec<u8>, t: &str| {
+                    b.extend_from_slice(&(t.len() as u16).to_be_bytes());
+                    b.extend_from_slice(t.as_bytes());
+                };
+                let mut b = vec![1];
+                text(&mut b, &r.workspace);
+                text(&mut b, &r.cluster);
+                b.extend_from_slice(&r.machine.0);
+                b.extend_from_slice(&r.revision.to_be_bytes());
+                b.push(state);
+                b.extend_from_slice(&r.slots.to_be_bytes());
+                b.push(instances.len() as u8);
+                instances.iter().for_each(|i| text(&mut b, i));
+                b.extend_from_slice(&r.time.to_be_bytes());
+                b.extend_from_slice(&r.owner);
+                b.extend_from_slice(&r.signer.0);
+                b
+            };
+            let mut hand = |case: &str, bytes: Vec<u8>, expect: &str| out.push(json!({"case": case, "bytes": hex(&bytes), "signature": hex(&[0; 64]), "verifiedAgainst": "alice", "expect": expect}));
+            assert_eq!(raw(&base, 1, &["openrouter", "work-api"]), base.encode().unwrap(), "the hand layout is the record's");
+            hand("a machine that left still sharing slots", raw(&Record { slots: 2, ..base.clone() }, 2, &[]), "invalid");
+            hand("its instances out of order", raw(&base, 1, &["work-api", "openrouter"]), "invalid");
+            hand("revision 0", raw(&Record { revision: 0, ..base.clone() }, 1, &["work-api"]), "invalid");
+            hand("a cluster named like default's", raw(&Record { cluster: "Design".into(), ..base.clone() }, 1, &["work-api"]), "invalid");
+            hand("an unknown state", raw(&base, 3, &[]), "malformed");
             out
         }
 
         pub fn vectors() -> Value {
             let w = world();
             let es = valid(&w);
-            let l = PeopleList::verify(&es, None, &w.chains).unwrap();
+            let l = PeopleList::verify(&es, None, &w.chains, WS).unwrap();
             let chains: serde_json::Map<String, Value> = [&w.alice, &w.bob, &w.carol, &w.dave]
                 .iter()
                 .map(|p| (p.name.to_string(), json!(p.entries.iter().map(|e| json!({"bytes": hex(&e.bytes), "signatures": hex(&e.signatures_bytes())})).collect::<Vec<_>>())))

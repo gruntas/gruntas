@@ -85,21 +85,10 @@ pub fn segment(record: Option<&AssistantRecord>, notebook: Option<&Notebook>) ->
     let record = record.filter(|r| r.current().is_some())?;
     let n = notebook?;
     let c = &n.counts;
-    let mut text = format!(
-        "{} waiting on you · {} answered by rules",
-        c.open_decisions, c.rule_answers
-    );
-    let mut tone = if c.open_decisions > 0 {
-        Tone::Plain
-    } else {
-        Tone::Dim
-    };
+    let mut text = format!("{} waiting on you · {} answered by rules", c.open_decisions, c.rule_answers);
+    let mut tone = if c.open_decisions > 0 { Tone::Plain } else { Tone::Dim };
     if c.failed_lists > 0 {
-        text += &format!(
-            " · {} {} failed",
-            c.failed_lists,
-            if c.failed_lists == 1 { "list" } else { "lists" }
-        );
+        text += &format!(" · {} {} failed", c.failed_lists, if c.failed_lists == 1 { "list" } else { "lists" });
         tone = Tone::Error;
     }
     if n.pause.as_ref().is_some_and(|p| !pause_lifted(p, record)) {
@@ -120,23 +109,12 @@ pub fn keep(dir: &Path, segment: Option<&Segment>, now: Timestamp) {
         let _ = std::fs::remove_file(&path);
         return;
     };
-    let held = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
-    let fresh = |k: &Kept| {
-        k.at.parse::<Timestamp>()
-            .is_ok_and(|at| at <= now && now.duration_since(at) < FRESH)
-    };
+    let held = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+    let fresh = |k: &Kept| k.at.parse::<Timestamp>().is_ok_and(|at| at <= now && now.duration_since(at) < FRESH);
     if held.is_some_and(|k| k.text == s.text && k.tone == s.tone && fresh(&k)) {
         return;
     }
-    let Ok(json) = serde_json::to_vec(&Kept {
-        text: s.text.clone(),
-        tone: s.tone,
-        at: now.to_string(),
-    }) else {
-        return;
-    };
+    let Ok(json) = serde_json::to_vec(&Kept { text: s.text.clone(), tone: s.tone, at: now.to_string() }) else { return };
     let _ = crate::daemon::registry::write_private(dir, FILE, &json);
 }
 
@@ -146,92 +124,31 @@ mod tests {
     use gruntas_client::assistant::{Designation, Pause, PauseReason, StatusCounts};
 
     fn on() -> AssistantRecord {
-        let d = Designation {
-            device: "aa".into(),
-            account: "claude:work".into(),
-            harness: None,
-            epoch: 1,
-            previous: None,
-            reach: Vec::new(),
-            lease_start: "2026-11-20T00:00:00Z".into(),
-            brief: "08:30".into(),
-        };
-        AssistantRecord {
-            epoch: 1,
-            designation: Some(d),
-            ..AssistantRecord::default()
-        }
+        let d = Designation { device: "aa".into(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: Vec::new(), lease_start: "2026-11-20T00:00:00Z".into(), brief: "08:30".into() };
+        AssistantRecord { epoch: 1, designation: Some(d), ..AssistantRecord::default() }
     }
 
     fn counted(open: u32, rules: u32, failed: u32) -> Notebook {
-        Notebook {
-            counts: StatusCounts {
-                open_decisions: open,
-                rule_answers: rules,
-                failed_lists: failed,
-                at: None,
-            },
-            ..Notebook::default()
-        }
+        Notebook { counts: StatusCounts { open_decisions: open, rule_answers: rules, failed_lists: failed, at: None }, ..Notebook::default() }
     }
 
     #[test]
     fn the_segment_counts_and_says_paused_and_failures() {
         let r = on();
         let s = segment(Some(&r), Some(&counted(3, 4, 0))).unwrap();
-        assert_eq!(
-            (s.text.as_str(), s.tone),
-            ("3 waiting on you · 4 answered by rules", Tone::Plain)
-        );
-        assert_eq!(
-            segment(Some(&r), Some(&counted(0, 0, 0))).unwrap().tone,
-            Tone::Dim
-        );
+        assert_eq!((s.text.as_str(), s.tone), ("3 waiting on you · 4 answered by rules", Tone::Plain));
+        assert_eq!(segment(Some(&r), Some(&counted(0, 0, 0))).unwrap().tone, Tone::Dim);
         let failed = segment(Some(&r), Some(&counted(1, 0, 2))).unwrap();
-        assert_eq!(
-            (failed.text.as_str(), failed.tone),
-            (
-                "1 waiting on you · 0 answered by rules · 2 lists failed",
-                Tone::Error
-            )
-        );
+        assert_eq!((failed.text.as_str(), failed.tone), ("1 waiting on you · 0 answered by rules · 2 lists failed", Tone::Error));
 
         let mut paused = counted(2, 50, 0);
-        paused.pause = Some(Pause {
-            reason: PauseReason::RuleAnswers,
-            since: "2026-11-29T10:00:00Z".into(),
-        });
+        paused.pause = Some(Pause { reason: PauseReason::RuleAnswers, since: "2026-11-29T10:00:00Z".into() });
         let s = segment(Some(&r), Some(&paused)).unwrap();
-        assert_eq!(
-            (s.text.as_str(), s.tone),
-            (
-                "2 waiting on you · 50 answered by rules · paused",
-                Tone::Warning
-            )
-        );
-        let resumed = AssistantRecord {
-            resumed_at: Some("2026-11-29T10:05:00Z".into()),
-            ..r.clone()
-        };
-        assert!(
-            !segment(Some(&resumed), Some(&paused))
-                .unwrap()
-                .text
-                .contains("paused"),
-            "a resume lifts it"
-        );
+        assert_eq!((s.text.as_str(), s.tone), ("2 waiting on you · 50 answered by rules · paused", Tone::Warning));
+        let resumed = AssistantRecord { resumed_at: Some("2026-11-29T10:05:00Z".into()), ..r.clone() };
+        assert!(!segment(Some(&resumed), Some(&paused)).unwrap().text.contains("paused"), "a resume lifts it");
 
-        assert_eq!(
-            segment(
-                Some(&AssistantRecord {
-                    epoch: 2,
-                    ..r.clone()
-                }),
-                Some(&paused)
-            ),
-            None,
-            "off"
-        );
+        assert_eq!(segment(Some(&AssistantRecord { epoch: 2, ..r.clone() }), Some(&paused)), None, "off");
         assert_eq!(segment(Some(&r), None), None, "no notebook yet");
         assert_eq!(segment(None, Some(&paused)), None);
     }
@@ -239,71 +156,26 @@ mod tests {
     #[test]
     fn changes_keep_the_counts_between_briefs() {
         use gruntas_client::host_command::ListChange;
-        let change = |event| Change {
-            session: "s".into(),
-            at: "2026-11-29T09:00:00Z".into(),
-            state: None,
-            summary: None,
-            list: Some(ListChange {
-                event,
-                project: "p".into(),
-                key: "k".into(),
-                title: "t".into(),
-                decision: None,
-            }),
-        };
+        let change = |event| Change { session: "s".into(), at: "2026-11-29T09:00:00Z".into(), state: None, summary: None, list: Some(ListChange { event, project: "p".into(), key: "k".into(), title: "t".into(), decision: None }) };
         let mut n = counted(1, 0, 0);
-        changed(
-            &mut n,
-            &[
-                change(ListEvent::DecisionOpened),
-                change(ListEvent::DecisionOpened),
-                change(ListEvent::DecisionAnswered),
-                change(ListEvent::ListFailed),
-                change(ListEvent::ListFinished),
-            ],
-        );
+        changed(&mut n, &[change(ListEvent::DecisionOpened), change(ListEvent::DecisionOpened), change(ListEvent::DecisionAnswered), change(ListEvent::ListFailed), change(ListEvent::ListFinished)]);
         assert_eq!((n.counts.open_decisions, n.counts.failed_lists), (2, 1));
-        changed(
-            &mut n,
-            &[
-                change(ListEvent::DecisionAnswered),
-                change(ListEvent::DecisionAnswered),
-                change(ListEvent::DecisionAnswered),
-            ],
-        );
+        changed(&mut n, &[change(ListEvent::DecisionAnswered), change(ListEvent::DecisionAnswered), change(ListEvent::DecisionAnswered)]);
         assert_eq!(n.counts.open_decisions, 0, "never below none");
     }
 
     #[test]
     fn the_file_is_written_when_it_changes_or_ages_and_removed_with_no_segment() {
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-assistant-status-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-assistant-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let s = Segment {
-            text: "1 waiting on you · 0 answered by rules".into(),
-            tone: Tone::Plain,
-        };
+        let s = Segment { text: "1 waiting on you · 0 answered by rules".into(), tone: Tone::Plain };
         let t0: Timestamp = "2026-11-29T09:00:00Z".parse().unwrap();
         keep(&dir, Some(&s), t0);
-        assert_eq!(
-            std::fs::read_to_string(dir.join(FILE)).unwrap(),
-            r#"{"text":"1 waiting on you · 0 answered by rules","tone":"plain","at":"2026-11-29T09:00:00Z"}"#
-        );
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), r#"{"text":"1 waiting on you · 0 answered by rules","tone":"plain","at":"2026-11-29T09:00:00Z"}"#);
         keep(&dir, Some(&s), t0 + SignedDuration::from_secs(30));
-        assert!(
-            std::fs::read_to_string(dir.join(FILE))
-                .unwrap()
-                .contains("09:00:00Z"),
-            "unchanged and fresh: not written"
-        );
+        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("09:00:00Z"), "unchanged and fresh: not written");
         keep(&dir, Some(&s), t0 + FRESH);
-        assert!(
-            std::fs::read_to_string(dir.join(FILE))
-                .unwrap()
-                .contains("09:01:00Z"),
-            "written again once it ages"
-        );
+        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("09:01:00Z"), "written again once it ages");
         keep(&dir, None, t0);
         assert!(!dir.join(FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);

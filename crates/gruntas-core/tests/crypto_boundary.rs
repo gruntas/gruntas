@@ -23,62 +23,17 @@ use std::process::Command;
 /// signatures, KEMs, whole protocol stacks and C-library bindings).
 const CRYPTO: &[&str] = &[
     // HPKE and its KEM
-    "hpke",
-    "hpke-rs",
-    "x25519-dalek",
-    "curve25519-dalek",
-    "x-wing",
-    "ml-kem",
-    "kyber",
+    "hpke", "hpke-rs", "x25519-dalek", "curve25519-dalek", "x-wing", "ml-kem", "kyber",
     // AEADs and ciphers
-    "aead",
-    "chacha20poly1305",
-    "chacha20",
-    "poly1305",
-    "xsalsa20poly1305",
-    "crypto_box",
-    "crypto_secretbox",
-    "aes",
-    "aes-gcm",
-    "aes-gcm-siv",
-    "aes-siv",
-    "ccm",
-    "cipher",
+    "aead", "chacha20poly1305", "chacha20", "poly1305", "xsalsa20poly1305", "crypto_box", "crypto_secretbox",
+    "aes", "aes-gcm", "aes-gcm-siv", "aes-siv", "ccm", "cipher",
     // MACs and KDFs
-    "hkdf",
-    "hmac",
-    "blake3",
-    "argon2",
-    "scrypt",
-    "pbkdf2",
+    "hkdf", "hmac", "blake3", "argon2", "scrypt", "pbkdf2",
     // Signatures and curves
-    "ed25519",
-    "ed25519-dalek",
-    "ecdsa",
-    "p256",
-    "p384",
-    "p521",
-    "k256",
-    "rsa",
+    "ed25519", "ed25519-dalek", "ecdsa", "p256", "p384", "p521", "k256", "rsa",
     // Protocols and whole libraries
-    "snow",
-    "spake2",
-    "age",
-    "sodiumoxide",
-    "libsodium-sys",
-    "libsodium-sys-stable",
-    "dryoc",
-    "orion",
-    "openssl",
-    "openssl-sys",
-    "aws-lc-rs",
-    "aws-lc-sys",
-    "boring",
-    "boring-sys",
-    "libcrux",
-    "libcrux-hkdf",
-    "libcrux-chacha20poly1305",
-    "libcrux-ml-kem",
+    "snow", "spake2", "age", "sodiumoxide", "libsodium-sys", "libsodium-sys-stable", "dryoc", "orion", "openssl", "openssl-sys",
+    "aws-lc-rs", "aws-lc-sys", "boring", "boring-sys", "libcrux", "libcrux-hkdf", "libcrux-chacha20poly1305", "libcrux-ml-kem",
 ];
 
 /// The one crate allowed them.
@@ -108,72 +63,24 @@ fn violations(metadata: &Value) -> Vec<String> {
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
-    let out = Command::new(cargo)
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--offline",
-            "--manifest-path",
-            root,
-        ])
-        .output()
-        .expect("cargo metadata runs");
-    assert!(
-        out.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = Command::new(cargo).args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path", root]).output().expect("cargo metadata runs");
+    assert!(out.status.success(), "cargo metadata failed: {}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).expect("cargo metadata is JSON")
 }
 
 #[test]
 fn r_e2e_2_r_client_1_no_crate_but_gruntas_core_imports_a_crypto_primitive() {
     let m = metadata();
-    let names: Vec<&str> = m["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|p| p["name"].as_str())
-        .collect();
+    let names: Vec<&str> = m["packages"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     // The workspace is what it should be, so an empty answer means something.
-    for crate_name in [
-        "gruntas",
-        "gruntas-harness",
-        "gruntas-devregistry",
-        "gruntas-api",
-        "gruntas-client",
-        OWNER,
-    ] {
-        assert!(
-            names.contains(&crate_name),
-            "{crate_name} is not in the workspace: {names:?}"
-        );
+    for crate_name in ["gruntas", "gruntas-harness", "gruntas-devregistry", "gruntas-api", "gruntas-client", OWNER] {
+        assert!(names.contains(&crate_name), "{crate_name} is not in the workspace: {names:?}");
     }
-    let owner = m["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == OWNER)
-        .unwrap();
-    let deps: Vec<&str> = owner["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|d| d["name"].as_str())
-        .collect();
-    assert!(
-        deps.contains(&"hpke")
-            && deps.contains(&"chacha20poly1305")
-            && deps.contains(&"ed25519-dalek"),
-        "the owner is where the crypto is: {deps:?}"
-    );
+    let owner = m["packages"].as_array().unwrap().iter().find(|p| p["name"] == OWNER).unwrap();
+    let deps: Vec<&str> = owner["dependencies"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
+    assert!(deps.contains(&"hpke") && deps.contains(&"chacha20poly1305") && deps.contains(&"ed25519-dalek"), "the owner is where the crypto is: {deps:?}");
     let found = violations(&m);
-    assert!(
-        found.is_empty(),
-        "crypto is implemented only in gruntas-core (R-E2E-2): {found:?} — use gruntas_core::e2e instead"
-    );
+    assert!(found.is_empty(), "crypto is implemented only in gruntas-core (R-E2E-2): {found:?} — use gruntas_core::e2e instead");
 }
 
 /// The check itself fails when it should: the real metadata with a crypto
@@ -184,59 +91,24 @@ fn r_e2e_2_the_crypto_import_test_fails_when_another_crate_adds_one() {
     let mut m = metadata();
     for p in m["packages"].as_array_mut().unwrap() {
         let add = match p["name"].as_str() {
-            Some("gruntas-harness") => {
-                serde_json::json!({"name": "chacha20poly1305", "kind": null, "rename": null})
-            }
-            Some("gruntas-devregistry") => {
-                serde_json::json!({"name": "x25519-dalek", "kind": "dev", "rename": null})
-            }
-            Some("gruntas") => {
-                serde_json::json!({"name": "hpke", "kind": null, "rename": "not_crypto"})
-            }
-            Some("gruntas-api") => {
-                serde_json::json!({"name": "aes-gcm", "kind": "build", "rename": null})
-            }
-            Some("gruntas-store") => {
-                serde_json::json!({"name": "hmac", "kind": null, "rename": null, "target": "cfg(windows)"})
-            }
-            Some("gruntas-import") => {
-                serde_json::json!({"name": "libcrux-sha2", "kind": null, "rename": null})
-            }
-            Some("gruntas-client") => {
-                serde_json::json!({"name": "ed25519-dalek", "kind": null, "rename": null})
-            }
+            Some("gruntas-harness") => serde_json::json!({"name": "chacha20poly1305", "kind": null, "rename": null}),
+            Some("gruntas-devregistry") => serde_json::json!({"name": "x25519-dalek", "kind": "dev", "rename": null}),
+            Some("gruntas") => serde_json::json!({"name": "hpke", "kind": null, "rename": "not_crypto"}),
+            Some("gruntas-api") => serde_json::json!({"name": "aes-gcm", "kind": "build", "rename": null}),
+            Some("gruntas-store") => serde_json::json!({"name": "hmac", "kind": null, "rename": null, "target": "cfg(windows)"}),
+            Some("gruntas-import") => serde_json::json!({"name": "libcrux-sha2", "kind": null, "rename": null}),
+            Some("gruntas-client") => serde_json::json!({"name": "ed25519-dalek", "kind": null, "rename": null}),
             _ => continue,
         };
         p["dependencies"].as_array_mut().unwrap().push(add);
     }
     let found = violations(&m);
     assert_eq!(found.len(), 7, "{found:?}");
-    assert!(
-        found.contains(&"gruntas-client depends on ed25519-dalek (normal)".to_string()),
-        "the CLI's client library re-exports the core, never a primitive: {found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas-api depends on aes-gcm (build)".to_string()),
-        "{found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas-store depends on hmac (normal)".to_string()),
-        "a target-specific dependency: {found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas-import depends on libcrux-sha2 (normal)".to_string()),
-        "{found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas-harness depends on chacha20poly1305 (normal)".to_string()),
-        "{found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas-devregistry depends on x25519-dalek (dev)".to_string()),
-        "{found:?}"
-    );
-    assert!(
-        found.contains(&"gruntas depends on hpke (normal)".to_string()),
-        "{found:?}"
-    );
+    assert!(found.contains(&"gruntas-client depends on ed25519-dalek (normal)".to_string()), "the CLI's client library re-exports the core, never a primitive: {found:?}");
+    assert!(found.contains(&"gruntas-api depends on aes-gcm (build)".to_string()), "{found:?}");
+    assert!(found.contains(&"gruntas-store depends on hmac (normal)".to_string()), "a target-specific dependency: {found:?}");
+    assert!(found.contains(&"gruntas-import depends on libcrux-sha2 (normal)".to_string()), "{found:?}");
+    assert!(found.contains(&"gruntas-harness depends on chacha20poly1305 (normal)".to_string()), "{found:?}");
+    assert!(found.contains(&"gruntas-devregistry depends on x25519-dalek (dev)".to_string()), "{found:?}");
+    assert!(found.contains(&"gruntas depends on hpke (normal)".to_string()), "{found:?}");
 }

@@ -78,11 +78,7 @@ fn io(what: impl std::fmt::Display, e: std::io::Error) -> LogError {
 impl SessionLog {
     /// A new session: its directory, and the root event, whose id is the
     /// session's id.
-    pub fn create(
-        sessions: &Path,
-        cwd: &Path,
-        gruntas_version: &str,
-    ) -> Result<(SessionLog, LogEvent), LogError> {
+    pub fn create(sessions: &Path, cwd: &Path, gruntas_version: &str) -> Result<(SessionLog, LogEvent), LogError> {
         SessionLog::create_child(sessions, cwd, gruntas_version, None, None)
     }
 
@@ -90,41 +86,15 @@ impl SessionLog {
     /// when there is none. The root names the parent, which is how a budget
     /// finds what a session's subagents spent. `agent` is the definition the
     /// subagent runs, when it runs one.
-    pub fn create_child(
-        sessions: &Path,
-        cwd: &Path,
-        gruntas_version: &str,
-        parent: Option<&str>,
-        agent: Option<&str>,
-    ) -> Result<(SessionLog, LogEvent), LogError> {
-        SessionLog::create_as(
-            sessions,
-            gruntas_store::new_id(),
-            cwd,
-            gruntas_version,
-            parent,
-            agent,
-            None,
-            None,
-            false,
-        )
+    pub fn create_child(sessions: &Path, cwd: &Path, gruntas_version: &str, parent: Option<&str>, agent: Option<&str>) -> Result<(SessionLog, LogEvent), LogError> {
+        SessionLog::create_as(sessions, gruntas_store::new_id(), cwd, gruntas_version, parent, agent, None, None, false)
     }
 
     /// `create_child` under an id the caller chose (`gruntas_store::new_id`):
     /// a subagent's worktree is locked in its session's name before the
     /// session is made.
     #[allow(clippy::too_many_arguments)]
-    pub fn create_as(
-        sessions: &Path,
-        session_id: String,
-        cwd: &Path,
-        gruntas_version: &str,
-        parent: Option<&str>,
-        agent: Option<&str>,
-        attendance: Option<Attendance>,
-        started_by: Option<&str>,
-        fenced: bool,
-    ) -> Result<(SessionLog, LogEvent), LogError> {
+    pub fn create_as(sessions: &Path, session_id: String, cwd: &Path, gruntas_version: &str, parent: Option<&str>, agent: Option<&str>, attendance: Option<Attendance>, started_by: Option<&str>, fenced: bool) -> Result<(SessionLog, LogEvent), LogError> {
         let dir = sessions.join(&session_id);
         private_dir(&dir).map_err(|e| io(format_args!("create {}", dir.display()), e))?;
         let mut log = SessionLog::open_files(session_id.clone(), dir)?;
@@ -150,16 +120,10 @@ impl SessionLog {
     }
 
     /// An existing session, and every event in its log, in file order.
-    pub fn open(
-        sessions: &Path,
-        session_id: &str,
-    ) -> Result<(SessionLog, Vec<LogEvent>), LogError> {
+    pub fn open(sessions: &Path, session_id: &str) -> Result<(SessionLog, Vec<LogEvent>), LogError> {
         let dir = sessions.join(session_id);
         if !valid_id(session_id) || !dir.join(EVENTS_FILE).is_file() {
-            return Err(LogError::NotFound(format!(
-                "no gruntas session {session_id:?} in {}",
-                sessions.display()
-            )));
+            return Err(LogError::NotFound(format!("no gruntas session {session_id:?} in {}", sessions.display())));
         }
         let mut log = SessionLog::open_files(session_id.to_string(), dir)?;
         let events = read_events(&log.dir.join(EVENTS_FILE))?;
@@ -168,31 +132,16 @@ impl SessionLog {
     }
 
     fn open_files(session_id: String, dir: PathBuf) -> Result<SessionLog, LogError> {
-        let events = append_private(&dir.join(EVENTS_FILE))
-            .map_err(|e| io(format_args!("open {}", dir.join(EVENTS_FILE).display()), e))?;
+        let events = append_private(&dir.join(EVENTS_FILE)).map_err(|e| io(format_args!("open {}", dir.join(EVENTS_FILE).display()), e))?;
         match events.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(LogError::Busy(format!(
-                    "session {session_id} is running in another gruntas — wait for its turn to finish"
-                )));
+                return Err(LogError::Busy(format!("session {session_id} is running in another gruntas — wait for its turn to finish")));
             }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(io(
-                    format_args!("lock {}", dir.join(EVENTS_FILE).display()),
-                    e,
-                ));
-            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(io(format_args!("lock {}", dir.join(EVENTS_FILE).display()), e)),
         }
-        let context = append_private(&dir.join(CONTEXT_FILE))
-            .map_err(|e| io(format_args!("open {}", dir.join(CONTEXT_FILE).display()), e))?;
-        Ok(SessionLog {
-            session_id,
-            dir,
-            events: Arc::new(events),
-            context: Arc::new(context),
-            head: None,
-        })
+        let context = append_private(&dir.join(CONTEXT_FILE)).map_err(|e| io(format_args!("open {}", dir.join(CONTEXT_FILE).display()), e))?;
+        Ok(SessionLog { session_id, dir, events: Arc::new(events), context: Arc::new(context), head: None })
     }
 
     pub fn head(&self) -> Option<&str> {
@@ -201,13 +150,7 @@ impl SessionLog {
 
     /// Appends one event under the head, and makes it the head.
     pub fn append(&mut self, body: LogBody) -> Result<LogEvent, LogError> {
-        let ev = LogEvent {
-            id: gruntas_store::new_id(),
-            parent_id: self.head.clone(),
-            session_id: self.session_id.clone(),
-            time_ms: gruntas_store::now_ms(),
-            body,
-        };
+        let ev = LogEvent { id: gruntas_store::new_id(), parent_id: self.head.clone(), session_id: self.session_id.clone(), time_ms: gruntas_store::now_ms(), body };
         self.write(&ev)?;
         self.head = Some(ev.id.clone());
         Ok(ev)
@@ -224,22 +167,14 @@ impl SessionLog {
     pub fn record_context(&mut self, rec: &ContextRecord) -> Result<(), LogError> {
         let mut line = serde_json::to_string(rec).expect("a context record serializes");
         line.push('\n');
-        put(
-            &self.context,
-            &line,
-            "append to the session's context record",
-        )
+        put(&self.context, &line, "append to the session's context record")
     }
 
     /// Flushed to the disk at the end of a turn, not per event: an event is
     /// a write, a turn is a sync.
     pub fn sync(&self) -> Result<(), LogError> {
-        self.events
-            .sync_data()
-            .map_err(|e| io("sync the session log", e))?;
-        self.context
-            .sync_data()
-            .map_err(|e| io("sync the session's context record", e))
+        self.events.sync_data().map_err(|e| io("sync the session log", e))?;
+        self.context.sync_data().map_err(|e| io("sync the session's context record", e))
     }
 
     // The same, off the async runtime's thread in the host daemon
@@ -253,60 +188,20 @@ impl SessionLog {
 
     /// `create_as`, off the thread.
     #[allow(clippy::too_many_arguments)]
-    pub async fn create_child_off(
-        sessions: &Path,
-        session_id: &str,
-        cwd: &Path,
-        gruntas_version: &str,
-        parent: Option<&str>,
-        agent: Option<&str>,
-        attendance: Option<Attendance>,
-        started_by: Option<&str>,
-        fenced: bool,
-    ) -> Result<(SessionLog, LogEvent), LogError> {
-        let (sessions, id, cwd, v, parent, agent, started_by) = (
-            sessions.to_path_buf(),
-            session_id.to_string(),
-            cwd.to_path_buf(),
-            gruntas_version.to_string(),
-            parent.map(String::from),
-            agent.map(String::from),
-            started_by.map(String::from),
-        );
-        off(move || {
-            SessionLog::create_as(
-                &sessions,
-                id,
-                &cwd,
-                &v,
-                parent.as_deref(),
-                agent.as_deref(),
-                attendance,
-                started_by.as_deref(),
-                fenced,
-            )
-        })
-        .await
+    pub async fn create_child_off(sessions: &Path, session_id: &str, cwd: &Path, gruntas_version: &str, parent: Option<&str>, agent: Option<&str>, attendance: Option<Attendance>, started_by: Option<&str>, fenced: bool) -> Result<(SessionLog, LogEvent), LogError> {
+        let (sessions, id, cwd, v, parent, agent, started_by) = (sessions.to_path_buf(), session_id.to_string(), cwd.to_path_buf(), gruntas_version.to_string(), parent.map(String::from), agent.map(String::from), started_by.map(String::from));
+        off(move || SessionLog::create_as(&sessions, id, &cwd, &v, parent.as_deref(), agent.as_deref(), attendance, started_by.as_deref(), fenced)).await
     }
 
     /// `open`, off the thread.
-    pub async fn open_off(
-        sessions: &Path,
-        session_id: &str,
-    ) -> Result<(SessionLog, Vec<LogEvent>), LogError> {
+    pub async fn open_off(sessions: &Path, session_id: &str) -> Result<(SessionLog, Vec<LogEvent>), LogError> {
         let (sessions, id) = (sessions.to_path_buf(), session_id.to_string());
         off(move || SessionLog::open(&sessions, &id)).await
     }
 
     /// `append`, its write off the thread.
     pub async fn append_off(&mut self, body: LogBody) -> Result<LogEvent, LogError> {
-        let ev = LogEvent {
-            id: gruntas_store::new_id(),
-            parent_id: self.head.clone(),
-            session_id: self.session_id.clone(),
-            time_ms: gruntas_store::now_ms(),
-            body,
-        };
+        let ev = LogEvent { id: gruntas_store::new_id(), parent_id: self.head.clone(), session_id: self.session_id.clone(), time_ms: gruntas_store::now_ms(), body };
         let mut line = serde_json::to_string(&ev).expect("an event serializes");
         line.push('\n');
         let f = self.events.clone();
@@ -328,8 +223,7 @@ impl SessionLog {
         let (e, c) = (self.events.clone(), self.context.clone());
         off(move || {
             e.sync_data().map_err(|x| io("sync the session log", x))?;
-            c.sync_data()
-                .map_err(|x| io("sync the session's context record", x))
+            c.sync_data().map_err(|x| io("sync the session's context record", x))
         })
         .await
     }
@@ -346,19 +240,11 @@ impl SessionLog {
     /// The daemon waits for it on its way out (`synced`), not the turn:
     /// tokio drops blocking tasks still queued when its runtime goes.
     pub fn sync_behind(&self) {
-        self.sync_behind_on(
-            tokio::runtime::Handle::try_current()
-                .ok()
-                .filter(|_| OFF_THREAD.load(std::sync::atomic::Ordering::Relaxed)),
-        );
+        self.sync_behind_on(tokio::runtime::Handle::try_current().ok().filter(|_| OFF_THREAD.load(std::sync::atomic::Ordering::Relaxed)));
     }
 
     fn sync_behind_on(&self, rt: Option<tokio::runtime::Handle>) {
-        let (e, c, id) = (
-            self.dir.join(EVENTS_FILE),
-            self.dir.join(CONTEXT_FILE),
-            self.session_id.clone(),
-        );
+        let (e, c, id) = (self.dir.join(EVENTS_FILE), self.dir.join(CONTEXT_FILE), self.session_id.clone());
         let Some(rt) = rt else {
             if let Err(err) = self.sync() {
                 eprintln!("session {id}: {}", err.message());
@@ -367,11 +253,7 @@ impl SessionLog {
         };
         QUEUED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let handle = rt.spawn_blocking(move || {
-            if let Err(err) = File::open(&e)
-                .and_then(|f| f.sync_data())
-                .and_then(|()| File::open(&c))
-                .and_then(|f| f.sync_data())
-            {
+            if let Err(err) = File::open(&e).and_then(|f| f.sync_data()).and_then(|()| File::open(&c)).and_then(|f| f.sync_data()) {
                 eprintln!("session {id}: the log could not be synced: {err}");
             }
             DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -384,8 +266,7 @@ impl SessionLog {
 
 /// The turns' syncs still on the blocking pool: few at a time, each let go
 /// once done.
-static SYNCS: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> =
-    std::sync::Mutex::new(Vec::new());
+static SYNCS: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
 
 /// Syncs handed to the blocking pool, and those that have run: a sync the
 /// runtime dropped unrun is the difference.
@@ -414,9 +295,7 @@ pub fn queued_syncs() -> u64 {
 
 /// How many syncs handed to the blocking pool have not run.
 pub fn pending_syncs() -> u64 {
-    QUEUED
-        .load(std::sync::atomic::Ordering::SeqCst)
-        .saturating_sub(DONE.load(std::sync::atomic::Ordering::SeqCst))
+    QUEUED.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(DONE.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 static OFF_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -430,15 +309,11 @@ pub fn off_thread() {
 }
 
 /// Runs `f` on the blocking pool in the host daemon, else where it is.
-async fn off<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, LogError> + Send + 'static,
-) -> Result<T, LogError> {
+async fn off<T: Send + 'static>(f: impl FnOnce() -> Result<T, LogError> + Send + 'static) -> Result<T, LogError> {
     if !OFF_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
         return f();
     }
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| LogError::Io(format!("the session log's writer failed: {e}")))?
+    tokio::task::spawn_blocking(f).await.map_err(|e| LogError::Io(format!("the session log's writer failed: {e}")))?
 }
 
 /// `read_events`, off the thread in the host daemon.
@@ -499,10 +374,7 @@ static STALLED_ON_DAEMON: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(
 /// than read off a clock a loaded machine also holds up (R-LAG-9).
 #[cfg(feature = "test-hooks")]
 pub fn stalls_on_daemon_thread() -> Vec<String> {
-    STALLED_ON_DAEMON
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone()
+    STALLED_ON_DAEMON.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 fn slow_disk() {
@@ -511,10 +383,7 @@ fn slow_disk() {
         let us = SLOW_DISK.load(std::sync::atomic::Ordering::Relaxed);
         if us > 0 {
             if DAEMON_THREAD.get() {
-                STALLED_ON_DAEMON
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(std::backtrace::Backtrace::force_capture().to_string());
+                STALLED_ON_DAEMON.lock().unwrap_or_else(|p| p.into_inner()).push(std::backtrace::Backtrace::force_capture().to_string());
             }
             std::thread::sleep(std::time::Duration::from_micros(us));
         }
@@ -534,8 +403,7 @@ pub fn read_events(path: &Path) -> Result<Vec<LogEvent>, LogError> {
         if line.trim().is_empty() {
             continue;
         }
-        let ev: LogEvent = serde_json::from_str(&line)
-            .map_err(|e| LogError::Io(format!("{} line {}: {e}", path.display(), n + 1)))?;
+        let ev: LogEvent = serde_json::from_str(&line).map_err(|e| LogError::Io(format!("{} line {}: {e}", path.display(), n + 1)))?;
         out.push(ev);
     }
     Ok(out)
@@ -551,23 +419,17 @@ pub fn read_events_from(path: &Path, offset: u64) -> Result<Vec<(LogEvent, u64)>
     let mut f = File::open(path).map_err(|e| io(format_args!("open {}", path.display()), e))?;
     if offset > 0 {
         let mut b = [0u8];
-        f.seek(SeekFrom::Start(offset - 1))
-            .map_err(|e| io(format_args!("seek {}", path.display()), e))?;
-        let n = f
-            .read(&mut b)
-            .map_err(|e| io(format_args!("read {}", path.display()), e))?;
+        f.seek(SeekFrom::Start(offset - 1)).map_err(|e| io(format_args!("seek {}", path.display()), e))?;
+        let n = f.read(&mut b).map_err(|e| io(format_args!("read {}", path.display()), e))?;
         if n == 0 || b[0] != b'\n' {
             return Ok(Vec::new());
         }
     }
-    f.seek(SeekFrom::Start(offset))
-        .map_err(|e| io(format_args!("seek {}", path.display()), e))?;
+    f.seek(SeekFrom::Start(offset)).map_err(|e| io(format_args!("seek {}", path.display()), e))?;
     let (mut r, mut at, mut line, mut out) = (BufReader::new(f), offset, String::new(), Vec::new());
     loop {
         line.clear();
-        let n = r
-            .read_line(&mut line)
-            .map_err(|e| io(format_args!("read {}", path.display()), e))?;
+        let n = r.read_line(&mut line).map_err(|e| io(format_args!("read {}", path.display()), e))?;
         if n == 0 {
             return Ok(out);
         }
@@ -576,9 +438,7 @@ pub fn read_events_from(path: &Path, offset: u64) -> Result<Vec<(LogEvent, u64)>
         if line.trim().is_empty() {
             continue;
         }
-        let ev: LogEvent = serde_json::from_str(&line).map_err(|e| {
-            LogError::Io(format!("{} at byte {}: {e}", path.display(), at - n as u64))
-        })?;
+        let ev: LogEvent = serde_json::from_str(&line).map_err(|e| LogError::Io(format!("{} at byte {}: {e}", path.display(), at - n as u64)))?;
         out.push((ev, at));
     }
 }
@@ -621,13 +481,7 @@ pub fn branch<'a>(events: &'a [LogEvent], head: &str) -> Vec<&'a LogEvent> {
 /// directory, so no id can walk out of the sessions directory.
 pub fn valid_id(id: &str) -> bool {
     id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-            }
-        })
+        && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() && !b.is_ascii_uppercase() })
         && &id[14..15] == "7"
         && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
 }
@@ -678,25 +532,11 @@ pub fn recent(sessions: &Path, cwd: &Path, most: usize) -> Vec<Recent> {
     let mut all = recent_logs(sessions, cwd, most);
     // Vintages are unix-only, as sync is: elsewhere nothing is archived.
     #[cfg(unix)]
-    all.extend(
-        crate::vintage::list_archived(sessions)
-            .into_iter()
-            .filter_map(|(id, _)| {
-                let stub = crate::vintage::read_stub(sessions, &id)
-                    .filter(|s| s.parent_session_id.is_none() && Path::new(&s.directory) == cwd)?;
-                let prompt = if stub.summary.trim().is_empty() {
-                    stub.title
-                } else {
-                    stub.summary
-                };
-                Some(Recent {
-                    id,
-                    prompt,
-                    last_ms: stub.last_active_ms,
-                    archived: true,
-                })
-            }),
-    );
+    all.extend(crate::vintage::list_archived(sessions).into_iter().filter_map(|(id, _)| {
+        let stub = crate::vintage::read_stub(sessions, &id).filter(|s| s.parent_session_id.is_none() && Path::new(&s.directory) == cwd)?;
+        let prompt = if stub.summary.trim().is_empty() { stub.title } else { stub.summary };
+        Some(Recent { id, prompt, last_ms: stub.last_active_ms, archived: true })
+    }));
     all.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| b.id.cmp(&a.id)));
     all.truncate(most);
     all
@@ -708,63 +548,34 @@ fn recent_logs(sessions: &Path, cwd: &Path, most: usize) -> Vec<Recent> {
         .into_iter()
         .filter_map(|(id, path)| {
             let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-            let ms = modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64);
+            let ms = modified.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
             Some((ms, id, path))
         })
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    found
-        .into_iter()
-        .filter_map(|(last_ms, id, path)| {
-            head_prompt(&path, cwd).map(|prompt| Recent {
-                id,
-                prompt,
-                last_ms,
-                archived: false,
-            })
-        })
-        .take(most)
-        .collect()
+    found.into_iter().filter_map(|(last_ms, id, path)| head_prompt(&path, cwd).map(|prompt| Recent { id, prompt, last_ms, archived: false })).take(most).collect()
 }
 
 /// The first prompt of a top-level session started in `cwd`; none for any
 /// other, or one with no prompt in its head.
 fn head_prompt(path: &Path, cwd: &Path) -> Option<String> {
-    let mut lines = BufReader::new(File::open(path).ok()?)
-        .lines()
-        .map_while(Result::ok)
-        .filter(|l| !l.trim().is_empty());
+    let mut lines = BufReader::new(File::open(path).ok()?).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty());
     let root: LogEvent = serde_json::from_str(&lines.next()?).ok()?;
     match root.body {
-        LogBody::SessionStarted {
-            cwd: started,
-            parent_session_id: None,
-            ..
-        } if Path::new(&started) == cwd => {}
+        LogBody::SessionStarted { cwd: started, parent_session_id: None, .. } if Path::new(&started) == cwd => {}
         _ => return None,
     }
-    lines
-        .take(HEAD_LINES)
-        .filter_map(|l| serde_json::from_str::<LogEvent>(&l).ok())
-        .find_map(|ev| match ev.body {
-            LogBody::ItemCompleted {
-                item: Item::UserText { text, .. },
-                ..
-            } if !text.starts_with(REMINDER) && !text.starts_with(BACKGROUND_DONE) => Some(text),
-            _ => None,
-        })
+    lines.take(HEAD_LINES).filter_map(|l| serde_json::from_str::<LogEvent>(&l).ok()).find_map(|ev| match ev.body {
+        LogBody::ItemCompleted { item: Item::UserText { text, .. }, .. } if !text.starts_with(REMINDER) && !text.starts_with(BACKGROUND_DONE) => Some(text),
+        _ => None,
+    })
 }
 
 pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
@@ -790,28 +601,18 @@ mod tests {
     /// the thread, made durable).
     #[test]
     fn r_lag_9_a_stop_right_after_a_turn_waits_for_its_sync() {
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-harness-log-sync-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-harness-log-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (log, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
         // The pool's one thread is busy, so the sync waits in its queue.
         let busy = rt.spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(150)));
         log.sync_behind_on(Some(rt.handle().clone()));
         let done = DONE.load(std::sync::atomic::Ordering::SeqCst);
         let started = std::time::Instant::now();
         rt.block_on(synced());
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(100),
-            "waited for the sync queued behind the busy pool"
-        );
-        assert!(
-            DONE.load(std::sync::atomic::Ordering::SeqCst) > done,
-            "and the sync ran"
-        );
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100), "waited for the sync queued behind the busy pool");
+        assert!(DONE.load(std::sync::atomic::Ordering::SeqCst) > done, "and the sync ran");
         drop((busy, rt));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -821,31 +622,18 @@ mod tests {
     /// a wrong guess is told from a torn last line.
     #[test]
     fn a_read_from_an_offset_starts_at_a_line_or_reads_nothing() {
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-harness-log-from-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-harness-log-from-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut log, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
-        let a = log
-            .append(LogBody::ItemCompleted {
-                turn_id: "t".into(),
-                item_id: "i".into(),
-                item: Item::user("hi"),
-            })
-            .unwrap();
+        let a = log.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::user("hi") }).unwrap();
         let path = log.dir.join(EVENTS_FILE);
         let whole = read_events_from(&path, 0).unwrap();
         assert_eq!(whole.len(), 2);
         assert_eq!(whole[1].1, std::fs::metadata(&path).unwrap().len());
         let from = read_events_from(&path, whole[0].1).unwrap();
         assert_eq!((from.len(), from[0].0.id.as_str()), (1, a.id.as_str()));
-        assert!(
-            read_events_from(&path, whole[0].1 + 1).unwrap().is_empty(),
-            "inside a line"
-        );
-        assert!(
-            read_events_from(&path, whole[1].1 + 9).unwrap().is_empty(),
-            "past the end"
-        );
+        assert!(read_events_from(&path, whole[0].1 + 1).unwrap().is_empty(), "inside a line");
+        assert!(read_events_from(&path, whole[1].1 + 9).unwrap().is_empty(), "past the end");
         drop(log);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -853,12 +641,7 @@ mod tests {
     #[test]
     fn a_session_id_is_a_lowercase_uuidv7_with_the_rfc_variant() {
         assert!(valid_id("0199a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b"));
-        for bad in [
-            "0199a3c4-5b6d-7e8f-0a0b-1c2d3e4f5a6b",
-            "0199a3c4-5b6d-7e8f-fa0b-1c2d3e4f5a6b",
-            "0199a3c4-5b6d-4e8f-9a0b-1c2d3e4f5a6b",
-            "0199A3C4-5B6D-7E8F-9A0B-1C2D3E4F5A6B",
-        ] {
+        for bad in ["0199a3c4-5b6d-7e8f-0a0b-1c2d3e4f5a6b", "0199a3c4-5b6d-7e8f-fa0b-1c2d3e4f5a6b", "0199a3c4-5b6d-4e8f-9a0b-1c2d3e4f5a6b", "0199A3C4-5B6D-7E8F-9A0B-1C2D3E4F5A6B"] {
             assert!(!valid_id(bad), "{bad}");
         }
     }
@@ -866,47 +649,14 @@ mod tests {
     #[test]
     fn a_tool_result_keeps_its_images_by_reference_across_a_resume_and_an_old_log_still_reads() {
         use crate::images::{self, Decoded};
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-harness-log-toolimg-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-harness-log-toolimg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut log, root) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
         let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
-        let refs = images::save(
-            &dir.join(&root.id),
-            &[Decoded {
-                number: 1,
-                media_type: "image/png",
-                bytes: png.clone().into(),
-            }],
-        )
-        .unwrap();
-        let item = Item::ToolResult {
-            call_id: "c".into(),
-            output: "a screen".into(),
-            is_error: false,
-            images: refs.clone(),
-        };
-        let ev = log
-            .append(LogBody::ItemCompleted {
-                turn_id: "t".into(),
-                item_id: "i".into(),
-                item,
-            })
-            .unwrap();
-        let plain = log
-            .append(LogBody::ItemCompleted {
-                turn_id: "t".into(),
-                item_id: "j".into(),
-                item: Item::ToolResult {
-                    call_id: "d".into(),
-                    output: "x".into(),
-                    is_error: false,
-                    images: Vec::new(),
-                },
-            })
-            .unwrap();
+        let refs = images::save(&dir.join(&root.id), &[Decoded { number: 1, media_type: "image/png", bytes: png.clone().into() }]).unwrap();
+        let item = Item::ToolResult { call_id: "c".into(), output: "a screen".into(), is_error: false, images: refs.clone() };
+        let ev = log.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item }).unwrap();
+        let plain = log.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "j".into(), item: Item::ToolResult { call_id: "d".into(), output: "x".into(), is_error: false, images: Vec::new() } }).unwrap();
         drop(log);
         let mut opened = SessionLog::open(&dir, &root.id);
         for _ in 0..100 {
@@ -917,35 +667,15 @@ mod tests {
             opened = SessionLog::open(&dir, &root.id);
         }
         let (_log, events) = opened.unwrap();
-        let LogBody::ItemCompleted {
-            item: Item::ToolResult { images, .. },
-            ..
-        } = &events.iter().find(|e| e.id == ev.id).unwrap().body
-        else {
-            panic!()
-        };
+        let LogBody::ItemCompleted { item: Item::ToolResult { images, .. }, .. } = &events.iter().find(|e| e.id == ev.id).unwrap().body else { panic!() };
         assert_eq!(images, &refs);
-        assert_eq!(
-            std::fs::read(images::path(&dir.join(&root.id), &images[0]).unwrap()).unwrap(),
-            png
-        );
+        assert_eq!(std::fs::read(images::path(&dir.join(&root.id), &images[0]).unwrap()).unwrap(), png);
         // Omitted from the line when empty, so a client that predates the field reads it as before.
         let line = std::fs::read_to_string(dir.join(&root.id).join(EVENTS_FILE)).unwrap();
         let plain_line = line.lines().find(|l| l.contains(&plain.id)).unwrap();
         assert!(!plain_line.contains("images"));
-        let old: Item = serde_json::from_str(
-            r#"{"kind":"toolResult","callId":"c","output":"o","isError":false}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            old,
-            Item::ToolResult {
-                call_id: "c".into(),
-                output: "o".into(),
-                is_error: false,
-                images: Vec::new()
-            }
-        );
+        let old: Item = serde_json::from_str(r#"{"kind":"toolResult","callId":"c","output":"o","isError":false}"#).unwrap();
+        assert_eq!(old, Item::ToolResult { call_id: "c".into(), output: "o".into(), is_error: false, images: Vec::new() });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -956,29 +686,11 @@ mod tests {
         let (mut log, root) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
         assert_eq!(root.id, root.session_id, "the root's id is the session's");
         assert!(root.parent_id.is_none());
-        let a = log
-            .append(LogBody::ItemCompleted {
-                turn_id: "t".into(),
-                item_id: "i".into(),
-                item: Item::user("hi"),
-            })
-            .unwrap();
-        let b = log
-            .append(LogBody::ItemCompleted {
-                turn_id: "t".into(),
-                item_id: "j".into(),
-                item: Item::AssistantText { text: "yo".into() },
-            })
-            .unwrap();
-        assert_eq!(
-            (a.parent_id.as_deref(), b.parent_id.as_deref()),
-            (Some(root.id.as_str()), Some(a.id.as_str()))
-        );
+        let a = log.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::user("hi") }).unwrap();
+        let b = log.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "j".into(), item: Item::AssistantText { text: "yo".into() } }).unwrap();
+        assert_eq!((a.parent_id.as_deref(), b.parent_id.as_deref()), (Some(root.id.as_str()), Some(a.id.as_str())));
         // One writer: a second open is refused while the first holds the lock.
-        assert!(matches!(
-            SessionLog::open(&dir, &root.id),
-            Err(LogError::Busy(_))
-        ));
+        assert!(matches!(SessionLog::open(&dir, &root.id), Err(LogError::Busy(_))));
         drop(log);
         // A process forked by a neighbouring test holds a copy of the locked
         // descriptor until it execs, so the lock can outlive the drop by a
@@ -995,16 +707,10 @@ mod tests {
         let (_log, events) = opened.unwrap();
         assert_eq!(events.len(), 3);
         assert!(events.iter().all(|e| valid_id(&e.id)));
-        let chain: Vec<&str> = branch(&events, &b.id)
-            .iter()
-            .map(|e| e.id.as_str())
-            .collect();
+        let chain: Vec<&str> = branch(&events, &b.id).iter().map(|e| e.id.as_str()).collect();
         assert_eq!(chain, [root.id.as_str(), a.id.as_str(), b.id.as_str()]);
         assert_eq!(list(&dir).unwrap().len(), 1);
-        assert!(matches!(
-            SessionLog::open(&dir, "../../etc"),
-            Err(LogError::NotFound(_))
-        ));
+        assert!(matches!(SessionLog::open(&dir, "../../etc"), Err(LogError::NotFound(_))));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1017,53 +723,27 @@ mod tests {
 
     #[test]
     fn resume_lists_this_directorys_prompted_sessions_newest_first() {
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-harness-recent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-harness-recent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let said = |text: &str| LogBody::ItemCompleted {
-            turn_id: "t".into(),
-            item_id: "i".into(),
-            item: Item::user(text),
-        };
+        let said = |text: &str| LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::user(text) };
         let (mut old, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
-        old.append(said(&format!("{} the todo list", REMINDER)))
-            .unwrap();
+        old.append(said(&format!("{} the todo list", REMINDER))).unwrap();
         old.append(said("fix the parser")).unwrap();
         let (mut new, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
         new.append(said("add a flag")).unwrap();
         let (_unprompted, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
         let (mut elsewhere, _) = SessionLog::create(&dir, Path::new("/other"), "dev").unwrap();
         elsewhere.append(said("not here")).unwrap();
-        let (mut child, _) =
-            SessionLog::create_child(&dir, Path::new("/repo"), "dev", Some(&new.session_id), None)
-                .unwrap();
+        let (mut child, _) = SessionLog::create_child(&dir, Path::new("/repo"), "dev", Some(&new.session_id), None).unwrap();
         child.append(said("a subagent's task")).unwrap();
         // Written last, the older session is the most recent.
         let touched = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        File::options()
-            .append(true)
-            .open(old.dir.join(EVENTS_FILE))
-            .unwrap()
-            .set_modified(touched)
-            .unwrap();
+        File::options().append(true).open(old.dir.join(EVENTS_FILE)).unwrap().set_modified(touched).unwrap();
         let found = recent(&dir, Path::new("/repo"), 10);
-        let listed: Vec<(&str, &str)> = found
-            .iter()
-            .map(|r| (r.id.as_str(), r.prompt.as_str()))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                (old.session_id.as_str(), "fix the parser"),
-                (new.session_id.as_str(), "add a flag")
-            ]
-        );
+        let listed: Vec<(&str, &str)> = found.iter().map(|r| (r.id.as_str(), r.prompt.as_str())).collect();
+        assert_eq!(listed, [(old.session_id.as_str(), "fix the parser"), (new.session_id.as_str(), "add a flag")]);
         assert!(found[0].last_ms > found[1].last_ms);
-        assert_eq!(
-            recent(&dir, Path::new("/repo"), 1).len(),
-            1,
-            "at most `most`"
-        );
+        assert_eq!(recent(&dir, Path::new("/repo"), 1).len(), 1, "at most `most`");
         assert!(recent(&dir.join("none"), Path::new("/repo"), 10).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1074,62 +754,24 @@ mod tests {
     /// subagent's, or another directory's, is not listed.
     #[test]
     fn r_vint_4_resume_lists_this_directorys_archived_sessions_marked_archived() {
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-harness-recent-archived-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-harness-recent-archived-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut live, _) = SessionLog::create(&dir, Path::new("/repo"), "dev").unwrap();
-        live.append(LogBody::ItemCompleted {
-            turn_id: "t".into(),
-            item_id: "i".into(),
-            item: Item::user("still here"),
-        })
-        .unwrap();
+        live.append(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::user("still here") }).unwrap();
         let stub = |id: &str, directory: &str, parent: Option<&str>, last_active_ms: i64| {
             std::fs::create_dir_all(dir.join(id)).unwrap();
-            let s = crate::vintage::Stub {
-                week: "2026-W40".into(),
-                summary: format!("archived {id}"),
-                directory: directory.into(),
-                parent_session_id: parent.map(str::to_owned),
-                last_active_ms,
-                ..Default::default()
-            };
-            std::fs::write(
-                dir.join(id).join(crate::vintage::STUB_FILE),
-                serde_json::to_vec(&s).unwrap(),
-            )
-            .unwrap();
+            let s = crate::vintage::Stub { week: "2026-W40".into(), summary: format!("archived {id}"), directory: directory.into(), parent_session_id: parent.map(str::to_owned), last_active_ms, ..Default::default() };
+            std::fs::write(dir.join(id).join(crate::vintage::STUB_FILE), serde_json::to_vec(&s).unwrap()).unwrap();
         };
-        let (older, newer, child, elsewhere) = (
-            "0192f1e2-3a4b-7c5d-8e6f-0123456789a1",
-            "0192f1e2-3a4b-7c5d-8e6f-0123456789a2",
-            "0192f1e2-3a4b-7c5d-8e6f-0123456789a3",
-            "0192f1e2-3a4b-7c5d-8e6f-0123456789a4",
-        );
+        let (older, newer, child, elsewhere) = ("0192f1e2-3a4b-7c5d-8e6f-0123456789a1", "0192f1e2-3a4b-7c5d-8e6f-0123456789a2", "0192f1e2-3a4b-7c5d-8e6f-0123456789a3", "0192f1e2-3a4b-7c5d-8e6f-0123456789a4");
         stub(older, "/repo", None, 1_000);
         stub(newer, "/repo", None, i64::MAX);
         stub(child, "/repo", Some(newer), i64::MAX);
         stub(elsewhere, "/other", None, i64::MAX);
         let found = recent(&dir, Path::new("/repo"), 10);
-        let listed: Vec<(&str, &str, bool)> = found
-            .iter()
-            .map(|r| (r.id.as_str(), r.prompt.as_str(), r.archived))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                (newer, "archived 0192f1e2-3a4b-7c5d-8e6f-0123456789a2", true),
-                (live.session_id.as_str(), "still here", false),
-                (older, "archived 0192f1e2-3a4b-7c5d-8e6f-0123456789a1", true)
-            ]
-        );
-        assert_eq!(
-            recent(&dir, Path::new("/repo"), 2).len(),
-            2,
-            "at most `most`, archived ones counted"
-        );
+        let listed: Vec<(&str, &str, bool)> = found.iter().map(|r| (r.id.as_str(), r.prompt.as_str(), r.archived)).collect();
+        assert_eq!(listed, [(newer, "archived 0192f1e2-3a4b-7c5d-8e6f-0123456789a2", true), (live.session_id.as_str(), "still here", false), (older, "archived 0192f1e2-3a4b-7c5d-8e6f-0123456789a1", true)]);
+        assert_eq!(recent(&dir, Path::new("/repo"), 2).len(), 2, "at most `most`, archived ones counted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

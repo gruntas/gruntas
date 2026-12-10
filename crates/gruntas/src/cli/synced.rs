@@ -28,12 +28,12 @@
 //! machine (`gruntas relay serve`), until the hosted relay has a published
 //! address.
 
-use super::Ctx;
-use super::sessions::SyncedRow;
 use super::sync::{keyed_client, keystore};
-use gruntas_api::{Client, Error, fail};
-use gruntas_client::device_chain::Chain;
+use super::sessions::SyncedRow;
+use super::Ctx;
+use gruntas_api::{fail, Client, Error};
 use gruntas_client::e2e::{DeviceId, SigningKey};
+use gruntas_client::device_chain::Chain;
 use gruntas_client::user_key::UserKeys;
 use gruntas_harness::sync::{host, viewer};
 use serde_json::json;
@@ -59,23 +59,15 @@ pub(super) fn keys(ctx: &Ctx) -> Result<Keys, Error> {
     // `current` wherever anything is sealed. Without it nothing opens or
     // seals.
     let chain = ks.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has not verified your device list yet — add it to your devices from one that has, or recover with your kit"))?;
-    let user = user
-        .verified_by(&chain)
-        .map_err(|e| fail("keys_unreadable", e.0))?;
+    let user = user.verified_by(&chain).map_err(|e| fail("keys_unreadable", e.0))?;
     let signing = ks.signing_key().map_err(|e| fail("keys_unreadable", e))?;
-    Ok(Keys {
-        device,
-        signing,
-        user,
-        chain,
-    })
+    Ok(Keys { device, signing, user, chain })
 }
 
 impl Keys {
     /// This device's signing key, for what it signs itself.
     pub(super) fn signing(&self) -> Result<SigningKey, Error> {
-        SigningKey::from_secret(&*self.signing.secret_bytes())
-            .map_err(|e| fail("keys_unreadable", e.to_string()))
+        SigningKey::from_secret(&*self.signing.secret_bytes()).map_err(|e| fail("keys_unreadable", e.to_string()))
     }
 }
 
@@ -95,10 +87,8 @@ pub(super) fn current(ctx: &Ctx) -> Result<(), Error> {
 /// key: leases, chunks, the index, relay tickets and every session read act
 /// as this device.
 pub(super) fn signed(ctx: &Ctx, k: &Keys, what: &str) -> Result<Client, Error> {
-    let key = SigningKey::from_secret(&*k.signing.secret_bytes())
-        .map_err(|e| fail("keys_unreadable", e.to_string()))?;
-    Ok(keyed_client(ctx, what)?
-        .signed_by(gruntas_client::e2e::DeviceSigner::new(k.device, key).shared()))
+    let key = SigningKey::from_secret(&*k.signing.secret_bytes()).map_err(|e| fail("keys_unreadable", e.to_string()))?;
+    Ok(keyed_client(ctx, what)?.signed_by(gruntas_client::e2e::DeviceSigner::new(k.device, key).shared()))
 }
 
 /// The relay a sync link dials: `GRUNTAS_RELAY_URL` when set, else the hosted
@@ -112,10 +102,7 @@ fn relay_for(asked: &str, base_url: &str) -> String {
     if !asked.trim().is_empty() {
         return asked.trim().to_string();
     }
-    gruntas_api::hosted_relay(base_url).map_or_else(
-        || format!("ws://{}", super::relay::DEFAULT_ADDR),
-        str::to_string,
-    )
+    gruntas_api::hosted_relay(base_url).map_or_else(|| format!("ws://{}", super::relay::DEFAULT_ADDR), str::to_string)
 }
 
 /// Direct paths beside the relay (R-NET-1): offered whenever the local
@@ -130,18 +117,12 @@ fn relay_for(asked: &str, base_url: &str) -> String {
 /// is off the tailnet, so plain `ws://` there is reachable by the whole
 /// network. With it, a machine without Tailscale offers the LAN alone,
 /// advertised over mDNS.
-fn direct(
-    ctx: &mut Ctx,
-    api: &Client,
-) -> Result<Option<gruntas_harness::sync::direct::Config>, Error> {
+fn direct(ctx: &mut Ctx, api: &Client) -> Result<Option<gruntas_harness::sync::direct::Config>, Error> {
     let socket = gruntas_harness::sync::tailscale::socket(ctx.io.env);
     // A named file that does not read is a mistake said at once, Tailscale
     // up or not.
     let named = named_ticket_keys(ctx)?;
-    let (same_user, lan) = (
-        ctx.env("GRUNTAS_TAILSCALE_SAME_USER") == "1",
-        ctx.env("GRUNTAS_DIRECT_LAN") == "1",
-    );
+    let (same_user, lan) = (ctx.env("GRUNTAS_TAILSCALE_SAME_USER") == "1", ctx.env("GRUNTAS_DIRECT_LAN") == "1");
     // With the LAN offered, Tailscale not running leaves the LAN, found
     // over mDNS too (ticket 27); the listener says if there is none.
     let roster = match gruntas_harness::sync::direct::running(&socket) {
@@ -151,23 +132,11 @@ fn direct(
     let roster = match roster {
         Ok(roster) => roster,
         Err(why) => {
-            let _ = writeln!(
-                ctx.io.stderr,
-                "gruntas: no direct path ({why}); the session goes by the relay"
-            );
+            let _ = writeln!(ctx.io.stderr, "gruntas: no direct path ({why}); the session goes by the relay");
             return Ok(None);
         }
     };
-    Ok(Some(gruntas_harness::sync::direct::Config {
-        socket,
-        roster,
-        same_user,
-        lan,
-        lan_at: None,
-        stop: None,
-        whois_kept: None,
-        lan_check: None,
-    }))
+    Ok(Some(gruntas_harness::sync::direct::Config { socket, roster, same_user, lan, lan_at: None, stop: None, whois_kept: None, lan_check: None }))
 }
 
 /// Where the registry's ticket keys are kept between hostings, in gruntas's
@@ -188,15 +157,8 @@ fn named_ticket_keys(ctx: &Ctx) -> Result<Option<gruntas_harness::relay::Roster>
     if named.is_empty() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(named).map_err(|e| {
-        fail(
-            "bad_ticket_keys",
-            format!("GRUNTAS_RELAY_TICKET_KEYS names {named}, which could not be read: {e}"),
-        )
-    })?;
-    gruntas_harness::relay::Roster::parse(&text)
-        .map(Some)
-        .map_err(|e| fail("bad_ticket_keys", e))
+    let text = std::fs::read_to_string(named).map_err(|e| fail("bad_ticket_keys", format!("GRUNTAS_RELAY_TICKET_KEYS names {named}, which could not be read: {e}")))?;
+    gruntas_harness::relay::Roster::parse(&text).map(Some).map_err(|e| fail("bad_ticket_keys", e))
 }
 
 /// The registry's own ticket keys, from `GET /v1/relay/ticket_keys`, or
@@ -205,40 +167,22 @@ fn named_ticket_keys(ctx: &Ctx) -> Result<Option<gruntas_harness::relay::Roster>
 /// session with nothing reinstalled — and kept (`kept_keys`).
 fn fetched_ticket_keys(ctx: &Ctx, api: &Client) -> Result<gruntas_harness::relay::Roster, String> {
     use gruntas_harness::relay::Roster;
-    let cache = gruntas_api::home::dir(ctx.io.env)
-        .ok()
-        .map(|h| h.join(gruntas_api::home::CACHE).join(TICKET_KEYS_CACHE));
+    let cache = gruntas_api::home::dir(ctx.io.env).ok().map(|h| h.join(gruntas_api::home::CACHE).join(TICKET_KEYS_CACHE));
     let now = jiff::Timestamp::now().as_millisecond();
     let v = match api.relay_ticket_keys() {
         Ok(v) => v,
         Err(e) => {
-            let why = format!(
-                "the registry's relay ticket keys could not be fetched: {}",
-                e.code()
-            );
-            let kept = if unreachable(&e) {
-                cache
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .and_then(|text| kept_keys(&text, &api.base_url, now))
-            } else {
-                None
-            };
+            let why = format!("the registry's relay ticket keys could not be fetched: {}", e.code());
+            let kept = if unreachable(&e) { cache.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| kept_keys(&text, &api.base_url, now)) } else { None };
             return kept.ok_or(why);
         }
     };
     let keys = json!({"registry": api.base_url, "fetchedMs": now, "ticketKeys": v["ticketKeys"]});
-    let roster = Roster::parse(&keys.to_string())
-        .map_err(|e| format!("the registry's relay ticket keys do not read: {e}"))?;
+    let roster = Roster::parse(&keys.to_string()).map_err(|e| format!("the registry's relay ticket keys do not read: {e}"))?;
     // By rename, so a host starting beside another never reads half a file.
-    if let Some(path) = cache.filter(|p| {
-        p.parent()
-            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-    }) {
+    if let Some(path) = cache.filter(|p| p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())) {
         let tmp = path.with_file_name(format!(".{TICKET_KEYS_CACHE}.{}", std::process::id()));
-        if std::fs::write(&tmp, format!("{keys}\n"))
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .is_err()
-        {
+        if std::fs::write(&tmp, format!("{keys}\n")).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -250,8 +194,7 @@ fn fetched_ticket_keys(ctx: &Ctx, api: &Client) -> Result<gruntas_harness::relay
 /// answered, 429, a 5xx), never when it answered what it meant — a 404
 /// from a registry that publishes none, or `relay_tickets_unconfigured`.
 pub(super) fn unreachable(e: &Error) -> bool {
-    (e.status == 0 || e.status == 429 || e.status >= 500)
-        && e.code() != "relay_tickets_unconfigured"
+    (e.status == 0 || e.status == 429 || e.status >= 500) && e.code() != "relay_tickets_unconfigured"
 }
 
 /// The keys kept in `text`: read back only for the registry they were
@@ -259,10 +202,7 @@ pub(super) fn unreachable(e: &Error) -> bool {
 fn kept_keys(text: &str, registry: &str, now_ms: i64) -> Option<gruntas_harness::relay::Roster> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let fetched = v["fetchedMs"].as_i64()?;
-    if v["registry"] != registry
-        || now_ms.saturating_sub(fetched) > TICKET_KEYS_KEPT_MS
-        || fetched > now_ms
-    {
+    if v["registry"] != registry || now_ms.saturating_sub(fetched) > TICKET_KEYS_KEPT_MS || fetched > now_ms {
         return None;
     }
     gruntas_harness::relay::Roster::parse(text).ok()
@@ -297,15 +237,9 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     let announced: Vec<Announced> = presences
         .into_iter()
         .filter_map(|p| {
-            let opened = DeviceId::parse(&p.device)
-                .ok_or_else(|| "not a device id".to_string())
-                .and_then(|d| gruntas_client::presence::open(&p.sealed, &d, &k.user, &k.chain));
+            let opened = DeviceId::parse(&p.device).ok_or_else(|| "not a device id".to_string()).and_then(|d| gruntas_client::presence::open(&p.sealed, &d, &k.user, &k.chain));
             match opened {
-                Ok(announcement) => Some(Announced {
-                    online: p.online,
-                    updated_at: p.updated_at,
-                    announcement,
-                }),
+                Ok(announcement) => Some(Announced { online: p.online, updated_at: p.updated_at, announcement }),
                 Err(_) => {
                     unopened += 1;
                     None
@@ -313,31 +247,14 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             }
         })
         .collect();
-    let status = tailscale::status(&tailscale::socket(ctx.io.env))
-        .ok()
-        .filter(|s| s.running());
-    let hosts = gruntas_harness::sync::hosts::hosts(
-        &listed,
-        &announced,
-        &k.chain,
-        &k.device.to_string(),
-        status.as_ref(),
-    );
+    let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
+    let hosts = gruntas_harness::sync::hosts::hosts(&listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
     let here = repository_here();
     // This machine is the one asking: whether it would take a task from
     // itself is no question, so it has no readiness to show.
     // On the tailnet — which this machine is whenever its Tailscale is up —
     // or announced and not lapsed.
-    let online: Vec<bool> = hosts
-        .iter()
-        .map(|h| {
-            (if h.this_machine {
-                status.is_some()
-            } else {
-                h.direct()
-            }) || h.announced.as_ref().is_some_and(|a| a.online)
-        })
-        .collect();
+    let online: Vec<bool> = hosts.iter().map(|h| (if h.this_machine { status.is_some() } else { h.direct() }) || h.announced.as_ref().is_some_and(|a| a.online)).collect();
     let ready: Vec<Option<String>> = hosts
         .iter()
         .zip(&online)
@@ -345,11 +262,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             let (origin, url) = here.as_ref().filter(|_| !h.this_machine)?;
             Some(match &h.announced {
                 None => "no announcement yet: run gruntas server install there".to_string(),
-                Some(_) if !online => {
-                    "offline: start the server there: gruntas server install".to_string()
-                }
-                Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url)
-                    .unwrap_or_else(|| "ready".into()),
+                Some(_) if !online => "offline: start the server there: gruntas server install".to_string(),
+                Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url).unwrap_or_else(|| "ready".into()),
             })
         })
         .collect();
@@ -379,27 +293,10 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             (Some(_), None) => "not on this tailnet",
             (None, None) => "no tailnet address known",
         };
-        let n = if h.sessions == 1 {
-            "1 session".to_string()
-        } else {
-            format!("{} sessions", h.sessions)
-        };
+        let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
         let a = h.announced.as_ref();
-        let _ = writeln!(
-            ctx.io.stdout,
-            "{}  {}  {}",
-            super::sync::printable(&h.name),
-            if *online { "online" } else { "offline" },
-            a.map_or_else(
-                || "no announcement yet".to_string(),
-                |a| capacity_line(&a.announcement)
-            )
-        );
-        let _ = writeln!(
-            ctx.io.stdout,
-            "  {}  {reach}  {n}",
-            if h.hosting { "hosting" } else { "not hosting" }
-        );
+        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&h.name), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement)));
+        let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
         if let Some(a) = a {
             for line in announced_lines(a, now) {
                 let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
@@ -410,31 +307,19 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "\nFor {}:", super::sync::printable(origin));
         for (h, ready) in hosts.iter().zip(&ready) {
             if let Some(ready) = ready {
-                let _ = writeln!(
-                    ctx.io.stdout,
-                    "  {}  {}",
-                    super::sync::printable(&h.name),
-                    super::sync::printable(ready)
-                );
+                let _ = writeln!(ctx.io.stdout, "  {}  {}", super::sync::printable(&h.name), super::sync::printable(ready));
             }
         }
     }
     if unopened > 0 {
-        let _ = writeln!(
-            ctx.io.stdout,
-            "{unopened} host{} announcement could not be opened on this machine",
-            if unopened == 1 { "'s" } else { "s'" }
-        );
+        let _ = writeln!(ctx.io.stdout, "{unopened} host{} announcement could not be opened on this machine", if unopened == 1 { "'s" } else { "s'" });
     }
     // D5: while the person has one machine and no kit.
     if super::recovery::reminder_due(&k.chain) {
         let _ = writeln!(ctx.io.stdout, "\n{}", super::recovery::REMINDER);
     }
     if hosts.is_empty() {
-        let _ = writeln!(
-            ctx.io.stdout,
-            "no machine of yours hosts a synced session or announces itself yet — `gruntas sync host <session>` on one hosts it"
-        );
+        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas sync host <session>` on one hosts it");
     }
     // A new machine that signed in, and the code to type on it: last, as it
     // waits on a person.
@@ -452,15 +337,7 @@ fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
         Some(_) => "not accepting",
     };
     match &a.capacity {
-        Some(c) => format!(
-            "load {:.2}/core  {} free  builds {}/{}  agents {}/{}  {accepting}",
-            c.load_1m / f64::from(c.cores.max(1)),
-            crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX)),
-            c.build_slots.in_use,
-            c.build_slots.total,
-            c.agent_slots.in_use,
-            c.agent_slots.total
-        ),
+        Some(c) => format!("load {:.2}/core  {} free  builds {}/{}  agents {}/{}  {accepting}", c.load_1m / f64::from(c.cores.max(1)), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX)), c.build_slots.in_use, c.build_slots.total, c.agent_slots.in_use, c.agent_slots.total),
         None => format!("capacity not announced  {accepting}"),
     }
 }
@@ -469,12 +346,7 @@ fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
 /// (the normalised origin) and as this clone has it: none outside a clone,
 /// and for one whose origin is a local path.
 fn repository_here() -> Option<(String, String)> {
-    let out = gruntas_api::git::query(std::path::Path::new("."))
-        .ok()?
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let out = gruntas_api::git::query(std::path::Path::new(".")).ok()?.args(["remote", "get-url", "origin"]).output().ok().filter(|o| o.status.success())?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Some((gruntas_client::presence::normalise_origin(&url)?, url))
 }
@@ -482,26 +354,14 @@ fn repository_here() -> Option<(String, String)> {
 /// The lines under an announced host: online or when it was last seen,
 /// its ready instances with their first model, the others with their fix,
 /// and its directories, home as `~`.
-fn announced_lines(
-    a: &gruntas_harness::sync::hosts::Announced,
-    now: jiff::Timestamp,
-) -> Vec<String> {
+fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Timestamp) -> Vec<String> {
     let r = &a.announcement;
-    let mut out = vec![if a.online {
-        format!("online · gruntas {}", r.version)
-    } else {
-        format!("offline · last seen {}", ago(&a.updated_at, now))
-    }];
-    let ready: Vec<String> = r
-        .instances
-        .iter()
-        .filter(|i| i.ready)
-        .map(|i| match &i.models[..] {
-            [] => i.name.clone(),
-            [one] => format!("{} ({one})", i.name),
-            [first, ..] => format!("{} ({first}, …)", i.name),
-        })
-        .collect();
+    let mut out = vec![if a.online { format!("online · gruntas {}", r.version) } else { format!("offline · last seen {}", ago(&a.updated_at, now)) }];
+    let ready: Vec<String> = r.instances.iter().filter(|i| i.ready).map(|i| match &i.models[..] {
+        [] => i.name.clone(),
+        [one] => format!("{} ({one})", i.name),
+        [first, ..] => format!("{} ({first}, …)", i.name),
+    }).collect();
     if !ready.is_empty() {
         out.push(format!("ready: {}", ready.join(", ")));
     }
@@ -513,12 +373,7 @@ fn announced_lines(
     }
     if !r.directories.is_empty() {
         const SHOWN: usize = 3;
-        let mut dirs: Vec<String> = r
-            .directories
-            .iter()
-            .take(SHOWN)
-            .map(|d| home_as_tilde(d))
-            .collect();
+        let mut dirs: Vec<String> = r.directories.iter().take(SHOWN).map(|d| home_as_tilde(d)).collect();
         if r.directories.len() > SHOWN {
             dirs.push("…".into());
         }
@@ -530,30 +385,22 @@ fn announced_lines(
 /// A path on another machine with its home shown as `~`: `/home/<name>`,
 /// `/Users/<name>` or `/root`, the homes gruntas's platforms make.
 fn home_as_tilde(path: &str) -> String {
-    let rest = |prefix: &str| {
-        path.strip_prefix(prefix)
-            .and_then(|r| match r.split_once('/') {
-                Some((name, rest)) if !name.is_empty() => Some(format!("~/{rest}")),
-                None if !r.is_empty() => Some("~".into()),
-                _ => None,
-            })
-    };
-    rest("/home/")
-        .or_else(|| rest("/Users/"))
-        .or_else(|| match path.strip_prefix("/root") {
-            Some("") => Some("~".into()),
-            Some(r) if r.starts_with('/') => Some(format!("~{r}")),
-            _ => None,
-        })
-        .unwrap_or_else(|| path.to_string())
+    let rest = |prefix: &str| path.strip_prefix(prefix).and_then(|r| match r.split_once('/') {
+        Some((name, rest)) if !name.is_empty() => Some(format!("~/{rest}")),
+        None if !r.is_empty() => Some("~".into()),
+        _ => None,
+    });
+    rest("/home/").or_else(|| rest("/Users/")).or_else(|| match path.strip_prefix("/root") {
+        Some("") => Some("~".into()),
+        Some(r) if r.starts_with('/') => Some(format!("~{r}")),
+        _ => None,
+    }).unwrap_or_else(|| path.to_string())
 }
 
 /// How long ago `at` (RFC 3339) was: `12m ago`; "a while ago" when it
 /// does not read.
 pub(super) fn ago(at: &str, now: jiff::Timestamp) -> String {
-    let Ok(at) = at.parse::<jiff::Timestamp>() else {
-        return "a while ago".into();
-    };
+    let Ok(at) = at.parse::<jiff::Timestamp>() else { return "a while ago".into() };
     let s = now.as_second().saturating_sub(at.as_second()).max(0);
     match s {
         0..60 => format!("{s}s ago"),
@@ -566,10 +413,7 @@ pub(super) fn ago(at: &str, now: jiff::Timestamp) -> String {
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [s] => Ok(s.clone()),
-        _ => Err(fail(
-            "bad_args",
-            format!("`gruntas sync {what}` takes one session id"),
-        )),
+        _ => Err(fail("bad_args", format!("`gruntas sync {what}` takes one session id"))),
     }
 }
 
@@ -586,15 +430,7 @@ pub(super) fn listing(ctx: &Ctx) -> Option<Result<(String, Vec<SyncedRow>), Stri
     let run = || -> Result<(String, Vec<SyncedRow>), Error> {
         let api = signed(ctx, &k, "gruntas sessions")?;
         let (listed, _) = viewer::list(&api, &k.user, &k.chain)?;
-        let name_of = |id: &str| {
-            k.chain
-                .devices()
-                .iter()
-                .find(|d| {
-                    d.kind == gruntas_client::device_chain::Kind::Device && d.id().to_string() == id
-                })
-                .map(|d| super::sync::printable(&d.name))
-        };
+        let name_of = |id: &str| k.chain.devices().iter().find(|d| d.kind == gruntas_client::device_chain::Kind::Device && d.id().to_string() == id).map(|d| super::sync::printable(&d.name));
         let this = name_of(&k.device.to_string()).unwrap_or_else(|| "this machine".into());
         let mut rows: Vec<SyncedRow> = listed
             .iter()
@@ -603,11 +439,7 @@ pub(super) fn listing(ctx: &Ctx) -> Option<Result<(String, Vec<SyncedRow>), Stri
                 title: s.index.title.clone(),
                 cwd: s.index.cwd.clone(),
                 updated_ms: i64::try_from(s.index.updated_ms).unwrap_or(i64::MAX),
-                machine: s
-                    .holder
-                    .clone()
-                    .or_else(|| s.index.host.as_ref().map(|h| h.device.clone()))
-                    .and_then(|d| name_of(&d)),
+                machine: s.holder.clone().or_else(|| s.index.host.as_ref().map(|h| h.device.clone())).and_then(|d| name_of(&d)),
                 hosted: s.holder.is_some(),
             })
             .collect();
@@ -627,23 +459,10 @@ pub(super) fn sessions(ctx: &mut Ctx) -> Result<(), Error> {
     }
     for s in &listed {
         let title = super::sync::printable(&s.index.title);
-        let _ = writeln!(
-            ctx.io.stdout,
-            "{}  {}  {}",
-            s.id,
-            if s.holder.is_some() {
-                "hosted"
-            } else {
-                "offline"
-            },
-            title
-        );
+        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", s.id, if s.holder.is_some() { "hosted" } else { "offline" }, title);
     }
     if unreadable > 0 {
-        let _ = writeln!(
-            ctx.io.stdout,
-            "{unreadable} synced session(s) do not open with the user keys this machine holds"
-        );
+        let _ = writeln!(ctx.io.stdout, "{unreadable} synced session(s) do not open with the user keys this machine holds");
     }
     Ok(())
 }
@@ -654,29 +473,16 @@ pub(super) fn host_session(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> 
     // the bridge would take the session's lease in the registry and then
     // have nothing to follow: said here, before anything is written there.
     if !gruntas_harness::log::valid_id(&session) {
-        return Err(fail(
-            "bad_session",
-            format!("{session:?} is not a session id — `gruntas sessions` lists this machine's"),
-        ));
+        return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists this machine's")));
     }
     let session = local_log(ctx, &session)?;
     // Synced already by this machine's daemon (automatic sync): a second
     // bridge would only be refused the lease its first holds. Asked of a
     // daemon that runs; never one started for it.
-    let bridged = gruntas_harness::daemon::status(ctx.io.env, super::VERSION)
-        .ok()
-        .flatten()
-        .and_then(|s| s.bridged)
-        .unwrap_or_default();
+    let bridged = gruntas_harness::daemon::status(ctx.io.env, super::VERSION).ok().flatten().and_then(|s| s.bridged).unwrap_or_default();
     if bridged.contains(&session) {
-        let summary = format!(
-            "session {session} is synced already by this machine's host daemon (automatic sync)"
-        );
-        return super::chain::say(
-            ctx,
-            json!({ "session": session, "synced": true, "by": "daemon" }),
-            summary,
-        );
+        let summary = format!("session {session} is synced already by this machine's host daemon (automatic sync)");
+        return super::chain::say(ctx, json!({ "session": session, "synced": true, "by": "daemon" }), summary);
     }
     let cwd = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     host_loop(ctx, &session, &cwd, None)
@@ -684,12 +490,7 @@ pub(super) fn host_session(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> 
 
 /// Hosts until the bridge ends, again from the top after a device's
 /// removal; `handed` is the lease a handoff brought, for the first run.
-fn host_loop(
-    ctx: &mut Ctx,
-    session: &str,
-    cwd: &std::path::Path,
-    mut handed: Option<gruntas_harness::sync::Handed>,
-) -> Result<(), Error> {
+fn host_loop(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, mut handed: Option<gruntas_harness::sync::Handed>) -> Result<(), Error> {
     loop {
         match host_once(ctx, session, cwd, handed.take()) {
             // A device was removed while it ran: hosted again from the top,
@@ -703,12 +504,7 @@ fn host_loop(
 }
 
 /// One run of the bridge, from the list's check to the bridge's end.
-fn host_once(
-    ctx: &mut Ctx,
-    session: &str,
-    cwd: &std::path::Path,
-    handed: Option<gruntas_harness::sync::Handed>,
-) -> Result<(), Error> {
+fn host_once(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, handed: Option<gruntas_harness::sync::Handed>) -> Result<(), Error> {
     let spawn = super::host::spawner(ctx)?;
     let o = options(ctx, session, cwd, handed)?;
     gruntas_harness::sync::run_host(o, ctx.io.env, cwd, super::VERSION, &spawn)
@@ -720,12 +516,7 @@ fn host_once(
 /// sync host` runs the bridge with, and what the host daemon's automatic
 /// sync builds each of its bridges with (`host::serve`). May ask the
 /// registry: never on the daemon's thread.
-pub(super) fn options(
-    ctx: &mut Ctx,
-    session: &str,
-    cwd: &std::path::Path,
-    handed: Option<gruntas_harness::sync::Handed>,
-) -> Result<host::Options, Error> {
+pub(super) fn options(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, handed: Option<gruntas_harness::sync::Handed>) -> Result<host::Options, Error> {
     // The list first: a newer key it takes up is the one `keys` reads.
     current(ctx)?;
     let k = keys(ctx)?;
@@ -748,11 +539,7 @@ pub(super) fn options(
         keep: host::KEEP,
         direct,
         // Kept in the session's sealed index, for `gruntas machines`.
-        tailnet: gruntas_harness::sync::tailscale::status(
-            &gruntas_harness::sync::tailscale::socket(ctx.io.env),
-        )
-        .ok()
-        .and_then(|s| s.tailnet()),
+        tailnet: gruntas_harness::sync::tailscale::status(&gruntas_harness::sync::tailscale::socket(ctx.io.env)).ok().and_then(|s| s.tailnet()),
         handed,
         approval_wait: host::APPROVAL_WAIT,
         // Its own list reader: the host daemon's supervisor puts its one
@@ -766,47 +553,26 @@ pub(super) fn options(
 /// list leaves current — with `fresh`, the list brought up to date from the
 /// registry first, so a new user key is taken up — and the signed client.
 /// May ask the registry: never on the daemon's thread.
-pub(super) fn announcer(
-    ctx: &mut Ctx,
-    fresh: bool,
-) -> Result<gruntas_harness::sync::announce::Announcer, Error> {
+pub(super) fn announcer(ctx: &mut Ctx, fresh: bool) -> Result<gruntas_harness::sync::announce::Announcer, Error> {
     if fresh {
         current(ctx)?;
     }
     let k = keys(ctx)?;
     let api = Arc::new(signed(ctx, &k, "automatic sync")?);
-    Ok(gruntas_harness::sync::announce::Announcer {
-        api,
-        keys: k.user,
-        chain: k.chain,
-        device: k.device,
-    })
+    Ok(gruntas_harness::sync::announce::Announcer { api, keys: k.user, chain: k.chain, device: k.device })
 }
 
 /// This device's handle on the store's lists (central state D4): its keys
 /// as the list leaves them current, its signed client, and the person's id
 /// key, read or minted. Not set up here, or the registry unreachable, is
 /// an error. Asks the registry: never on the daemon's thread.
-pub(crate) fn shared_lists(
-    ctx: &mut Ctx,
-) -> Result<gruntas_harness::sync::shared_lists::Shared, Error> {
+pub(crate) fn shared_lists(ctx: &mut Ctx) -> Result<gruntas_harness::sync::shared_lists::Shared, Error> {
     ready(ctx)?;
     let k = keys(ctx)?;
     let api = Arc::new(signed(ctx, &k, "the store's lists")?);
     let signing = k.signing()?;
-    let keys = gruntas_harness::sync::shared_lists::Keys {
-        api,
-        device: k.device,
-        signing,
-        keys: k.user,
-        chain: k.chain,
-    };
-    gruntas_harness::sync::shared_lists::Shared::connect(keys).map_err(|why| {
-        fail(
-            "store_unreachable",
-            format!("the store's lists could not be reached: {why}"),
-        )
-    })
+    let keys = gruntas_harness::sync::shared_lists::Keys { api, device: k.device, signing, keys: k.user, chain: k.chain };
+    gruntas_harness::sync::shared_lists::Shared::connect(keys).map_err(|why| fail("store_unreachable", format!("the store's lists could not be reached: {why}")))
 }
 
 /// The store's lists installed for this process (`gruntas decide`), so an
@@ -815,18 +581,14 @@ pub(crate) fn shared_lists(
 /// D4). Connected when first needed.
 pub(super) fn install_store_lists(ctx: &Ctx) {
     let f = ctx.f.clone();
-    gruntas_harness::sync::shared_lists::install(Box::new(move || {
-        super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())
-    }));
+    gruntas_harness::sync::shared_lists::install(Box::new(move || super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())));
 }
 
 /// This machine's handle on the store's lists, for a reader outside the
 /// daemon (gruntas_lists): none when sync is not set up here or the
 /// registry is not reached.
 pub(crate) fn store_lists() -> Option<gruntas_harness::sync::shared_lists::Shared> {
-    super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
-        shared_lists(ctx).ok()
-    })
+    super::host::own_ctx(&super::flags::Flags::default(), |ctx| shared_lists(ctx).ok())
 }
 
 /// The `Placer` gruntas-mcp's delegation places by (R-ALLOC-11), made on
@@ -835,10 +597,7 @@ pub(crate) fn store_lists() -> Option<gruntas_harness::sync::shared_lists::Share
 /// `Placer` also runs a
 /// task that stays on this machine, as a child in a worktree
 /// (`delegate::run_local`), since it has no agent of its own to run it.
-pub(super) fn source(
-    f: &super::flags::Flags,
-    local: bool,
-) -> gruntas_harness::sync::placement::PlacerSource {
+pub(super) fn source(f: &super::flags::Flags, local: bool) -> gruntas_harness::sync::placement::PlacerSource {
     use gruntas_harness::sync::placement::Placer;
     // Built at most once, off the lock; a machine with no sync set up is
     // remembered too, so its calls read nothing again.
@@ -849,47 +608,25 @@ pub(super) fn source(
             return known;
         }
         let built = made(&f, local);
-        cell.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert(built)
-            .clone()
+        cell.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(built).clone()
     })
 }
 
 /// A `Placer` over this machine's registry client, or none when sync is not
 /// set up here.
-fn made(
-    f: &super::flags::Flags,
-    local: bool,
-) -> Option<Arc<gruntas_harness::sync::placement::Placer>> {
-    use gruntas_harness::sync::{
-        fleet::Registry as Fleet,
-        placement::{Placer, Timing},
-    };
-    let (announcer, signing) = super::host::own_ctx(f, |ctx| {
-        ready(ctx)
-            .ok()
-            .and_then(|()| Some((announcer(ctx, false).ok()?, keys(ctx).ok()?.signing)))
-    })?;
+fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::sync::placement::Placer>> {
+    use gruntas_harness::sync::{fleet::Registry as Fleet, placement::{Placer, Timing}};
+    let (announcer, signing) = super::host::own_ctx(f, |ctx| ready(ctx).ok().and_then(|()| Some((announcer(ctx, false).ok()?, keys(ctx).ok()?.signing))))?;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let config = super::prompt::config_json().ok()?;
-    let registry = gruntas_harness::instances::Registry::resolve(
-        &super::prompt::instances_from(&config).ok()?,
-        &env,
-    );
+    let registry = gruntas_harness::instances::Registry::resolve(&super::prompt::instances_from(&config).ok()?, &env);
     let stop_flags = f.clone();
-    let mut fleet = Fleet::new(announcer)
-        .with_signing(signing)
-        .with_stop(Box::new(move |child| {
-            super::host::own_ctx(&stop_flags, |ctx| interrupt(ctx, child))
-        }));
+    let mut fleet = Fleet::new(announcer).with_signing(signing).with_stop(Box::new(move |child| super::host::own_ctx(&stop_flags, |ctx| interrupt(ctx, child))));
     if let (Some(builds), Some(agents)) = (registry.builds.pool.clone(), registry.agents.clone()) {
         fleet = fleet.with_pools(builds, agents);
     }
     if local {
-        fleet = fleet
-            .with_local(super::delegate::run_local())
-            .with_resolver(super::delegate::resolver(registry, f.clone()));
+        fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
     }
     Some(Placer::with(Box::new(fleet), Timing::default()))
 }
@@ -900,18 +637,7 @@ fn interrupt(ctx: &mut Ctx, session: &str) -> Result<(), String> {
     let api = signed(ctx, &k, "gruntas sync").map_err(|e| e.fix())?;
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
     let relay = relay(ctx, &api.base_url);
-    let o = gruntas_harness::sync::viewer::Options {
-        relay,
-        env,
-        api: Arc::new(api),
-        device: k.device,
-        signing: k.signing,
-        keys: k.user,
-        chain: k.chain,
-        session: session.to_string(),
-        known: None,
-        addrs: None,
-    };
+    let o = gruntas_harness::sync::viewer::Options { relay, env, api: Arc::new(api), device: k.device, signing: k.signing, keys: k.user, chain: k.chain, session: session.to_string(), known: None, addrs: None };
     gruntas_harness::sync::interrupt(o, std::time::Duration::from_secs(10))
 }
 
@@ -923,10 +649,7 @@ fn interrupt(ctx: &mut Ctx, session: &str) -> Result<(), String> {
 pub(super) fn ready(ctx: &Ctx) -> Result<(), Error> {
     let ks = keystore(ctx)?;
     let unreadable = |e: String| fail("keys_unreadable", e);
-    if ks.device().map_err(unreadable)?.is_none()
-        || ks.user_keys().map_err(unreadable)?.is_none()
-        || ks.device_list().map_err(unreadable)?.is_none()
-    {
+    if ks.device().map_err(unreadable)?.is_none() || ks.user_keys().map_err(unreadable)?.is_none() || ks.device_list().map_err(unreadable)?.is_none() {
         return Err(super::chain::not_set_up());
     }
     keyed_client(ctx, "automatic sync").map(|_| ())
@@ -937,11 +660,7 @@ pub(super) fn ready(ctx: &Ctx) -> Result<(), Error> {
 /// its log's id — the log id gruntas.db binds it to.
 fn local_log(ctx: &Ctx, session: &str) -> Result<String, Error> {
     let dir = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-    let has_log = |id: &str| {
-        dir.join(id)
-            .join(gruntas_harness::log::EVENTS_FILE)
-            .is_file()
-    };
+    let has_log = |id: &str| dir.join(id).join(gruntas_harness::log::EVENTS_FILE).is_file();
     if has_log(session) {
         return Ok(session.to_string());
     }
@@ -959,9 +678,7 @@ fn log_id_for(ctx: &Ctx, id: &str) -> Option<String> {
         return None;
     }
     let conn = super::sessions::open_store(ctx).ok()?;
-    gruntas_store::foreign_session_id(&conn, id, gruntas_harness::project::HARNESS)
-        .ok()
-        .flatten()
+    gruntas_store::foreign_session_id(&conn, id, gruntas_harness::project::HARNESS).ok().flatten()
 }
 
 /// `gruntas sync take <session>` (R-HAND-1, R-HAND-5, R-INST-5, R-CRED-1):
@@ -979,10 +696,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let from_log = ctx.f.from_log;
     let session = one(args, "take")?;
     if !gruntas_harness::log::valid_id(&session) {
-        return Err(fail(
-            "bad_session",
-            format!("{session:?} is not a session id — `gruntas sessions` lists them"),
-        ));
+        return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
     }
     let cwd = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     current(ctx)?;
@@ -991,88 +705,33 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let me = k.device.to_string();
     let read_log = |api: &Client| -> Result<Vec<serde_json::Value>, Error> {
         let s = api.show_sync_session(&session).map_err(|e| if e.status == 404 { fail("no_session", format!("the registry holds no synced session {session} — `gruntas sessions` lists them")) } else { e })?;
-        let key = store::open_session_key(
-            &s,
-            &session,
-            &k.user,
-            &k.chain,
-            gruntas_client::session_record::Signer::EverHeld,
-        )
-        .map_err(|e| fail("sync_failed", e))?;
-        let index = store::open_index(&key, &session, &s.sealed_index)
-            .map_err(|e| fail("sync_failed", e))?;
-        Ok(store::attach(api, &key, &session, index, None)
-            .map_err(|e| fail("sync_failed", e))?
-            .events)
+        let key = store::open_session_key(&s, &session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).map_err(|e| fail("sync_failed", e))?;
+        let index = store::open_index(&key, &session, &s.sealed_index).map_err(|e| fail("sync_failed", e))?;
+        Ok(store::attach(api, &key, &session, index, None).map_err(|e| fail("sync_failed", e))?.events)
     };
     match api.show_sync_session(&session).ok().and_then(|s| s.lease) {
-        Some(l) if l.device == me => {
-            return Err(fail(
-                "already_here",
-                format!("this machine hosts session {session} already"),
-            ));
-        }
-        Some(_) if from_log => {
-            return Err(fail(
-                "host_awake",
-                format!(
-                    "session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sync take {session}` without --from-log"
-                ),
-            ));
-        }
+        Some(l) if l.device == me => return Err(fail("already_here", format!("this machine hosts session {session} already"))),
+        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sync take {session}` without --from-log"))),
         Some(_) => {}
         None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
-        None => {
-            return Err(fail(
-                "no_host",
-                format!(
-                    "session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again — or `gruntas sync take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"
-                ),
-            ));
-        }
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas sync host {session}` on the machine that has it, then take it again — or `gruntas sync take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
     let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-    handoff::check_local_log(&sessions, &session, &events)
-        .map_err(|e| fail("handoff_refused", e))?;
+    handoff::check_local_log(&sessions, &session, &events).map_err(|e| fail("handoff_refused", e))?;
 
     // The host checkpoints, ships the bundle and hands the lease over.
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
     let v = keys(ctx)?;
-    let o = viewer::Options {
-        relay: relay(ctx, &api.base_url),
-        env,
-        api: api.clone(),
-        device: v.device,
-        signing: v.signing,
-        keys: v.user,
-        chain: v.chain,
-        session: session.clone(),
-        known: None,
-        addrs: None,
-    };
-    let _ = writeln!(
-        ctx.io.stderr,
-        "gruntas: asking the session's host to hand it over…"
-    );
+    let o = viewer::Options { relay: relay(ctx, &api.base_url), env, api: api.clone(), device: v.device, signing: v.signing, keys: v.user, chain: v.chain, session: session.clone(), known: None, addrs: None };
+    let _ = writeln!(ctx.io.stderr, "gruntas: asking the session's host to hand it over…");
     let handed = match gruntas_harness::sync::ask_handoff(o, std::time::Duration::from_secs(300)) {
         Ok(h) => h,
         // The host may have handed the lease over with an answer that never
         // came: said as it is, not as a refusal.
-        Err(e)
-            if api
-                .show_sync_session(&session)
-                .ok()
-                .and_then(|s| s.lease)
-                .is_some_and(|l| l.device == me) =>
-        {
-            return Err(fail(
-                "handoff_lost",
-                format!(
-                    "the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas sync host {session}` on the machine whose work it is"
-                ),
-            ));
+        Err(e) if api.show_sync_session(&session).ok().and_then(|s| s.lease).is_some_and(|l| l.device == me) => {
+            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas sync host {session}` on the machine whose work it is")));
         }
         // This machine is over its machine limit: the host said why, and
         // the session stays there (R-SYNC-17).
@@ -1081,13 +740,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     // Room to apply the work before the bridge renews it: the handed
     // lease's TTL is the bridge's minute.
-    let _ = api.renew_lease(
-        &session,
-        &me,
-        &handed.token,
-        600,
-        gruntas_api::relay_env(&api.base_url, ctx.io.env),
-    );
+    let _ = api.renew_lease(&session, &me, &handed.token, 600, gruntas_api::relay_env(&api.base_url, ctx.io.env));
 
     // The lease is this machine's now: anything failing from here gives it
     // back, so the session can be hosted again.
@@ -1095,33 +748,12 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = api.release_lease(&session, &handed.token);
         e
     };
-    let key = handoff::key_from_hex(&handed.key).ok_or_else(|| {
-        give_back(fail(
-            "handoff_failed",
-            "the host sent no key this gruntas reads",
-        ))
-    })?;
+    let key = handoff::key_from_hex(&handed.key).ok_or_else(|| give_back(fail("handoff_failed", "the host sent no key this gruntas reads")))?;
     let sealed = api.read_transport(&handed.transport).map_err(give_back)?;
-    let plain = gruntas_client::e2e::open_transport(
-        &sealed,
-        &gruntas_harness::daemon::ws::uuid(&session),
-        &key,
-    )
-    .map_err(|e| give_back(fail("handoff_failed", e.to_string())))?;
-    let bundle = handoff::Bundle::decode(&plain, &session)
-        .map_err(|e| give_back(fail("handoff_failed", e)))?;
-    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| {
-        give_back(fail(
-            "no_home",
-            "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME",
-        ))
-    })?;
-    let applied = handoff::apply(&bundle, &cwd, &root).map_err(|e| {
-        give_back(fail(
-            "handoff_failed",
-            format!("{e} — the session's lease was given back; host it again where it was"),
-        ))
-    })?;
+    let plain = gruntas_client::e2e::open_transport(&sealed, &gruntas_harness::daemon::ws::uuid(&session), &key).map_err(|e| give_back(fail("handoff_failed", e.to_string())))?;
+    let bundle = handoff::Bundle::decode(&plain, &session).map_err(|e| give_back(fail("handoff_failed", e)))?;
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| give_back(fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME")))?;
+    let applied = handoff::apply(&bundle, &cwd, &root).map_err(|e| give_back(fail("handoff_failed", format!("{e} — the session's lease was given back; host it again where it was"))))?;
     let _ = api.spend_transport(&handed.transport);
     // And past here the worktree goes too.
     let undo = |e: Error| {
@@ -1129,19 +761,9 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         give_back(e)
     };
     if let Some(home) = &home {
-        handoff::place_transcript(&bundle, home, &applied.cwd)
-            .map_err(|e| undo(fail("handoff_failed", e)))?;
+        handoff::place_transcript(&bundle, home, &applied.cwd).map_err(|e| undo(fail("handoff_failed", e)))?;
         // The worktree is this repository's, which a backend may run in.
-        let trusted = gruntas_harness::trust::Store::new(
-            Some(
-                super::providers::gruntas_dir()
-                    .map_err(undo)?
-                    .join(gruntas_harness::trust::FILE),
-            ),
-            Some(ctx.env("HOME"))
-                .filter(|h| !h.is_empty())
-                .map(Into::into),
-        );
+        let trusted = gruntas_harness::trust::Store::new(Some(super::providers::gruntas_dir().map_err(undo)?.join(gruntas_harness::trust::FILE)), Some(ctx.env("HOME")).filter(|h| !h.is_empty()).map(Into::into));
         let _ = trusted.trust(&gruntas_harness::trust::root(&applied.cwd));
     }
     // The log as the host left it, checkpoint and all.
@@ -1149,34 +771,12 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // The images its turns name, before the log is written back: a session
     // is never left here to start a turn without them.
     let s = api.show_sync_session(&session).map_err(undo)?;
-    let skeys = store::open_session_key(
-        &s,
-        &session,
-        &k.user,
-        &k.chain,
-        gruntas_client::session_record::Signer::EverHeld,
-    )
-    .map_err(|e| undo(fail("sync_failed", e)))?;
-    handoff::fetch_images(&api, &skeys, &session, &sessions.join(&session), &events)
-        .map_err(|e| undo(fail("handoff_failed", e)))?;
-    handoff::restore_log(
-        &sessions,
-        &session,
-        &events,
-        &applied.cwd,
-        &me,
-        &handed.from_device,
-    )
-    .map_err(|e| undo(fail("handoff_failed", e)))?;
+    let skeys = store::open_session_key(&s, &session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).map_err(|e| undo(fail("sync_failed", e)))?;
+    handoff::fetch_images(&api, &skeys, &session, &sessions.join(&session), &events).map_err(|e| undo(fail("handoff_failed", e)))?;
+    handoff::restore_log(&sessions, &session, &events, &applied.cwd, &me, &handed.from_device).map_err(|e| undo(fail("handoff_failed", e)))?;
     // Its start, `moved_line`, is what the host daemon's watcher of a take
     // another device asked for reads as moved.
-    let _ = writeln!(
-        ctx.io.stderr,
-        "{}, working in {} (branch {}); hosting it until interrupted",
-        gruntas_harness::sync::commands::moved_line(&session),
-        applied.cwd.display(),
-        applied.worktree.branch()
-    );
+    let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}); hosting it until interrupted", gruntas_harness::sync::commands::moved_line(&session), applied.cwd.display(), applied.worktree.branch());
     let _held = applied.held;
     host_loop(ctx, &session, &applied.cwd, Some(handed))
 }
@@ -1187,37 +787,14 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// `HEAD`), then hosted. Its uncommitted work stays on the sleeping
 /// machine. The session keeps its id, so a list it holds follows it
 /// (D16): this machine's daemon rules on it from now on.
-fn continue_from_log(
-    ctx: &mut Ctx,
-    session: &str,
-    cwd: &std::path::Path,
-    api: &Client,
-    events: Vec<serde_json::Value>,
-) -> Result<(), Error> {
+fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &Client, events: Vec<serde_json::Value>) -> Result<(), Error> {
     use gruntas_harness::sync::handoff;
     let home = ready_here(ctx, session, &events, cwd)?;
     let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-    handoff::check_local_log(&sessions, session, &events)
-        .map_err(|e| fail("handoff_refused", e))?;
-    let git = |args: &[&str]| {
-        gruntas_api::git::command(cwd)
-            .ok()
-            .and_then(|mut c| c.args(args).output().ok())
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
+    handoff::check_local_log(&sessions, session, &events).map_err(|e| fail("handoff_refused", e))?;
+    let git = |args: &[&str]| gruntas_api::git::command(cwd).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let _ = git(&["fetch", "--quiet", "origin"]);
-    let base = git(&["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"])
-        .or_else(|| git(&["rev-parse", "--verify", "HEAD^{commit}"]))
-        .ok_or_else(|| {
-            fail(
-                "handoff_failed",
-                format!(
-                    "{} is not a clone with a commit to continue session {session} from",
-                    cwd.display()
-                ),
-            )
-        })?;
+    let base = git(&["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"]).or_else(|| git(&["rev-parse", "--verify", "HEAD^{commit}"])).ok_or_else(|| fail("handoff_failed", format!("{} is not a clone with a commit to continue session {session} from", cwd.display())))?;
     // The machine it last ran on, as its index names it: what the moved
     // line says it came from.
     let k = keys(ctx)?;
@@ -1225,54 +802,24 @@ fn continue_from_log(
         .show_sync_session(session)
         .ok()
         .and_then(|s| {
-            let key = gruntas_harness::sync::store::open_session_key(
-                &s,
-                session,
-                &k.user,
-                &k.chain,
-                gruntas_client::session_record::Signer::EverHeld,
-            )
-            .ok()?;
+            let key = gruntas_harness::sync::store::open_session_key(&s, session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).ok()?;
             gruntas_harness::sync::store::open_index(&key, session, &s.sealed_index).ok()
         })
         .and_then(|i| i.host.map(|h| h.device))
         .unwrap_or_default();
-    let bundle = handoff::Bundle {
-        v: handoff::BUNDLE_V1,
-        session: session.to_string(),
-        base,
-        subdir: String::new(),
-        diff: Vec::new(),
-        untracked: Vec::new(),
-        transcript: None,
-        commits: Vec::new(),
-        prompt: String::new(),
-    };
-    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| {
-        fail(
-            "no_home",
-            "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME",
-        )
-    })?;
+    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() };
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
     let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
     let undo = |e: Error| {
         let _ = gruntas_harness::worktree::discard(&applied.worktree);
         e
     };
     if let Some(home) = &home {
-        handoff::place_transcript(&bundle, home, &applied.cwd)
-            .map_err(|e| undo(fail("handoff_failed", e)))?;
+        handoff::place_transcript(&bundle, home, &applied.cwd).map_err(|e| undo(fail("handoff_failed", e)))?;
     }
     let me = k.device.to_string();
-    handoff::restore_log(&sessions, session, &events, &applied.cwd, &me, &from)
-        .map_err(|e| undo(fail("handoff_failed", e)))?;
-    let _ = writeln!(
-        ctx.io.stderr,
-        "{}, working in {} (branch {}) from its synced log; uncommitted work on its last machine stays there; hosting it until interrupted",
-        gruntas_harness::sync::commands::moved_line(session),
-        applied.cwd.display(),
-        applied.worktree.branch()
-    );
+    handoff::restore_log(&sessions, session, &events, &applied.cwd, &me, &from).map_err(|e| undo(fail("handoff_failed", e)))?;
+    let _ = writeln!(ctx.io.stderr, "{}, working in {} (branch {}) from its synced log; uncommitted work on its last machine stays there; hosting it until interrupted", gruntas_harness::sync::commands::moved_line(session), applied.cwd.display(), applied.worktree.branch());
     let _held = applied.held;
     host_loop(ctx, session, &applied.cwd, None)
 }
@@ -1282,57 +829,27 @@ fn continue_from_log(
 /// login good — and for a backend this repository trusted. The backend's
 /// config directory, where its transcript goes; None for a session that
 /// has run no turn yet. A native instance is refused (D4).
-fn ready_here(
-    ctx: &Ctx,
-    session: &str,
-    events: &[serde_json::Value],
-    cwd: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, Error> {
+fn ready_here(ctx: &Ctx, session: &str, events: &[serde_json::Value], cwd: &std::path::Path) -> Result<Option<std::path::PathBuf>, Error> {
     use gruntas_harness::{readiness, trust};
-    let Some(name) = gruntas_harness::sync::handoff::last_instance(events) else {
-        return Ok(None);
-    };
+    let Some(name) = gruntas_harness::sync::handoff::last_instance(events) else { return Ok(None) };
     let stays = "the session stays where it is";
     let config = super::prompt::config_json()?;
-    let registry = gruntas_harness::instances::Registry::resolve(
-        &super::prompt::instances_from(&config)?,
-        &gruntas_api::home::process_env,
-    );
+    let registry = gruntas_harness::instances::Registry::resolve(&super::prompt::instances_from(&config)?, &gruntas_api::home::process_env);
     let inst = registry.get(&name).map_err(|_| fail("instance_missing", format!("session {session} runs on the {name} instance, which this machine does not have — {stays}; connect it here under the same name with `gruntas connect`, then take it again")))?;
     // D4: a session on an instance gruntas would run itself goes nowhere.
     if inst.backend.is_none() {
-        return Err(fail(
-            "removed_provider",
-            gruntas_harness::connect::NO_DIRECT_MODELS,
-        ));
+        return Err(fail("removed_provider", gruntas_harness::connect::NO_DIRECT_MODELS));
     }
     let creds = super::providers::credentials_path()?;
-    let probe = readiness::Probe {
-        dir: cwd.to_path_buf(),
-        within: std::time::Duration::from_secs(20),
-    };
+    let probe = readiness::Probe { dir: cwd.to_path_buf(), within: std::time::Duration::from_secs(20) };
     if let Some(e) = readiness::check(inst, &creds, &probe).refusal(inst) {
         return Err(fail(&e.code, format!("{} — {stays}", e.message)));
     }
-    let Some(b) = &inst.backend else {
-        return Ok(None);
-    };
-    let store = trust::Store::new(
-        Some(super::providers::gruntas_dir()?.join(trust::FILE)),
-        Some(ctx.env("HOME"))
-            .filter(|h| !h.is_empty())
-            .map(Into::into),
-    );
+    let Some(b) = &inst.backend else { return Ok(None) };
+    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), Some(ctx.env("HOME")).filter(|h| !h.is_empty()).map(Into::into));
     let root = trust::root(cwd);
     if !store.trusts(&root) {
-        return Err(fail(
-            "untrusted_directory",
-            format!(
-                "{} is not a repository you have trusted, and the session runs on {}, which runs what a repository configures — {stays}; run `gruntas trust` there, then take it again",
-                root.display(),
-                inst.vendor
-            ),
-        ));
+        return Err(fail("untrusted_directory", format!("{} is not a repository you have trusted, and the session runs on {}, which runs what a repository configures — {stays}; run `gruntas trust` there, then take it again", root.display(), inst.vendor)));
     }
     Ok(b.home.clone())
 }
@@ -1343,18 +860,7 @@ pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let k = keys(ctx)?;
     let api = Arc::new(signed(ctx, &k, "gruntas sync attach")?);
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env).to_string();
-    let o = viewer::Options {
-        relay: relay(ctx, &api.base_url),
-        env,
-        api,
-        device: k.device,
-        signing: k.signing,
-        keys: k.user,
-        chain: k.chain,
-        session: session.clone(),
-        known: None,
-        addrs: None,
-    };
+    let o = viewer::Options { relay: relay(ctx, &api.base_url), env, api, device: k.device, signing: k.signing, keys: k.user, chain: k.chain, session: session.clone(), known: None, addrs: None };
     gruntas_harness::sync::run_attach(o, &mut *ctx.io.stdout).map_err(|e| fail("sync_failed", e))
 }
 
@@ -1383,27 +889,14 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     let on = if form == "sync new" { "--host" } else { "--on" };
     let example = format!("e.g. gruntas {form} {on} desktop --cwd ~/code/app \"fix the tests\"");
     if prompt.trim().is_empty() {
-        return Err(fail(
-            "bad_args",
-            format!("`gruntas {form}` takes the session's first prompt — {example}"),
-        ));
+        return Err(fail("bad_args", format!("`gruntas {form}` takes the session's first prompt — {example}")));
     }
     let (asked, dir) = (ctx.f.host.trim().to_string(), ctx.f.cwd.trim().to_string());
     if asked.is_empty() {
-        return Err(fail(
-            "bad_args",
-            format!(
-                "`gruntas {form}` needs {on}, the machine to start the session on (`gruntas machines` lists yours) — {example}"
-            ),
-        ));
+        return Err(fail("bad_args", format!("`gruntas {form}` needs {on}, the machine to start the session on (`gruntas machines` lists yours) — {example}")));
     }
     if dir.is_empty() {
-        return Err(fail(
-            "bad_args",
-            format!(
-                "`gruntas {form}` needs --cwd, the directory there to start it in (`gruntas machines` lists what each machine offers) — {example}"
-            ),
-        ));
+        return Err(fail("bad_args", format!("`gruntas {form}` needs --cwd, the directory there to start it in (`gruntas machines` lists what each machine offers) — {example}")));
     }
     let here = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     let cwd = absolute(&dir, &ctx.env("HOME"), &here)?;
@@ -1417,58 +910,25 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let announced = match presences
-        .into_iter()
-        .find(|p| p.device.eq_ignore_ascii_case(&to.to_string()))
-    {
+    let announced = match presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(&to.to_string())) {
         None => None,
         Some(p) => match gruntas_client::presence::open(&p.sealed, &to, &k.user, &k.chain) {
-            Ok(announcement) => Some(gruntas_harness::sync::hosts::Announced {
-                online: p.online,
-                updated_at: p.updated_at,
-                announcement,
-            }),
+            Ok(announcement) => Some(gruntas_harness::sync::hosts::Announced { online: p.online, updated_at: p.updated_at, announcement }),
             // Offline is what matters then, whatever its last words were
             // sealed under.
-            Err(_) if !p.online => {
-                return Err(offline(
-                    &name,
-                    &format!("last seen {}", ago(&p.updated_at, now)),
-                ));
-            }
-            Err(e) => {
-                return Err(fail(
-                    "host_unreadable",
-                    format!(
-                        "{name}'s announcement does not open on this machine ({e}) — `gruntas sync status` here, and on {name}, checks each one's keys"
-                    ),
-                ));
-            }
+            Err(_) if !p.online => return Err(offline(&name, &format!("last seen {}", ago(&p.updated_at, now)))),
+            Err(e) => return Err(fail("host_unreadable", format!("{name}'s announcement does not open on this machine ({e}) — `gruntas sync status` here, and on {name}, checks each one's keys"))),
         },
     };
     let model = startable(&name, announced.as_ref(), &cwd, &ctx.f.model, now)?;
 
     let id = command_id();
-    let start = HostCommand::Start {
-        cwd,
-        model,
-        prompt,
-        sending_session: None,
-    };
-    let sealed =
-        host_command::seal_command(&start, &id, &k.device, &to, &k.user, k.chain.generation())
-            .map_err(|e| {
-                // Only the two bounds say how long; anything else is the seal's own.
-                let long = e.starts_with("the prompt is") || e.starts_with("the command seals to");
-                fail(
-                    if long {
-                        "prompt_too_long"
-                    } else {
-                        "seal_failed"
-                    },
-                    e,
-                )
-            })?;
+    let start = HostCommand::Start { cwd, model, prompt, sending_session: None };
+    let sealed = host_command::seal_command(&start, &id, &k.device, &to, &k.user, k.chain.generation()).map_err(|e| {
+        // Only the two bounds say how long; anything else is the seal's own.
+        let long = e.starts_with("the prompt is") || e.starts_with("the command seals to");
+        fail(if long { "prompt_too_long" } else { "seal_failed" }, e)
+    })?;
     let mut tries = 0;
     loop {
         match api.send_host_command(&to.to_string(), &id, &sealed) {
@@ -1478,89 +938,35 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
                 std::thread::sleep(ANSWER_EVERY * tries);
             }
             // The last try may have landed with its answer lost.
-            Err(e) if unreachable(&e) => {
-                return Err(fail(
-                    &e.code(),
-                    format!(
-                        "the start could not be sent to {name} ({}) — it may still have reached it and start the session; gruntas sessions will list it",
-                        e.code()
-                    ),
-                ));
-            }
+            Err(e) if unreachable(&e) => return Err(fail(&e.code(), format!("the start could not be sent to {name} ({}) — it may still have reached it and start the session; gruntas sessions will list it", e.code()))),
             Err(e) => return Err(e),
         }
     }
-    let _ = writeln!(
-        ctx.io.stderr,
-        "gruntas: asked {} to start the session — waiting for it (up to 10 s)…",
-        super::sync::printable(&name)
-    );
+    let _ = writeln!(ctx.io.stderr, "gruntas: asked {} to start the session — waiting for it (up to 10 s)…", super::sync::printable(&name));
     let deadline = std::time::Instant::now() + ANSWER_WAIT;
     let answer = loop {
         match api.host_command(&to.to_string(), &id) {
             Ok(s) if s.answered => {
-                let Some(sealed) = s.answer else {
-                    return Err(fail(
-                        "bad_answer",
-                        format!("{name} answered with nothing this gruntas reads"),
-                    ));
-                };
-                break host_command::open_answer(&sealed, &id, &to, &k.device, &k.user, &k.chain)
-                    .map_err(|e| fail("bad_answer", e))?;
+                let Some(sealed) = s.answer else { return Err(fail("bad_answer", format!("{name} answered with nothing this gruntas reads"))) };
+                break host_command::open_answer(&sealed, &id, &to, &k.device, &k.user, &k.chain).map_err(|e| fail("bad_answer", e))?;
             }
             Ok(_) => {}
             Err(e) if unreachable(&e) => {}
             Err(e) => return Err(e),
         }
         if std::time::Instant::now() >= deadline {
-            return Err(fail(
-                "host_silent",
-                format!(
-                    "{name} didn't answer within 30 s — it may still start the session; gruntas sessions will list it"
-                ),
-            ));
+            return Err(fail("host_silent", format!("{name} didn't answer within 30 s — it may still start the session; gruntas sessions will list it")));
         }
         std::thread::sleep(ANSWER_EVERY);
     };
     let session = match answer {
-        HostAnswer::Started { session_id } if gruntas_harness::log::valid_id(&session_id) => {
-            session_id
-        }
-        HostAnswer::Started { session_id } => {
-            return Err(fail(
-                "bad_answer",
-                format!("{name} started a session under {session_id:?}, which is not a session id"),
-            ));
-        }
-        HostAnswer::Taken { .. } => {
-            return Err(fail(
-                "bad_answer",
-                format!("{name} answered the start as a move"),
-            ));
-        }
-        HostAnswer::Pong { .. }
-        | HostAnswer::Recorded
-        | HostAnswer::Page(_)
-        | HostAnswer::Changes(_)
-        | HostAnswer::Delivered { .. }
-        | HostAnswer::Lists(_)
-        | HostAnswer::Decided(_)
-        | HostAnswer::Repository(_)
-        | HostAnswer::Ledger(_)
-        | HostAnswer::Reply(_)
-        | HostAnswer::Lowered { .. }
-        | HostAnswer::Ring(_)
-        | HostAnswer::Shown { .. } => {
-            return Err(fail(
-                "bad_answer",
-                format!("{name} answered the start as another command"),
-            ));
-        }
+        HostAnswer::Started { session_id } if gruntas_harness::log::valid_id(&session_id) => session_id,
+        HostAnswer::Started { session_id } => return Err(fail("bad_answer", format!("{name} started a session under {session_id:?}, which is not a session id"))),
+        HostAnswer::Taken { .. } => return Err(fail("bad_answer", format!("{name} answered the start as a move"))),
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Lowered { .. } | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => return Err(fail("bad_answer", format!("{name} answered the start as another command"))),
         // The host's words, sealed under a key every device of the person's
         // holds: said as text, under a code only of its own shape.
-        HostAnswer::Refused { code, message } => {
-            return Err(fail(refusal_code(&code), super::sync::printable(&message)));
-        }
+        HostAnswer::Refused { code, message } => return Err(fail(refusal_code(&code), super::sync::printable(&message))),
     };
     // Its host's automatic sync takes it up to the registry at its first
     // turn: a second or two.
@@ -1568,96 +974,42 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     loop {
         match api.show_sync_session(&session) {
             Ok(_) => break,
-            Err(e)
-                if (e.status == 404 || unreachable(&e)) && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(ANSWER_EVERY)
-            }
+            Err(e) if (e.status == 404 || unreachable(&e)) && std::time::Instant::now() < deadline => std::thread::sleep(ANSWER_EVERY),
             Err(e) if e.status == 404 => {
-                return Err(fail(
-                    "no_session",
-                    format!(
-                        "{name} started session {session}, but it has not reached the registry within 10 s — `gruntas sessions attach {session}` follows it once it does"
-                    ),
-                ));
+                return Err(fail("no_session", format!("{name} started session {session}, but it has not reached the registry within 10 s — `gruntas sessions attach {session}` follows it once it does")));
             }
             Err(e) => return Err(e),
         }
     }
-    let _ = writeln!(
-        ctx.io.stderr,
-        "gruntas: {} started session {session}; following it",
-        super::sync::printable(&name)
-    );
+    let _ = writeln!(ctx.io.stderr, "gruntas: {} started session {session}; following it", super::sync::printable(&name));
     attach(ctx, &[session])
 }
 
 /// A host's refusal code as it is reported, which picks the exit code: one
 /// of gruntas's own shape, else `host_refused`.
 fn refusal_code(code: &str) -> &str {
-    let ours = !code.is_empty()
-        && code.len() <= gruntas_client::host_command::MAX_CODE
-        && code
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    let ours = !code.is_empty() && code.len() <= gruntas_client::host_command::MAX_CODE && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if ours { code } else { "host_refused" }
 }
 
 /// The machine `asked` names on the device list: by its name, in any case,
 /// or by 8 or more hex characters its device id starts with. The recovery
 /// kit is no machine.
-fn find_host<'a>(
-    chain: &'a Chain,
-    asked: &str,
-) -> Result<&'a gruntas_client::device_chain::Device, Error> {
-    find_device(chain, asked)?.ok_or_else(|| {
-        fail(
-            "no_host",
-            format!(
-                "no machine named '{}' — gruntas machines lists yours",
-                super::sync::printable(asked)
-            ),
-        )
-    })
+fn find_host<'a>(chain: &'a Chain, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
+    find_device(chain, asked)?.ok_or_else(|| fail("no_host", format!("no machine named '{}' — gruntas machines lists yours", super::sync::printable(asked))))
 }
 
 /// The machine `asked` names, as `find_host`; None when none does.
-pub(super) fn find_device<'a>(
-    chain: &'a Chain,
-    asked: &str,
-) -> Result<Option<&'a gruntas_client::device_chain::Device>, Error> {
+pub(super) fn find_device<'a>(chain: &'a Chain, asked: &str) -> Result<Option<&'a gruntas_client::device_chain::Device>, Error> {
     let lower = asked.to_lowercase();
     let by_id = lower.len() >= 8 && lower.chars().all(|c| c.is_ascii_hexdigit());
-    let found: Vec<_> = chain
-        .devices()
-        .iter()
-        .filter(|d| d.kind == gruntas_client::device_chain::Kind::Device)
-        .filter(|d| {
-            d.name.to_lowercase() == lower || (by_id && d.id().to_string().starts_with(&lower))
-        })
-        .collect();
+    let found: Vec<_> = chain.devices().iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).filter(|d| d.name.to_lowercase() == lower || (by_id && d.id().to_string().starts_with(&lower))).collect();
     match found[..] {
         [one] => Ok(Some(one)),
         [] => Ok(None),
         _ => {
-            let named: Vec<String> = found
-                .iter()
-                .map(|d| {
-                    format!(
-                        "{} ({})",
-                        super::sync::printable(&d.name),
-                        &d.id().to_string()[..12]
-                    )
-                })
-                .collect();
-            Err(fail(
-                "ambiguous_host",
-                format!(
-                    "'{}' names more than one machine: {} — name it by 8 or more characters of its id",
-                    super::sync::printable(asked),
-                    named.join(", ")
-                ),
-            ))
+            let named: Vec<String> = found.iter().map(|d| format!("{} ({})", super::sync::printable(&d.name), &d.id().to_string()[..12])).collect();
+            Err(fail("ambiguous_host", format!("'{}' names more than one machine: {} — name it by 8 or more characters of its id", super::sync::printable(asked), named.join(", "))))
         }
     }
 }
@@ -1666,125 +1018,48 @@ pub(super) fn find_device<'a>(
 /// on `model` (`<instance>/<id>`, or empty for its first ready instance's
 /// first model): online, the directory one it offers, the instance there
 /// and ready. The model it would run on, or the refusal.
-fn startable(
-    name: &str,
-    announced: Option<&gruntas_harness::sync::hosts::Announced>,
-    cwd: &str,
-    model: &str,
-    now: jiff::Timestamp,
-) -> Result<gruntas_harness::protocol::ModelRef, Error> {
+fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str, now: jiff::Timestamp) -> Result<gruntas_harness::protocol::ModelRef, Error> {
     use gruntas_harness::protocol::ModelRef;
     let shown = super::sync::printable(name);
     let a = match announced {
         Some(a) if a.online => &a.announcement,
-        _ => {
-            return Err(offline(
-                name,
-                &announced.map_or_else(
-                    || "not announced".to_string(),
-                    |a| format!("last seen {}", ago(&a.updated_at, now)),
-                ),
-            ));
-        }
+        _ => return Err(offline(name, &announced.map_or_else(|| "not announced".to_string(), |a| format!("last seen {}", ago(&a.updated_at, now))))),
     };
     if !a.directories.iter().any(|d| d == cwd) {
-        let offers = if a.directories.is_empty() {
-            "none yet — run `gruntas trust` in a repository there".to_string()
-        } else {
-            a.directories.join(", ")
-        };
-        return Err(fail(
-            "directory_not_offered",
-            super::sync::printable(&format!(
-                "{shown} does not offer {cwd}; it offers: {offers}"
-            )),
-        ));
+        let offers = if a.directories.is_empty() { "none yet — run `gruntas trust` in a repository there".to_string() } else { a.directories.join(", ") };
+        return Err(fail("directory_not_offered", super::sync::printable(&format!("{shown} does not offer {cwd}; it offers: {offers}"))));
     }
     let model = model.trim();
     if model.is_empty() {
         let ready: Vec<_> = a.instances.iter().filter(|i| i.ready).collect();
         if let Some((i, m)) = ready.iter().find_map(|i| i.models.first().map(|m| (i, m))) {
-            return Ok(ModelRef {
-                instance: i.name.clone(),
-                model: m.clone(),
-            });
+            return Ok(ModelRef { instance: i.name.clone(), model: m.clone() });
         }
         if !ready.is_empty() {
-            return Err(fail(
-                "no_ready_model",
-                format!(
-                    "{shown} announces no model for its ready instances — name one with --model <instance>/<id>"
-                ),
-            ));
+            return Err(fail("no_ready_model", format!("{shown} announces no model for its ready instances — name one with --model <instance>/<id>")));
         }
-        let fixes: Vec<String> = a
-            .instances
-            .iter()
-            .map(|i| {
-                format!(
-                    "{} — {}",
-                    i.name,
-                    i.fix.clone().unwrap_or_else(|| i.state.clone())
-                )
-            })
-            .collect();
-        let fixes = if fixes.is_empty() {
-            "it has no instance — connect one there with gruntas connect".to_string()
-        } else {
-            fixes.join("; ")
-        };
-        return Err(fail(
-            "no_ready_model",
-            super::sync::printable(&format!("{shown} has no ready model: {fixes}")),
-        ));
+        let fixes: Vec<String> = a.instances.iter().map(|i| format!("{} — {}", i.name, i.fix.clone().unwrap_or_else(|| i.state.clone()))).collect();
+        let fixes = if fixes.is_empty() { "it has no instance — connect one there with gruntas connect".to_string() } else { fixes.join("; ") };
+        return Err(fail("no_ready_model", super::sync::printable(&format!("{shown} has no ready model: {fixes}"))));
     }
-    let Some((instance, id)) = model
-        .split_once('/')
-        .filter(|(i, m)| !i.is_empty() && !m.is_empty())
-    else {
-        return Err(fail(
-            "bad_model",
-            format!(
-                "--model takes <instance>/<id>, e.g. anthropic/claude-opus-5-5 — `gruntas machines` lists {shown}'s instances"
-            ),
-        ));
+    let Some((instance, id)) = model.split_once('/').filter(|(i, m)| !i.is_empty() && !m.is_empty()) else {
+        return Err(fail("bad_model", format!("--model takes <instance>/<id>, e.g. anthropic/claude-opus-5-5 — `gruntas machines` lists {shown}'s instances")));
     };
     let fix = match a.instances.iter().find(|i| i.name == instance) {
-        Some(i) if i.ready => {
-            return Ok(ModelRef {
-                instance: instance.into(),
-                model: id.into(),
-            });
-        }
-        Some(i) => i
-            .fix
-            .clone()
-            .unwrap_or_else(|| format!("{instance} is not ready ({})", i.state)),
+        Some(i) if i.ready => return Ok(ModelRef { instance: instance.into(), model: id.into() }),
+        Some(i) => i.fix.clone().unwrap_or_else(|| format!("{instance} is not ready ({})", i.state)),
         None => {
             let has: Vec<&str> = a.instances.iter().map(|i| i.name.as_str()).collect();
-            let has = if has.is_empty() {
-                "none".to_string()
-            } else {
-                has.join(", ")
-            };
+            let has = if has.is_empty() { "none".to_string() } else { has.join(", ") };
             format!("it has no instance {instance} — its instances: {has}")
         }
     };
-    Err(fail(
-        "model_not_ready",
-        super::sync::printable(&format!("{shown} can't run {model}: {fix}")),
-    ))
+    Err(fail("model_not_ready", super::sync::printable(&format!("{shown} can't run {model}: {fix}"))))
 }
 
 /// The refusal of a host that is offline, `seen` saying since when.
 fn offline(name: &str, seen: &str) -> Error {
-    fail(
-        "host_offline",
-        format!(
-            "{} is offline ({seen}): start gruntas there, or gruntas server install",
-            super::sync::printable(name)
-        ),
-    )
+    fail("host_offline", format!("{} is offline ({seen}): start gruntas there, or gruntas server install", super::sync::printable(name)))
 }
 
 /// `dir` as the host is asked for it: `~` expanded to `home`, made absolute
@@ -1792,28 +1067,13 @@ fn offline(name: &str, seen: &str) -> Error {
 /// resolved, since its paths are the host's own.
 fn absolute(dir: &str, home: &str, here: &std::path::Path) -> Result<String, Error> {
     use std::path::{Path, PathBuf};
-    let rest = if dir == "~" {
-        Some("")
-    } else {
-        dir.strip_prefix("~/")
-    };
+    let rest = if dir == "~" { Some("") } else { dir.strip_prefix("~/") };
     let path = match rest {
-        Some(_) if home.is_empty() => {
-            return Err(fail(
-                "no_home",
-                format!(
-                    "--cwd {dir} starts with ~, and HOME is not set — name the directory in full"
-                ),
-            ));
-        }
+        Some(_) if home.is_empty() => return Err(fail("no_home", format!("--cwd {dir} starts with ~, and HOME is not set — name the directory in full"))),
         Some(rest) => Path::new(home).join(rest),
         None => PathBuf::from(dir),
     };
-    let path = if path.is_absolute() {
-        path
-    } else {
-        here.join(path)
-    };
+    let path = if path.is_absolute() { path } else { here.join(path) };
     Ok(path.components().collect::<PathBuf>().display().to_string())
 }
 
@@ -1823,14 +1083,7 @@ pub(super) fn command_id() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h = gruntas_client::e2e::hex(&b);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 /// `gruntas --resume <id>` for a session this machine does not have but can
@@ -1845,30 +1098,16 @@ pub(super) fn resume(ctx: &mut Ctx) -> Option<Result<(), Error>> {
         return None;
     }
     let dir = gruntas_harness::log::sessions_dir(ctx.io.env).ok()?;
-    if dir
-        .join(&id)
-        .join(gruntas_harness::log::EVENTS_FILE)
-        .is_file()
-    {
+    if dir.join(&id).join(gruntas_harness::log::EVENTS_FILE).is_file() {
         return None;
     }
     let k = keys(ctx).ok()?;
     let api = signed(ctx, &k, "gruntas --resume").ok()?;
     let s = api.show_sync_session(&id).ok()?;
-    gruntas_harness::sync::store::open_session_key(
-        &s,
-        &id,
-        &k.user,
-        &k.chain,
-        gruntas_client::session_record::Signer::EverHeld,
-    )
-    .ok()?;
+    gruntas_harness::sync::store::open_session_key(&s, &id, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).ok()?;
     // Said plainly, on stderr: what follows is stream-json, as
     // `gruntas sync attach` prints it.
-    let _ = writeln!(
-        ctx.io.stderr,
-        "gruntas: session {id} runs on another machine — following it through sync as stream-json (`gruntas sessions attach`)"
-    );
+    let _ = writeln!(ctx.io.stderr, "gruntas: session {id} runs on another machine — following it through sync as stream-json (`gruntas sessions attach`)");
     Some(attach(ctx, &[id]))
 }
 
@@ -1882,63 +1121,13 @@ mod tests {
     #[test]
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
-        let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance {
-            name: name.into(),
-            kind: "k".into(),
-            ready,
-            state: if ready { "ready" } else { "key_not_set" }.into(),
-            fix: (!ready).then(|| "set OPENAI_API_KEY".into()),
-            models: models.iter().map(|m| m.to_string()).collect(),
-            limit: None,
-        };
-        let announcement = Announcement {
-            device: "d".into(),
-            name: "a".into(),
-            os: "linux".into(),
-            version: "0.31.0".into(),
-            online_since_ms: 0,
-            instances: vec![
-                inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]),
-                inst("codex", true, &[]),
-                inst("openai", false, &[]),
-            ],
-            directories: vec![
-                "/home/ann/code/gruntas".into(),
-                "/Users/ann".into(),
-                "/srv/x".into(),
-                "/root/y".into(),
-            ],
-            sessions: Vec::new(),
-            capacity: None,
-            repositories: Vec::new(),
-            accepting: false,
-            steer: None,
-            form: None,
-            not_accepting_reason: None,
-            assistant_record: 0,
-            capabilities: Vec::new(),
-            teammates: None,
-        };
-        let mut a = gruntas_harness::sync::hosts::Announced {
-            online: true,
-            updated_at: "2026-10-25T10:00:00Z".into(),
-            announcement,
-        };
+        let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
+        let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
-        assert_eq!(
-            super::announced_lines(&a, now),
-            [
-                "online · gruntas 0.31.0",
-                "ready: anthropic (claude-sonnet-4-5, …), codex",
-                "not ready: openai — set OPENAI_API_KEY",
-                "directories: ~/code/gruntas, ~, /srv/x, …"
-            ]
-        );
+        assert_eq!(super::announced_lines(&a, now), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
         a.online = false;
-        assert_eq!(
-            super::announced_lines(&a, now)[0],
-            "offline · last seen 12m ago"
-        );
+        assert_eq!(super::announced_lines(&a, now)[0], "offline · last seen 12m ago");
         assert_eq!(super::home_as_tilde("/root/y"), "~/y");
         assert_eq!(super::home_as_tilde("/home/"), "/home/");
         assert_eq!(super::ago("not a time", now), "a while ago");
@@ -1951,103 +1140,26 @@ mod tests {
     #[test]
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
-        let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance {
-            name: name.into(),
-            kind: "k".into(),
-            ready,
-            state: if ready { "ready" } else { "keyNotSet" }.into(),
-            fix: (!ready).then(|| format!("set the key of {name}")),
-            models: models.iter().map(|m| m.to_string()).collect(),
-            limit: None,
-        };
-        let announcement = Announcement {
-            device: "d".into(),
-            name: "desk".into(),
-            os: "linux".into(),
-            version: "0.31.0".into(),
-            online_since_ms: 0,
-            instances: vec![
-                inst("openai", false, &["gpt-5"]),
-                inst("codex", true, &[]),
-                inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"]),
-            ],
-            directories: vec!["/home/ann/app".into(), "/srv/x".into()],
-            sessions: Vec::new(),
-            capacity: None,
-            repositories: Vec::new(),
-            accepting: false,
-            steer: None,
-            form: None,
-            not_accepting_reason: None,
-            assistant_record: 0,
-            capabilities: Vec::new(),
-            teammates: None,
-        };
-        let mut a = gruntas_harness::sync::hosts::Announced {
-            online: true,
-            updated_at: "2026-10-25T10:00:00Z".into(),
-            announcement,
-        };
+        let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
+        let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
-        let refused =
-            |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {
-                let e = super::startable("desk", a, cwd, model, now).unwrap_err();
-                (e.code(), e.fix())
-            };
+        let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {
+            let e = super::startable("desk", a, cwd, model, now).unwrap_err();
+            (e.code(), e.fix())
+        };
         let ok = super::startable("desk", Some(&a), "/home/ann/app", "", now).unwrap();
-        assert_eq!(
-            ok.to_string(),
-            "anthropic/claude-opus-5-5",
-            "the first ready instance with a model"
-        );
-        assert_eq!(
-            super::startable(
-                "desk",
-                Some(&a),
-                "/srv/x",
-                "anthropic/claude-sonnet-5-5",
-                now
-            )
-            .unwrap()
-            .to_string(),
-            "anthropic/claude-sonnet-5-5"
-        );
-        assert_eq!(
-            refused(Some(&a), "/home/ann/other", ""),
-            (
-                "directory_not_offered".into(),
-                "desk does not offer /home/ann/other; it offers: /home/ann/app, /srv/x".into()
-            )
-        );
-        assert_eq!(
-            refused(Some(&a), "/srv/x", "openai/gpt-5"),
-            (
-                "model_not_ready".into(),
-                "desk can't run openai/gpt-5: set the key of openai".into()
-            )
-        );
-        assert_eq!(
-            refused(Some(&a), "/srv/x", "xai/grok-4").1,
-            "desk can't run xai/grok-4: it has no instance xai — its instances: openai, codex, anthropic"
-        );
-        assert_eq!(
-            refused(Some(&a), "/srv/x", "claude-opus-5-5").0,
-            "bad_model"
-        );
+        assert_eq!(ok.to_string(), "anthropic/claude-opus-5-5", "the first ready instance with a model");
+        assert_eq!(super::startable("desk", Some(&a), "/srv/x", "anthropic/claude-sonnet-5-5", now).unwrap().to_string(), "anthropic/claude-sonnet-5-5");
+        assert_eq!(refused(Some(&a), "/home/ann/other", ""), ("directory_not_offered".into(), "desk does not offer /home/ann/other; it offers: /home/ann/app, /srv/x".into()));
+        assert_eq!(refused(Some(&a), "/srv/x", "openai/gpt-5"), ("model_not_ready".into(), "desk can't run openai/gpt-5: set the key of openai".into()));
+        assert_eq!(refused(Some(&a), "/srv/x", "xai/grok-4").1, "desk can't run xai/grok-4: it has no instance xai — its instances: openai, codex, anthropic");
+        assert_eq!(refused(Some(&a), "/srv/x", "claude-opus-5-5").0, "bad_model");
         a.announcement.instances.retain(|i| !i.ready);
-        assert_eq!(
-            refused(Some(&a), "/srv/x", ""),
-            (
-                "no_ready_model".into(),
-                "desk has no ready model: openai — set the key of openai".into()
-            )
-        );
+        assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai — set the key of openai".into()));
         a.online = false;
         assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas server install".into()));
-        assert_eq!(
-            refused(None, "/srv/x", "").1,
-            "desk is offline (not announced): start gruntas there, or gruntas server install"
-        );
+        assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas server install");
     }
 
     /// R-HOST-4: `--host` names a machine on the list by its name in any
@@ -2059,63 +1171,21 @@ mod tests {
         use gruntas_client::e2e::{DeviceKey, SigningKey};
         let subject = |name: &str, kind: Kind| {
             let (d, s) = (DeviceKey::generate(), SigningKey::generate());
-            (
-                Subject {
-                    kind,
-                    name: name.into(),
-                    os: "linux".into(),
-                    device: d.public(),
-                    signing: s.public(),
-                },
-                s,
-            )
+            (Subject { kind, name: name.into(), os: "linux".into(), device: d.public(), signing: s.public() }, s)
         };
-        let ((desk, signing), (kit, kit_key)) = (
-            subject("Desk", Kind::Device),
-            subject("recovery", Kind::Recovery),
-        );
-        let (twin, laptop) = (
-            subject("twin", Kind::Device).0,
-            subject("laptop", Kind::Device).0,
-        );
-        let (chain, start) =
-            Chain::start(desk.clone(), &signing, Some((kit.clone(), &kit_key)), 1).unwrap();
-        let (chain, _) = chain
-            .batch(
-                &start.newest,
-                vec![Change::Add(twin.clone()), Change::Add(laptop)],
-                desk.id(),
-                &signing,
-                2,
-            )
-            .unwrap();
-        let found = |asked: &str| {
-            super::find_host(&chain, asked)
-                .map(|d| d.id())
-                .map_err(|e| e.code())
-        };
+        let ((desk, signing), (kit, kit_key)) = (subject("Desk", Kind::Device), subject("recovery", Kind::Recovery));
+        let (twin, laptop) = (subject("twin", Kind::Device).0, subject("laptop", Kind::Device).0);
+        let (chain, start) = Chain::start(desk.clone(), &signing, Some((kit.clone(), &kit_key)), 1).unwrap();
+        let (chain, _) = chain.batch(&start.newest, vec![Change::Add(twin.clone()), Change::Add(laptop)], desk.id(), &signing, 2).unwrap();
+        let found = |asked: &str| super::find_host(&chain, asked).map(|d| d.id()).map_err(|e| e.code());
         assert_eq!(found("desk"), Ok(desk.id()));
-        assert_eq!(
-            found(&desk.id().to_string()[..8].to_uppercase()),
-            Ok(desk.id())
-        );
+        assert_eq!(found(&desk.id().to_string()[..8].to_uppercase()), Ok(desk.id()));
         assert_eq!(found(&twin.id().to_string()[..10]), Ok(twin.id()));
-        assert_eq!(
-            found(&desk.id().to_string()[..7]),
-            Err("no_host".into()),
-            "fewer than 8 characters is a name"
-        );
-        assert_eq!(
-            found("recovery"),
-            Err("no_host".into()),
-            "the kit is no machine"
-        );
+        assert_eq!(found(&desk.id().to_string()[..7]), Err("no_host".into()), "fewer than 8 characters is a name");
+        assert_eq!(found("recovery"), Err("no_host".into()), "the kit is no machine");
         assert_eq!(found(&kit.id().to_string()[..8]), Err("no_host".into()));
         assert_eq!(found("TWIN"), Ok(twin.id()));
-        assert_eq!(
-            super::find_host(&chain, "nope").unwrap_err().fix(),
-            "no machine named 'nope' — gruntas machines lists yours"
-        );
+        assert_eq!(super::find_host(&chain, "nope").unwrap_err().fix(), "no machine named 'nope' — gruntas machines lists yours");
     }
 
     /// `--cwd` is the host's path: `~` expanded and made absolute, never
@@ -2124,41 +1194,17 @@ mod tests {
     #[test]
     fn r_host_4_sync_new_asks_for_an_absolute_path_under_a_fresh_uuid() {
         let here = std::path::Path::new("/work/here");
-        assert_eq!(
-            super::absolute("~/app/", "/home/ann", here).unwrap(),
-            "/home/ann/app"
-        );
-        assert_eq!(
-            super::absolute("~", "/home/ann", here).unwrap(),
-            "/home/ann"
-        );
-        assert_eq!(
-            super::absolute("app/./x", "/home/ann", here).unwrap(),
-            "/work/here/app/x"
-        );
+        assert_eq!(super::absolute("~/app/", "/home/ann", here).unwrap(), "/home/ann/app");
+        assert_eq!(super::absolute("~", "/home/ann", here).unwrap(), "/home/ann");
+        assert_eq!(super::absolute("app/./x", "/home/ann", here).unwrap(), "/work/here/app/x");
         assert_eq!(super::absolute("/srv/../x", "", here).unwrap(), "/srv/../x");
-        assert_eq!(
-            super::absolute("~/x", "", here).unwrap_err().code(),
-            "no_home"
-        );
+        assert_eq!(super::absolute("~/x", "", here).unwrap_err().code(), "no_home");
         let id = super::command_id();
         let parts: Vec<&str> = id.split('-').collect();
-        assert_eq!(
-            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
-            [8, 4, 4, 4, 12],
-            "{id}"
-        );
-        assert!(
-            parts[2].starts_with('4')
-                && "89ab".contains(&parts[3][..1])
-                && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
-            "{id}"
-        );
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12], "{id}");
+        assert!(parts[2].starts_with('4') && "89ab".contains(&parts[3][..1]) && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()), "{id}");
         assert_ne!(id, super::command_id());
-        assert_eq!(
-            super::refusal_code("directory_not_offered"),
-            "directory_not_offered"
-        );
+        assert_eq!(super::refusal_code("directory_not_offered"), "directory_not_offered");
         for odd in ["", "Bad", "x\u{1b}[2J", &"x".repeat(65)] {
             assert_eq!(super::refusal_code(odd), "host_refused", "{odd:?}");
         }
@@ -2169,66 +1215,30 @@ mod tests {
     /// relay, and `GRUNTAS_RELAY_URL` always wins.
     #[test]
     fn r_relay_1_the_production_registry_defaults_to_the_hosted_relay() {
-        assert_eq!(
-            relay_for("", "https://api.gruntas.com/v1"),
-            "wss://relay.gruntas.com"
-        );
-        assert_eq!(
-            relay_for(" ", "https://api.gruntas.com/v1/"),
-            "wss://relay.gruntas.com"
-        );
-        assert_eq!(
-            relay_for("", "https://api.krowk.com/v1"),
-            "wss://relay.krowk.com"
-        );
-        assert_eq!(
-            relay_for("", "http://127.0.0.1:3000/v1"),
-            "ws://127.0.0.1:7790"
-        );
-        assert_eq!(
-            relay_for("", "https://staging.example.com/v1"),
-            "ws://127.0.0.1:7790"
-        );
-        assert_eq!(
-            relay_for("ws://10.0.0.2:7790", "https://api.gruntas.com/v1"),
-            "ws://10.0.0.2:7790"
-        );
+        assert_eq!(relay_for("", "https://api.gruntas.com/v1"), "wss://relay.gruntas.com");
+        assert_eq!(relay_for(" ", "https://api.gruntas.com/v1/"), "wss://relay.gruntas.com");
+        assert_eq!(relay_for("", "https://api.krowk.com/v1"), "wss://relay.krowk.com");
+        assert_eq!(relay_for("", "http://127.0.0.1:3000/v1"), "ws://127.0.0.1:7790");
+        assert_eq!(relay_for("", "https://staging.example.com/v1"), "ws://127.0.0.1:7790");
+        assert_eq!(relay_for("ws://10.0.0.2:7790", "https://api.gruntas.com/v1"), "ws://10.0.0.2:7790");
     }
 
     /// Ticket 42: kept ticket keys stand in only for the registry they came
     /// from, and only for a day after the fetch that listed them.
     #[test]
     fn kept_ticket_keys_are_read_back_only_for_their_registry_and_within_a_day() {
-        use super::{TICKET_KEYS_KEPT_MS, kept_keys};
+        use super::{kept_keys, TICKET_KEYS_KEPT_MS};
         let (registry, fetched) = ("https://api.gruntas.com/v1", 1_790_000_000_000_i64);
-        let kept = |registry: &str| {
-            serde_json::json!({"registry": registry, "fetchedMs": fetched, "ticketKeys": {"00000000000000aa": "ab".repeat(32)}}).to_string()
-        };
+        let kept = |registry: &str| serde_json::json!({"registry": registry, "fetchedMs": fetched, "ticketKeys": {"00000000000000aa": "ab".repeat(32)}}).to_string();
 
-        let roster = kept_keys(&kept(registry), registry, fetched + 1000)
-            .expect("the same registry's, a second later");
+        let roster = kept_keys(&kept(registry), registry, fetched + 1000).expect("the same registry's, a second later");
         assert_eq!(roster.keys, [([0, 0, 0, 0, 0, 0, 0, 0xaa], [0xab; 32])]);
-        assert!(
-            kept_keys(&kept(registry), registry, fetched + TICKET_KEYS_KEPT_MS).is_some(),
-            "a day on"
-        );
-        assert!(
-            kept_keys(&kept(registry), registry, fetched + TICKET_KEYS_KEPT_MS + 1).is_none(),
-            "past a day"
-        );
-        assert!(
-            kept_keys(&kept(registry), registry, fetched - 1).is_none(),
-            "fetched in the future"
-        );
-        assert!(
-            kept_keys(&kept("http://127.0.0.1:3000/v1"), registry, fetched).is_none(),
-            "another registry's"
-        );
+        assert!(kept_keys(&kept(registry), registry, fetched + TICKET_KEYS_KEPT_MS).is_some(), "a day on");
+        assert!(kept_keys(&kept(registry), registry, fetched + TICKET_KEYS_KEPT_MS + 1).is_none(), "past a day");
+        assert!(kept_keys(&kept(registry), registry, fetched - 1).is_none(), "fetched in the future");
+        assert!(kept_keys(&kept("http://127.0.0.1:3000/v1"), registry, fetched).is_none(), "another registry's");
         let undated = serde_json::json!({"registry": registry, "ticketKeys": {"00000000000000aa": "ab".repeat(32)}}).to_string();
-        assert!(
-            kept_keys(&undated, registry, fetched).is_none(),
-            "no fetch time"
-        );
+        assert!(kept_keys(&undated, registry, fetched).is_none(), "no fetch time");
         assert!(kept_keys("not json", registry, fetched).is_none());
     }
 
@@ -2237,30 +1247,14 @@ mod tests {
     #[test]
     fn kept_ticket_keys_stand_in_only_for_a_registry_that_could_not_answer() {
         use super::unreachable;
-        let e = |status: u16, code: &str| gruntas_api::Error {
-            status,
-            body: [("error".to_string(), serde_json::json!(code))]
-                .into_iter()
-                .collect(),
-        };
+        let e = |status: u16, code: &str| gruntas_api::Error { status, body: [("error".to_string(), serde_json::json!(code))].into_iter().collect() };
         assert!(unreachable(&e(0, "")), "nothing answered");
         assert!(unreachable(&e(502, "")));
         assert!(unreachable(&e(429, "rate_limited")));
-        assert!(
-            !unreachable(&e(503, "relay_tickets_unconfigured")),
-            "the registry says it has none"
-        );
-        assert!(
-            !unreachable(&e(404, "no_such_endpoint")),
-            "a registry that publishes none"
-        );
+        assert!(!unreachable(&e(503, "relay_tickets_unconfigured")), "the registry says it has none");
+        assert!(!unreachable(&e(404, "no_such_endpoint")), "a registry that publishes none");
         let mut marked = e(409, "conflict");
-        marked
-            .body
-            .insert("retryable".into(), serde_json::json!(true));
-        assert!(
-            !unreachable(&marked),
-            "by the status, whatever the body says"
-        );
+        marked.body.insert("retryable".into(), serde_json::json!(true));
+        assert!(!unreachable(&marked), "by the status, whatever the body says");
     }
 }

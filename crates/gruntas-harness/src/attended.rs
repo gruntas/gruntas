@@ -19,9 +19,7 @@
 use crate::instances::Registry;
 use crate::ladder::Rung;
 use crate::launch::Harness;
-use crate::protocol::{
-    Attendance, LimitState, LimitStatus, ModelRef, PluginHarness, Registration, UsageWindow,
-};
+use crate::protocol::{Attendance, LimitState, LimitStatus, ModelRef, PluginHarness, Registration, UsageWindow};
 use crate::usage::Data;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -74,11 +72,7 @@ pub fn next_path(daemon: &Path, pid: u32) -> PathBuf {
 fn write(daemon: &Path, file: &str, value: &impl Serialize) -> std::io::Result<()> {
     let dir = daemon.join(DIR);
     gruntas_api::home::make(&dir).map_err(std::io::Error::other)?;
-    crate::daemon::registry::write_private(
-        &dir,
-        file,
-        &serde_json::to_vec(value).map_err(std::io::Error::other)?,
-    )
+    crate::daemon::registry::write_private(&dir, file, &serde_json::to_vec(value).map_err(std::io::Error::other)?)
 }
 
 fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
@@ -108,12 +102,7 @@ pub fn offer(daemon: &Path, pid: u32, next: &Next) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = daemon.join(DIR);
     gruntas_api::home::make(&dir).map_err(std::io::Error::other)?;
-    let mut f = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(next_path(daemon, pid))
-    {
+    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(next_path(daemon, pid)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e),
@@ -142,22 +131,9 @@ pub fn take(daemon: &Path, pid: u32) -> Option<Next> {
 /// The harness `pid` now runs session `session` (a `/clear` or a
 /// `/resume` in it changes the id): the account queued for it continues
 /// that one, from its own transcript.
-pub fn follow(
-    daemon: &Path,
-    pid: u32,
-    session: &str,
-    transcript: Option<&str>,
-) -> std::io::Result<()> {
+pub fn follow(daemon: &Path, pid: u32, session: &str, transcript: Option<&str>) -> std::io::Result<()> {
     match queued(daemon, pid) {
-        Some(n) if n.session != session => queue(
-            daemon,
-            pid,
-            &Next {
-                session: session.into(),
-                transcript: transcript.map(String::from),
-                ..n
-            },
-        ),
+        Some(n) if n.session != session => queue(daemon, pid, &Next { session: session.into(), transcript: transcript.map(String::from), ..n }),
         _ => Ok(()),
     }
 }
@@ -165,15 +141,10 @@ pub fn follow(
 /// The records of harnesses no longer running dropped, so a pid used
 /// again is never taken for one the Launcher started.
 pub fn sweep(daemon: &Path) {
-    let Ok(entries) = std::fs::read_dir(daemon.join(DIR)) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(daemon.join(DIR)) else { return };
     for e in entries.flatten() {
         let name = e.file_name();
-        let pid = name
-            .to_str()
-            .and_then(|n| n.split('.').next())
-            .and_then(|p| p.parse::<u32>().ok());
+        let pid = name.to_str().and_then(|n| n.split('.').next()).and_then(|p| p.parse::<u32>().ok());
         if pid.is_some_and(|p| !crate::daemon::registry::alive(p)) {
             let _ = std::fs::remove_file(e.path());
         }
@@ -183,37 +154,17 @@ pub fn sweep(daemon: &Path) {
 /// What the session is told: the account `/exit` continues on, and why;
 /// on the API-key rung, the spend cap `cap_usd` too (D3).
 pub fn notice(next: &Next, limited: bool, cap_usd: f64) -> String {
-    let why = if limited {
-        "This account has hit its usage limit"
-    } else {
-        "This account's usage is running out"
-    };
+    let why = if limited { "This account has hit its usage limit" } else { "This account's usage is running out" };
     if next.rung == Rung::ApiKey {
-        let step = crate::ladder::Step {
-            rung: next.rung,
-            to: ModelRef {
-                instance: next.account.clone(),
-                model: next.model.clone(),
-            },
-        };
-        return format!(
-            "{why}. {} Type /exit to continue this session there.",
-            crate::ladder::notice(&step, cap_usd)
-        );
+        let step = crate::ladder::Step { rung: next.rung, to: ModelRef { instance: next.account.clone(), model: next.model.clone() } };
+        return format!("{why}. {} Type /exit to continue this session there.", crate::ladder::notice(&step, cap_usd));
     }
     let rung = match next.rung {
         Rung::SameHarness => "another subscription",
         Rung::OtherHarness | Rung::ApiKey => "a subscription of the other harness, from a handoff",
     };
-    let model = if next.model.is_empty() {
-        String::new()
-    } else {
-        format!(" on {}", next.model)
-    };
-    format!(
-        "{why}. Next: {}{model} ({rung}) — type /exit to continue this session there.",
-        next.account
-    )
+    let model = if next.model.is_empty() { String::new() } else { format!(" on {}", next.model) };
+    format!("{why}. Next: {}{model} ({rung}) — type /exit to continue this session there.", next.account)
 }
 
 /// The usage windows a plugin reported, as a turn's limit reports.
@@ -226,17 +177,8 @@ fn limits(windows: &[UsageWindow]) -> Vec<LimitStatus> {
                 "sevenDay" => "seven_day",
                 _ => return None,
             };
-            let status = if w.used_percent >= 100.0 {
-                LimitState::Limited
-            } else {
-                LimitState::Allowed
-            };
-            Some(LimitStatus {
-                status,
-                window: Some(window.into()),
-                used_percent: Some(w.used_percent),
-                resets_at_ms: w.resets_at_ms.and_then(|r| i64::try_from(r).ok()),
-            })
+            let status = if w.used_percent >= 100.0 { LimitState::Limited } else { LimitState::Allowed };
+            Some(LimitStatus { status, window: Some(window.into()), used_percent: Some(w.used_percent), resets_at_ms: w.resets_at_ms.and_then(|r| i64::try_from(r).ok()) })
         })
         .collect()
 }
@@ -249,16 +191,7 @@ fn limits(windows: &[UsageWindow]) -> Vec<LimitStatus> {
 /// its limit, and the ladder has a next account. A session with an account
 /// already queued is not told again.
 #[allow(clippy::too_many_arguments)]
-pub fn due(
-    daemon: &Path,
-    before: &Data,
-    after: &Data,
-    login: &str,
-    windows: &[UsageWindow],
-    sessions: &[Registration],
-    registry: &Registry,
-    now_ms: i64,
-) -> Vec<(u32, Next, bool)> {
+pub fn due(daemon: &Path, before: &Data, after: &Data, login: &str, windows: &[UsageWindow], sessions: &[Registration], registry: &Registry, now_ms: i64) -> Vec<(u32, Next, bool)> {
     let limits = limits(windows);
     if before.runs_low(login, &limits, now_ms).is_none() {
         return Vec::new();
@@ -270,34 +203,14 @@ pub fn due(
         if s.attendance == Some(Attendance::Unattended) || queued(daemon, pid).is_some() {
             continue;
         }
-        let Some(l) = launched(daemon, pid) else {
-            continue;
-        };
+        let Some(l) = launched(daemon, pid) else { continue };
         // No spend reading of an attended session reaches the daemon yet,
         // so the key rung stays closed to it (D3), Codex's always.
-        let harness = if s.harness == PluginHarness::Claude {
-            Harness::Claude
-        } else {
-            Harness::Codex
-        };
+        let harness = if s.harness == PluginHarness::Claude { Harness::Claude } else { Harness::Codex };
         let keys = crate::ladder::keys_open(harness, true, None, None);
-        let from = ModelRef {
-            instance: l.account,
-            model: l.model,
-        };
+        let from = ModelRef { instance: l.account, model: l.model };
         if let Some(step) = registry.ladder.next(registry, after, &from, keys, now_ms) {
-            out.push((
-                pid,
-                Next {
-                    session: s.session_id.clone(),
-                    account: step.to.instance,
-                    model: step.to.model,
-                    rung: step.rung,
-                    transcript: s.transcript_path.clone(),
-                    picked: false,
-                },
-                limited,
-            ));
+            out.push((pid, Next { session: s.session_id.clone(), account: step.to.instance, model: step.to.model, rung: step.rung, transcript: s.transcript_path.clone(), picked: false }, limited));
         }
     }
     out
@@ -314,34 +227,15 @@ mod tests {
             "claude:a": { "kind": "claude-code", "configDir": "/h/a" },
             "claude:b": { "kind": "claude-code", "configDir": "/h/b" },
         }});
-        Registry::resolve(&from_config_json(&raw).unwrap(), &|k| {
-            if k == "HOME" {
-                "/h".into()
-            } else {
-                String::new()
-            }
-        })
+        Registry::resolve(&from_config_json(&raw).unwrap(), &|k| if k == "HOME" { "/h".into() } else { String::new() })
     }
 
     fn session(id: &str, pid: u32, attendance: Option<Attendance>) -> Registration {
-        Registration {
-            session_id: id.into(),
-            harness: PluginHarness::Claude,
-            harness_pid: Some(pid),
-            config_home: Some("/h/a".into()),
-            cwd: None,
-            repository: None,
-            transcript_path: Some("/h/a/projects/-r/s.jsonl".into()),
-            attendance,
-        }
+        Registration { session_id: id.into(), harness: PluginHarness::Claude, harness_pid: Some(pid), config_home: Some("/h/a".into()), cwd: None, repository: None, transcript_path: Some("/h/a/projects/-r/s.jsonl".into()), attendance }
     }
 
     fn window(used: f64) -> Vec<UsageWindow> {
-        vec![UsageWindow {
-            kind: "fiveHour".into(),
-            used_percent: used,
-            resets_at_ms: None,
-        }]
+        vec![UsageWindow { kind: "fiveHour".into(), used_percent: used, resets_at_ms: None }]
     }
 
     /// R-RL-5: a launched attended session whose account runs low is told
@@ -355,68 +249,23 @@ mod tests {
         // The default account shares claude:a's login: never a move.
         let data: Data = serde_json::from_value(json!({ "instances": { "claude": { "login": "a", "seenAtMs": 1 }, "claude:a": { "login": "a", "seenAtMs": 1 } } })).unwrap();
         let r = registry();
-        let sessions = [
-            session("s1", 11, None),
-            session("s2", 12, None),
-            session("s3", 13, Some(Attendance::Unattended)),
-        ];
-        let started = Launched {
-            account: "claude:a".into(),
-            model: "opus".into(),
-        };
+        let sessions = [session("s1", 11, None), session("s2", 12, None), session("s3", 13, Some(Attendance::Unattended))];
+        let started = Launched { account: "claude:a".into(), model: "opus".into() };
         for pid in [11, 13] {
             mark(&daemon, pid, &started).unwrap();
         }
-        assert!(
-            due(&daemon, &data, &data, "a", &window(50.0), &sessions, &r, 1).is_empty(),
-            "room left"
-        );
+        assert!(due(&daemon, &data, &data, "a", &window(50.0), &sessions, &r, 1).is_empty(), "room left");
         let told = due(&daemon, &data, &data, "a", &window(100.0), &sessions, &r, 1);
-        let next = Next {
-            session: "s1".into(),
-            account: "claude:b".into(),
-            model: "opus".into(),
-            rung: Rung::SameHarness,
-            transcript: Some("/h/a/projects/-r/s.jsonl".into()),
-            picked: false,
-        };
+        let next = Next { session: "s1".into(), account: "claude:b".into(), model: "opus".into(), rung: Rung::SameHarness, transcript: Some("/h/a/projects/-r/s.jsonl".into()), picked: false };
         assert_eq!(told, vec![(11, next.clone(), true)]);
-        assert_eq!(
-            notice(&next, true, 10.0),
-            "This account has hit its usage limit. Next: claude:b on opus (another subscription) — type /exit to continue this session there."
-        );
-        let key = Next {
-            account: "claude:key".into(),
-            rung: Rung::ApiKey,
-            ..next.clone()
-        };
-        assert_eq!(
-            notice(&key, false, 10.0),
-            "This account's usage is running out. Continuing on claude:key (opus): an API-key account, billed per use, up to $10.00 this session. Type /exit to continue this session there."
-        );
+        assert_eq!(notice(&next, true, 10.0), "This account has hit its usage limit. Next: claude:b on opus (another subscription) — type /exit to continue this session there.");
+        let key = Next { account: "claude:key".into(), rung: Rung::ApiKey, ..next.clone() };
+        assert_eq!(notice(&key, false, 10.0), "This account's usage is running out. Continuing on claude:key (opus): an API-key account, billed per use, up to $10.00 this session. Type /exit to continue this session there.");
         assert!(offer(&daemon, 11, &next).unwrap());
-        assert!(
-            !offer(
-                &daemon,
-                11,
-                &Next {
-                    account: "claude:other".into(),
-                    ..next.clone()
-                }
-            )
-            .unwrap(),
-            "one queued is kept"
-        );
-        assert!(
-            due(&daemon, &data, &data, "a", &window(100.0), &sessions, &r, 1).is_empty(),
-            "told once"
-        );
+        assert!(!offer(&daemon, 11, &Next { account: "claude:other".into(), ..next.clone() }).unwrap(), "one queued is kept");
+        assert!(due(&daemon, &data, &data, "a", &window(100.0), &sessions, &r, 1).is_empty(), "told once");
         follow(&daemon, 11, "s1b", None).unwrap();
-        assert_eq!(
-            queued(&daemon, 11).map(|n| (n.session, n.transcript)),
-            Some(("s1b".into(), None)),
-            "the session the harness runs now"
-        );
+        assert_eq!(queued(&daemon, 11).map(|n| (n.session, n.transcript)), Some(("s1b".into(), None)), "the session the harness runs now");
         follow(&daemon, 11, "s1", next.transcript.as_deref()).unwrap();
         assert_eq!(take(&daemon, 11), Some(next));
         mark(&daemon, 13, &started).unwrap();
@@ -424,15 +273,8 @@ mod tests {
         // A pid no process has (above Linux's pid_max).
         mark(&daemon, 4_194_400, &started).unwrap();
         sweep(&daemon);
-        assert!(
-            launched(&daemon, std::process::id()).is_some()
-                && launched(&daemon, 4_194_400).is_none(),
-            "only the gone harness's records dropped"
-        );
-        assert!(
-            !launched_path(&daemon, 11).exists() && take(&daemon, 11).is_none(),
-            "taken once, with its mark"
-        );
+        assert!(launched(&daemon, std::process::id()).is_some() && launched(&daemon, 4_194_400).is_none(), "only the gone harness's records dropped");
+        assert!(!launched_path(&daemon, 11).exists() && take(&daemon, 11).is_none(), "taken once, with its mark");
         let _ = std::fs::remove_dir_all(&daemon);
     }
 }

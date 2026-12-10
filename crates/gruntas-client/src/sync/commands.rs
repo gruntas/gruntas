@@ -36,14 +36,7 @@ pub struct CommandBook {
 impl CommandBook {
     /// A book for one viewer run of `device`, with a fresh random run id.
     pub fn new(device: DeviceId) -> CommandBook {
-        CommandBook {
-            device,
-            run_id: e2e::hex(&e2e::random::<8>()),
-            next_id: 0,
-            queued: VecDeque::new(),
-            unacked: VecDeque::new(),
-            handoff: None,
-        }
+        CommandBook { device, run_id: e2e::hex(&e2e::random::<8>()), next_id: 0, queued: VecDeque::new(), unacked: VecDeque::new(), handoff: None }
     }
 
     /// The next id: `<device>-<run id>-<n>`, `n` counting from 1. Commands
@@ -58,14 +51,8 @@ impl CommandBook {
     /// here) or `None` (queued for the next welcome), and the
     /// `Update::Sent` to show either way.
     pub fn command(&mut self, command: Command, ready: bool) -> (Option<Remote>, Update) {
-        let r = Remote {
-            id: self.mint(),
-            command,
-        };
-        let shown = Update::Sent {
-            id: r.id.clone(),
-            queued: !ready,
-        };
+        let r = Remote { id: self.mint(), command };
+        let shown = Update::Sent { id: r.id.clone(), queued: !ready };
         if ready {
             self.unacked.push_back(r.clone());
             (Some(r), shown)
@@ -100,29 +87,19 @@ impl CommandBook {
 
     /// The pending handoff's frame, to send after `welcomed()`'s commands.
     pub fn handoff_frame(&self) -> Option<ViewerFrame> {
-        self.handoff.clone().map(|id| ViewerFrame::Handoff {
-            id,
-            device: self.device.to_string(),
-        })
+        self.handoff.clone().map(|id| ViewerFrame::Handoff { id, device: self.device.to_string() })
     }
 
     /// The host's answer to a handoff: the `Update::Handoff` to show when
     /// it answers the pending one, which clears it; `None` for any other
     /// id. A refusal that gives no reason reads "the host refused the
     /// handoff".
-    pub fn handoff_answered(
-        &mut self,
-        id: &str,
-        handed: Option<Handed>,
-        error: Option<String>,
-    ) -> Option<Update> {
+    pub fn handoff_answered(&mut self, id: &str, handed: Option<Handed>, error: Option<String>) -> Option<Update> {
         if self.handoff.as_deref() != Some(id) {
             return None;
         }
         self.handoff = None;
-        Some(Update::Handoff(handed.ok_or_else(|| {
-            error.unwrap_or_else(|| "the host refused the handoff".into())
-        })))
+        Some(Update::Handoff(handed.ok_or_else(|| error.unwrap_or_else(|| "the host refused the handoff".into()))))
     }
 
     /// Commands sent and not yet acked.
@@ -144,10 +121,7 @@ mod tests {
 
     /// A command told apart by `n`.
     fn stop(n: usize) -> Command {
-        Command::Interrupt {
-            session_id: n.to_string(),
-            origin: None,
-        }
+        Command::Interrupt { session_id: n.to_string(), origin: None }
     }
 
     fn of(r: &Remote) -> String {
@@ -183,13 +157,9 @@ mod tests {
 
         // Settled by the host's ack, by the same id it was shown under (what
         // `gruntas sync attach` waits on); an id the book never held shows too.
-        assert!(
-            matches!(b.acked(now.id.clone(), None), Update::Acked { id, error: None } if id == now.id)
-        );
+        assert!(matches!(b.acked(now.id.clone(), None), Update::Acked { id, error: None } if id == now.id));
         assert_eq!(b.unacked(), 0);
-        assert!(
-            matches!(b.acked("elsewhere-1".into(), Some("no".into())), Update::Acked { id, error: Some(_) } if id == "elsewhere-1")
-        );
+        assert!(matches!(b.acked("elsewhere-1".into(), Some("no".into())), Update::Acked { id, error: Some(_) } if id == "elsewhere-1"));
     }
 
     /// R-HAND-4: what was typed with no host goes at the welcome, in the
@@ -208,11 +178,7 @@ mod tests {
 
         b.acked(first.unwrap().id, None);
         let again: Vec<String> = b.welcomed().iter().map(of).collect();
-        assert_eq!(
-            again,
-            ["2", "3", "4"],
-            "only what is still unacked, once each"
-        );
+        assert_eq!(again, ["2", "3", "4"], "only what is still unacked, once each");
         assert_eq!(b.welcomed().len(), 3, "a welcome does not duplicate");
     }
 
@@ -227,11 +193,7 @@ mod tests {
         let sent: Vec<String> = b.welcomed().iter().map(of).collect();
         let want: Vec<String> = (1..=12).map(|n: usize| n.to_string()).collect();
         assert_eq!(sent, want);
-        let ids: Vec<u64> = b
-            .welcomed()
-            .iter()
-            .map(|r| r.id.rsplit('-').next().unwrap().parse().unwrap())
-            .collect();
+        let ids: Vec<u64> = b.welcomed().iter().map(|r| r.id.rsplit('-').next().unwrap().parse().unwrap()).collect();
         assert_eq!(ids, (1..=12).collect::<Vec<u64>>());
     }
 
@@ -251,28 +213,19 @@ mod tests {
         assert_eq!(parts[2], "1");
         let (r, _) = a.command(stop(1), true);
         assert_eq!(r.unwrap().id, format!("{}-{}-2", parts[0], parts[1]));
-        let Some(ViewerFrame::Handoff { id, device }) = a.ask_handoff(true) else {
-            panic!("a handoff frame")
-        };
-        assert_eq!(
-            (id, device),
-            (format!("{}-{}-3", parts[0], parts[1]), DEVICE.to_string())
-        );
+        let Some(ViewerFrame::Handoff { id, device }) = a.ask_handoff(true) else { panic!("a handoff frame") };
+        assert_eq!((id, device), (format!("{}-{}-3", parts[0], parts[1]), DEVICE.to_string()));
 
         let mine: Vec<String> = (0..3).map(|_| a.mint()).collect();
         let theirs: Vec<String> = (0..6).map(|_| b.mint()).collect();
-        assert!(
-            mine.iter().all(|m| !theirs.contains(m)),
-            "{mine:?} {theirs:?}"
-        );
+        assert!(mine.iter().all(|m| !theirs.contains(m)), "{mine:?} {theirs:?}");
     }
 
     /// R-HAND-1, R-HAND-4: a handoff asked with no host is sent at the
     /// welcome, after the commands; only an answer under its own id
     /// settles it, and until then each welcome asks it again.
     #[test]
-    fn r_hand_1_a_handoff_asked_before_any_welcome_goes_after_the_commands_and_only_its_answer_clears_it()
-     {
+    fn r_hand_1_a_handoff_asked_before_any_welcome_goes_after_the_commands_and_only_its_answer_clears_it() {
         let mut b = CommandBook::new(DEVICE);
         assert!(b.command(stop(1), false).0.is_none());
         assert!(b.ask_handoff(false).is_none(), "no frame with no host");
@@ -280,44 +233,24 @@ mod tests {
 
         let commands: Vec<String> = b.welcomed().iter().map(of).collect();
         assert_eq!(commands, ["1", "2"]);
-        let Some(ViewerFrame::Handoff { id, device }) = b.handoff_frame() else {
-            panic!("the handoff goes after the commands")
-        };
+        let Some(ViewerFrame::Handoff { id, device }) = b.handoff_frame() else { panic!("the handoff goes after the commands") };
         assert_eq!(device, DEVICE.to_string());
 
-        assert!(
-            b.handoff_answered("someone-else-9", None, Some("no".into()))
-                .is_none()
-        );
-        assert!(
-            b.handoff_frame().is_some(),
-            "another id's answer leaves it pending"
-        );
+        assert!(b.handoff_answered("someone-else-9", None, Some("no".into())).is_none());
+        assert!(b.handoff_frame().is_some(), "another id's answer leaves it pending");
 
         match b.handoff_answered(&id, None, None) {
             Some(Update::Handoff(Err(e))) => assert_eq!(e, "the host refused the handoff"),
             u => panic!("a refusal: {u:?}"),
         }
         assert!(b.handoff_frame().is_none());
-        assert!(
-            b.handoff_answered(&id, None, None).is_none(),
-            "answered once"
-        );
+        assert!(b.handoff_answered(&id, None, None).is_none(), "answered once");
 
         let id = match b.ask_handoff(true) {
             Some(ViewerFrame::Handoff { id, .. }) => id,
             f => panic!("sent now: {f:?}"),
         };
-        let handed = Handed {
-            transport: "t".into(),
-            key: "k".into(),
-            token: "tok".into(),
-            fence: 2,
-            ticket: "tk".into(),
-            from_device: "d".into(),
-        };
-        assert!(
-            matches!(b.handoff_answered(&id, Some(handed.clone()), None), Some(Update::Handoff(Ok(h))) if h == handed)
-        );
+        let handed = Handed { transport: "t".into(), key: "k".into(), token: "tok".into(), fence: 2, ticket: "tk".into(), from_device: "d".into() };
+        assert!(matches!(b.handoff_answered(&id, Some(handed.clone()), None), Some(Update::Handoff(Ok(h))) if h == handed));
     }
 }

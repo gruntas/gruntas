@@ -39,9 +39,7 @@ const RECORD_LIFETIME: SignedDuration = SignedDuration::from_mins(10);
 /// 404 `no_device`.
 pub fn send(app: &App, req: &mut Req, target: &str, by: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 20)
-            .map_err(|_| crate::errors::bad_request())?;
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
         let mut s = app.lock();
         let now = s.now();
         let who = crate::devices::caller_of(&s.sync, req)?;
@@ -62,27 +60,10 @@ pub fn send(app: &App, req: &mut Req, target: &str, by: &str) -> Resp {
             if held.sender == by && held.target == target && held.sealed == sealed {
                 return Ok(Resp::json(200, &created(&id, held)));
             }
-            return Err(error(
-                409,
-                "command_id_taken",
-                &format!(
-                    "command {id} was already sent with other bytes — send a new command with a fresh id"
-                ),
-                None,
-            ));
+            return Err(error(409, "command_id_taken", &format!("command {id} was already sent with other bytes — send a new command with a fresh id"), None));
         }
         let seq = s.sync.state.entry(who.person).or_default().advance();
-        let command = HostCommand {
-            sender: by.to_owned(),
-            target,
-            sealed,
-            answer: None,
-            answered_at: None,
-            created_at: now,
-            expires_at: now + LIFETIME,
-            record: None,
-            seq,
-        };
+        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None, seq };
         let answer = created(&id, &command);
         s.sync.host_commands.insert(id, command);
         drop(s);
@@ -102,22 +83,11 @@ pub fn show(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Resp {
         let target = active_target(&s.sync, &who.person, target)?;
         sweep(&mut s.sync, now);
         let id = id.to_ascii_lowercase();
-        let command = s
-            .sync
-            .host_commands
-            .get(&id)
-            .filter(|c| c.sender == by && c.target == target)
-            .ok_or_else(|| no_command(&id))?;
+        let command = s.sync.host_commands.get(&id).filter(|c| c.sender == by && c.target == target).ok_or_else(|| no_command(&id))?;
         let answer = Json::map([
             ("id", Json::str(&id)),
             ("answered", Json::Raw(command.answer.is_some().to_string())),
-            (
-                "answer",
-                command
-                    .answer
-                    .as_ref()
-                    .map_or(Json::Null, |a| Json::str(hex(a))),
-            ),
+            ("answer", command.answer.as_ref().map_or(Json::Null, |a| Json::str(hex(a)))),
             ("expires_at", Json::str(rfc3339_nano(command.expires_at))),
         ]);
         Ok(Resp::json(200, &Json::map([("command", answer)])))
@@ -131,18 +101,11 @@ pub fn show(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Resp {
 /// command not addressed to the signer, or lapsed, is 404 `no_command`.
 pub fn answer(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 20)
-            .map_err(|_| crate::errors::bad_request())?;
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
         let mut s = app.lock();
         let now = s.now();
         let id = id.to_ascii_lowercase();
-        let command = s
-            .sync
-            .host_commands
-            .get_mut(&id)
-            .filter(|c| c.target == by && c.expires_at > now)
-            .ok_or_else(|| no_command(&id))?;
+        let command = s.sync.host_commands.get_mut(&id).filter(|c| c.target == by && c.expires_at > now).ok_or_else(|| no_command(&id))?;
         let given = command_of(&body)?;
         let f = given.fields();
         let answer = match f.get_value("answer") {
@@ -151,32 +114,13 @@ pub fn answer(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
         };
         match &command.answer {
             Some(kept) if *kept != answer => {
-                return Err(error(
-                    409,
-                    "command_answered",
-                    &format!(
-                        "command {id} was already answered differently — the first answer is kept"
-                    ),
-                    None,
-                ));
+                return Err(error(409, "command_answered", &format!("command {id} was already answered differently — the first answer is kept"), None));
             }
             Some(_) => {}
             None => (command.answer, command.answered_at) = (Some(answer), Some(now)),
         }
-        let answered_at = command
-            .answered_at
-            .map_or(Json::Null, |t| Json::str(rfc3339_nano(t)));
-        Ok(Resp::json(
-            200,
-            &Json::map([(
-                "command",
-                Json::map([
-                    ("id", Json::str(&id)),
-                    ("answered", Json::Raw("true".into())),
-                    ("answered_at", answered_at),
-                ]),
-            )]),
-        ))
+        let answered_at = command.answered_at.map_or(Json::Null, |t| Json::str(rfc3339_nano(t)));
+        Ok(Resp::json(200, &Json::map([("command", Json::map([("id", Json::str(&id)), ("answered", Json::Raw("true".into())), ("answered_at", answered_at)]))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -188,25 +132,13 @@ pub fn answer(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
 /// command not addressed to the signer, or lapsed, is 404 `no_command`.
 pub fn put_record(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 20)
-            .map_err(|_| crate::errors::bad_request())?;
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
         let mut s = app.lock();
         let now = s.now();
         let id = id.to_ascii_lowercase();
-        let command = s
-            .sync
-            .host_commands
-            .get_mut(&id)
-            .filter(|c| c.target == by && c.expires_at > now)
-            .ok_or_else(|| no_command(&id))?;
-        let v =
-            crate::json::parse(&body).ok_or_else(|| invalid("answer_record", "must be JSON"))?;
-        let sealed = match v
-            .get("answer_record")
-            .map(|m| m.value.clone())
-            .and_then(|r| r.fields().get_value("sealed").cloned())
-        {
+        let command = s.sync.host_commands.get_mut(&id).filter(|c| c.target == by && c.expires_at > now).ok_or_else(|| no_command(&id))?;
+        let v = crate::json::parse(&body).ok_or_else(|| invalid("answer_record", "must be JSON"))?;
+        let sealed = match v.get("answer_record").map(|m| m.value.clone()).and_then(|r| r.fields().get_value("sealed").cloned()) {
             Some(Value::Str(h)) => blob("sealed", &h, None, None)?,
             _ => return Err(invalid("sealed", "must be hex")),
         };
@@ -214,24 +146,10 @@ pub fn put_record(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
             return Err(invalid("sealed", "must not be empty"));
         }
         if sealed.len() > RECORD_BYTES {
-            return Err(error(
-                413,
-                "answer_record_too_large",
-                &format!("an answer record is at most {RECORD_BYTES} bytes"),
-                None,
-            ));
+            return Err(error(413, "answer_record_too_large", &format!("an answer record is at most {RECORD_BYTES} bytes"), None));
         }
         let status = match &command.record {
-            Some((kept, _)) if *kept != sealed => {
-                return Err(error(
-                    409,
-                    "answer_record_written",
-                    &format!(
-                        "command {id}'s answer record was already written differently — the first is kept"
-                    ),
-                    None,
-                ));
-            }
+            Some((kept, _)) if *kept != sealed => return Err(error(409, "answer_record_written", &format!("command {id}'s answer record was already written differently — the first is kept"), None)),
             Some(_) => 200,
             None => {
                 command.record = Some((sealed, now + RECORD_LIFETIME));
@@ -239,16 +157,7 @@ pub fn put_record(app: &App, req: &mut Req, id: &str, by: &str) -> Resp {
             }
         };
         let expires_at = command.record.as_ref().map_or(now, |(_, at)| *at);
-        Ok(Resp::json(
-            status,
-            &Json::map([(
-                "answer_record",
-                Json::map([
-                    ("command", Json::str(&id)),
-                    ("expires_at", Json::str(rfc3339_nano(expires_at))),
-                ]),
-            )]),
-        ))
+        Ok(Resp::json(status, &Json::map([("answer_record", Json::map([("command", Json::str(&id)), ("expires_at", Json::str(rfc3339_nano(expires_at)))]))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -264,29 +173,9 @@ pub fn show_record(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Re
         let target = active_target(&s.sync, &who.person, target)?;
         sweep(&mut s.sync, now);
         let id = id.to_ascii_lowercase();
-        let command = s
-            .sync
-            .host_commands
-            .get(&id)
-            .filter(|c| c.sender == by && c.target == target)
-            .ok_or_else(|| no_command(&id))?;
-        let (sealed, expires_at) = command
-            .record
-            .as_ref()
-            .filter(|(_, at)| *at > now)
-            .ok_or_else(|| {
-                error(
-                    404,
-                    "no_answer_record",
-                    &format!("command {id} has no answer record — not written yet, or expired"),
-                    None,
-                )
-            })?;
-        let record = Json::map([
-            ("command", Json::str(&id)),
-            ("sealed", Json::str(hex(sealed))),
-            ("expires_at", Json::str(rfc3339_nano(*expires_at))),
-        ]);
+        let command = s.sync.host_commands.get(&id).filter(|c| c.sender == by && c.target == target).ok_or_else(|| no_command(&id))?;
+        let (sealed, expires_at) = command.record.as_ref().filter(|(_, at)| *at > now).ok_or_else(|| error(404, "no_answer_record", &format!("command {id} has no answer record — not written yet, or expired"), None))?;
+        let record = Json::map([("command", Json::str(&id)), ("sealed", Json::str(hex(sealed))), ("expires_at", Json::str(rfc3339_nano(*expires_at)))]);
         Ok(Resp::json(200, &Json::map([("answer_record", record)])))
     };
     run().unwrap_or_else(|r| r)
@@ -295,50 +184,27 @@ pub fn show_record(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Re
 /// What a presence refresh carries: the commands waiting for `device`,
 /// unanswered and live, oldest first, at most DELIVERED.
 pub fn waiting(s: &SyncStore, device: &str, now: Timestamp) -> Json {
-    let mut waiting: Vec<(&String, &HostCommand)> = s
-        .host_commands
-        .iter()
-        .filter(|(_, c)| c.target == device && c.answer.is_none() && c.expires_at > now)
-        .collect();
+    let mut waiting: Vec<(&String, &HostCommand)> = s.host_commands.iter().filter(|(_, c)| c.target == device && c.answer.is_none() && c.expires_at > now).collect();
     waiting.sort_by_key(|(id, c)| (c.created_at, (*id).clone()));
-    Json::Arr(
-        waiting
-            .into_iter()
-            .take(DELIVERED)
-            .map(|(id, c)| delivered(id, c))
-            .collect(),
-    )
+    Json::Arr(waiting.into_iter().take(DELIVERED).map(|(id, c)| delivered(id, c)).collect())
 }
 
 /// A command as it is delivered to its target, in a presence refresh or
 /// the state feed.
 pub fn delivered(id: &str, c: &HostCommand) -> Json {
-    Json::map([
-        ("id", Json::str(id)),
-        ("from", Json::str(&c.sender)),
-        ("sealed", Json::str(hex(&c.sealed))),
-        ("created_at", Json::str(rfc3339_nano(c.created_at))),
-    ])
+    Json::map([("id", Json::str(id)), ("from", Json::str(&c.sender)), ("sealed", Json::str(hex(&c.sealed))), ("created_at", Json::str(rfc3339_nano(c.created_at)))])
 }
 
 /// What the state feed carries `device` past the cursor `since`: the
 /// commands sent it after it (every one waiting, from 0), unanswered and
 /// live.
-pub fn after<'a>(
-    s: &'a SyncStore,
-    device: &str,
-    since: u64,
-    now: Timestamp,
-) -> impl Iterator<Item = (&'a String, &'a HostCommand)> {
-    s.host_commands.iter().filter(move |(_, c)| {
-        c.target == device && c.seq > since && c.answer.is_none() && c.expires_at > now
-    })
+pub fn after<'a>(s: &'a SyncStore, device: &str, since: u64, now: Timestamp) -> impl Iterator<Item = (&'a String, &'a HostCommand)> {
+    s.host_commands.iter().filter(move |(_, c)| c.target == device && c.seq > since && c.answer.is_none() && c.expires_at > now)
 }
 
 /// The commands a device sent or was sent go when it stops acting.
 pub fn drop_device(s: &mut SyncStore, gone: impl Fn(&str) -> bool) {
-    s.host_commands
-        .retain(|_, c| !gone(&c.sender) && !gone(&c.target));
+    s.host_commands.retain(|_, c| !gone(&c.sender) && !gone(&c.target));
 }
 
 /// HostCommand.sweep!, run here on every send and read rather than hourly.
@@ -350,31 +216,18 @@ fn active_target(s: &SyncStore, person: &str, target: &str) -> Result<String, Re
     let target = target.to_ascii_lowercase();
     match s.people.get(person).and_then(|p| p.device(&target)) {
         Some(d) if d.active() => Ok(target),
-        _ => Err(error(
-            404,
-            "no_device",
-            &format!("no device {target} is on your device list"),
-            None,
-        )),
+        _ => Err(error(404, "no_device", &format!("no device {target} is on your device list"), None)),
     }
 }
 
 fn no_command(id: &str) -> Resp {
-    error(
-        404,
-        "no_command",
-        &format!("no command {id} for this device"),
-        None,
-    )
+    error(404, "no_command", &format!("no command {id} for this device"), None)
 }
 
 /// The body's `command`, from the body only, never the query string.
 fn command_of(body: &[u8]) -> Result<Value, Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
-    Ok(v.get("command")
-        .map(|m| m.value.clone())
-        .filter(|v| matches!(v, Value::Obj(_)))
-        .unwrap_or(Value::Null))
+    Ok(v.get("command").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null))
 }
 
 fn created(id: &str, c: &HostCommand) -> Json {
@@ -393,14 +246,7 @@ fn created(id: &str, c: &HostCommand) -> Json {
 /// 8-4-4-4-12 hex digits, either case.
 fn is_uuid(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                *c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
 /// `GET /_host_commands`: every command held, by id, with its two devices
@@ -412,14 +258,7 @@ pub fn commands_seen(app: &App) -> Resp {
     held.sort_by_key(|(id, _)| (*id).clone());
     let held = held
         .into_iter()
-        .map(|(id, c)| {
-            Json::map([
-                ("id", Json::str(id)),
-                ("sender", Json::str(&c.sender)),
-                ("target", Json::str(&c.target)),
-                ("answered", Json::Raw(c.answer.is_some().to_string())),
-            ])
-        })
+        .map(|(id, c)| Json::map([("id", Json::str(id)), ("sender", Json::str(&c.sender)), ("target", Json::str(&c.target)), ("answered", Json::Raw(c.answer.is_some().to_string()))]))
         .collect();
     Resp::json(200, &Json::map([("commands", Json::Arr(held))]))
 }

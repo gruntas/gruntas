@@ -2,14 +2,9 @@
 //! run it belongs to, and who may read it.
 
 use crate::auth::{free_plan, require_key};
-use crate::errors::{
-    body_strings, error, needs_key, not_found, parameter_missing, refuse_if_gone, refuse_visibility,
-};
+use crate::errors::{body_strings, error, needs_key, not_found, parameter_missing, refuse_if_gone, refuse_visibility};
 use crate::http::{Req, Resp};
-use crate::store::{
-    App, DECLARABLE_VISIBILITIES, EPHEMERAL_LIFETIME, SHARED_VISIBILITY, Store, new_share_token,
-    sha256_hex,
-};
+use crate::store::{App, DECLARABLE_VISIBILITIES, EPHEMERAL_LIFETIME, SHARED_VISIBILITY, Store, new_share_token, sha256_hex};
 use crate::view::{markdown, serialize_artifact, share_url, storage_key_for};
 
 /// Moves an anonymous artifact into the key's workspace: a paid plan lifts the
@@ -30,9 +25,7 @@ pub fn claim(app: &App, req: &mut Req, slug: &str) -> Resp {
         return parameter_missing("claim_token");
     }
     let mut s = app.lock();
-    let Some(a) = s.artifacts.get(slug) else {
-        return not_found();
-    };
+    let Some(a) = s.artifacts.get(slug) else { return not_found() };
     let matches = !a.claim_hash.is_empty() && a.claim_hash == sha256_hex(claim_token.as_bytes());
     // A retry after a successful claim is the same success — ahead of the gate
     // below, tombstone included, as the registry's unscoped find_by answers it.
@@ -72,9 +65,7 @@ pub fn attach_run(app: &App, req: &mut Req, slug: &str) -> Resp {
         return parameter_missing("run");
     }
     let mut s = app.lock();
-    let Some(a) = s.find(&workspace, slug) else {
-        return not_found();
-    };
+    let Some(a) = s.find(&workspace, slug) else { return not_found() };
     if let Some(r) = refuse_if_gone(&s, a) {
         return r;
     }
@@ -110,9 +101,7 @@ pub fn update_visibility(app: &App, req: &mut Req, slug: &str, site: &str) -> Re
     let mut s = app.lock();
     // The scope answers before the body, as the registry evaluates the receiver
     // first — and a complaint about the body would confirm the slug resolved.
-    let Some(a) = s.artifacts.get(slug).filter(|a| a.workspace == workspace) else {
-        return not_found();
-    };
+    let Some(a) = s.artifacts.get(slug).filter(|a| a.workspace == workspace) else { return not_found() };
     if asked.trim().is_empty() {
         return parameter_missing("visibility");
     }
@@ -125,12 +114,7 @@ pub fn update_visibility(app: &App, req: &mut Req, slug: &str, site: &str) -> Re
     if a.visibility != asked {
         // A pending artifact has no confirmed bytes to copy to a new key.
         if a.state != "ready" {
-            return error(
-                422,
-                "immovable",
-                &format!("{} has no confirmed bytes to move", a.slug),
-                None,
-            );
+            return error(422, "immovable", &format!("{} has no confirmed bytes to move", a.slug), None);
         }
         rekey(&mut s, slug, &asked, site);
     }
@@ -147,16 +131,8 @@ fn rekey(s: &mut Store, slug: &str, to: &str, site: &str) {
     let old = std::mem::replace(&mut a.storage_key, key.clone());
     // Entering shared mints a fresh token, revoking the last share_url; leaving
     // clears it.
-    a.share_token = if to == SHARED_VISIBILITY {
-        new_share_token()
-    } else {
-        String::new()
-    };
-    let card_link = if a.share_token.is_empty() {
-        a.url.clone()
-    } else {
-        share_url(&a.url, &a.share_token)
-    };
+    a.share_token = if to == SHARED_VISIBILITY { new_share_token() } else { String::new() };
+    let card_link = if a.share_token.is_empty() { a.url.clone() } else { share_url(&a.url, &a.share_token) };
     a.visibility = to.to_owned();
     a.file_url = format!("{site}/_storage/{key}");
     a.markdown = markdown(&a.filename, &a.content_type, &a.file_url, &card_link);

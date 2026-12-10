@@ -46,21 +46,9 @@ pub struct Preset {
 
 /// The registry, in the order `--toolset` lists them.
 pub const PRESETS: &[Preset] = &[
-    Preset {
-        name: "claude",
-        edit: EditTool::StrReplace,
-        families: &["claude"],
-    },
-    Preset {
-        name: "gpt",
-        edit: EditTool::ApplyPatch,
-        families: &["gpt", "o", "codex"],
-    },
-    Preset {
-        name: "grok",
-        edit: EditTool::SearchReplace,
-        families: &["grok"],
-    },
+    Preset { name: "claude", edit: EditTool::StrReplace, families: &["claude"] },
+    Preset { name: "gpt", edit: EditTool::ApplyPatch, families: &["gpt", "o", "codex"] },
+    Preset { name: "grok", edit: EditTool::SearchReplace, families: &["grok"] },
 ];
 
 /// What a family no preset claims gets.
@@ -79,14 +67,7 @@ pub fn names() -> Vec<&'static str> {
 /// The preset a family claims, if any does.
 pub fn for_family(family: &str) -> Option<&'static Preset> {
     let family = family.trim().to_ascii_lowercase();
-    PRESETS.iter().find(|p| {
-        p.families.iter().any(|f| {
-            family == *f
-                || family
-                    .strip_prefix(f)
-                    .is_some_and(|rest| rest.starts_with('-'))
-        })
-    })
+    PRESETS.iter().find(|p| p.families.iter().any(|f| family == *f || family.strip_prefix(f).is_some_and(|rest| rest.starts_with('-'))))
 }
 
 /// The family a model id names, for a model the catalog does not know: the
@@ -124,9 +105,7 @@ fn gpt_major(model: &str) -> Option<u32> {
 /// every GPT after it, and the Codex models. Only these are offered
 /// `apply_patch` as a freeform tool; the rest get its JSON form.
 pub fn takes_custom_tools(model: &str) -> bool {
-    family_from_id(model) == Some("codex")
-        || model.to_ascii_lowercase().contains("codex")
-        || gpt_major(model).is_some_and(|n| n >= 5)
+    family_from_id(model) == Some("codex") || model.to_ascii_lowercase().contains("codex") || gpt_major(model).is_some_and(|n| n >= 5)
 }
 
 /// Whether a model the catalog does not know reasons, read off its id:
@@ -154,20 +133,8 @@ pub enum Source {
 
 /// Picks a turn's preset. An override that names no preset is an error,
 /// never a silent fallback: somebody asked for it by name.
-pub fn choose(
-    prompt: Option<&str>,
-    config: Option<&str>,
-    catalog_family: Option<&str>,
-    model: &str,
-) -> Result<(&'static Preset, Source), String> {
-    let named = |n: &str, what: &str| {
-        by_name(n.trim()).ok_or_else(|| {
-            format!(
-                "{what} {n:?} is not a toolset — one of {}",
-                names().join(", ")
-            )
-        })
-    };
+pub fn choose(prompt: Option<&str>, config: Option<&str>, catalog_family: Option<&str>, model: &str) -> Result<(&'static Preset, Source), String> {
+    let named = |n: &str, what: &str| by_name(n.trim()).ok_or_else(|| format!("{what} {n:?} is not a toolset — one of {}", names().join(", ")));
     if let Some(n) = prompt.filter(|n| !n.trim().is_empty()) {
         return Ok((named(n, "--toolset")?, Source::Prompt));
     }
@@ -210,11 +177,7 @@ mod tests {
             ("grok", "grok"),
             ("grok-build", "grok"),
         ] {
-            assert_eq!(
-                edit(None, None, Some(family), "x").0.name,
-                preset,
-                "{family}"
-            );
+            assert_eq!(edit(None, None, Some(family), "x").0.name, preset, "{family}");
             assert_eq!(edit(None, None, Some(family), "x").1, Source::Catalog);
         }
         // "gptx" is not the gpt family, and "opus" is not "o".
@@ -230,59 +193,22 @@ mod tests {
             ("grok-4-fast", "grok"),
             ("x-ai/grok-code-fast-1", "grok"),
         ] {
-            assert_eq!(
-                edit(None, None, None, model),
-                (by_name(preset).unwrap(), Source::ModelId),
-                "{model}"
-            );
+            assert_eq!(edit(None, None, None, model), (by_name(preset).unwrap(), Source::ModelId), "{model}");
         }
-        assert_eq!(
-            edit(None, None, None, "llama-4"),
-            (FALLBACK, Source::Fallback)
-        );
-        assert_eq!(
-            edit(None, None, None, "ollama/opus-clone").1,
-            Source::Fallback,
-            "no family reads out of a word that merely starts with o"
-        );
+        assert_eq!(edit(None, None, None, "llama-4"), (FALLBACK, Source::Fallback));
+        assert_eq!(edit(None, None, None, "ollama/opus-clone").1, Source::Fallback, "no family reads out of a word that merely starts with o");
         // The catalog outranks the id; config outranks the catalog; the
         // prompt outranks everything.
         assert_eq!(edit(None, None, Some("grok"), "gpt-5").0.name, "grok");
-        assert_eq!(
-            edit(None, Some("gpt"), Some("claude-opus"), "claude-opus-5-5"),
-            (by_name("gpt").unwrap(), Source::Config)
-        );
-        assert_eq!(
-            edit(
-                Some("grok"),
-                Some("gpt"),
-                Some("claude-opus"),
-                "claude-opus-5-5"
-            ),
-            (by_name("grok").unwrap(), Source::Prompt)
-        );
-        assert!(
-            choose(Some("vim"), None, None, "gpt-5")
-                .unwrap_err()
-                .contains("claude, gpt, grok")
-        );
-        assert!(
-            choose(None, Some("vim"), None, "gpt-5")
-                .unwrap_err()
-                .contains("config toolset")
-        );
+        assert_eq!(edit(None, Some("gpt"), Some("claude-opus"), "claude-opus-5-5"), (by_name("gpt").unwrap(), Source::Config));
+        assert_eq!(edit(Some("grok"), Some("gpt"), Some("claude-opus"), "claude-opus-5-5"), (by_name("grok").unwrap(), Source::Prompt));
+        assert!(choose(Some("vim"), None, None, "gpt-5").unwrap_err().contains("claude, gpt, grok"));
+        assert!(choose(None, Some("vim"), None, "gpt-5").unwrap_err().contains("config toolset"));
     }
 
     #[test]
     fn r_prov_1_freeform_tools_and_reasoning_are_read_off_openai_model_ids() {
-        for m in [
-            "gpt-5",
-            "gpt-5.4",
-            "openai/gpt-5-mini",
-            "gpt-6-sol",
-            "gpt-5.3-codex",
-            "codex-mini-latest",
-        ] {
+        for m in ["gpt-5", "gpt-5.4", "openai/gpt-5-mini", "gpt-6-sol", "gpt-5.3-codex", "codex-mini-latest"] {
             assert!(takes_custom_tools(m), "{m}");
             assert!(reasons(m), "{m}");
         }

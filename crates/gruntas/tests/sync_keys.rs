@@ -39,18 +39,8 @@ fn command(home: &Path, args: &[&str]) -> Command {
 fn piped(home: &Path, args: &[&str], input: &str) -> Output {
     let mut c = command(home, args);
     c.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1");
-    let mut child = c
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -60,38 +50,16 @@ fn piped(home: &Path, args: &[&str], input: &str) -> Output {
 fn set_up(home: &Path, kit: Option<&RecoveryKit>) {
     let ks = Keystore::new(&home.join(".gruntas"));
     let (device, signing) = (ks.device_key().unwrap(), ks.signing_key().unwrap());
-    let me = Subject {
-        kind: Kind::Device,
-        name: "laptop".into(),
-        os: "linux".into(),
-        device: device.public(),
-        signing: signing.public(),
-    };
+    let me = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: device.public(), signing: signing.public() };
     let kd = kit.map(RecoveryKit::device);
-    let recovery = kd.as_ref().map(|d| {
-        (
-            Subject {
-                kind: Kind::Recovery,
-                name: "recovery kit".into(),
-                os: String::new(),
-                device: d.key.public(),
-                signing: d.signing.public(),
-            },
-            &d.signing,
-        )
-    });
+    let recovery = kd.as_ref().map(|d| (Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: d.key.public(), signing: d.signing.public() }, &d.signing));
     let (_, start) = Chain::start(me, &signing, recovery, 1_790_000_000).unwrap();
     ks.save_device_list(&start.entries).unwrap();
-    ks.save_user_keys(&UserKeys::new(start.newest, []).unwrap())
-        .unwrap();
+    ks.save_user_keys(&UserKeys::new(start.newest, []).unwrap()).unwrap();
 }
 
 fn err(out: &Output) -> String {
-    assert!(
-        !out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
@@ -101,14 +69,8 @@ fn err(out: &Output) -> String {
 fn d6_sync_init_needs_a_person_at_a_terminal() {
     let r = root("notty");
     let e = err(&command(&r, &["sync", "init", "--json"]).output().unwrap());
-    assert!(
-        e.contains("confirmation_required") && e.contains("a person at a terminal"),
-        "{e}"
-    );
-    assert!(
-        !r.join(".gruntas/device-list.json").exists()
-            && !r.join(".gruntas/user-keys.json").exists()
-    );
+    assert!(e.contains("confirmation_required") && e.contains("a person at a terminal"), "{e}");
+    assert!(!r.join(".gruntas/device-list.json").exists() && !r.join(".gruntas/user-keys.json").exists());
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -122,10 +84,7 @@ fn d6_recover_refuses_words_that_are_not_a_kit_before_anything_leaves_the_machin
     let first = words.split(' ').next().unwrap().to_string();
     for (input, why) in [
         (format!("{words} {words}"), "12 words, and this is 24"),
-        (
-            words.replacen(&first, "zzzz", 1),
-            "word 1 is not one a recovery kit uses",
-        ),
+        (words.replacen(&first, "zzzz", 1), "word 1 is not one a recovery kit uses"),
     ] {
         let e = err(&piped(&r, &["sync", "recover", "--json"], &input));
         assert!(e.contains("bad_recovery_kit") && e.contains(why), "{e}");
@@ -144,34 +103,19 @@ fn d6_recovery_check_tests_the_words_locally() {
     set_up(&r, Some(&kit));
 
     let out = piped(&r, &["sync", "recovery", "check", "--json"], &kit.words());
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["data"]["matches"], true, "{v}");
 
-    let e = err(&piped(
-        &r,
-        &["sync", "recovery", "check", "--json"],
-        &other.words(),
-    ));
+    let e = err(&piped(&r, &["sync", "recovery", "check", "--json"], &other.words()));
     assert!(e.contains("kit_not_on_list"), "{e}");
 
     // And a list with no kit says so, rather than that the words are wrong.
     let bare = root("check-bare");
     set_up(&bare, None);
     let r = bare;
-    let e = err(&piped(
-        &r,
-        &["sync", "recovery", "check", "--json"],
-        &kit.words(),
-    ));
-    assert!(
-        e.contains("no recovery kit") && e.contains("gruntas machines recovery new"),
-        "{e}"
-    );
+    let e = err(&piped(&r, &["sync", "recovery", "check", "--json"], &kit.words()));
+    assert!(e.contains("no recovery kit") && e.contains("gruntas machines recovery new"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -179,34 +123,17 @@ fn d6_recovery_check_tests_the_words_locally() {
 fn d6_status_on_a_machine_not_set_up_says_how_to_set_it_up() {
     let r = root("status");
     let e = err(&command(&r, &["sync", "status", "--json"]).output().unwrap());
-    assert!(
-        e.contains("not_set_up")
-            && e.contains("gruntas sync init")
-            && e.contains("gruntas sync recover"),
-        "{e}"
-    );
+    assert!(e.contains("not_set_up") && e.contains("gruntas sync init") && e.contains("gruntas sync recover"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
 #[test]
 fn d6_the_kits_flags_belong_to_the_commands_that_make_one() {
     let r = root("flags");
-    let e = err(&command(&r, &["sync", "status", "--save", "kit.txt"])
-        .output()
-        .unwrap());
-    assert!(
-        e.contains(
-            "`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"
-        ),
-        "{e}"
-    );
-    let e = err(&command(&r, &["sync", "recover", "--start-over"])
-        .output()
-        .unwrap());
-    assert!(
-        e.contains("`--start-over` is only a flag of `gruntas sync init`"),
-        "{e}"
-    );
+    let e = err(&command(&r, &["sync", "status", "--save", "kit.txt"]).output().unwrap());
+    assert!(e.contains("`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"), "{e}");
+    let e = err(&command(&r, &["sync", "recover", "--start-over"]).output().unwrap());
+    assert!(e.contains("`--start-over` is only a flag of `gruntas sync init`"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -218,17 +145,7 @@ fn d6_the_kits_flags_belong_to_the_commands_that_make_one() {
 fn d6_a_device_that_cannot_verify_its_list_seals_nothing_new() {
     let r = root("seal");
     set_up(&r, None);
-    let e = err(&command(
-        &r,
-        &[
-            "sync",
-            "attach",
-            "0190f3a8-7c1e-7a9b-8c2d-3e4f5a6b7c8d",
-            "--json",
-        ],
-    )
-    .output()
-    .unwrap());
+    let e = err(&command(&r, &["sync", "attach", "0190f3a8-7c1e-7a9b-8c2d-3e4f5a6b7c8d", "--json"]).output().unwrap());
     assert!(e.contains("network") || e.contains("unreachable"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
@@ -241,10 +158,7 @@ fn d6_init_on_a_machine_already_set_up_is_refused_before_the_sign_in() {
     let r = root("again");
     set_up(&r, None);
     let e = err(&piped(&r, &["sync", "init", "--json"], ""));
-    assert!(
-        e.contains("already_set_up") && e.contains("--start-over"),
-        "{e}"
-    );
+    assert!(e.contains("already_set_up") && e.contains("--start-over"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -255,24 +169,10 @@ fn d6_status_offline_says_what_was_last_verified() {
     let r = root("offline");
     set_up(&r, None);
     let out = command(&r, &["sync", "status", "--json"]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        (
-            v["data"]["checked"].clone(),
-            v["data"]["recovery_kit"].clone()
-        ),
-        (false.into(), false.into()),
-        "{v}"
-    );
-    assert!(
-        v["summary"].as_str().unwrap().contains("no recovery kit"),
-        "{v}"
-    );
+    assert_eq!((v["data"]["checked"].clone(), v["data"]["recovery_kit"].clone()), (false.into(), false.into()), "{v}");
+    assert!(v["summary"].as_str().unwrap().contains("no recovery kit"), "{v}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -282,17 +182,9 @@ fn d6_status_offline_says_what_was_last_verified() {
 #[test]
 fn d7_devices_remove_needs_a_person_and_a_name() {
     let r = root("remove");
-    let e = err(&command(&r, &["devices", "remove", "old-laptop", "--json"])
-        .output()
-        .unwrap());
-    assert!(
-        e.contains("confirmation_required") && e.contains("a person at a terminal"),
-        "{e}"
-    );
+    let e = err(&command(&r, &["devices", "remove", "old-laptop", "--json"]).output().unwrap());
+    assert!(e.contains("confirmation_required") && e.contains("a person at a terminal"), "{e}");
     let e = err(&piped(&r, &["devices", "remove", "--json"], ""));
-    assert!(
-        e.contains("missing_argument") && e.contains("gruntas machines remove NAME"),
-        "{e}"
-    );
+    assert!(e.contains("missing_argument") && e.contains("gruntas machines remove NAME"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }

@@ -10,7 +10,7 @@
 
 use super::Ctx;
 use crate::output::Format;
-use gruntas_api::{Error, fail};
+use gruntas_api::{fail, Error};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -41,11 +41,7 @@ pub(crate) struct Carried {
 
 /// Where the carried files live: `<gruntas home>/pi`, beside the Claude plugin.
 pub(crate) fn dir(env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
-    Some(
-        gruntas_harness::launch::plugin_dir(env)?
-            .parent()?
-            .join("pi"),
-    )
+    Some(gruntas_harness::launch::plugin_dir(env)?.parent()?.join("pi"))
 }
 
 /// Writes the carried files into `dir` and makes sure the pinned Agent SDK is
@@ -56,9 +52,7 @@ pub(crate) fn install(dir: &Path) -> std::io::Result<Carried> {
     let mut carried = write(dir)?;
     // The provider is off on Windows (npm/pi/src/gruntas.ts), so nothing there needs the SDK.
     if !cfg!(windows) {
-        carried
-            .written
-            .extend(ensure_sdk(dir, &[OsStr::new("npm")]));
+        carried.written.extend(ensure_sdk(dir, &[OsStr::new("npm")]));
     }
     Ok(carried)
 }
@@ -71,52 +65,32 @@ fn write(dir: &Path) -> std::io::Result<Carried> {
     let skill = dir.join("skills").join("gruntas");
     let mut written = Vec::new();
     // The token as the JS string literal it is, replaced by another literal.
-    let stamped = EXTENSION.replace(
-        &format!("\"{VERSION_TOKEN}\""),
-        &serde_json::Value::from(super::VERSION).to_string(),
-    );
-    for (file, content) in [
-        (extension.clone(), stamped),
-        (skill.join("SKILL.md"), SKILL.to_string()),
-    ] {
+    let stamped = EXTENSION.replace(&format!("\"{VERSION_TOKEN}\""), &serde_json::Value::from(super::VERSION).to_string());
+    for (file, content) in [(extension.clone(), stamped), (skill.join("SKILL.md"), SKILL.to_string())] {
         if std::fs::read(&file).is_ok_and(|had| had == content.as_bytes()) {
             continue;
         }
         let parent = file.parent().unwrap_or(dir);
         std::fs::create_dir_all(parent)?;
-        let tmp = parent.join(format!(
-            ".{}.{}",
-            file.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("carried"),
-            std::process::id()
-        ));
+        let tmp = parent.join(format!(".{}.{}", file.file_name().and_then(|n| n.to_str()).unwrap_or("carried"), std::process::id()));
         if let Err(e) = std::fs::write(&tmp, content).and_then(|()| std::fs::rename(&tmp, &file)) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
         written.push(file);
     }
-    Ok(Carried {
-        extension,
-        skill,
-        written,
-    })
+    Ok(Carried { extension, skill, written })
 }
 
 /// The SDK version the embedded lockfile pins.
 fn sdk_version() -> Option<String> {
     let lock: serde_json::Value = serde_json::from_str(SDK_LOCK).ok()?;
-    lock["packages"][format!("node_modules/{SDK}")]["version"]
-        .as_str()
-        .map(str::to_owned)
+    lock["packages"][format!("node_modules/{SDK}")]["version"].as_str().map(str::to_owned)
 }
 
 /// Whether the package at `sdk` is the SDK at `version`.
 fn sdk_is(sdk: &Path, version: &str) -> bool {
-    let package = std::fs::read(sdk.join("package.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let package = std::fs::read(sdk.join("package.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     package.is_some_and(|p| p["name"] == SDK && p["version"] == version)
 }
 
@@ -187,13 +161,7 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    "npm is not on the PATH".to_string()
-                } else {
-                    format!("npm could not start: {e}")
-                }
-            })?;
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "npm is not on the PATH".to_string() } else { format!("npm could not start: {e}") })?;
         eprintln!("gruntas: fetching the Claude Agent SDK {version} from npm, once");
         let mut stderr = child.stderr.take();
         let said = std::thread::spawn(move || {
@@ -207,16 +175,11 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() < SDK_FETCH_DEADLINE => {
-                    std::thread::sleep(std::time::Duration::from_millis(50))
-                }
+                Ok(None) if started.elapsed() < SDK_FETCH_DEADLINE => std::thread::sleep(std::time::Duration::from_millis(50)),
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "npm took longer than {} s",
-                        SDK_FETCH_DEADLINE.as_secs()
-                    ));
+                    return Err(format!("npm took longer than {} s", SDK_FETCH_DEADLINE.as_secs()));
                 }
                 Err(e) => {
                     let _ = child.kill();
@@ -227,20 +190,8 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
         };
         if !status.success() {
             let said = said.join().unwrap_or_default();
-            let said: Vec<&str> = said
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .take(2)
-                .collect();
-            return Err(format!(
-                "`npm ci` failed ({})",
-                if said.is_empty() {
-                    status.to_string()
-                } else {
-                    said.join("; ")
-                }
-            ));
+            let said: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect();
+            return Err(format!("`npm ci` failed ({})", if said.is_empty() { status.to_string() } else { said.join("; ") }));
         }
         let fetched = stage.join("node_modules");
         if !sdk_is(&fetched.join(SDK), version) {
@@ -258,10 +209,7 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
                 if moved && !target.exists() {
                     let _ = std::fs::rename(&old, &target);
                 }
-                Err(format!(
-                    "{} could not be moved into place: {e}",
-                    fetched.display()
-                ))
+                Err(format!("{} could not be moved into place: {e}", fetched.display()))
             }
         }
     })();
@@ -271,36 +219,14 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
 
 /// `gruntas pi extension`: writes the carried files and prints where they are.
 pub(super) fn extension(ctx: &mut Ctx) -> Result<(), Error> {
-    let dir = dir(ctx.io.env).ok_or_else(|| {
-        fail(
-            "no_home",
-            "there is no home directory to keep the pi extension in — set HOME",
-        )
-    })?;
-    let c = install(&dir).map_err(|e| {
-        fail(
-            "write_failed",
-            format!(
-                "the pi extension could not be written to {}: {e}",
-                dir.display()
-            ),
-        )
-    })?;
+    let dir = dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the pi extension in — set HOME"))?;
+    let c = install(&dir).map_err(|e| fail("write_failed", format!("the pi extension could not be written to {}: {e}", dir.display())))?;
     if ctx.format != Format::Human {
-        let summary = format!(
-            "pi extension {} at {}",
-            super::VERSION,
-            c.extension.display()
-        );
+        let summary = format!("pi extension {} at {}", super::VERSION, c.extension.display());
         let data = json!({ "extension": c.extension, "skill": c.skill, "version": super::VERSION, "written": c.written });
         return super::sessions::emit_data(ctx, data, summary);
     }
-    let _ = writeln!(
-        ctx.io.stdout,
-        "extension  {}\nskill      {}",
-        c.extension.display(),
-        c.skill.display()
-    );
+    let _ = writeln!(ctx.io.stdout, "extension  {}\nskill      {}", c.extension.display(), c.skill.display());
     Ok(())
 }
 
@@ -313,33 +239,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gruntas-pi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let first = write(&dir).unwrap();
-        assert_eq!(
-            first.written,
-            vec![dir.join("gruntas.js"), dir.join("skills/gruntas/SKILL.md")]
-        );
+        assert_eq!(first.written, vec![dir.join("gruntas.js"), dir.join("skills/gruntas/SKILL.md")]);
         let js = std::fs::read_to_string(&first.extension).unwrap();
-        assert!(
-            !js.contains(VERSION_TOKEN) && js.contains(&format!("\"{}\"", super::super::VERSION))
-        );
-        assert_eq!(
-            std::fs::read_to_string(first.skill.join("SKILL.md")).unwrap(),
-            SKILL
-        );
+        assert!(!js.contains(VERSION_TOKEN) && js.contains(&format!("\"{}\"", super::super::VERSION)));
+        assert_eq!(std::fs::read_to_string(first.skill.join("SKILL.md")).unwrap(), SKILL);
         let again = write(&dir).unwrap();
-        assert_eq!(
-            (again.extension, again.skill, again.written),
-            (first.extension, first.skill.clone(), vec![])
-        );
+        assert_eq!((again.extension, again.skill, again.written), (first.extension, first.skill.clone(), vec![]));
         std::fs::write(first.skill.join("SKILL.md"), "old").unwrap();
-        assert_eq!(
-            write(&dir).unwrap().written,
-            vec![dir.join("skills/gruntas/SKILL.md")]
-        );
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            2,
-            "no temporary file left behind"
-        );
+        assert_eq!(write(&dir).unwrap().written, vec![dir.join("skills/gruntas/SKILL.md")]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporary file left behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -353,16 +261,9 @@ mod tests {
     fn the_sdk_pin_is_exact_and_integrity_checked() {
         let package: serde_json::Value = serde_json::from_str(SDK_PACKAGE).unwrap();
         let version = sdk_version().expect("the lockfile pins the SDK");
-        assert_eq!(
-            package["dependencies"][SDK], version,
-            "package.json names the exact version, no range"
-        );
+        assert_eq!(package["dependencies"][SDK], version, "package.json names the exact version, no range");
         let lock: serde_json::Value = serde_json::from_str(SDK_LOCK).unwrap();
-        assert!(
-            lock["packages"][format!("node_modules/{SDK}")]["integrity"]
-                .as_str()
-                .is_some_and(|i| i.starts_with("sha512-"))
-        );
+        assert!(lock["packages"][format!("node_modules/{SDK}")]["integrity"].as_str().is_some_and(|i| i.starts_with("sha512-")));
     }
 
     /// A stand-in npm, run by `sh`: records its arguments and what it was
@@ -395,73 +296,32 @@ mod tests {
         let sdk = dir.join("node_modules").join(SDK);
         assert_eq!(ensure_sdk(&dir, &npm), Some(sdk.clone()));
         assert!(sdk_is(&sdk, &version));
-        assert_eq!(
-            std::fs::read_to_string(root.join("given-lock.json")).unwrap(),
-            SDK_LOCK,
-            "npm ci ran on the embedded lockfile"
-        );
+        assert_eq!(std::fs::read_to_string(root.join("given-lock.json")).unwrap(), SDK_LOCK, "npm ci ran on the embedded lockfile");
         let args = std::fs::read_to_string(root.join("npm.log")).unwrap();
         let stage = dir.join(format!(".sdk.{}", std::process::id()));
-        for want in [
-            "ci ",
-            "--ignore-scripts",
-            "--omit=optional",
-            "--global=false",
-            &format!("--prefix {}", stage.display()),
-            &format!("--cache {}", stage.join(".npm-cache").display()),
-        ] {
+        for want in ["ci ", "--ignore-scripts", "--omit=optional", "--global=false", &format!("--prefix {}", stage.display()), &format!("--cache {}", stage.join(".npm-cache").display())] {
             assert!(args.contains(want), "npm ran with {want}: {args}");
         }
-        let left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["node_modules"], "the staging directory is gone");
 
         // Present: npm isn't run again.
         assert_eq!(ensure_sdk(&dir, &npm), None);
-        assert_eq!(
-            std::fs::read_to_string(root.join("npm.log"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
+        assert_eq!(std::fs::read_to_string(root.join("npm.log")).unwrap().lines().count(), 1);
 
         // Another version beside it is replaced; a failed fetch leaves what was there and no stage.
-        std::fs::write(
-            sdk.join("package.json"),
-            format!(r#"{{"name":"{SDK}","version":"0.0.1"}}"#),
-        )
-        .unwrap();
+        std::fs::write(sdk.join("package.json"), format!(r#"{{"name":"{SDK}","version":"0.0.1"}}"#)).unwrap();
         assert_eq!(ensure_sdk(&dir, &npm), Some(sdk.clone()));
         assert!(sdk_is(&sdk, &version));
-        std::fs::write(
-            sdk.join("package.json"),
-            format!(r#"{{"name":"{SDK}","version":"0.0.1"}}"#),
-        )
-        .unwrap();
+        std::fs::write(sdk.join("package.json"), format!(r#"{{"name":"{SDK}","version":"0.0.1"}}"#)).unwrap();
         let failing = fake_npm(&root, SDK, &version, 1);
-        assert_eq!(
-            ensure_sdk(&dir, &[OsStr::new("sh"), failing.as_os_str()]),
-            None
-        );
+        assert_eq!(ensure_sdk(&dir, &[OsStr::new("sh"), failing.as_os_str()]), None);
         assert!(sdk_is(&sdk, "0.0.1"));
         let wrong = fake_npm(&root, "something-else", &version, 0);
-        assert_eq!(
-            ensure_sdk(&dir, &[OsStr::new("sh"), wrong.as_os_str()]),
-            None
-        );
+        assert_eq!(ensure_sdk(&dir, &[OsStr::new("sh"), wrong.as_os_str()]), None);
         assert!(sdk_is(&sdk, "0.0.1"));
-        assert_eq!(
-            ensure_sdk(&dir, &[OsStr::new("/nonexistent/npm")]),
-            None,
-            "no npm: no crash"
-        );
-        let left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        assert_eq!(ensure_sdk(&dir, &[OsStr::new("/nonexistent/npm")]), None, "no npm: no crash");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["node_modules"]);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -11,116 +11,42 @@ use serde_json::Value;
 
 /// Every schema file, by name, rendered as it is checked in.
 pub fn files() -> Vec<(&'static str, String)> {
-    let render =
-        |s: schemars::Schema| serde_json::to_string_pretty(&s).expect("a schema serializes") + "\n";
+    let render = |s: schemars::Schema| serde_json::to_string_pretty(&s).expect("a schema serializes") + "\n";
     vec![
-        (
-            "command.schema.json",
-            render(schemars::schema_for!(Command)),
-        ),
-        (
-            "stream-line.schema.json",
-            render(schemars::schema_for!(StreamLine)),
-        ),
-        (
-            "log-event.schema.json",
-            render(schemars::schema_for!(LogEvent)),
-        ),
-        (
-            "context-record.schema.json",
-            render(schemars::schema_for!(ContextRecord)),
-        ),
-        (
-            "instances.schema.json",
-            render(schemars::schema_for!(InstancesConfig)),
-        ),
+        ("command.schema.json", render(schemars::schema_for!(Command))),
+        ("stream-line.schema.json", render(schemars::schema_for!(StreamLine))),
+        ("log-event.schema.json", render(schemars::schema_for!(LogEvent))),
+        ("context-record.schema.json", render(schemars::schema_for!(ContextRecord))),
+        ("instances.schema.json", render(schemars::schema_for!(InstancesConfig))),
         // The host daemon's socket: what wraps a command and a stream line.
-        (
-            "client-frame.schema.json",
-            render(schemars::schema_for!(ClientFrame)),
-        ),
-        (
-            "server-frame.schema.json",
-            render(schemars::schema_for!(ServerFrame)),
-        ),
+        ("client-frame.schema.json", render(schemars::schema_for!(ClientFrame))),
+        ("server-frame.schema.json", render(schemars::schema_for!(ServerFrame))),
         // The status layer (R-STA-1): a session's A2A Task with the gruntas
         // extension, a machine's board of them, and the counts the
         // registry sees.
-        (
-            "status-task.schema.json",
-            render(schemars::schema_for!(gruntas_client::status::Task)),
-        ),
-        (
-            "status-board.schema.json",
-            render(schemars::schema_for!(gruntas_client::status::Board)),
-        ),
-        (
-            "status-counts.schema.json",
-            render(schemars::schema_for!(gruntas_client::status::Counts)),
-        ),
+        ("status-task.schema.json", render(schemars::schema_for!(gruntas_client::status::Task))),
+        ("status-board.schema.json", render(schemars::schema_for!(gruntas_client::status::Board))),
+        ("status-counts.schema.json", render(schemars::schema_for!(gruntas_client::status::Counts))),
         // Lists and decisions: the records the owning daemon keeps, and
         // the host commands and answers that carry them across machines.
-        (
-            "list.schema.json",
-            render(schemars::schema_for!(gruntas_client::lists::List)),
-        ),
-        (
-            "decision.schema.json",
-            render(schemars::schema_for!(gruntas_client::lists::Decision)),
-        ),
-        (
-            "host-command.schema.json",
-            render(schemars::schema_for!(
-                gruntas_client::host_command::HostCommand
-            )),
-        ),
-        (
-            "host-answer.schema.json",
-            render(schemars::schema_for!(
-                gruntas_client::host_command::HostAnswer
-            )),
-        ),
+        ("list.schema.json", render(schemars::schema_for!(gruntas_client::lists::List))),
+        ("decision.schema.json", render(schemars::schema_for!(gruntas_client::lists::Decision))),
+        ("host-command.schema.json", render(schemars::schema_for!(gruntas_client::host_command::HostCommand))),
+        ("host-answer.schema.json", render(schemars::schema_for!(gruntas_client::host_command::HostAnswer))),
         // The assistant: its two records' bodies and the plaintext either
         // is sealed as, signed by the writing device.
-        (
-            "assistant-record.schema.json",
-            render(schemars::schema_for!(
-                gruntas_client::assistant::AssistantRecord
-            )),
-        ),
+        ("assistant-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::AssistantRecord))),
         // The assistant record as this release writes it: each widening
         // entry signed by its device (the Telegram spec, D14).
-        (
-            "assistant-record-v2.schema.json",
-            render(schemars::schema_for!(
-                gruntas_client::assistant::attributed::AttributedRecord
-            )),
-        ),
-        (
-            "notebook.schema.json",
-            render(schemars::schema_for!(gruntas_client::assistant::Notebook)),
-        ),
-        (
-            "signed-record.schema.json",
-            render(schemars::schema_for!(
-                gruntas_client::assistant::SignedRecord
-            )),
-        ),
+        ("assistant-record-v2.schema.json", render(schemars::schema_for!(gruntas_client::assistant::attributed::AttributedRecord))),
+        ("notebook.schema.json", render(schemars::schema_for!(gruntas_client::assistant::Notebook))),
+        ("signed-record.schema.json", render(schemars::schema_for!(gruntas_client::assistant::SignedRecord))),
         // The chat (the chat-first Telegram spec): what the registry hands
         // a machine, what a machine asks it to send, and the designated
         // machine's flag, all in the clear.
-        (
-            "chat-update.schema.json",
-            render(schemars::schema_for!(gruntas_client::chat::ChatUpdate)),
-        ),
-        (
-            "chat-send.schema.json",
-            render(schemars::schema_for!(gruntas_client::chat::ChatSend)),
-        ),
-        (
-            "assistant-flag.schema.json",
-            render(schemars::schema_for!(gruntas_client::chat::AssistantFlag)),
-        ),
+        ("chat-update.schema.json", render(schemars::schema_for!(gruntas_client::chat::ChatUpdate))),
+        ("chat-send.schema.json", render(schemars::schema_for!(gruntas_client::chat::ChatSend))),
+        ("assistant-flag.schema.json", render(schemars::schema_for!(gruntas_client::chat::AssistantFlag))),
     ]
 }
 
@@ -168,11 +94,7 @@ fn tidy(v: &mut Value, defs: Option<&Value>) {
                 && types.len() == 2
                 && types.iter().any(|t| t == "null")
             {
-                let t = types
-                    .iter()
-                    .find(|t| *t != "null")
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                let t = types.iter().find(|t| *t != "null").cloned().unwrap_or(Value::Null);
                 m.insert("type".into(), t);
                 if m.get("default") == Some(&Value::Null) {
                     m.remove("default");

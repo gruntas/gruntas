@@ -42,13 +42,13 @@ pub mod tailscale;
 pub mod triggers;
 pub mod viewer;
 
+use futures_util::{SinkExt, StreamExt};
 use crate::protocol::Origin;
 use crate::steer;
-use futures_util::{SinkExt, StreamExt};
 use gruntas_client::e2e::{DeviceId, SigningKey};
-use gruntas_client::protocol::frame::{HEADER, KIND_RELAY};
+use gruntas_client::protocol::frame::{KIND_RELAY, HEADER};
 use gruntas_client::sync::join as handshake;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -83,45 +83,22 @@ pub struct Join<'a> {
 pub async fn join(j: Join<'_>) -> Result<(Ws, Value), String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let dial = handshake::dial(j.relay, j.session, j.env, j.ticket);
-    let mut req = dial
-        .url
-        .into_client_request()
-        .map_err(|e| format!("{} is not a relay URL: {e}", j.relay.trim_end_matches('/')))?;
-    req.headers_mut().insert(
-        gruntas_client::relay_ticket::HEADER,
-        dial.ticket
-            .parse()
-            .map_err(|_| "the relay ticket is not a header value")?,
-    );
-    let mut joining =
-        handshake::Joining::new(j.relay, j.session, j.env, j.device, j.role, j.extra)?;
+    let mut req = dial.url.into_client_request().map_err(|e| format!("{} is not a relay URL: {e}", j.relay.trim_end_matches('/')))?;
+    req.headers_mut().insert(gruntas_client::relay_ticket::HEADER, dial.ticket.parse().map_err(|_| "the relay ticket is not a header value")?);
+    let mut joining = handshake::Joining::new(j.relay, j.session, j.env, j.device, j.role, j.extra)?;
     // `wss://`, the hosted relay, is dialed through the harness's own rustls
     // configuration; `ws://` (a local relay, a direct path) needs none.
     let tls = if req.uri().scheme_str() == Some("wss") {
-        let config = tokio::task::spawn_blocking(crate::http::tls_config)
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("no TLS to reach the relay with: {e}"))?;
-        Some(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(
-            config,
-        )))
+        let config = tokio::task::spawn_blocking(crate::http::tls_config).await.map_err(|e| e.to_string())?.map_err(|e| format!("no TLS to reach the relay with: {e}"))?;
+        Some(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(config)))
     } else {
         None
     };
-    let (mut ws, _) = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio_tungstenite::connect_async_tls_with_config(req, None, false, tls),
-    )
-    .await
-    .map_err(|_| "the relay did not answer in 10 seconds".to_string())?
-    .map_err(|e| format!("the relay could not be reached: {e}"))?;
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_tls_with_config(req, None, false, tls)).await.map_err(|_| "the relay did not answer in 10 seconds".to_string())?.map_err(|e| format!("the relay could not be reached: {e}"))?;
     loop {
         match joining.message(j.signing, &next_binary(&mut ws).await?)? {
             handshake::Step::Wait => {}
-            handshake::Step::Send(b) => ws
-                .send(Message::Binary(b.into()))
-                .await
-                .map_err(|e| e.to_string())?,
+            handshake::Step::Send(b) => ws.send(Message::Binary(b.into())).await.map_err(|e| e.to_string())?,
             handshake::Step::Joined(joined) => return Ok((ws, joined)),
         }
     }
@@ -132,9 +109,7 @@ async fn next_binary(ws: &mut Ws) -> Result<Vec<u8>, String> {
     loop {
         match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
             Err(_) => return Err("the relay said nothing for 10 seconds".into()),
-            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => {
-                return Err("the relay closed the connection".into());
-            }
+            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => return Err("the relay closed the connection".into()),
             Ok(Some(Ok(Message::Binary(b)))) => return Ok(b.to_vec()),
             Ok(Some(Ok(_))) => continue,
         }
@@ -153,9 +128,7 @@ pub enum In {
 pub async fn recv(ws: &mut Ws) -> In {
     match ws.next().await {
         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => In::Closed,
-        Some(Ok(Message::Binary(b))) if b.len() >= HEADER && b[1] == KIND_RELAY => {
-            handshake::read_control(&b).map_or(In::Alive, In::Control)
-        }
+        Some(Ok(Message::Binary(b))) if b.len() >= HEADER && b[1] == KIND_RELAY => handshake::read_control(&b).map_or(In::Alive, In::Control),
         Some(Ok(Message::Binary(b))) if b.len() >= HEADER => In::Envelope(b.to_vec()),
         Some(Ok(_)) => In::Alive,
     }
@@ -174,28 +147,17 @@ pub async fn ping(ws: &mut Ws) -> bool {
 pub use gruntas_client::sync::{Answer, Batch, Handed, Remote, ViewerFrame, Welcome};
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("the async runtime could not start: {e}"))
+    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("the async runtime could not start: {e}"))
 }
 
 /// `gruntas sync host`: reaches this machine's daemon (starting it when none
 /// answers) as a client that answers approvals, and runs the bridge until
 /// Ctrl-C or SIGTERM. A machine over its limit is refused with
 /// `sync_machine_limit`, the refusal's details and its sentence.
-pub fn run_host(
-    o: host::Options,
-    env: &dyn Fn(&str) -> String,
-    cwd: &std::path::Path,
-    version: &str,
-    spawn: &crate::daemon::Spawn<'_>,
-) -> Result<(), gruntas_api::Error> {
+pub fn run_host(o: host::Options, env: &dyn Fn(&str) -> String, cwd: &std::path::Path, version: &str, spawn: &crate::daemon::Spawn<'_>) -> Result<(), gruntas_api::Error> {
     let rt = runtime().map_err(|e| gruntas_api::fail("runtime_unavailable", e))?;
     let ended = rt.block_on(async move {
-        let daemon = crate::daemon::ensure(env, cwd, version, true, spawn)
-            .await
-            .map_err(|e| gruntas_api::fail(&e.code, e.message.clone()))?;
+        let daemon = crate::daemon::ensure(env, cwd, version, true, spawn).await.map_err(|e| gruntas_api::fail(&e.code, e.message.clone()))?;
         let (stop, stop_rx) = tokio::sync::watch::channel(false);
         let (_cp, cp_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut run = tokio::spawn(host::run(o, std::sync::Arc::new(daemon), stop_rx, cp_rx));
@@ -209,13 +171,7 @@ pub fn run_host(
                 run.await
             }
         };
-        let code = |e: &str| {
-            if e.starts_with(host::LIST_MOVED) {
-                "device_list_moved"
-            } else {
-                "sync_failed"
-            }
-        };
+        let code = |e: &str| if e.starts_with(host::LIST_MOVED) { "device_list_moved" } else { "sync_failed" };
         match ended.map_err(|e| gruntas_api::fail("sync_failed", e.to_string()))? {
             // Handed over: done here, as asked.
             Err(e) if e.starts_with(host::HANDED_OVER) => {
@@ -249,15 +205,7 @@ pub fn ask_handoff(o: viewer::Options, wait: Duration) -> Result<Handed, String>
         let _ = v.handoff.send(());
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            let batch = tokio::time::timeout_at(deadline, v.updates.recv())
-                .await
-                .map_err(|_| {
-                    format!(
-                        "the host did not answer in {} seconds; the session stays where it was",
-                        wait.as_secs()
-                    )
-                })?
-                .ok_or("the session's link closed before the host answered")?;
+            let batch = tokio::time::timeout_at(deadline, v.updates.recv()).await.map_err(|_| format!("the host did not answer in {} seconds; the session stays where it was", wait.as_secs()))?.ok_or("the session's link closed before the host answered")?;
             for u in batch {
                 match u {
                     viewer::Update::Handoff(r) => return r,
@@ -314,44 +262,18 @@ pub fn typed(session: &str, line: String) -> Result<Typed, String> {
     if let Some(literal) = trimmed.strip_prefix("//") {
         return prompt(format!("/{literal}"));
     }
-    let Some(rest) = trimmed.strip_prefix('/') else {
-        return prompt(line);
-    };
-    let (word, arg) = rest
-        .split_once(char::is_whitespace)
-        .map(|(w, a)| (w, a.trim()))
-        .unwrap_or((rest, ""));
+    let Some(rest) = trimmed.strip_prefix('/') else { return prompt(line) };
+    let (word, arg) = rest.split_once(char::is_whitespace).map(|(w, a)| (w, a.trim())).unwrap_or((rest, ""));
     let decision = match word {
         "approve" => ApprovalDecision::Allow,
         "allow-session" => ApprovalDecision::AllowSession,
         "deny" => ApprovalDecision::Deny,
-        "interrupt" if arg.is_empty() => {
-            return Ok(Typed::Command(Command::Interrupt {
-                session_id,
-                origin: None,
-            }));
-        }
+        "interrupt" if arg.is_empty() => return Ok(Typed::Command(Command::Interrupt { session_id, origin: None })),
         // One of the session's subagents, by the id its `subagent.started`
         // line names (R-SUB-12): the host refuses any other.
-        "interrupt" if crate::log::valid_id(arg) => {
-            return Ok(Typed::Command(Command::Interrupt {
-                session_id: arg.to_string(),
-                origin: None,
-            }));
-        }
-        "steer" if !arg.is_empty() => {
-            return Ok(Typed::Command(Command::Steer {
-                session_id,
-                text: arg.to_string(),
-                images: Vec::new(),
-                origin: None,
-            }));
-        }
-        "interrupt" | "steer" => {
-            return Err(format!(
-                "`/{word}` is `/interrupt` alone or with a subagent's session id, or `/steer TEXT`"
-            ));
-        }
+        "interrupt" if crate::log::valid_id(arg) => return Ok(Typed::Command(Command::Interrupt { session_id: arg.to_string(), origin: None })),
+        "steer" if !arg.is_empty() => return Ok(Typed::Command(Command::Steer { session_id, text: arg.to_string(), images: Vec::new(), origin: None })),
+        "interrupt" | "steer" => return Err(format!("`/{word}` is `/interrupt` alone or with a subagent's session id, or `/steer TEXT`")),
         // The `<instance>/<id>` form `--model` takes: the instances are the
         // host's, so the host checks the model against its own (R-CRED-1).
         "model" => {
@@ -361,105 +283,35 @@ pub fn typed(session: &str, line: String) -> Result<Typed, String> {
             };
         }
         "switch" if arg.is_empty() => return Ok(Typed::Switch),
-        "switch" => {
-            return Err("`/switch` takes nothing: it takes the switch a rate limit offered".into());
-        }
+        "switch" => return Err("`/switch` takes nothing: it takes the switch a rate limit offered".into()),
         _ => return prompt(line),
     };
     if arg.is_empty() || arg.contains(char::is_whitespace) {
-        return Err(format!(
-            "`/{word}` takes the requestId an approval.requested line names"
-        ));
+        return Err(format!("`/{word}` takes the requestId an approval.requested line names"));
     }
-    Ok(Typed::Command(Command::Approve {
-        session_id,
-        request_id: arg.to_string(),
-        decision,
-        answers: Vec::new(),
-        origin: None,
-    }))
+    Ok(Typed::Command(Command::Approve { session_id, request_id: arg.to_string(), decision, answers: Vec::new(), origin: None }))
 }
 
 /// A prompt from `gruntas sync attach`: the session's model, settings and
 /// mode, the host's to choose.
 fn prompt(session: &str, text: String) -> crate::protocol::Command {
-    crate::protocol::Command::Prompt {
-        session_id: Some(session.to_string()),
-        text,
-        images: Vec::new(),
-        model: None,
-        permission_mode: Default::default(),
-        toolset: None,
-        effort: None,
-        rollover: None,
-        budget: None,
-        attendance: None,
-        fenced: false,
-        origin: None,
-    }
+    crate::protocol::Command::Prompt { session_id: Some(session.to_string()), text, images: Vec::new(), model: None, permission_mode: Default::default(), toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
 }
 
 /// A prompt of the images at `paths`: the first `put_image` and the others,
 /// then the prompt naming them (`[Image #N]`, by sha256, no bytes) to go last.
-fn with_images(
-    session: &str,
-    paths: &[std::path::PathBuf],
-) -> Result<
-    (
-        crate::protocol::Command,
-        Vec<crate::protocol::Command>,
-        crate::protocol::Command,
-    ),
-    String,
-> {
+fn with_images(session: &str, paths: &[std::path::PathBuf]) -> Result<(crate::protocol::Command, Vec<crate::protocol::Command>, crate::protocol::Command), String> {
     use crate::protocol::Command;
     let images = crate::pasted::load(paths)?;
     let (mut inputs, names) = crate::pasted::inputs(&images);
-    let mut puts = inputs.iter().map(|i| Command::PutImage {
-        session_id: Some(session.to_string()),
-        sha256: i.sha256.clone().unwrap_or_default(),
-        media_type: i.media_type.clone(),
-        data: i.data.clone(),
-    });
+    let mut puts = inputs.iter().map(|i| Command::PutImage { session_id: Some(session.to_string()), sha256: i.sha256.clone().unwrap_or_default(), media_type: i.media_type.clone(), data: i.data.clone() });
     let first = puts.next().ok_or("no image")?;
     let rest = puts.collect();
     for i in &mut inputs {
         i.data.clear();
     }
-    let Command::Prompt {
-        session_id,
-        model,
-        permission_mode,
-        toolset,
-        effort,
-        rollover,
-        budget,
-        attendance,
-        fenced,
-        origin,
-        ..
-    } = prompt(session, names.trim_end().to_string())
-    else {
-        unreachable!()
-    };
-    Ok((
-        first,
-        rest,
-        Command::Prompt {
-            session_id,
-            text: names.trim_end().to_string(),
-            images: inputs,
-            model,
-            permission_mode,
-            toolset,
-            effort,
-            rollover,
-            budget,
-            attendance,
-            fenced,
-            origin,
-        },
-    ))
+    let Command::Prompt { session_id, model, permission_mode, toolset, effort, rollover, budget, attendance, fenced, origin, .. } = prompt(session, names.trim_end().to_string()) else { unreachable!() };
+    Ok((first, rest, Command::Prompt { session_id, text: names.trim_end().to_string(), images: inputs, model, permission_mode, toolset, effort, rollover, budget, attendance, fenced, origin }))
 }
 
 /// `gruntas sync attach`: follows a synced session, writing each update as
@@ -481,18 +333,8 @@ pub fn run_attach(o: viewer::Options, out: &mut dyn std::io::Write) -> Result<()
             }
         });
         // Marked as a person's only when stdin is a terminal (D6).
-        let device = o_chain
-            .devices()
-            .iter()
-            .find(|d| d.id() == o_device)
-            .map(|d| d.name.clone());
-        let mut owed = Owed {
-            origin: Some(steer::attach_origin(
-                std::io::IsTerminal::is_terminal(&std::io::stdin()),
-                device,
-            )),
-            ..Owed::default()
-        };
+        let device = o_chain.devices().iter().find(|d| d.id() == o_device).map(|d| d.name.clone());
+        let mut owed = Owed { origin: Some(steer::attach_origin(std::io::IsTerminal::is_terminal(&std::io::stdin()), device)), ..Owed::default() };
         let mut offered = Offered::default();
         loop {
             tokio::select! {
@@ -576,21 +418,13 @@ impl Owed {
     /// switch before it could start on the model it switches from.
     /// A chain does the same, each command once the one before is taken:
     /// a prompt's images, then the prompt, and one refused ends it.
-    fn hand(
-        &mut self,
-        commands: &tokio::sync::mpsc::UnboundedSender<crate::protocol::Command>,
-        mut c: crate::protocol::Command,
-        then: impl IntoIterator<Item = crate::protocol::Command>,
-    ) {
+    fn hand(&mut self, commands: &tokio::sync::mpsc::UnboundedSender<crate::protocol::Command>, mut c: crate::protocol::Command, then: impl IntoIterator<Item = crate::protocol::Command>) {
         if let Some(o) = &self.origin {
             steer::stamp(&mut c, o);
         }
         if matches!(c, crate::protocol::Command::PutImage { .. }) {
             self.images.1 += 1;
-            eprintln!(
-                "gruntas: Sending image {} of {}…",
-                self.images.1, self.images.0
-            );
+            eprintln!("gruntas: Sending image {} of {}…", self.images.1, self.images.0);
         }
         if commands.send(c).is_ok() {
             self.handed.push_back(then.into_iter().collect());
@@ -599,10 +433,7 @@ impl Owed {
 
     /// Notes `u`, and answers the command to send now: one that waited on
     /// the command just taken. A refused one's never goes.
-    fn saw(
-        &mut self,
-        u: &viewer::Update,
-    ) -> Option<(crate::protocol::Command, Vec<crate::protocol::Command>)> {
+    fn saw(&mut self, u: &viewer::Update) -> Option<(crate::protocol::Command, Vec<crate::protocol::Command>)> {
         match u {
             viewer::Update::Sent { id, .. } => {
                 let then = self.handed.pop_front().unwrap_or_default();
@@ -654,34 +485,19 @@ impl Offered {
     fn saw(&mut self, session: &str, u: &viewer::Update) {
         use crate::protocol::{LiveEvent, StreamLine};
         match u {
-            viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r)))
-                if r.session_id == session =>
-            {
+            viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) if r.session_id == session => {
                 self.offer = r.switch_offer.clone().map(|o| (r.turn_id.clone(), o));
                 if let Some((_, o)) = &self.offer {
-                    let room = o
-                        .room
-                        .as_ref()
-                        .map(|r| format!(" ({r})"))
-                        .unwrap_or_default();
-                    let state = if o.early {
-                        "is running low"
-                    } else {
-                        "is at its limit"
-                    };
-                    eprintln!(
-                        "gruntas: {} {state} — type /switch to continue on {}{room}",
-                        o.from, o.to
-                    );
+                    let room = o.room.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
+                    let state = if o.early { "is running low" } else { "is at its limit" };
+                    eprintln!("gruntas: {} {state} — type /switch to continue on {}{room}", o.from, o.to);
                 }
             }
             viewer::Update::Line(StreamLine::Log(e)) => self.logged(session, e, true),
             // A rejoin's catch-up brings what the stream missed, which may
             // come after the result it went before.
             viewer::Update::Attached { events, .. } | viewer::Update::CaughtUp(events) => {
-                for e in events.iter().filter_map(|e| {
-                    serde_json::from_value::<crate::protocol::LogEvent>(e.clone()).ok()
-                }) {
+                for e in events.iter().filter_map(|e| serde_json::from_value::<crate::protocol::LogEvent>(e.clone()).ok()) {
                     self.logged(session, &e, false);
                 }
             }
@@ -695,16 +511,8 @@ impl Offered {
             return;
         }
         match &e.body {
-            LogBody::TurnStarted { turn_id, .. }
-                if live && self.offer.as_ref().is_some_and(|(t, _)| t != turn_id) =>
-            {
-                self.offer = None
-            }
-            LogBody::ItemCompleted {
-                turn_id,
-                item: Item::UserText { text, .. },
-                ..
-            } if !self.asked.iter().any(|(t, _)| t == turn_id) => {
+            LogBody::TurnStarted { turn_id, .. } if live && self.offer.as_ref().is_some_and(|(t, _)| t != turn_id) => self.offer = None,
+            LogBody::ItemCompleted { turn_id, item: Item::UserText { text, .. }, .. } if !self.asked.iter().any(|(t, _)| t == turn_id) => {
                 if self.asked.len() == ASKED {
                     self.asked.pop_front();
                 }
@@ -726,31 +534,14 @@ impl Offered {
     /// `/switch`: the switch to the offer's instance, and the prompt to
     /// send again once the host has taken it — none when the limited turn
     /// was not prompted from here, another device's.
-    fn switch(
-        &mut self,
-        session: &str,
-    ) -> Result<(crate::protocol::Command, Option<crate::protocol::Command>), String> {
+    fn switch(&mut self, session: &str) -> Result<(crate::protocol::Command, Option<crate::protocol::Command>), String> {
         let (turn, offer) = self.offer.take().ok_or("no switch offer is waiting")?;
-        let switch = crate::protocol::Command::SwitchModel {
-            session_id: Some(session.to_string()),
-            model: offer.to.clone(),
-            origin: None,
-        };
-        let asked = self
-            .asked
-            .iter()
-            .find(|(t, _)| *t == turn)
-            .map(|(_, text)| text);
+        let switch = crate::protocol::Command::SwitchModel { session_id: Some(session.to_string()), model: offer.to.clone(), origin: None };
+        let asked = self.asked.iter().find(|(t, _)| *t == turn).map(|(_, text)| text);
         // An early offer's turn succeeded: nothing is sent again (D10).
-        let again = self
-            .last_prompt
-            .clone()
-            .filter(|p| !offer.early && asked == Some(p));
+        let again = self.last_prompt.clone().filter(|p| !offer.early && asked == Some(p));
         if again.is_none() && !offer.early {
-            eprintln!(
-                "gruntas: switching to {} — the limited turn was not prompted from here, so type the prompt to run there",
-                offer.to
-            );
+            eprintln!("gruntas: switching to {} — the limited turn was not prompted from here, so type the prompt to run there", offer.to);
         }
         Ok((switch, again.map(|text| prompt(session, text))))
     }
@@ -766,49 +557,25 @@ fn jsonl(u: viewer::Update) -> Result<String, String> {
             // answers it, typed here.
             match &l {
                 // A question needs a picked answer, which this stream cannot give.
-                crate::protocol::StreamLine::Live(
-                    crate::protocol::LiveEvent::ApprovalRequested(r),
-                ) if !r.questions.is_empty() => {
-                    eprintln!(
-                        "gruntas: {} asks a question, which a stream cannot answer — type `/deny {id}` to decline",
-                        r.tool,
-                        id = r.request_id
-                    );
+                crate::protocol::StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r)) if !r.questions.is_empty() => {
+                    eprintln!("gruntas: {} asks a question, which a stream cannot answer — type `/deny {id}` to decline", r.tool, id = r.request_id);
                 }
-                crate::protocol::StreamLine::Live(
-                    crate::protocol::LiveEvent::ApprovalRequested(r),
-                ) => {
-                    eprintln!(
-                        "gruntas: {} wants approval — type `/approve {id}`, `/allow-session {id}` or `/deny {id}`",
-                        r.tool,
-                        id = r.request_id
-                    );
+                crate::protocol::StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r)) => {
+                    eprintln!("gruntas: {} wants approval — type `/approve {id}`, `/allow-session {id}` or `/deny {id}`", r.tool, id = r.request_id);
                 }
                 _ => {}
             }
             serde_json::to_string(&l).unwrap_or_default()
         }
-        viewer::Update::Attached { events, .. } | viewer::Update::CaughtUp(events) => events
-            .iter()
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        viewer::Update::Attached { events, .. } | viewer::Update::CaughtUp(events) => events.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"),
         viewer::Update::Host(h) => json!({"type": "sync.host", "present": h}).to_string(),
-        viewer::Update::Sent { id, queued } => {
-            json!({"type": "sync.sent", "id": id, "queued": queued}).to_string()
-        }
-        viewer::Update::Acked { id, error } => {
-            json!({"type": "sync.acked", "id": id, "error": error}).to_string()
-        }
-        viewer::Update::Path { path, via } => {
-            json!({"type": "sync.path", "path": path, "via": via}).to_string()
-        }
+        viewer::Update::Sent { id, queued } => json!({"type": "sync.sent", "id": id, "queued": queued}).to_string(),
+        viewer::Update::Acked { id, error } => json!({"type": "sync.acked", "id": id, "error": error}).to_string(),
+        viewer::Update::Path { path, via } => json!({"type": "sync.path", "path": path, "via": via}).to_string(),
         viewer::Update::Gap => json!({"type": "sync.gap"}).to_string(),
         // Answered while this viewer was away: whoever shows the request
         // shows it no more.
-        viewer::Update::ApprovalGone(id) => {
-            json!({"type": "sync.approvalGone", "requestId": id}).to_string()
-        }
+        viewer::Update::ApprovalGone(id) => json!({"type": "sync.approvalGone", "requestId": id}).to_string(),
         // `gruntas sync attach` never asks for one; the line is for whoever does.
         viewer::Update::Handoff(r) => json!({"type": "sync.handoff", "error": r.err()}).to_string(),
         viewer::Update::Note(n) => {
@@ -823,14 +590,12 @@ fn jsonl(u: viewer::Update) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Typed, typed};
+    use super::{typed, Typed};
     use crate::protocol::{ApprovalDecision, Command};
 
     fn prompt_text(c: Typed) -> String {
         match c {
-            Typed::Command(Command::Prompt {
-                text, session_id, ..
-            }) => {
+            Typed::Command(Command::Prompt { text, session_id, .. }) => {
                 assert_eq!(session_id.as_deref(), Some("s"));
                 text
             }
@@ -857,20 +622,8 @@ mod tests {
                 b
             });
             let signing = gruntas_client::e2e::SigningKey::from_secret(&[7; 32]).unwrap();
-            let j = super::Join {
-                relay: &relay,
-                session: "01a0f731-f1c0-7000-92d7-64b247e51781",
-                env: "production",
-                ticket: "00",
-                device: gruntas_client::e2e::DeviceId([1; 16]),
-                signing: &signing,
-                role: gruntas_client::e2e::RELAY_ROLE_VIEWER,
-                extra: serde_json::json!({}),
-            };
-            let (joined, b) = tokio::join!(
-                super::join(j),
-                tokio::time::timeout(std::time::Duration::from_secs(10), first)
-            );
+            let j = super::Join { relay: &relay, session: "01a0f731-f1c0-7000-92d7-64b247e51781", env: "production", ticket: "00", device: gruntas_client::e2e::DeviceId([1; 16]), signing: &signing, role: gruntas_client::e2e::RELAY_ROLE_VIEWER, extra: serde_json::json!({}) };
+            let (joined, b) = tokio::join!(super::join(j), tokio::time::timeout(std::time::Duration::from_secs(10), first));
             let b = b.expect("the wss dial reached the listener").unwrap();
             assert_eq!(b[..2], [0x16, 0x03], "a TLS handshake record, got {b:?}");
             let e = joined.map(|_| ()).expect_err("no relay answered");
@@ -894,62 +647,21 @@ mod tests {
     /// `/interrupt` takes a subagent's session id, and nothing else.
     #[test]
     fn typed_lines_are_the_commands_or_else_prompts() {
-        let t = |l: &str| {
-            typed("s", l.to_string()).map(|c| match c {
-                Typed::Command(c) => c,
-                Typed::Switch => panic!("{l} is no /switch"),
-            })
-        };
-        for (line, want) in [
-            ("/approve r1", ApprovalDecision::Allow),
-            ("/allow-session r1", ApprovalDecision::AllowSession),
-            ("/deny  r1 ", ApprovalDecision::Deny),
-        ] {
-            let Ok(Command::Approve {
-                session_id,
-                request_id,
-                decision,
-                ..
-            }) = t(line)
-            else {
-                panic!("{line}")
-            };
-            assert_eq!(
-                (session_id.as_str(), request_id.as_str(), decision),
-                ("s", "r1", want),
-                "{line}"
-            );
+        let t = |l: &str| typed("s", l.to_string()).map(|c| match c {
+            Typed::Command(c) => c,
+            Typed::Switch => panic!("{l} is no /switch"),
+        });
+        for (line, want) in [("/approve r1", ApprovalDecision::Allow), ("/allow-session r1", ApprovalDecision::AllowSession), ("/deny  r1 ", ApprovalDecision::Deny)] {
+            let Ok(Command::Approve { session_id, request_id, decision, .. }) = t(line) else { panic!("{line}") };
+            assert_eq!((session_id.as_str(), request_id.as_str(), decision), ("s", "r1", want), "{line}");
         }
-        assert!(
-            matches!(t("/interrupt"), Ok(Command::Interrupt { session_id, origin: None }) if session_id == "s")
-        );
+        assert!(matches!(t("/interrupt"), Ok(Command::Interrupt { session_id, origin: None }) if session_id == "s"));
         let child = "01a0ec7b-0000-7000-8000-00000000c41d";
-        assert!(
-            matches!(t(&format!("/interrupt {child}")), Ok(Command::Interrupt { session_id, origin: None }) if session_id == child),
-            "R-SUB-12: a subagent, by its id"
-        );
+        assert!(matches!(t(&format!("/interrupt {child}")), Ok(Command::Interrupt { session_id, origin: None }) if session_id == child), "R-SUB-12: a subagent, by its id");
         assert!(matches!(t("/steer go on"), Ok(Command::Steer { text, .. }) if text == "go on"));
-        let Ok(Command::SwitchModel {
-            session_id, model, ..
-        }) = t("/model mock/other")
-        else {
-            panic!("/model")
-        };
-        assert_eq!(
-            (session_id.as_deref(), model.to_string().as_str()),
-            (Some("s"), "mock/other")
-        );
-        for bad in [
-            "/approve",
-            "/deny a b",
-            "/interrupt now",
-            "/steer",
-            "/model",
-            "/model opus",
-            "/model /x",
-            "/model a/",
-            "/model a/b c",
-        ] {
+        let Ok(Command::SwitchModel { session_id, model, .. }) = t("/model mock/other") else { panic!("/model") };
+        assert_eq!((session_id.as_deref(), model.to_string().as_str()), (Some("s"), "mock/other"));
+        for bad in ["/approve", "/deny a b", "/interrupt now", "/steer", "/model", "/model opus", "/model /x", "/model a/", "/model a/b c"] {
             assert!(t(bad).is_err(), "{bad}");
         }
         assert!(matches!(typed("s", " /switch ".into()), Ok(Typed::Switch)));
@@ -964,73 +676,22 @@ mod tests {
 
     fn offered(session: &str, turn: &str) -> super::viewer::Update {
         use crate::protocol::{LiveEvent, ModelRef, StreamLine, SwitchOffer};
-        let m = |i: &str| ModelRef {
-            instance: i.into(),
-            model: "m".into(),
-        };
-        let r = crate::protocol::RunResult {
-            session_id: session.into(),
-            turn_id: turn.into(),
-            status: crate::protocol::TurnStatus::Failed,
-            is_error: true,
-            result: String::new(),
-            model: m("a"),
-            usage: Default::default(),
-            cost_usd: None,
-            duration_ms: 0,
-            num_model_calls: 1,
-            error: None,
-            unread_steers: Vec::new(),
-            switch_offer: Some(SwitchOffer {
-                from: m("a"),
-                to: m("b"),
-                resets_at_ms: None,
-                room: None,
-                early: false,
-            }),
-            worktree: None,
-        };
+        let m = |i: &str| ModelRef { instance: i.into(), model: "m".into() };
+        let r = crate::protocol::RunResult { session_id: session.into(), turn_id: turn.into(), status: crate::protocol::TurnStatus::Failed, is_error: true, result: String::new(), model: m("a"), usage: Default::default(), cost_usd: None, duration_ms: 0, num_model_calls: 1, error: None, unread_steers: Vec::new(), switch_offer: Some(SwitchOffer { from: m("a"), to: m("b"), resets_at_ms: None, room: None, early: false }), worktree: None };
         super::viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r)))
     }
 
     fn event(session: &str, body: crate::protocol::LogBody) -> crate::protocol::LogEvent {
-        crate::protocol::LogEvent {
-            id: "e".into(),
-            parent_id: None,
-            session_id: session.into(),
-            time_ms: 0,
-            body,
-        }
+        crate::protocol::LogEvent { id: "e".into(), parent_id: None, session_id: session.into(), time_ms: 0, body }
     }
 
     fn said(turn: &str, text: &str) -> crate::protocol::LogEvent {
-        event(
-            "s",
-            crate::protocol::LogBody::ItemCompleted {
-                turn_id: turn.into(),
-                item_id: "i".into(),
-                item: crate::protocol::Item::user(text),
-            },
-        )
+        event("s", crate::protocol::LogBody::ItemCompleted { turn_id: turn.into(), item_id: "i".into(), item: crate::protocol::Item::user(text) })
     }
 
     fn started(turn: &str) -> crate::protocol::LogEvent {
         use crate::protocol::ModelRef;
-        event(
-            "s",
-            crate::protocol::LogBody::TurnStarted {
-                turn_id: turn.into(),
-                model: ModelRef {
-                    instance: "a".into(),
-                    model: "m".into(),
-                },
-                provider: "anthropic".into(),
-                wire_api: crate::protocol::WireApi::AnthropicMessages,
-                permission_mode: Default::default(),
-                effort: None,
-                rollover: None,
-            },
-        )
+        event("s", crate::protocol::LogBody::TurnStarted { turn_id: turn.into(), model: ModelRef { instance: "a".into(), model: "m".into() }, provider: "anthropic".into(), wire_api: crate::protocol::WireApi::AnthropicMessages, permission_mode: Default::default(), effort: None, rollover: None })
     }
 
     fn live(e: crate::protocol::LogEvent) -> super::viewer::Update {
@@ -1048,35 +709,16 @@ mod tests {
         let mut o = super::Offered::default();
         assert_eq!(o.switch("s").unwrap_err(), "no switch offer is waiting");
         o.sending(&super::prompt("s", "do the thing".into()));
-        for e in [
-            started("t1"),
-            said("t1", "do the thing"),
-            said("t1", "a hook's context, or steering"),
-        ] {
+        for e in [started("t1"), said("t1", "do the thing"), said("t1", "a hook's context, or steering")] {
             o.saw("s", &live(e));
         }
         o.saw("s", &offered("other", "t1"));
-        assert!(
-            o.switch("s").is_err(),
-            "another session's offer is not this one's"
-        );
+        assert!(o.switch("s").is_err(), "another session's offer is not this one's");
         o.saw("s", &offered("s", "t1"));
         let (switch, again) = o.switch("s").unwrap();
-        let Command::SwitchModel {
-            session_id, model, ..
-        } = &switch
-        else {
-            panic!("{switch:?}")
-        };
-        assert_eq!(
-            (session_id.as_deref(), model.instance.as_str()),
-            (Some("s"), "b")
-        );
-        assert_eq!(
-            prompt_text(Typed::Command(again.clone().unwrap())),
-            "do the thing",
-            "the turn's first text, not what followed it"
-        );
+        let Command::SwitchModel { session_id, model, .. } = &switch else { panic!("{switch:?}") };
+        assert_eq!((session_id.as_deref(), model.instance.as_str()), (Some("s"), "b"));
+        assert_eq!(prompt_text(Typed::Command(again.clone().unwrap())), "do the thing", "the turn's first text, not what followed it");
         assert!(o.switch("s").is_err(), "taken once");
         o.saw("s", &offered("s", "t1"));
         o.sending(&super::prompt("s", "something else".into()));
@@ -1087,86 +729,36 @@ mod tests {
             o.saw("s", &live(e));
         }
         o.saw("s", &offered("s", "t2"));
-        assert!(
-            matches!(o.switch("s"), Ok((Command::SwitchModel { .. }, None))),
-            "never this viewer's last prompt again"
-        );
+        assert!(matches!(o.switch("s"), Ok((Command::SwitchModel { .. }, None))), "never this viewer's last prompt again");
         // The next turn starting withdraws it; its own start, caught up
         // after its result, does not.
         o.saw("s", &offered("s", "t2"));
         o.saw("s", &live(started("t3")));
         assert!(o.switch("s").is_err(), "a turn under way withdrew it");
         o.sending(&super::prompt("s", "mine".into()));
-        let caught = |es: Vec<crate::protocol::LogEvent>| {
-            Update::CaughtUp(
-                es.into_iter()
-                    .map(|e| serde_json::to_value(e).unwrap())
-                    .collect(),
-            )
-        };
+        let caught = |es: Vec<crate::protocol::LogEvent>| Update::CaughtUp(es.into_iter().map(|e| serde_json::to_value(e).unwrap()).collect());
         o.saw("s", &offered("s", "t4"));
         o.saw("s", &caught(vec![started("t4"), said("t4", "mine")]));
-        assert_eq!(
-            o.switch("s")
-                .map(|(_, again)| again.map(|a| prompt_text(Typed::Command(a)))),
-            Ok(Some("mine".into())),
-            "a caught-up start of the limited turn keeps its offer"
-        );
+        assert_eq!(o.switch("s").map(|(_, again)| again.map(|a| prompt_text(Typed::Command(a)))), Ok(Some("mine".into())), "a caught-up start of the limited turn keeps its offer");
         o.saw("s", &offered("s", "t5"));
         o.saw("s", &caught(vec![started("t5"), said("t5", "theirs")]));
-        assert!(
-            matches!(o.switch("s"), Ok((_, None))),
-            "a caught-up turn is read too"
-        );
+        assert!(matches!(o.switch("s"), Ok((_, None))), "a caught-up turn is read too");
 
         // The prompt waits on the switch's ack, and goes only if taken.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut owed = super::Owed {
-            eof: true,
-            ..Default::default()
-        };
+        let mut owed = super::Owed { eof: true, ..Default::default() };
         owed.hand(&tx, switch.clone(), again.clone());
         assert!(rx.try_recv().is_ok() && !owed.done());
-        assert!(
-            owed.saw(&Update::Sent {
-                id: "1".into(),
-                queued: false
-            })
-            .is_none()
-        );
-        let (next, rest) = owed
-            .saw(&Update::Acked {
-                id: "1".into(),
-                error: None,
-            })
-            .expect("the prompt, once the switch is taken");
+        assert!(owed.saw(&Update::Sent { id: "1".into(), queued: false }).is_none());
+        let (next, rest) = owed.saw(&Update::Acked { id: "1".into(), error: None }).expect("the prompt, once the switch is taken");
         owed.hand(&tx, next, rest);
         assert!(!owed.done(), "the prompt is owed too");
-        owed.saw(&Update::Sent {
-            id: "2".into(),
-            queued: false,
-        });
-        assert!(
-            owed.saw(&Update::Acked {
-                id: "2".into(),
-                error: None
-            })
-            .is_none()
-        );
+        owed.saw(&Update::Sent { id: "2".into(), queued: false });
+        assert!(owed.saw(&Update::Acked { id: "2".into(), error: None }).is_none());
         assert!(owed.done());
         owed.hand(&tx, switch, again);
-        owed.saw(&Update::Sent {
-            id: "3".into(),
-            queued: false,
-        });
-        assert!(
-            owed.saw(&Update::Acked {
-                id: "3".into(),
-                error: Some("refused".into())
-            })
-            .is_none(),
-            "a refused switch sends no prompt"
-        );
+        owed.saw(&Update::Sent { id: "3".into(), queued: false });
+        assert!(owed.saw(&Update::Acked { id: "3".into(), error: Some("refused".into()) }).is_none(), "a refused switch sends no prompt");
         assert!(owed.done());
     }
 
@@ -1174,81 +766,42 @@ mod tests {
     /// other as each is taken, and then the prompt naming them by hash with
     /// no bytes; an upload the host refuses stops the rest.
     #[test]
-    fn a_dropped_image_goes_ahead_of_its_prompt_one_put_at_a_time_and_a_refused_one_stops_the_send()
-    {
+    fn a_dropped_image_goes_ahead_of_its_prompt_one_put_at_a_time_and_a_refused_one_stops_the_send() {
         use super::viewer::Update;
         let dir = std::env::temp_dir().join(format!("gruntas-attach-img-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths: Vec<_> = (0..2u8)
             .map(|k| {
                 let p = dir.join(format!("{k}.png"));
-                image::RgbImage::from_pixel(4, 4, image::Rgb([k, 9, 9]))
-                    .save(&p)
-                    .unwrap();
+                image::RgbImage::from_pixel(4, 4, image::Rgb([k, 9, 9])).save(&p).unwrap();
                 p
             })
             .collect();
-        assert!(
-            crate::pasted::dropped(&format!("{} '{}'", paths[0].display(), paths[1].display()))
-                .is_some()
-        );
+        assert!(crate::pasted::dropped(&format!("{} '{}'", paths[0].display(), paths[1].display())).is_some());
         let (first, rest, prompt) = super::with_images("s", &paths).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut owed = super::Owed {
-            eof: true,
-            images: (2, 0),
-            ..Default::default()
-        };
+        let mut owed = super::Owed { eof: true, images: (2, 0), ..Default::default() };
         owed.hand(&tx, first, rest.into_iter().chain([prompt]));
         let mut sent = vec![rx.try_recv().unwrap()];
         for id in ["1", "2", "3"] {
-            owed.saw(&Update::Sent {
-                id: id.into(),
-                queued: false,
-            });
-            if let Some((next, rest)) = owed.saw(&Update::Acked {
-                id: id.into(),
-                error: None,
-            }) {
+            owed.saw(&Update::Sent { id: id.into(), queued: false });
+            if let Some((next, rest)) = owed.saw(&Update::Acked { id: id.into(), error: None }) {
                 owed.hand(&tx, next, rest);
                 sent.push(rx.try_recv().unwrap());
             }
         }
-        let kinds: Vec<_> = sent
-            .iter()
-            .map(|c| matches!(c, Command::PutImage { .. }))
-            .collect();
+        let kinds: Vec<_> = sent.iter().map(|c| matches!(c, Command::PutImage { .. })).collect();
         assert_eq!(kinds, [true, true, false], "two puts, then the prompt");
-        let Command::Prompt { text, images, .. } = &sent[2] else {
-            panic!()
-        };
+        let Command::Prompt { text, images, .. } = &sent[2] else { panic!() };
         assert_eq!(text, "[Image #1] [Image #2]");
-        assert!(
-            images
-                .iter()
-                .all(|i| i.data.is_empty() && i.sha256.is_some()),
-            "named by hash, no bytes"
-        );
+        assert!(images.iter().all(|i| i.data.is_empty() && i.sha256.is_some()), "named by hash, no bytes");
         assert!(owed.done());
 
         let (first, rest, prompt) = super::with_images("s", &paths).unwrap();
-        let mut owed = super::Owed {
-            eof: true,
-            ..Default::default()
-        };
+        let mut owed = super::Owed { eof: true, ..Default::default() };
         owed.hand(&tx, first, rest.into_iter().chain([prompt]));
-        owed.saw(&Update::Sent {
-            id: "9".into(),
-            queued: false,
-        });
-        assert!(
-            owed.saw(&Update::Acked {
-                id: "9".into(),
-                error: Some("too big".into())
-            })
-            .is_none(),
-            "a refused upload sends nothing after it"
-        );
+        owed.saw(&Update::Sent { id: "9".into(), queued: false });
+        assert!(owed.saw(&Update::Acked { id: "9".into(), error: Some("too big".into()) }).is_none(), "a refused upload sends nothing after it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

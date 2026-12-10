@@ -3,44 +3,32 @@
 //! and the output formats live in `gruntas-harness`; this is the command line
 //! around them — flags, the prompt from stdin, the config, the exit code.
 
-use super::{Ctx, own_worktree, sessions};
-use crate::osc7501::{self, Report, State};
+use super::{own_worktree, sessions, Ctx};
 use crate::pricing;
-use gruntas_api::{Error, fail};
-use gruntas_harness::agents::{AgentsConfig, Models};
-use gruntas_harness::evidence::{PublishRequest, Publisher};
+use gruntas_api::{fail, Error};
 use gruntas_harness::headless::{self, OutputFormat};
 use gruntas_harness::host::{HostConfig, SessionSetup};
 use gruntas_harness::instances::{self, Registry};
 use gruntas_harness::log;
-use gruntas_harness::permissions;
-use gruntas_harness::protocol::{
-    BudgetLimits, Effort, PermissionMode, Rollover, TurnStatus, Usage,
-};
 use gruntas_harness::readiness;
+use gruntas_harness::evidence::{PublishRequest, Publisher};
+use gruntas_harness::permissions;
 use gruntas_harness::sandbox::Profile;
-use gruntas_harness::trust;
+use gruntas_harness::protocol::{BudgetLimits, Effort, PermissionMode, Rollover, TurnStatus, Usage};
 use std::collections::HashMap;
+use gruntas_harness::agents::{AgentsConfig, Models};
+use gruntas_harness::trust;
+use crate::osc7501::{self, Report, State};
 use std::io::{IsTerminal, Read};
 use std::sync::Arc;
 
 pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     sessions::check_os()?;
     if ctx.filter.is_some() || !ctx.f.format.is_empty() || ctx.f.json {
-        return Err(fail(
-            "bad_flag",
-            "-p prints its own output — pick it with --output-format text|json|stream-json instead of --format, --json or --jq",
-        ));
+        return Err(fail("bad_flag", "-p prints its own output — pick it with --output-format text|json|stream-json instead of --format, --json or --jq"));
     }
     let format = OutputFormat::parse(&ctx.f.output_format).ok_or_else(|| {
-        fail(
-            "bad_flag",
-            format!(
-                "--output-format {} is not one gruntas -p writes — one of {}",
-                ctx.f.output_format,
-                OutputFormat::NAMES.join(", ")
-            ),
-        )
+        fail("bad_flag", format!("--output-format {} is not one gruntas -p writes — one of {}", ctx.f.output_format, OutputFormat::NAMES.join(", ")))
     })?;
     let flag_mode = permission_flag(ctx)?;
     let prompt = prompt_text(positionals)?;
@@ -48,9 +36,7 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     let (images, prompt) = image_flags(ctx, prompt)?;
     let config = config_json()?;
     let registry = Registry::resolve(&instances_from(&config)?, ctx.io.env);
-    registry
-        .check_rollover()
-        .map_err(|e| fail("bad_config", e))?;
+    registry.check_rollover().map_err(|e| fail("bad_config", e))?;
     let asked = model_flag(ctx, &registry)?;
     let sessions_dir = log::sessions_dir(ctx.io.env)?;
     let asked_resume = ctx.f.resume.clone();
@@ -58,53 +44,33 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
         "" => None,
         r => Some(resolve_resume(ctx, &sessions_dir, r)?),
     };
-    let cwd = std::env::current_dir().map_err(|e| {
-        fail(
-            "no_directory",
-            format!("the working directory cannot be read: {e}"),
-        )
-    })?;
+    let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?;
     let toolset = toolset_flag(ctx)?;
     let effort = effort_flag(ctx)?;
     let rollover = rollover_flag(ctx)?;
     let budget = budget_flag(ctx)?;
     // Who the trust prompt names: the vendor of the model the turn will run
     // on — the flag, else a resumed session's last, else the default.
-    let session_model = resume
-        .as_ref()
-        .and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok())
-        .and_then(|events| {
-            events.iter().rev().find_map(|e| match &e.body {
-                // On the name its instance has now, renamed or not.
-                gruntas_harness::protocol::LogBody::TurnStarted { model, .. } => {
-                    Some(registry.current_model(model))
-                }
-                _ => None,
-            })
-        });
+    let session_model = resume.as_ref().and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok()).and_then(|events| {
+        events.iter().rev().find_map(|e| match &e.body {
+            // On the name its instance has now, renamed or not.
+            gruntas_harness::protocol::LogBody::TurnStarted { model, .. } => Some(registry.current_model(model)),
+            _ => None,
+        })
+    });
     // R-PERM-1: a repository's own allow rules, directories and hooks count
     // once it is trusted — the same list, and the same --trust, as a
     // backend's. Headless, nobody answers an approval: what would be asked
     // is refused with what would allow it.
-    let home = Some(ctx.env("HOME"))
-        .filter(|h| !h.trim().is_empty())
-        .map(std::path::PathBuf::from);
-    let store = trust::Store::new(
-        Some(super::providers::gruntas_dir()?.join(trust::FILE)),
-        home.clone(),
-    );
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home.clone());
     let flag_trust = ctx.f.trust;
-    let session_cwd = resume
-        .as_ref()
-        .and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok())
-        .and_then(|events| {
-            events.first().and_then(|e| match &e.body {
-                gruntas_harness::protocol::LogBody::SessionStarted { cwd, .. } => {
-                    Some(std::path::PathBuf::from(cwd))
-                }
-                _ => None,
-            })
-        });
+    let session_cwd = resume.as_ref().and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok()).and_then(|events| {
+        events.first().and_then(|e| match &e.body {
+            gruntas_harness::protocol::LogBody::SessionStarted { cwd, .. } => Some(std::path::PathBuf::from(cwd)),
+            _ => None,
+        })
+    });
     // WT6: a session resumed in a gruntas worktree is held there again, and
     // its worktree is trusted as the repository it was made from.
     let trust_as = own_worktree::TrustAs::default();
@@ -119,74 +85,39 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // has nothing to reach it with.
     #[cfg(not(unix))]
     if ctx.f.daemon {
-        return Err(fail(
-            "not_supported",
-            "--daemon needs a unix socket, which this platform's build does not have yet",
-        ));
+        return Err(fail("not_supported", "--daemon needs a unix socket, which this platform's build does not have yet"));
     }
     #[cfg(unix)]
     if ctx.f.daemon && ctx.f.trust {
-        return Err(fail(
-            "bad_flag",
-            "--trust holds for one run in this process, and --daemon runs the turn in the host daemon — trust the repository for good (`gruntas trust`), or drop --daemon",
-        ));
+        return Err(fail("bad_flag", "--trust holds for one run in this process, and --daemon runs the turn in the host daemon — trust the repository for good (`gruntas trust`), or drop --daemon"));
     }
     if ctx.f.daemon && (ctx.f.own_worktree || resumed.is_some()) {
-        return Err(fail(
-            "bad_flag",
-            "a session in a worktree of its own runs in this process, which holds the worktree and finishes it when the run ends, and --daemon runs the turn in the host daemon — drop --daemon",
-        ));
+        return Err(fail("bad_flag", "a session in a worktree of its own runs in this process, which holds the worktree and finishes it when the run ends, and --daemon runs the turn in the host daemon — drop --daemon"));
     }
     // A bare --model, or none on a session with no model yet, is routed to
     // an instance ready here now — before the trust prompt, which names the
     // vendor it runs.
     let runs_in = session_cwd.clone().unwrap_or_else(|| cwd.clone());
     let trusted = flag_trust || store.trusts(&trust_as.root(&trust::root(&runs_in)));
-    let model = route(
-        ctx,
-        &registry,
-        asked.as_ref(),
-        session_model.as_ref(),
-        &runs_in,
-        trusted,
-    )?;
-    let runs_native = model
-        .as_ref()
-        .or(session_model.as_ref())
-        .and_then(|m| registry.get(&m.instance).ok())
-        .is_some_and(|i| i.backend.is_none());
+    let model = route(ctx, &registry, asked.as_ref(), session_model.as_ref(), &runs_in, trusted)?;
+    let runs_native = model.as_ref().or(session_model.as_ref()).and_then(|m| registry.get(&m.instance).ok()).is_some_and(|i| i.backend.is_none());
     // D4: gruntas runs a turn only in Claude Code or Codex — an instance named
     // here (`--model`, `defaultModel`, a resumed session's) that is neither
     // is refused before anything starts.
     if runs_native {
-        return Err(fail(
-            "removed_provider",
-            gruntas_harness::connect::NO_DIRECT_MODELS,
-        ));
+        return Err(fail("removed_provider", gruntas_harness::connect::NO_DIRECT_MODELS));
     }
     let vendor = vendor_of(model.clone().or(session_model).as_ref(), &registry);
     let as_repo = trust_as.clone();
-    let permissions = permissions_config(
-        ctx,
-        &config,
-        Arc::new(move |root: &std::path::Path| flag_trust || store.trusts(&as_repo.root(root))),
-        false,
-    );
-    let (permission_mode, notices) = resolve_mode(
-        flag_mode,
-        &permissions,
-        session_cwd.as_deref().unwrap_or(&cwd),
-    )?;
+    let permissions = permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| flag_trust || store.trusts(&as_repo.root(root))), false);
+    let (permission_mode, notices) = resolve_mode(flag_mode, &permissions, session_cwd.as_deref().unwrap_or(&cwd))?;
     sandbox_flag(&ctx.f.sandbox)?;
     for n in notices {
         ctx.warn(&n);
     }
     // Everything that can still refuse the run is asked first: a worktree
     // made before a refusal would be left behind.
-    let (credentials, gruntas_dir) = (
-        super::providers::credentials_path()?,
-        super::providers::gruntas_dir()?,
-    );
+    let (credentials, gruntas_dir) = (super::providers::credentials_path()?, super::providers::gruntas_dir()?);
     // WT6: `--worktree` makes the session's worktree now, from this
     // directory's repository, with the settings it would have run with
     // here; the session starts in it. So does `worktrees.default`, for a
@@ -194,37 +125,19 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // with --daemon, as the flag is, never quietly run in the checkout.
     ctx.f.own_worktree = own_worktree::wanted(ctx, resume.is_none(), &cwd, &permissions, &registry);
     if ctx.f.daemon && ctx.f.own_worktree {
-        return Err(fail(
-            "bad_flag",
-            "worktrees.default starts a new session in a worktree of its own, which this process holds, and --daemon runs the turn in the host daemon — drop --daemon, or pass --worktree=false to run in place",
-        ));
+        return Err(fail("bad_flag", "worktrees.default starts a new session in a worktree of its own, which this process holds, and --daemon runs the turn in the host daemon — drop --daemon, or pass --worktree=false to run in place"));
     }
     let (worktree, session) = match resumed {
         Some(w) => {
             let (env, on_agent_slot) = (w.env(), w.agent.is_some());
-            (
-                Some(w),
-                SessionSetup {
-                    env,
-                    on_agent_slot,
-                    ..SessionSetup::default()
-                },
-            )
+            (Some(w), SessionSetup { env, on_agent_slot, ..SessionSetup::default() })
         }
         None if ctx.f.own_worktree => {
             let id = gruntas_store::new_id();
             let (w, notes) = own_worktree::start(ctx, &cwd, &permissions, &registry, &id)?;
             trust_as.set(&w.worktree);
             let (env, on_agent_slot) = (w.env(), w.agent.is_some());
-            (
-                Some(w),
-                SessionSetup {
-                    id: Some(id),
-                    notes,
-                    env,
-                    on_agent_slot,
-                },
-            )
+            (Some(w), SessionSetup { id: Some(id), notes, env, on_agent_slot })
         }
         None => (None, SessionSetup::default()),
     };
@@ -240,14 +153,7 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
         pricer: pricer(ctx.io.env),
         catalog: catalog(ctx.io.env),
         credentials,
-        trust: trust_gate(
-            ctx.f.trust,
-            super::interactive(ctx) && std::io::stdin().is_terminal() && ctx.io.err_tty,
-            gruntas_dir,
-            home,
-            vendor,
-            trust_as,
-        ),
+        trust: trust_gate(ctx.f.trust, super::interactive(ctx) && std::io::stdin().is_terminal() && ctx.io.err_tty, gruntas_dir, home, vendor, trust_as),
         publisher: Some(publisher(ctx)),
         permissions,
         agents: agents_config(ctx.io.env),
@@ -257,33 +163,11 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // now, and what it came to right before gruntas exits, left behind for a
     // person who started it in another tab.
     // Its first line with text: a prompt piped in may open on a blank one.
-    let topic = prompt
-        .trim_start()
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_string();
+    let topic = prompt.trim_start().lines().next().unwrap_or_default().to_string();
     report(ctx, State::Working, &topic);
     // D5: `-p` with no terminal on its input is nobody's session to watch.
-    let attendance = if std::io::stdin().is_terminal() {
-        gruntas_harness::protocol::Attendance::Attended
-    } else {
-        gruntas_harness::protocol::Attendance::Unattended
-    };
-    let opts = headless::Options {
-        prompt,
-        images,
-        resume,
-        model,
-        permission_mode,
-        toolset,
-        effort,
-        rollover,
-        budget,
-        attendance,
-        format,
-        worktree,
-    };
+    let attendance = if std::io::stdin().is_terminal() { gruntas_harness::protocol::Attendance::Attended } else { gruntas_harness::protocol::Attendance::Unattended };
+    let opts = headless::Options { prompt, images, resume, model, permission_mode, toolset, effort, rollover, budget, attendance, format, worktree };
     let ran = turn(ctx, cfg, opts);
     match &ran {
         Ok(()) => report(ctx, State::Done, &topic),
@@ -300,11 +184,7 @@ fn report(ctx: &mut Ctx, state: State, msg: &str) {
     if !ctx.io.err_tty {
         return;
     }
-    if let Some(r) = osc7501::encode(&Report {
-        state,
-        msg,
-        ..Report::default()
-    }) {
+    if let Some(r) = osc7501::encode(&Report { state, msg, ..Report::default() }) {
         let _ = ctx.io.stderr.write_all(r.as_bytes());
         let _ = ctx.io.stderr.flush();
     }
@@ -313,20 +193,12 @@ fn report(ctx: &mut Ctx, state: State, msg: &str) {
 /// The turn, from its start to what gruntas exits with.
 fn turn(ctx: &mut Ctx, cfg: HostConfig, opts: headless::Options) -> Result<(), Error> {
     let format = opts.format;
-    let outcome = if ctx.f.daemon {
-        on_daemon(ctx, &cfg.cwd.clone(), opts)?
-    } else {
-        headless::run(cfg, opts, ctx.io.stdout)
-    };
+    let outcome = if ctx.f.daemon { on_daemon(ctx, &cfg.cwd.clone(), opts)? } else { headless::run(cfg, opts, ctx.io.stdout) };
     let _ = ctx.io.stdout.flush();
     // A kept worktree is named: in the result, when one was printed as
     // JSON, else on stderr.
     if let Some((wt, finished)) = &outcome.worktree {
-        let named = format != OutputFormat::Text
-            && outcome
-                .result
-                .as_ref()
-                .is_some_and(|r| r.worktree.is_some());
+        let named = format != OutputFormat::Text && outcome.result.as_ref().is_some_and(|r| r.worktree.is_some());
         if !named {
             own_worktree::report(ctx, wt, finished);
         }
@@ -348,21 +220,13 @@ fn turn(ctx: &mut Ctx, cfg: HostConfig, opts: headless::Options) -> Result<(), E
             Some(e) => engine_error(&e.code, &e.message, e.http_status.unwrap_or(0)),
             None => fail("turn_failed", "the turn failed"),
         }),
-        Some(r) if r.status == TurnStatus::Interrupted => Err(fail(
-            "interrupted",
-            format!(
-                "the turn was interrupted; what it produced is kept — continue with `gruntas -p --resume {} …`",
-                r.session_id
-            ),
-        )),
+        Some(r) if r.status == TurnStatus::Interrupted => {
+            Err(fail("interrupted", format!("the turn was interrupted; what it produced is kept — continue with `gruntas -p --resume {} …`", r.session_id)))
+        }
         // An early offer (D9): the turn succeeded, and the next one can run elsewhere.
         Some(r) => {
             if let Some(o) = r.switch_offer.as_ref().filter(|o| o.early) {
-                let room = o
-                    .room
-                    .as_ref()
-                    .map(|r| format!(" ({r})"))
-                    .unwrap_or_default();
+                let room = o.room.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
                 ctx.warn(&format!("{} is running low — continue on {}{room} with `gruntas -p --resume {} --model {}`", o.from, o.to, r.session_id, o.to));
             }
             Ok(())
@@ -373,45 +237,21 @@ fn turn(ctx: &mut Ctx, cfg: HostConfig, opts: headless::Options) -> Result<(), E
 
 /// `--daemon`: the turn is the host daemon's, started first when none runs.
 #[cfg(unix)]
-fn on_daemon(
-    ctx: &mut Ctx,
-    cwd: &std::path::Path,
-    opts: headless::Options,
-) -> Result<headless::Outcome, Error> {
+fn on_daemon(ctx: &mut Ctx, cwd: &std::path::Path, opts: headless::Options) -> Result<headless::Outcome, Error> {
     let spawn = super::host::spawner(ctx)?;
-    Ok(headless::run_on_daemon(
-        ctx.io.env,
-        cwd,
-        super::VERSION,
-        &spawn,
-        opts,
-        ctx.io.stdout,
-    ))
+    Ok(headless::run_on_daemon(ctx.io.env, cwd, super::VERSION, &spawn, opts, ctx.io.stdout))
 }
 
 #[cfg(not(unix))]
-fn on_daemon(
-    _: &mut Ctx,
-    _: &std::path::Path,
-    _: headless::Options,
-) -> Result<headless::Outcome, Error> {
-    Err(fail(
-        "not_supported",
-        "--daemon needs a unix socket, which this platform's build does not have yet",
-    ))
+fn on_daemon(_: &mut Ctx, _: &std::path::Path, _: headless::Options) -> Result<headless::Outcome, Error> {
+    Err(fail("not_supported", "--daemon needs a unix socket, which this platform's build does not have yet"))
 }
 
 /// `--model`, read: an instance and a model, or a bare id to route.
-pub(super) fn model_flag(
-    ctx: &Ctx,
-    registry: &Registry,
-) -> Result<Option<instances::Asked>, Error> {
+pub(super) fn model_flag(ctx: &Ctx, registry: &Registry) -> Result<Option<instances::Asked>, Error> {
     match ctx.f.model.as_str() {
         "" => Ok(None),
-        m => registry
-            .read_model(m)
-            .map(Some)
-            .map_err(|e| fail("bad_flag", format!("--model: {e}"))),
+        m => registry.read_model(m).map(Some).map_err(|e| fail("bad_flag", format!("--model: {e}"))),
     }
 }
 
@@ -423,14 +263,7 @@ pub(super) fn model_flag(
 /// is trusted already (`trusted`: `--trust`, or remembered), so the turn's
 /// own check before it starts is answered from the cache; else in gruntas's
 /// own directory, and no trust question is asked for routing.
-pub(super) fn route(
-    ctx: &Ctx,
-    registry: &Registry,
-    asked: Option<&instances::Asked>,
-    session_model: Option<&gruntas_harness::protocol::ModelRef>,
-    runs_in: &std::path::Path,
-    trusted: bool,
-) -> Result<Option<gruntas_harness::protocol::ModelRef>, Error> {
+pub(super) fn route(ctx: &Ctx, registry: &Registry, asked: Option<&instances::Asked>, session_model: Option<&gruntas_harness::protocol::ModelRef>, runs_in: &std::path::Path, trusted: bool) -> Result<Option<gruntas_harness::protocol::ModelRef>, Error> {
     if asked.is_none() && session_model.is_some() {
         return Ok(None);
     }
@@ -442,31 +275,16 @@ pub(super) fn route(
         _ => super::status::neutral_probe(ctx)?,
     };
     let listed = agents_config(ctx.io.env).models;
-    readiness::route(
-        registry,
-        asked,
-        session_model,
-        &super::providers::credentials_path()?,
-        &probe,
-        &*listed,
-    )
-    .map(Some)
-    .map_err(|e| engine_error(&e.code, &e.message, e.status))
+    readiness::route(registry, asked, session_model, &super::providers::credentials_path()?, &probe, &*listed).map(Some).map_err(|e| engine_error(&e.code, &e.message, e.status))
 }
 
 /// `--permission-mode`, when given.
 pub(super) fn permission_flag(ctx: &Ctx) -> Result<Option<PermissionMode>, Error> {
     match ctx.f.permission_mode.as_str() {
         "" => Ok(None),
-        m => PermissionMode::parse(m).map(Some).ok_or_else(|| {
-            fail(
-                "bad_flag",
-                format!(
-                    "--permission-mode {m} is not a mode — one of {}",
-                    PermissionMode::NAMES.join(", ")
-                ),
-            )
-        }),
+        m => PermissionMode::parse(m)
+            .map(Some)
+            .ok_or_else(|| fail("bad_flag", format!("--permission-mode {m} is not a mode — one of {}", PermissionMode::NAMES.join(", ")))),
     }
 }
 
@@ -476,17 +294,8 @@ pub(super) fn permission_flag(ctx: &Ctx) -> Result<Option<PermissionMode>, Error
 fn sandbox_flag(flag: &str) -> Result<(), Error> {
     match flag {
         "" | "off" => Ok(()),
-        s if Profile::parse(s).is_some() => Err(fail(
-            "sandbox_unsupported",
-            "Claude Code and Codex run their own tools outside gruntas's sandbox — drop --sandbox",
-        )),
-        s => Err(fail(
-            "bad_flag",
-            format!(
-                "--sandbox {s} is not a profile — one of {}, or off",
-                Profile::NAMES.join(", ")
-            ),
-        )),
+        s if Profile::parse(s).is_some() => Err(fail("sandbox_unsupported", "Claude Code and Codex run their own tools outside gruntas's sandbox — drop --sandbox")),
+        s => Err(fail("bad_flag", format!("--sandbox {s} is not a profile — one of {}, or off", Profile::NAMES.join(", ")))),
     }
 }
 
@@ -497,11 +306,7 @@ fn sandbox_flag(flag: &str) -> Result<(), Error> {
 /// and with the flag given no file's mode matters. A settings file that
 /// does not parse is named here, flag or not, before anything runs — or
 /// any trust question is asked.
-pub(super) fn resolve_mode(
-    flag: Option<PermissionMode>,
-    cfg: &permissions::Config,
-    cwd: &std::path::Path,
-) -> Result<(PermissionMode, Vec<String>), Error> {
+pub(super) fn resolve_mode(flag: Option<PermissionMode>, cfg: &permissions::Config, cwd: &std::path::Path) -> Result<(PermissionMode, Vec<String>), Error> {
     let loaded = permissions::settings::load(cfg, cwd).map_err(bad_settings)?;
     Ok(match flag {
         Some(m) => (m, Vec::new()),
@@ -518,18 +323,9 @@ pub(super) fn bad_settings(e: String) -> Error {
 /// from: gruntas's own config.json, Claude Code's user directory
 /// (`CLAUDE_CONFIG_DIR`, else `~/.claude`), and gruntas's home,
 /// where remembered grants are kept and which no file tool writes.
-pub(super) fn permissions_config(
-    ctx: &Ctx,
-    config: &serde_json::Value,
-    trusted: permissions::settings::Trusted,
-    approvals: bool,
-) -> permissions::Config {
-    let home = Some(ctx.env("HOME"))
-        .filter(|h| !h.trim().is_empty())
-        .map(std::path::PathBuf::from);
-    let claude_dir = Some(ctx.env("CLAUDE_CONFIG_DIR"))
-        .filter(|d| !d.trim().is_empty())
-        .map(std::path::PathBuf::from);
+pub(super) fn permissions_config(ctx: &Ctx, config: &serde_json::Value, trusted: permissions::settings::Trusted, approvals: bool) -> permissions::Config {
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+    let claude_dir = Some(ctx.env("CLAUDE_CONFIG_DIR")).filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     permissions::Config {
         user: Some(config.clone()),
         user_path: super::providers::config_path().ok(),
@@ -554,10 +350,7 @@ fn prompt_text(positionals: &[String]) -> Result<String, Error> {
         let _ = stdin.lock().take(8 << 20).read_to_string(&mut prompt);
     }
     if prompt.trim().is_empty() {
-        return Err(fail(
-            "empty_prompt",
-            "-p needs a prompt: `gruntas -p \"what does this repo do?\"`, or pipe one in",
-        ));
+        return Err(fail("empty_prompt", "-p needs a prompt: `gruntas -p \"what does this repo do?\"`, or pipe one in"));
     }
     Ok(prompt.trim_end().to_string())
 }
@@ -567,16 +360,12 @@ fn prompt_text(positionals: &[String]) -> Result<String, Error> {
 /// wrote it meaning something.
 /// `--image`: the files' images as a prompt carries them, and the prompt
 /// with each one's `[Image #N]` put before it.
-fn image_flags(
-    ctx: &Ctx,
-    prompt: String,
-) -> Result<(Vec<gruntas_harness::protocol::ImageInput>, String), Error> {
+fn image_flags(ctx: &Ctx, prompt: String) -> Result<(Vec<gruntas_harness::protocol::ImageInput>, String), Error> {
     if ctx.f.image.is_empty() {
         return Ok((Vec::new(), prompt));
     }
     let paths: Vec<std::path::PathBuf> = ctx.f.image.iter().map(std::path::PathBuf::from).collect();
-    let images = gruntas_harness::pasted::load(&paths)
-        .map_err(|e| fail("bad_image", format!("--image: {e}")))?;
+    let images = gruntas_harness::pasted::load(&paths).map_err(|e| fail("bad_image", format!("--image: {e}")))?;
     let (inputs, names) = gruntas_harness::pasted::inputs(&images);
     Ok((inputs, format!("{names}{prompt}")))
 }
@@ -585,15 +374,7 @@ fn image_flags(
 pub(super) fn effort_flag(ctx: &Ctx) -> Result<Option<Effort>, Error> {
     match ctx.f.effort.trim() {
         "" => Ok(None),
-        e => Ok(Some(Effort::parse(e).ok_or_else(|| {
-            fail(
-                "bad_flag",
-                format!(
-                    "--effort {e} is not a rung of the ladder — one of {}",
-                    Effort::names().join(", ")
-                ),
-            )
-        })?)),
+        e => Ok(Some(Effort::parse(e).ok_or_else(|| fail("bad_flag", format!("--effort {e} is not a rung of the ladder — one of {}", Effort::names().join(", "))))?)),
     }
 }
 
@@ -601,9 +382,7 @@ pub(super) fn effort_flag(ctx: &Ctx) -> Result<Option<Effort>, Error> {
 pub(super) fn rollover_flag(ctx: &Ctx) -> Result<Option<Rollover>, Error> {
     match ctx.f.rollover.trim() {
         "" => Ok(None),
-        r => Rollover::parse(r)
-            .map(Some)
-            .map_err(|e| fail("bad_flag", format!("--{e}"))),
+        r => Rollover::parse(r).map(Some).map_err(|e| fail("bad_flag", format!("--{e}"))),
     }
 }
 
@@ -612,10 +391,7 @@ pub(super) fn rollover_flag(ctx: &Ctx) -> Result<Option<Rollover>, Error> {
 /// either (R-BUDGET-1).
 pub(super) fn budget_flag(ctx: &Ctx) -> Result<Option<BudgetLimits>, Error> {
     let l = super::budget::given_limits(ctx)?;
-    let limits = BudgetLimits {
-        max_usd: l.usd,
-        max_tokens: l.tokens,
-    };
+    let limits = BudgetLimits { max_usd: l.usd, max_tokens: l.tokens };
     Ok((!limits.is_empty()).then_some(limits))
 }
 
@@ -654,13 +430,7 @@ pub(super) fn toolset_flag(ctx: &Ctx) -> Result<Option<String>, Error> {
     match ctx.f.toolset.trim() {
         "" => Ok(None),
         t if gruntas_harness::toolset::by_name(t).is_some() => Ok(Some(t.to_string())),
-        t => Err(fail(
-            "bad_flag",
-            format!(
-                "--toolset {t} is not a toolset — one of {}",
-                gruntas_harness::toolset::names().join(", ")
-            ),
-        )),
+        t => Err(fail("bad_flag", format!("--toolset {t} is not a toolset — one of {}", gruntas_harness::toolset::names().join(", ")))),
     }
 }
 
@@ -677,12 +447,7 @@ pub(super) fn instances_from(v: &serde_json::Value) -> Result<instances::Instanc
     let path = super::providers::config_path()?;
     let credentials = super::providers::credentials_path()?;
     let env = gruntas_api::home::process_env;
-    let converted = gruntas_harness::connect::ProviderAuth {
-        config: path.clone(),
-        credentials,
-        env: &env,
-    }
-    .convert_native();
+    let converted = gruntas_harness::connect::ProviderAuth { config: path.clone(), credentials, env: &env }.convert_native();
     let now;
     let v = match converted.is_empty() {
         true => v,
@@ -694,8 +459,7 @@ pub(super) fn instances_from(v: &serde_json::Value) -> Result<instances::Instanc
             &now
         }
     };
-    let mut cfg = instances::from_config_json(v)
-        .map_err(|e| fail("bad_config", format!("{}: {e}", path.display())))?;
+    let mut cfg = instances::from_config_json(v).map_err(|e| fail("bad_config", format!("{}: {e}", path.display())))?;
     cfg.keys_from = Some(super::providers::credentials_path()?);
     Ok(cfg)
 }
@@ -706,28 +470,14 @@ pub(super) fn config_json() -> Result<serde_json::Value, Error> {
     let raw = match std::fs::read(&path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({})),
-        Err(e) => {
-            return Err(fail(
-                "bad_config",
-                format!("reading {}: {e}", path.display()),
-            ));
-        }
+        Err(e) => return Err(fail("bad_config", format!("reading {}: {e}", path.display()))),
     };
-    serde_json::from_slice(&raw).map_err(|e| {
-        fail(
-            "bad_config",
-            format!("{} is not valid JSON: {e}", path.display()),
-        )
-    })
+    serde_json::from_slice(&raw).map_err(|e| fail("bad_config", format!("{} is not valid JSON: {e}", path.display())))
 }
 
 /// `--resume` takes the session id a result names, or anything `gruntas
 /// sessions show` takes that resolves to a gruntas session.
-pub(super) fn resolve_resume(
-    ctx: &mut Ctx,
-    sessions_dir: &std::path::Path,
-    reference: &str,
-) -> Result<String, Error> {
+pub(super) fn resolve_resume(ctx: &mut Ctx, sessions_dir: &std::path::Path, reference: &str) -> Result<String, Error> {
     let reference = reference.trim();
     // Resuming an archived session brings it back first (R-VINT-4), and
     // one a restore was stopped before projecting is projected.
@@ -735,12 +485,7 @@ pub(super) fn resolve_resume(
     if log::valid_id(reference) && sessions::restore_if_archived(ctx, reference)? {
         return Ok(reference.to_string());
     }
-    if log::valid_id(reference)
-        && sessions_dir
-            .join(reference)
-            .join(log::EVENTS_FILE)
-            .is_file()
-    {
+    if log::valid_id(reference) && sessions_dir.join(reference).join(log::EVENTS_FILE).is_file() {
         return Ok(reference.to_string());
     }
     let conn = sessions::open_store(ctx)?;
@@ -749,14 +494,7 @@ pub(super) fn resolve_resume(
     if d.session.harness != gruntas_harness::project::HARNESS {
         return Err(fail(
             "no_session",
-            format!(
-                "{reference:?} is a {} session — `gruntas -p --resume` continues gruntas's own sessions only",
-                if d.session.harness.is_empty() {
-                    "foreign"
-                } else {
-                    &d.session.harness
-                }
-            ),
+            format!("{reference:?} is a {} session — `gruntas -p --resume` continues gruntas's own sessions only", if d.session.harness.is_empty() { "foreign" } else { &d.session.harness }),
         ));
     }
     #[cfg(unix)]
@@ -771,14 +509,7 @@ pub(super) fn resolve_resume(
 /// anything headless is refused. The home directory and `/` are never
 /// offered: only `--trust`, for one run, starts a backend there. Nothing is
 /// spawned until this answers.
-fn trust_gate(
-    flag: bool,
-    ask: bool,
-    dir: std::path::PathBuf,
-    home: Option<std::path::PathBuf>,
-    vendor: &'static str,
-    trust_as: own_worktree::TrustAs,
-) -> trust::Gate {
+fn trust_gate(flag: bool, ask: bool, dir: std::path::PathBuf, home: Option<std::path::PathBuf>, vendor: &'static str, trust_as: own_worktree::TrustAs) -> trust::Gate {
     let store = trust::Store::new(Some(dir.join(trust::FILE)), home);
     Arc::new(move |root: &std::path::Path| {
         let root = &trust_as.root(root);
@@ -786,35 +517,19 @@ fn trust_gate(
             return Ok(());
         }
         if let Some(why) = store.refuses(root) {
-            return Err(trust::untrusted(
-                root,
-                &format!(
-                    "It cannot be trusted for good — {why}. Pass --trust to run there this once, or run gruntas -p from a repository of its own."
-                ),
-            ));
+            return Err(trust::untrusted(root, &format!("It cannot be trusted for good — {why}. Pass --trust to run there this once, or run gruntas -p from a repository of its own.")));
         }
         if !ask {
             return Err(store.untrusted(root, "Look at what it would run, then pass --trust to run it anyway, or run `gruntas trust` there to trust it for good."));
         }
-        if ask_trust(&store, root, vendor) {
-            Ok(())
-        } else {
-            Err(store.untrusted(root, "Nothing was run."))
-        }
+        if ask_trust(&store, root, vendor) { Ok(()) } else { Err(store.untrusted(root, "Nothing was run.")) }
     })
 }
 
 /// The vendor a model runs through, for the trust prompt's words: a
 /// backend instance's (`Claude Code`, `Codex`), else "the backend".
-pub(super) fn vendor_of(
-    model: Option<&gruntas_harness::protocol::ModelRef>,
-    registry: &Registry,
-) -> &'static str {
-    model
-        .and_then(|m| registry.get(&m.instance).ok())
-        .filter(|i| i.backend.is_some())
-        .map(|i| i.vendor)
-        .unwrap_or("the backend")
+pub(super) fn vendor_of(model: Option<&gruntas_harness::protocol::ModelRef>, registry: &Registry) -> &'static str {
+    model.and_then(|m| registry.get(&m.instance).ok()).filter(|i| i.backend.is_some()).map(|i| i.vendor).unwrap_or("the backend")
 }
 
 /// The trust prompt itself, in plain text on stderr, answered with a line
@@ -829,28 +544,11 @@ pub(super) fn ask_trust(store: &trust::Store, root: &std::path::Path, vendor: &s
         "gruntas" => "gruntas takes a repository's hooks, allow rules and extra directories only once you trust it.".to_string(),
         v => format!("{v} runs a repository's own hooks and MCP servers without asking."),
     };
-    let has = if runs.is_empty() {
-        "Nothing of that kind is there now.".to_string()
-    } else {
-        format!("It has {}.", runs.join(", "))
-    };
+    let has = if runs.is_empty() { "Nothing of that kind is there now.".to_string() } else { format!("It has {}.", runs.join(", ")) };
     let changed = store.changes(root);
-    let has = if changed.is_empty() {
-        has
-    } else {
-        format!(
-            "{has} You trusted it before; {} changed since.",
-            changed.join(", ")
-        )
-    };
+    let has = if changed.is_empty() { has } else { format!("{has} You trusted it before; {} changed since.", changed.join(", ")) };
     let mut err = std::io::stderr();
-    let _ = write!(
-        err,
-        "{}\n{}\nTrust {}? [y/N] ",
-        crate::termclean::cell(&why),
-        crate::termclean::cell(&has),
-        crate::termclean::cell(&crate::home_relative(root))
-    );
+    let _ = write!(err, "{}\n{}\nTrust {}? [y/N] ", crate::termclean::cell(&why), crate::termclean::cell(&has), crate::termclean::cell(&crate::home_relative(root)));
     let _ = err.flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
@@ -915,10 +613,7 @@ pub(super) fn agents_config(env: &dyn Fn(&str) -> String) -> AgentsConfig {
             "HOME" => home.clone(),
             _ => String::new(),
         };
-        pricing::cache_path(&env)
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|raw| gruntas_harness::catalog::models(&raw, provider))
-            .unwrap_or_default()
+        pricing::cache_path(&env).and_then(|p| std::fs::read(p).ok()).map(|raw| gruntas_harness::catalog::models(&raw, provider)).unwrap_or_default()
     });
     // Under the data directory the sandbox knows gruntas's worktrees by.
     let worktrees = gruntas_api::home::worktrees_root(env);
@@ -929,10 +624,7 @@ pub(super) fn agents_config(env: &dyn Fn(&str) -> String) -> AgentsConfig {
 /// status the provider answered, so the exit code classifies it the way it
 /// classifies a registry failure.
 pub(super) fn engine_error(code: &str, message: &str, status: u16) -> Error {
-    Error {
-        status,
-        ..fail(code, message)
-    }
+    Error { status, ..fail(code, message) }
 }
 
 #[cfg(test)]
@@ -943,17 +635,7 @@ mod sandbox_tests {
     #[test]
     fn r_perm_3_a_sandbox_profile_is_refused_and_off_runs() {
         assert!(sandbox_flag("").is_ok() && sandbox_flag("off").is_ok());
-        assert!(
-            sandbox_flag("workspace")
-                .unwrap_err()
-                .fix()
-                .contains("outside gruntas's sandbox")
-        );
-        assert!(
-            sandbox_flag("loose")
-                .unwrap_err()
-                .fix()
-                .contains("not a profile")
-        );
+        assert!(sandbox_flag("workspace").unwrap_err().fix().contains("outside gruntas's sandbox"));
+        assert!(sandbox_flag("loose").unwrap_err().fix().contains("not a profile"));
     }
 }

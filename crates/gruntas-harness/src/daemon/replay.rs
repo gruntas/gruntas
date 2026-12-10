@@ -38,10 +38,7 @@ pub struct Tail {
 
 impl Tail {
     pub fn new(cap: usize) -> Tail {
-        Tail {
-            cap,
-            ..Tail::default()
-        }
+        Tail { cap, ..Tail::default() }
     }
 
     /// The session logged a line of its own: the log holds everything up
@@ -50,16 +47,7 @@ impl Tail {
     /// over (`turn_over`) or the child's frame says it ended.
     pub fn logged(&mut self, turn_over: bool) {
         self.kept.clear();
-        self.slots.retain(|_, k| {
-            !turn_over
-                && matches!(
-                    k.line,
-                    StreamLine::Live(LiveEvent::SubagentStatus {
-                        status: ChildState::Running,
-                        ..
-                    })
-                )
-        });
+        self.slots.retain(|_, k| !turn_over && matches!(k.line, StreamLine::Live(LiveEvent::SubagentStatus { status: ChildState::Running, .. })));
         self.bytes = self.slots.values().map(|k| k.weight).sum();
     }
 
@@ -71,12 +59,7 @@ impl Tail {
     /// `root`'s stream.
     pub fn push(&mut self, root: &str, seq: u64, line: StreamLine, weight: usize) {
         self.bytes += weight;
-        let kept = Kept {
-            seq,
-            line,
-            marks: Vec::new(),
-            weight,
-        };
+        let kept = Kept { seq, line, marks: Vec::new(), weight };
         match slot_of(&kept.line) {
             Some(s) => {
                 if let Some(old) = self.slots.insert(s, kept) {
@@ -110,12 +93,7 @@ impl Tail {
             out.push(k);
         }
         self.kept = out;
-        self.bytes = self
-            .kept
-            .iter()
-            .chain(self.slots.values())
-            .map(|k| k.weight)
-            .sum();
+        self.bytes = self.kept.iter().chain(self.slots.values()).map(|k| k.weight).sum();
         // Still over: a subagent's frames, oldest first (see above).
         while self.bytes > self.cap {
             let Some(i) = self.kept.iter().position(|k| k.line.session_id() != root) else {
@@ -127,50 +105,20 @@ impl Tail {
 
     /// The frames after `after` (a `seq`; 0 for all), in order.
     pub fn after(&self, after: u64) -> Vec<(u64, StreamLine)> {
-        let mut all: Vec<&Kept> = self
-            .kept
-            .iter()
-            .chain(self.slots.values())
-            .filter(|k| k.seq > after)
-            .collect();
+        let mut all: Vec<&Kept> = self.kept.iter().chain(self.slots.values()).filter(|k| k.seq > after).collect();
         all.sort_by_key(|k| k.seq);
         all.into_iter()
             .map(|k| {
                 // Resuming inside a merged delta: only the text after the
                 // piece the client has.
-                let cut = k
-                    .marks
-                    .iter()
-                    .rev()
-                    .find(|(s, _)| *s <= after)
-                    .map(|(_, end)| *end);
+                let cut = k.marks.iter().rev().find(|(s, _)| *s <= after).map(|(_, end)| *end);
                 match (cut, &k.line) {
-                    (
-                        Some(at),
-                        StreamLine::Live(LiveEvent::ItemDelta {
-                            session_id,
-                            turn_id,
-                            item_id,
-                            delta,
-                        }),
-                    ) => {
+                    (Some(at), StreamLine::Live(LiveEvent::ItemDelta { session_id, turn_id, item_id, delta })) => {
                         let delta = match delta {
-                            Delta::Text { text } => Delta::Text {
-                                text: text[at..].to_string(),
-                            },
-                            Delta::ToolInput { partial_json } => Delta::ToolInput {
-                                partial_json: partial_json[at..].to_string(),
-                            },
+                            Delta::Text { text } => Delta::Text { text: text[at..].to_string() },
+                            Delta::ToolInput { partial_json } => Delta::ToolInput { partial_json: partial_json[at..].to_string() },
                         };
-                        (
-                            k.seq,
-                            StreamLine::Live(LiveEvent::ItemDelta {
-                                session_id: session_id.clone(),
-                                turn_id: turn_id.clone(),
-                                item_id: item_id.clone(),
-                                delta,
-                            }),
-                        )
+                        (k.seq, StreamLine::Live(LiveEvent::ItemDelta { session_id: session_id.clone(), turn_id: turn_id.clone(), item_id: item_id.clone(), delta }))
                     }
                     _ => (k.seq, k.line.clone()),
                 }
@@ -181,24 +129,8 @@ impl Tail {
 
 /// When `next` continues `last` — a delta of the same item, of the same
 /// kind — the text to grow and what to grow it by.
-fn mergeable<'a>(
-    last: &'a mut StreamLine,
-    next: &'a StreamLine,
-) -> Option<(&'a mut String, &'a str)> {
-    let (
-        StreamLine::Live(LiveEvent::ItemDelta {
-            item_id: a,
-            session_id: sa,
-            delta: da,
-            ..
-        }),
-        StreamLine::Live(LiveEvent::ItemDelta {
-            item_id: b,
-            session_id: sb,
-            delta: db,
-            ..
-        }),
-    ) = (last, next)
+fn mergeable<'a>(last: &'a mut StreamLine, next: &'a StreamLine) -> Option<(&'a mut String, &'a str)> {
+    let (StreamLine::Live(LiveEvent::ItemDelta { item_id: a, session_id: sa, delta: da, .. }), StreamLine::Live(LiveEvent::ItemDelta { item_id: b, session_id: sb, delta: db, .. })) = (last, next)
     else {
         return None;
     };
@@ -207,9 +139,7 @@ fn mergeable<'a>(
     }
     match (da, db) {
         (Delta::Text { text }, Delta::Text { text: more }) => Some((text, more)),
-        (Delta::ToolInput { partial_json }, Delta::ToolInput { partial_json: more }) => {
-            Some((partial_json, more))
-        }
+        (Delta::ToolInput { partial_json }, Delta::ToolInput { partial_json: more }) => Some((partial_json, more)),
         _ => None,
     }
 }
@@ -219,22 +149,14 @@ mod tests {
     use super::*;
 
     fn delta(session: &str, item: &str, text: &str) -> StreamLine {
-        StreamLine::Live(LiveEvent::ItemDelta {
-            session_id: session.into(),
-            turn_id: "t".into(),
-            item_id: item.into(),
-            delta: Delta::Text { text: text.into() },
-        })
+        StreamLine::Live(LiveEvent::ItemDelta { session_id: session.into(), turn_id: "t".into(), item_id: item.into(), delta: Delta::Text { text: text.into() } })
     }
 
     fn text(lines: &[(u64, StreamLine)]) -> String {
         lines
             .iter()
             .filter_map(|(_, l)| match l {
-                StreamLine::Live(LiveEvent::ItemDelta {
-                    delta: Delta::Text { text },
-                    ..
-                }) => Some(text.as_str()),
+                StreamLine::Live(LiveEvent::ItemDelta { delta: Delta::Text { text }, .. }) => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -251,41 +173,18 @@ mod tests {
             all.push_str(&piece);
             t.push("s", seq, delta("s", "i", &piece), piece.len() + 160);
             if seq % 7 == 0 {
-                t.push(
-                    "s",
-                    seq,
-                    StreamLine::Live(LiveEvent::Cost {
-                        session_id: "s".into(),
-                        turn_id: "t".into(),
-                        cost_usd: None,
-                        turn_cost_usd: None,
-                        generated_tokens: seq as i64,
-                    }),
-                    120,
-                );
+                t.push("s", seq, StreamLine::Live(LiveEvent::Cost { session_id: "s".into(), turn_id: "t".into(), cost_usd: None, turn_cost_usd: None, generated_tokens: seq as i64 }), 120);
             }
         }
         // About the text and a mark a piece, not a frame per piece.
-        assert!(
-            t.bytes() < 20_000 * 16 + all.len() + 64 * 1024,
-            "{} bytes",
-            t.bytes()
-        );
+        assert!(t.bytes() < 20_000 * 16 + all.len() + 64 * 1024, "{} bytes", t.bytes());
         assert_eq!(text(&t.after(0)), all);
         for from in [1u64, 5_000, 12_345, 19_999] {
             let prefix: String = (1..=from).map(|s| format!("w{s} ")).collect();
-            assert_eq!(
-                text(&t.after(from)),
-                all[prefix.len()..],
-                "resumed after {from}"
-            );
+            assert_eq!(text(&t.after(from)), all[prefix.len()..], "resumed after {from}");
         }
         // One progress frame, the latest.
-        let costs = t
-            .after(0)
-            .into_iter()
-            .filter(|(_, l)| matches!(l, StreamLine::Live(LiveEvent::Cost { .. })))
-            .count();
+        let costs = t.after(0).into_iter().filter(|(_, l)| matches!(l, StreamLine::Live(LiveEvent::Cost { .. }))).count();
         assert_eq!(costs, 1);
     }
 
@@ -294,40 +193,18 @@ mod tests {
     /// is over.
     #[test]
     fn r_sub_9_a_running_childs_status_is_replayed_past_the_parents_log_lines() {
-        let status = |child: &str, status: ChildState| {
-            StreamLine::Live(LiveEvent::SubagentStatus {
-                session_id: child.into(),
-                status,
-                tool: None,
-                last_event_ms: 1,
-                waiting: None,
-                tokens: 0,
-            })
-        };
-        let children = |t: &Tail| -> Vec<(u64, String)> {
-            t.after(0)
-                .into_iter()
-                .map(|(s, l)| (s, l.session_id().to_string()))
-                .collect()
-        };
+        let status = |child: &str, status: ChildState| StreamLine::Live(LiveEvent::SubagentStatus { session_id: child.into(), status, tool: None, last_event_ms: 1, waiting: None, tokens: 0 });
+        let children = |t: &Tail| -> Vec<(u64, String)> { t.after(0).into_iter().map(|(s, l)| (s, l.session_id().to_string())).collect() };
         let mut t = Tail::new(CAP);
         t.push("s", 1, status("k1", ChildState::Running), 100);
         t.push("s", 2, status("k2", ChildState::Running), 100);
         t.push("s", 3, delta("s", "i", "x"), 100);
         t.logged(false);
-        assert_eq!(
-            children(&t),
-            [(1, "k1".to_string()), (2, "k2".to_string())],
-            "the parent's own line went; the children's state stayed"
-        );
+        assert_eq!(children(&t), [(1, "k1".to_string()), (2, "k2".to_string())], "the parent's own line went; the children's state stayed");
         assert_eq!(t.bytes(), 200);
         t.push("s", 4, status("k2", ChildState::Done), 100);
         t.logged(false);
-        assert_eq!(
-            children(&t),
-            [(1, "k1".to_string())],
-            "an ended child's last frame goes with the next logged line"
-        );
+        assert_eq!(children(&t), [(1, "k1".to_string())], "an ended child's last frame goes with the next logged line");
         t.logged(true);
         assert!(t.after(0).is_empty(), "the turn's end takes the rest");
         assert_eq!(t.bytes(), 0);
@@ -343,11 +220,7 @@ mod tests {
         t.push("s", 201, delta("s", "own", "mine"), 100);
         assert!(t.bytes() <= 4096);
         let kept = t.after(0);
-        assert_eq!(
-            kept.last().unwrap().0,
-            201,
-            "the session's own frame is kept"
-        );
+        assert_eq!(kept.last().unwrap().0, 201, "the session's own frame is kept");
         assert!(kept.len() < 200);
     }
 }

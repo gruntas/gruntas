@@ -24,8 +24,8 @@ use crate::e2e::{self, DeviceKey};
 use crate::keystore::Keystore;
 use crate::pairing::{Binding, NewDevice, PairB, PairingCode};
 use crate::pairing_payload;
-use gruntas_api::Error;
 use gruntas_api::sync::{Pairing, PairingStep};
+use gruntas_api::Error;
 use std::time::{Duration, Instant};
 
 /// The registry's pairing mailbox as the joining device reaches it.
@@ -60,11 +60,7 @@ impl Default for Timing {
     /// A person walking between two machines, within the registry's ten
     /// minutes (its `poll_interval` is not used).
     fn default() -> Timing {
-        Timing {
-            poll: Duration::from_millis(500),
-            wait: Duration::from_secs(10 * 60),
-            posted: Duration::from_secs(60),
-        }
+        Timing { poll: Duration::from_millis(500), wait: Duration::from_secs(10 * 60), posted: Duration::from_secs(60) }
     }
 }
 
@@ -117,15 +113,7 @@ impl Field {
 /// B's side from the hello to the claim. `code` is consumed by the one
 /// pairing it starts; `binding.a_device` is the device the reply must come
 /// from, and `me` this device as it introduces itself, its key `device`.
-pub fn join(
-    mailbox: &dyn Mailbox,
-    store: &Keystore,
-    device: &DeviceKey,
-    binding: Binding,
-    code: PairingCode,
-    me: NewDevice,
-    timing: &Timing,
-) -> Result<Joined, JoinFailed> {
+pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing) -> Result<Joined, JoinFailed> {
     let seq = match steps(mailbox, store, device, binding, code, &me, timing) {
         Ok(seq) => seq,
         Err(saved) => {
@@ -150,27 +138,16 @@ pub fn join(
 
 /// From the hello to the ack: the chain head on success. Every failure is
 /// `Err(saved)`, whether this run kept keys the caller must forget.
-fn steps(
-    mailbox: &dyn Mailbox,
-    store: &Keystore,
-    device: &DeviceKey,
-    binding: Binding,
-    code: PairingCode,
-    me: &NewDevice,
-    timing: &Timing,
-) -> Result<u64, bool> {
+fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing) -> Result<u64, bool> {
     let a_device = binding.a_device;
     let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|_| false)?;
     mailbox.step(PairingStep::Join, &hello).map_err(|_| false)?;
     let spake = wait_for(mailbox, Field::InitiatorMessage, timing).ok_or(false)?;
     let (await_reply, confirm) = b.receive_spake(&spake).map_err(|_| false)?;
-    mailbox
-        .step(PairingStep::Confirmation, &confirm)
-        .map_err(|_| false)?;
+    mailbox.step(PairingStep::Confirmation, &confirm).map_err(|_| false)?;
     let reply = wait_for(mailbox, Field::SealedReply, timing).ok_or(false)?;
     let received = await_reply.receive_reply(&reply).map_err(|_| false)?;
-    let checked =
-        pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
+    let checked = pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
     // Kept before the ack, so an ack that lands always leaves the keys
     // here; a failure after this forgets them again. A user key an earlier
     // pairing left goes only now, on A's authenticated word that this

@@ -13,24 +13,14 @@ use std::sync::{Mutex, OnceLock};
 /// user setting.
 fn test_clock() -> Option<&'static AtomicI64> {
     static CLOCK: OnceLock<Option<AtomicI64>> = OnceLock::new();
-    CLOCK
-        .get_or_init(|| {
-            std::env::var("GRUNTAS_TEST_NOW_MS")
-                .ok()?
-                .parse()
-                .ok()
-                .map(AtomicI64::new)
-        })
-        .as_ref()
+    CLOCK.get_or_init(|| std::env::var("GRUNTAS_TEST_NOW_MS").ok()?.parse().ok().map(AtomicI64::new)).as_ref()
 }
 
 /// Milliseconds since the Unix epoch, UTC — the unit of every time column.
 pub fn now_ms() -> i64 {
     match test_clock() {
         Some(next) => next.fetch_add(1, Ordering::SeqCst),
-        None => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64),
+        None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
     }
 }
 
@@ -62,27 +52,14 @@ pub fn new_id() -> String {
     b[7] = counter as u8;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 /// Whether `id` has the shape `new_id` mints: canonical lowercase,
 /// version 7, the RFC 9562 variant.
 pub fn is_id(id: &str) -> bool {
     id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-            }
-        })
+        && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() && !b.is_ascii_uppercase() })
         && &id[14..15] == "7"
         && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
 }
@@ -95,8 +72,6 @@ mod tests {
     fn ids_are_v7_and_sort_in_issue_order() {
         let ids: Vec<String> = (0..50).map(|_| new_id()).collect();
         assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
-        assert!(ids.iter().all(|id| id.len() == 36
-            && &id[14..15] == "7"
-            && matches!(&id[19..20], "8" | "9" | "a" | "b")));
+        assert!(ids.iter().all(|id| id.len() == 36 && &id[14..15] == "7" && matches!(&id[19..20], "8" | "9" | "a" | "b")));
     }
 }

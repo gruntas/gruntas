@@ -48,19 +48,12 @@ impl Head {
         let last = read.last().copied();
         match last {
             Some(r) if r.index >= k.index => match read.iter().find(|h| h.index == k.index) {
-                Some(h) if h.digest != k.digest => Err(format!(
-                    "chunk {} is not the one the session's host sealed: the registry served another log",
-                    k.index
-                )),
+                Some(h) if h.digest != k.digest => Err(format!("chunk {} is not the one the session's host sealed: the registry served another log", k.index)),
                 // Before what this reading opened (under the checkpoint it
                 // started from): the chain from there binds it.
                 _ => Ok(()),
             },
-            _ => Err(format!(
-                "the registry served the log only to chunk {}, where the session's host has sealed to chunk {}: a prefix, refused",
-                last.map_or(-1, |r| r.index as i64),
-                k.index
-            )),
+            _ => Err(format!("the registry served the log only to chunk {}, where the session's host has sealed to chunk {}: a prefix, refused", last.map_or(-1, |r| r.index as i64), k.index)),
         }
     }
 }
@@ -154,46 +147,26 @@ pub struct ReadError {
 
 impl ReadError {
     pub fn transient(detail: impl Into<String>) -> ReadError {
-        ReadError {
-            detail: detail.into(),
-            permanent: false,
-            rolled_back: false,
-            registry: None,
-        }
+        ReadError { detail: detail.into(), permanent: false, rolled_back: false, registry: None }
     }
 
     pub fn permanent(detail: impl Into<String>) -> ReadError {
-        ReadError {
-            detail: detail.into(),
-            permanent: true,
-            rolled_back: false,
-            registry: None,
-        }
+        ReadError { detail: detail.into(), permanent: true, rolled_back: false, registry: None }
     }
 
     pub fn rolled_back(detail: impl Into<String>) -> ReadError {
-        ReadError {
-            detail: detail.into(),
-            permanent: true,
-            rolled_back: true,
-            registry: None,
-        }
+        ReadError { detail: detail.into(), permanent: true, rolled_back: true, registry: None }
     }
 
     /// A registry or storage call that failed: permanent only when the
     /// session is gone.
     fn registry(e: gruntas_api::Error) -> ReadError {
         let read = if matches!(e.status, 404 | 410) {
-            ReadError::permanent(format!(
-                "the session, or a chunk of it, is gone from the registry ({e})"
-            ))
+            ReadError::permanent(format!("the session, or a chunk of it, is gone from the registry ({e})"))
         } else {
             ReadError::transient(e.to_string())
         };
-        ReadError {
-            registry: Some(e),
-            ..read
-        }
+        ReadError { registry: Some(e), ..read }
     }
 }
 
@@ -223,39 +196,21 @@ impl From<ReadError> for String {
 /// `sealed`: what a holder chains onto is the log from the first chunk it
 /// still holds to its head. A log `sealed` says has chunks and the
 /// registry holds none of is refused: a holder never writes over it.
-pub fn read_all(
-    client: &Client,
-    key: &SessionKeys,
-    id: &str,
-    sealed: Option<Head>,
-) -> Result<(Vec<Value>, ChunkReader, Option<Head>), String> {
+pub fn read_all(client: &Client, key: &SessionKeys, id: &str, sealed: Option<Head>) -> Result<(Vec<Value>, ChunkReader, Option<Head>), String> {
     let mut reader = ChunkReader::new(key, crate::sync::uuid(id));
     let mut events = Vec::new();
     let mut heads = Vec::new();
-    let mut expiry = Expiry {
-        within: sealed.into_iter().collect(),
-        skipped: None,
-    };
-    let head = read_chunks(
-        client,
-        id,
-        &mut reader,
-        None,
-        Some(&mut expiry),
-        &mut |c, h| {
-            match c {
-                Chunk::Events { events: e } => events.extend(e),
-                Chunk::Checkpoint(cp) => events = cp.events,
-            }
-            heads.push(h);
-            Ok(())
-        },
-    )?;
+    let mut expiry = Expiry { within: sealed.into_iter().collect(), skipped: None };
+    let head = read_chunks(client, id, &mut reader, None, Some(&mut expiry), &mut |c, h| {
+        match c {
+            Chunk::Events { events: e } => events.extend(e),
+            Chunk::Checkpoint(cp) => events = cp.events,
+        }
+        heads.push(h);
+        Ok(())
+    })?;
     if head.is_none() && sealed.is_some() {
-        return Err(format!(
-            "the session's index names chunk {} and the registry holds none of its log (its history may have expired): nothing is written over it",
-            sealed.map_or(0, |h| h.index)
-        ));
+        return Err(format!("the session's index names chunk {} and the registry holds none of its log (its history may have expired): nothing is written over it", sealed.map_or(0, |h| h.index)));
     }
     if let Some(gone) = expiry.skipped {
         heads.insert(0, gone);
@@ -270,13 +225,7 @@ pub fn read_all(
 /// writer's) are built on. It holds what it read to no head: a caller
 /// reading a session it was not told the length of goes through `attach`
 /// or `catch_up`, which do (`Head::at_least`).
-pub fn read_from(
-    client: &Client,
-    id: &str,
-    reader: &mut ChunkReader,
-    last: Option<Head>,
-    each: &mut dyn FnMut(Chunk, Head) -> Result<(), String>,
-) -> Result<Option<Head>, String> {
+pub fn read_from(client: &Client, id: &str, reader: &mut ChunkReader, last: Option<Head>, each: &mut dyn FnMut(Chunk, Head) -> Result<(), String>) -> Result<Option<Head>, String> {
     read_chunks(client, id, reader, last, None, each).map_err(String::from)
 }
 
@@ -304,87 +253,47 @@ struct Expiry {
 /// the digest it declares for the one before, and never past
 /// `Expiry::within`. That page listing a chunk below it is refused, as is
 /// any other gap. Without it, none is accepted.
-fn read_chunks(
-    client: &Client,
-    id: &str,
-    reader: &mut ChunkReader,
-    mut last: Option<Head>,
-    mut expired: Option<&mut Expiry>,
-    each: &mut dyn FnMut(Chunk, Head) -> Result<(), String>,
-) -> Result<Option<Head>, ReadError> {
+fn read_chunks(client: &Client, id: &str, reader: &mut ChunkReader, mut last: Option<Head>, mut expired: Option<&mut Expiry>, each: &mut dyn FnMut(Chunk, Head) -> Result<(), String>) -> Result<Option<Head>, ReadError> {
     let mut after = reader.next().checked_sub(1);
     let mut first_page = true;
     loop {
-        let page = client
-            .list_chunks(id, after, 100)
-            .map_err(ReadError::registry)?;
+        let page = client.list_chunks(id, after, 100).map_err(ReadError::registry)?;
         if let Some(x) = expired.as_deref_mut()
             && first_page
             && let Some(first) = page.first_chunk_index.filter(|f| *f > reader.next())
         {
             let previous = e2e::unhex(&page.first_chunk_previous).and_then(|p| <[u8; 32]>::try_from(p).ok()).ok_or_else(|| ReadError::rolled_back(format!("the registry says the log's start expired to chunk {first} but names no digest for the chunk before it, refused")))?;
-            let gone = Head {
-                index: first - 1,
-                digest: previous,
-            };
+            let gone = Head { index: first - 1, digest: previous };
             if x.within.is_empty() {
-                return Err(ReadError::rolled_back(format!(
-                    "the registry says the log's start expired to chunk {first}, and no head this device holds the log to says it reached that far, refused"
-                )));
+                return Err(ReadError::rolled_back(format!("the registry says the log's start expired to chunk {first}, and no head this device holds the log to says it reached that far, refused")));
             }
             for h in &x.within {
                 if gone.index > h.index {
-                    return Err(ReadError::rolled_back(format!(
-                        "the registry says the log expired to chunk {first}, past chunk {}, a head this device holds the log to, refused",
-                        h.index
-                    )));
+                    return Err(ReadError::rolled_back(format!("the registry says the log expired to chunk {first}, past chunk {}, a head this device holds the log to, refused", h.index)));
                 }
                 if gone.index == h.index && gone.digest != h.digest {
-                    return Err(ReadError::rolled_back(format!(
-                        "the registry names another chunk {} than the head this device holds the log to, refused",
-                        h.index
-                    )));
+                    return Err(ReadError::rolled_back(format!("the registry names another chunk {} than the head this device holds the log to, refused", h.index)));
                 }
             }
             if page.chunks.iter().any(|c| c.index < first) {
-                return Err(ReadError::rolled_back(format!(
-                    "the registry says the log's start expired to chunk {first} and lists a chunk before it, refused"
-                )));
+                return Err(ReadError::rolled_back(format!("the registry says the log's start expired to chunk {first} and lists a chunk before it, refused")));
             }
             let plan = client.verify_key().map_err(ReadError::registry)?.plan;
             if plan != "free" {
-                return Err(ReadError::rolled_back(format!(
-                    "the registry says the log's start expired to chunk {first}, but this workspace's plan ({plan}) keeps its history, refused"
-                )));
+                return Err(ReadError::rolled_back(format!("the registry says the log's start expired to chunk {first}, but this workspace's plan ({plan}) keeps its history, refused")));
             }
             reader.skip_expired(first, previous);
             x.skipped = Some(gone);
             last = Some(gone);
         }
         first_page = false;
-        let wanted: Vec<_> = page
-            .chunks
-            .iter()
-            .filter(|c| c.index >= reader.next())
-            .collect();
+        let wanted: Vec<_> = page.chunks.iter().filter(|c| c.index >= reader.next()).collect();
         // Each chunk is a round trip to storage, so a page is fetched
         // FETCH at a time and opened in order: an attach costs a few round
         // trips, not one a chunk (R-PERF-6).
         let mut fetched = Vec::with_capacity(wanted.len());
         for group in wanted.chunks(FETCH) {
-            let got: Vec<_> = std::thread::scope(|s| {
-                group
-                    .iter()
-                    .map(|c| s.spawn(move || client.read_chunk(c)))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(gruntas_api::fail("read_failed", "a chunk read panicked"))
-                        })
-                    })
-                    .collect()
-            });
+            let got: Vec<_> = std::thread::scope(|s| group.iter().map(|c| s.spawn(move || client.read_chunk(c))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_else(|_| Err(gruntas_api::fail("read_failed", "a chunk read panicked")))).collect());
             fetched.extend(got);
         }
         for (c, sealed) in wanted.iter().zip(fetched) {
@@ -393,11 +302,7 @@ fn read_chunks(
             // a head at the index it opens at, so one listed at another is a
             // gap or a relabelling that would hide the chunks between.
             if c.index != reader.next() {
-                return Err(ReadError::rolled_back(format!(
-                    "the registry listed chunk {} where chunk {} belongs: a gap, refused",
-                    c.index,
-                    reader.next()
-                )));
+                return Err(ReadError::rolled_back(format!("the registry listed chunk {} where chunk {} belongs: a gap, refused", c.index, reader.next())));
             }
             // The registry checked its digest as read. What this build or this device's keys cannot open yet (a newer
             // format, a key rotated since) is the same log; anything else
@@ -405,24 +310,14 @@ fn read_chunks(
             // reordered, after a gap or the final chunk, under a lower fence
             // or epoch, or not following the chunk before — is not.
             let plain = reader.open(&sealed).map_err(|e| {
-                if sealed.first().is_some_and(|&v| v > e2e::CHUNK_V2)
-                    || e.0.contains(e2e::ROTATED_SINCE_OPENED)
-                {
+                if sealed.first().is_some_and(|&v| v > e2e::CHUNK_V2) || e.0.contains(e2e::ROTATED_SINCE_OPENED) {
                     ReadError::permanent(e.to_string())
                 } else {
                     ReadError::rolled_back(format!("chunk {}: {e}", c.index))
                 }
             })?;
-            let chunk: Chunk = serde_json::from_slice(&plain).map_err(|e| {
-                ReadError::permanent(format!(
-                    "chunk {} holds no chunk this gruntas reads: {e}",
-                    c.index
-                ))
-            })?;
-            let h = Head {
-                index: c.index,
-                digest: e2e::chunk_digest(&sealed),
-            };
+            let chunk: Chunk = serde_json::from_slice(&plain).map_err(|e| ReadError::permanent(format!("chunk {} holds no chunk this gruntas reads: {e}", c.index)))?;
+            let h = Head { index: c.index, digest: e2e::chunk_digest(&sealed) };
             last = Some(h);
             each(chunk, h).map_err(ReadError::permanent)?;
         }
@@ -458,13 +353,7 @@ impl Attached {
     /// before any chunk was read.
     pub fn place(&self) -> Option<ReadPlace> {
         let head = self.head?;
-        Some(ReadPlace {
-            next: self.next,
-            previous: self.previous,
-            fence: self.fence,
-            epoch: self.epoch,
-            head,
-        })
+        Some(ReadPlace { next: self.next, previous: self.previous, fence: self.fence, epoch: self.epoch, head })
     }
 }
 
@@ -487,10 +376,7 @@ impl ReadPlace {
     /// read, so the next is the one after it and binds its digest.
     pub fn check(&self) -> Result<(), String> {
         if self.head.index.checked_add(1) != Some(self.next) || self.head.digest != self.previous {
-            return Err(format!(
-                "a read place at chunk {} with its head at chunk {} is not one a reading stopped at",
-                self.next, self.head.index
-            ));
+            return Err(format!("a read place at chunk {} with its head at chunk {} is not one a reading stopped at", self.next, self.head.index));
         }
         Ok(())
     }
@@ -502,26 +388,13 @@ impl ReadPlace {
 /// opened with the generations this device holds. An unsigned record, one
 /// signed by a device the list never held, and one sealed some way other
 /// than to the user key, are refused before anything is unwrapped.
-pub fn open_session_key(
-    s: &gruntas_api::sync::SyncSession,
-    id: &str,
-    keys: &UserKeys,
-    chain: &Chain,
-    from: session_record::Signer,
-) -> Result<SessionKeys, String> {
+pub fn open_session_key(s: &gruntas_api::sync::SyncSession, id: &str, keys: &UserKeys, chain: &Chain, from: session_record::Signer) -> Result<SessionKeys, String> {
     let raw = crate::sync::uuid(id);
     let wrapped = e2e::unhex(&s.wrapped_key).ok_or("the session's wrapped key is not hex")?;
-    let seal = if s.seal.is_empty() {
-        session_record::SEAL_USER
-    } else {
-        s.seal.as_str()
-    };
+    let seal = if s.seal.is_empty() { session_record::SEAL_USER } else { s.seal.as_str() };
     let signer = e2e::DeviceId::parse(&s.signer).ok_or_else(|| format!("the registry's record of session {id} names no signer — refused, since anyone could have made it"))?;
-    let signature = e2e::unhex(&s.record_signature).ok_or_else(|| {
-        format!("the registry's record of session {id} carries no signature — refused")
-    })?;
-    session_record::verify(&raw, &wrapped, seal, signer, &signature, chain, from)
-        .map_err(|e| e.to_string())?;
+    let signature = e2e::unhex(&s.record_signature).ok_or_else(|| format!("the registry's record of session {id} carries no signature — refused"))?;
+    session_record::verify(&raw, &wrapped, seal, signer, &signature, chain, from).map_err(|e| e.to_string())?;
     e2e::unwrap_session_keys(&wrapped, &raw, keys).map_err(|e| e.to_string())
 }
 
@@ -544,11 +417,7 @@ pub struct Listed {
 /// registry call, and its error is that call's. Blocking: a page of
 /// the listing and then one `show` a session, since a listing leaves the
 /// sealed index out.
-pub fn list(
-    api: &Client,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<(Vec<Listed>, usize), gruntas_api::Error> {
+pub fn list(api: &Client, keys: &UserKeys, chain: &Chain) -> Result<(Vec<Listed>, usize), gruntas_api::Error> {
     let mut out = Vec::new();
     let mut unreadable = 0;
     let mut before = String::new();
@@ -557,15 +426,8 @@ pub fn list(
         for s in &page.sessions {
             // A listing leaves the index out; `show` has it.
             let full = api.show_sync_session(&s.id)?;
-            match open_session_key(&full, &s.id, keys, chain, session_record::Signer::EverHeld)
-                .and_then(|k| open_index(&k, &s.id, &full.sealed_index))
-            {
-                Ok(index) => out.push(Listed {
-                    id: s.id.clone(),
-                    index,
-                    holder: full.lease.map(|l| l.device),
-                    signer: full.signer.clone(),
-                }),
+            match open_session_key(&full, &s.id, keys, chain, session_record::Signer::EverHeld).and_then(|k| open_index(&k, &s.id, &full.sealed_index)) {
+                Ok(index) => out.push(Listed { id: s.id.clone(), index, holder: full.lease.map(|l| l.device), signer: full.signer.clone() }),
                 Err(_) => unreadable += 1,
             }
         }
@@ -593,20 +455,13 @@ pub fn open_index(key: &SessionKeys, id: &str, sealed_hex: &str) -> Result<Index
         opened = e2e::open_session_index(&blob, &session, key.at(epoch).expect("within the ring"));
     }
     let plain = opened.map_err(|e| e.to_string())?;
-    serde_json::from_slice(&plain)
-        .map_err(|e| format!("the session's index is not one this gruntas reads: {e}"))
+    serde_json::from_slice(&plain).map_err(|e| format!("the session's index is not one this gruntas reads: {e}"))
 }
 
 /// Attaches from the latest checkpoint and reads the tail after it, then
 /// holds what was read to the index's head and to `known`. A log short of
 /// either, or holding another chunk there, is a rolled-back `ReadError`.
-pub fn attach(
-    client: &Client,
-    key: &SessionKeys,
-    id: &str,
-    index: Index,
-    known: Option<Head>,
-) -> Result<Attached, ReadError> {
+pub fn attach(client: &Client, key: &SessionKeys, id: &str, index: Index, known: Option<Head>) -> Result<Attached, ReadError> {
     let session = crate::sync::uuid(id);
     let mut reader = match index.checkpoint {
         Some(m) => ChunkReader::resume(key, session, m.index, m.previous, m.fence, 0),
@@ -614,65 +469,32 @@ pub fn attach(
     };
     let mut events = Vec::new();
     let mut heads = Vec::new();
-    let mut expiry = Expiry {
-        within: index.head.into_iter().chain(known).collect(),
-        skipped: None,
-    };
-    let head = read_chunks(
-        client,
-        id,
-        &mut reader,
-        None,
-        Some(&mut expiry),
-        &mut |c, h| {
-            match c {
-                Chunk::Events { events: e } => events.extend(e),
-                Chunk::Checkpoint(cp) => {
-                    // The head before the checkpoint, as the host sealed it in.
-                    heads.extend(cp.chunk);
-                    events = cp.events;
-                }
+    let mut expiry = Expiry { within: index.head.into_iter().chain(known).collect(), skipped: None };
+    let head = read_chunks(client, id, &mut reader, None, Some(&mut expiry), &mut |c, h| {
+        match c {
+            Chunk::Events { events: e } => events.extend(e),
+            Chunk::Checkpoint(cp) => {
+                // The head before the checkpoint, as the host sealed it in.
+                heads.extend(cp.chunk);
+                events = cp.events;
             }
-            heads.push(h);
-            Ok(())
-        },
-    )?;
+        }
+        heads.push(h);
+        Ok(())
+    })?;
     // The last expired chunk, as the registry named it, is where what was
     // read starts.
     heads.splice(0..0, expiry.skipped);
     Head::at_least(&heads, index.head).map_err(ReadError::rolled_back)?;
     Head::at_least(&heads, known).map_err(ReadError::rolled_back)?;
-    Ok(Attached {
-        next: reader.next(),
-        previous: reader.previous(),
-        fence: reader.fence(),
-        epoch: reader.epoch(),
-        index,
-        events,
-        head,
-        heads,
-        expired: expiry.skipped.is_some(),
-    })
+    Ok(Attached { next: reader.next(), previous: reader.previous(), fence: reader.fence(), epoch: reader.epoch(), index, events, head, heads, expired: expiry.skipped.is_some() })
 }
 
 /// Reads the tail again from where `a` stopped, until it reaches `known`.
 /// A log that stops short of `known`, or holds another chunk there, is a
 /// permanent `ReadError`, as a rolled-back session is to a viewer.
-pub fn catch_up(
-    client: &Client,
-    key: &SessionKeys,
-    id: &str,
-    a: &mut Attached,
-    known: Option<Head>,
-) -> Result<Vec<Value>, ReadError> {
-    let mut reader = ChunkReader::resume(
-        key,
-        crate::sync::uuid(id),
-        a.next,
-        a.previous,
-        a.fence,
-        a.epoch,
-    );
+pub fn catch_up(client: &Client, key: &SessionKeys, id: &str, a: &mut Attached, known: Option<Head>) -> Result<Vec<Value>, ReadError> {
+    let mut reader = ChunkReader::resume(key, crate::sync::uuid(id), a.next, a.previous, a.fence, a.epoch);
     let mut fresh = Vec::new();
     let mut heads = std::mem::take(&mut a.heads);
     let head = read_chunks(client, id, &mut reader, a.head, None, &mut |c, h| {
@@ -704,55 +526,25 @@ pub fn catch_up(
 /// can fail and be owed) while the registry still holds the place's own
 /// chunk, or serves the log on past it; when it holds neither, it rolled
 /// back past what this device read, refused for good.
-pub fn resume(
-    client: &Client,
-    key: &SessionKeys,
-    id: &str,
-    index: Index,
-    place: ReadPlace,
-    known: Option<Head>,
-) -> Result<Attached, ReadError> {
+pub fn resume(client: &Client, key: &SessionKeys, id: &str, index: Index, place: ReadPlace, known: Option<Head>) -> Result<Attached, ReadError> {
     place.check().map_err(ReadError::permanent)?;
     let behind = match index.head {
         Some(h) if h.index > place.head.index || h == place.head => None,
-        Some(h) if h.index == place.head.index => {
-            return Err(ReadError::rolled_back(format!(
-                "the session's index names another chunk {} than the one this device read: the registry served another log",
-                h.index
-            )));
-        }
-        h => Some(format!(
-            "the session's index ends at chunk {}, where this device read to chunk {}, and the registry no longer holds that chunk: rolled back past what this device read, refused",
-            h.map_or(-1, |h| h.index as i64),
-            place.head.index
-        )),
+        Some(h) if h.index == place.head.index => return Err(ReadError::rolled_back(format!("the session's index names another chunk {} than the one this device read: the registry served another log", h.index))),
+        h => Some(format!("the session's index ends at chunk {}, where this device read to chunk {}, and the registry no longer holds that chunk: rolled back past what this device read, refused", h.map_or(-1, |h| h.index as i64), place.head.index)),
     };
     // Only what is read from here is held to a head: before it, the chain
     // this device read binds it.
     let sealed = if behind.is_some() { None } else { index.head };
-    let mut a = Attached {
-        index,
-        events: Vec::new(),
-        head: Some(place.head),
-        next: place.next,
-        previous: place.previous,
-        fence: place.fence,
-        epoch: place.epoch,
-        heads: vec![place.head],
-        expired: false,
-    };
+    let mut a = Attached { index, events: Vec::new(), head: Some(place.head), next: place.next, previous: place.previous, fence: place.fence, epoch: place.epoch, heads: vec![place.head], expired: false };
     // Never past an expired start: a log that now starts after a chunk
     // this device read is refused as any gap is.
     catch_up(client, key, id, &mut a, sealed)?;
     if let Some(e) = behind.filter(|_| a.next == place.next) {
         // Nothing after the place: the place's own chunk, as the registry
         // lists it, says whether the index is behind or the log went back.
-        let listed = client
-            .list_chunks(id, place.head.index.checked_sub(1), 1)
-            .map_err(ReadError::registry)?;
-        if !listed.chunks.first().is_some_and(|c| {
-            c.index == place.head.index && c.checksum == e2e::hex(&place.head.digest)
-        }) {
+        let listed = client.list_chunks(id, place.head.index.checked_sub(1), 1).map_err(ReadError::registry)?;
+        if !listed.chunks.first().is_some_and(|c| c.index == place.head.index && c.checksum == e2e::hex(&place.head.digest)) {
             return Err(ReadError::rolled_back(e));
         }
     }
@@ -769,28 +561,17 @@ pub fn resume(
 /// for again later, never of the host. A hash that is not 64 hex digits, or
 /// an object that does not open as that image, is permanent; the registry's
 /// other answers are as for the chunks (410, the session gone, permanent).
-pub fn fetch_image(
-    client: &Client,
-    keys: &SessionKeys,
-    id: &str,
-    sha256: &str,
-) -> Result<Option<Vec<u8>>, ReadError> {
+pub fn fetch_image(client: &Client, keys: &SessionKeys, id: &str, sha256: &str) -> Result<Option<Vec<u8>>, ReadError> {
     let hash: [u8; 32] = match e2e::unhex(sha256).map(<[u8; 32]>::try_from) {
         Some(Ok(h)) => h,
-        _ => {
-            return Err(ReadError::permanent(format!(
-                "{sha256:?} is not an image's sha256: 64 hex digits"
-            )));
-        }
+        _ => return Err(ReadError::permanent(format!("{sha256:?} is not an image's sha256: 64 hex digits"))),
     };
     let blob = match client.get_image_object(id, &e2e::image_name(keys, &hash)) {
         Ok(b) => b,
         Err(e) if e.status == 404 => return Ok(None),
         Err(e) => return Err(ReadError::registry(e)),
     };
-    e2e::open_image(&blob, &crate::sync::uuid(id), &hash, keys)
-        .map(Some)
-        .map_err(|e| ReadError::permanent(e.0))
+    e2e::open_image(&blob, &crate::sync::uuid(id), &hash, keys).map(Some).map_err(|e| ReadError::permanent(e.0))
 }
 
 mod hex32 {
@@ -800,9 +581,7 @@ mod hex32 {
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
         let s = String::deserialize(d)?;
-        crate::e2e::unhex(&s)
-            .and_then(|v| v.try_into().ok())
-            .ok_or_else(|| serde::de::Error::custom("32 hex bytes"))
+        crate::e2e::unhex(&s).and_then(|v| v.try_into().ok()).ok_or_else(|| serde::de::Error::custom("32 hex bytes"))
     }
 }
 
@@ -811,19 +590,11 @@ mod tests {
     use super::*;
 
     fn h(i: u64, d: u8) -> Option<Head> {
-        Some(Head {
-            index: i,
-            digest: [d; 32],
-        })
+        Some(Head { index: i, digest: [d; 32] })
     }
 
     fn log(n: u64, d: u8) -> Vec<Head> {
-        (0..n)
-            .map(|i| Head {
-                index: i,
-                digest: [d; 32],
-            })
-            .collect()
+        (0..n).map(|i| Head { index: i, digest: [d; 32] }).collect()
     }
 
     /// The prefix check: a log that stops short of a head this device was
@@ -833,20 +604,10 @@ mod tests {
     fn r_sync_1_a_log_short_of_the_known_head_is_a_prefix_and_refused() {
         assert!(Head::at_least(&log(5, 1), h(4, 1)).is_ok());
         assert!(Head::at_least(&log(6, 1), h(4, 1)).is_ok());
-        assert!(
-            Head::at_least(&log(4, 1), h(4, 1))
-                .unwrap_err()
-                .contains("prefix")
-        );
+        assert!(Head::at_least(&log(4, 1), h(4, 1)).unwrap_err().contains("prefix"));
         assert!(Head::at_least(&[], h(0, 1)).unwrap_err().contains("prefix"));
-        assert!(
-            Head::at_least(&log(5, 9), h(4, 1)).is_err(),
-            "another chunk at the head"
-        );
-        assert!(
-            Head::at_least(&log(8, 9), h(4, 1)).is_err(),
-            "a longer log that forked before the head"
-        );
+        assert!(Head::at_least(&log(5, 9), h(4, 1)).is_err(), "another chunk at the head");
+        assert!(Head::at_least(&log(8, 9), h(4, 1)).is_err(), "a longer log that forked before the head");
         assert!(Head::at_least(&[], None).is_ok());
     }
 
@@ -855,37 +616,16 @@ mod tests {
     /// and a digest that did not match as read are worth reading again.
     #[test]
     fn r_client_3_a_read_fails_for_good_only_when_the_session_is_gone() {
-        let refused = |status: u16, code: &str| {
-            ReadError::registry(gruntas_api::Error {
-                status,
-                body: [("error".to_string(), serde_json::json!(code))].into(),
-            })
-        };
+        let refused = |status: u16, code: &str| ReadError::registry(gruntas_api::Error { status, body: [("error".to_string(), serde_json::json!(code))].into() });
         assert!(refused(404, "not_found").permanent);
         assert!(refused(410, "gone").permanent);
-        assert!(
-            refused(404, "not_found")
-                .detail
-                .contains("is gone from the registry")
-        );
-        for (status, code) in [
-            (0, "network_unreachable"),
-            (503, "http_503"),
-            (429, "rate_limited"),
-            (401, "unauthorized"),
-            (0, "checksum_mismatch"),
-        ] {
+        assert!(refused(404, "not_found").detail.contains("is gone from the registry"));
+        for (status, code) in [(0, "network_unreachable"), (503, "http_503"), (429, "rate_limited"), (401, "unauthorized"), (0, "checksum_mismatch")] {
             let e = refused(status, code);
             assert!(!e.permanent && e.detail == code, "{status} {code}: {e:?}");
         }
-        assert!(
-            !ReadError::registry(gruntas_api::fail("read_failed", "a chunk read panicked"))
-                .permanent
-        );
-        assert_eq!(
-            String::from(ReadError::permanent("a prefix, refused")),
-            "a prefix, refused"
-        );
+        assert!(!ReadError::registry(gruntas_api::fail("read_failed", "a chunk read panicked")).permanent);
+        assert_eq!(String::from(ReadError::permanent("a prefix, refused")), "a prefix, refused");
     }
 
     /// An index whose rotation's key landed and whose next index write did
@@ -896,21 +636,8 @@ mod tests {
         let id = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e";
         let session = crate::sync::uuid(id);
         let old = e2e::SessionKeys::from(e2e::SessionKey::generate());
-        let index = Index {
-            title: "fix the build".into(),
-            cwd: "/src".into(),
-            updated_ms: 7,
-            head: h(3, 2),
-            checkpoint: None,
-            host: None,
-        };
-        let seal = |k: &e2e::SessionKey| {
-            e2e::hex(&e2e::seal_session_index(
-                k,
-                &session,
-                &serde_json::to_vec(&index).unwrap(),
-            ))
-        };
+        let index = Index { title: "fix the build".into(), cwd: "/src".into(), updated_ms: 7, head: h(3, 2), checkpoint: None, host: None };
+        let seal = |k: &e2e::SessionKey| e2e::hex(&e2e::seal_session_index(k, &session, &serde_json::to_vec(&index).unwrap()));
         let sealed = seal(old.current());
         let rotated = old.rotated().unwrap();
         assert_eq!(rotated.epoch(), 1);
@@ -921,25 +648,11 @@ mod tests {
         let twice = rotated.rotated().unwrap();
         assert_eq!(twice.epoch(), 2);
         assert_eq!(open_index(&twice, id, &sealed).unwrap(), index);
-        assert_eq!(
-            open_index(&twice, id, &seal(twice.at(1).unwrap())).unwrap(),
-            index
-        );
-        assert!(
-            open_index(&old, id, &seal(twice.current())).is_err(),
-            "a newer epoch than the ring holds"
-        );
-        let other = e2e::SessionKeys::from(e2e::SessionKey::generate())
-            .rotated()
-            .unwrap();
-        assert!(
-            open_index(&other, id, &sealed).is_err(),
-            "no key of the ring"
-        );
-        assert!(
-            open_index(&twice, "1b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e", &sealed).is_err(),
-            "another session's index"
-        );
+        assert_eq!(open_index(&twice, id, &seal(twice.at(1).unwrap())).unwrap(), index);
+        assert!(open_index(&old, id, &seal(twice.current())).is_err(), "a newer epoch than the ring holds");
+        let other = e2e::SessionKeys::from(e2e::SessionKey::generate()).rotated().unwrap();
+        assert!(open_index(&other, id, &sealed).is_err(), "no key of the ring");
+        assert!(open_index(&twice, "1b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e", &sealed).is_err(), "another session's index");
         assert_eq!(open_index(&twice, id, "").unwrap(), Index::default());
     }
 }

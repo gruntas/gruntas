@@ -9,7 +9,7 @@
 //! ping), `read` (GA04), `steer` (GA05: message and interrupt).
 
 use super::Outcome;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 mod read;
 mod status;
@@ -93,46 +93,14 @@ mod tests {
     fn ga01_the_god_agents_tools_say_when_to_use_them() {
         let tools = schemas();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            [
-                "gruntas_status",
-                "gruntas_changes",
-                "gruntas_read",
-                "gruntas_ping",
-                "gruntas_message",
-                "gruntas_interrupt"
-            ]
-        );
+        assert_eq!(names, ["gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt"]);
         for t in &tools {
             let d = t["description"].as_str().unwrap();
             assert!(d.contains("Use it") && d.contains("a few seconds"), "{d}");
             assert_eq!(t["inputSchema"]["additionalProperties"], false);
         }
-        let required = |n: usize| {
-            tools[n]["inputSchema"]
-                .get("required")
-                .cloned()
-                .unwrap_or(json!([]))
-        };
-        assert_eq!(
-            [
-                required(0),
-                required(1),
-                required(2),
-                required(3),
-                required(4),
-                required(5)
-            ],
-            [
-                json!([]),
-                json!(["since"]),
-                json!(["session"]),
-                json!(["target"]),
-                json!(["session", "text"]),
-                json!(["session"])
-            ]
-        );
+        let required = |n: usize| tools[n]["inputSchema"].get("required").cloned().unwrap_or(json!([]));
+        assert_eq!([required(0), required(1), required(2), required(3), required(4), required(5)], [json!([]), json!(["since"]), json!(["session"]), json!(["target"]), json!(["session", "text"]), json!(["session"])]);
         assert!(call("gruntas_push", &json!({})).is_none());
     }
 }

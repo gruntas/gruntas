@@ -73,16 +73,8 @@ impl Producer {
     /// The engine name for a turn on this instance: its backend's kind
     /// (`gruntas` for an instance with none, which runs no turn).
     pub fn new(instance: &crate::instances::Resolved, model: &str) -> Producer {
-        let engine = if instance.backend.is_some() {
-            instance.kind
-        } else {
-            "gruntas"
-        };
-        Producer {
-            engine: engine.into(),
-            model: model.into(),
-            provider: instance.provider.clone(),
-        }
+        let engine = if instance.backend.is_some() { instance.kind } else { "gruntas" };
+        Producer { engine: engine.into(), model: model.into(), provider: instance.provider.clone() }
     }
 }
 
@@ -115,26 +107,14 @@ pub struct Evidence {
 
 impl std::fmt::Debug for Evidence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Evidence")
-            .field("session_id", &self.session_id)
-            .finish_non_exhaustive()
+        f.debug_struct("Evidence").field("session_id", &self.session_id).finish_non_exhaustive()
     }
 }
 
 impl Evidence {
     /// `run` is the session's, from its log's `run.opened`, if it has one.
-    pub fn new(
-        publisher: Publisher,
-        session_id: &str,
-        run: Option<String>,
-        producer: Producer,
-    ) -> Evidence {
-        Evidence {
-            publisher,
-            session_id: session_id.into(),
-            producer,
-            run: Arc::new(tokio::sync::Mutex::new(run)),
-        }
+    pub fn new(publisher: Publisher, session_id: &str, run: Option<String>, producer: Producer) -> Evidence {
+        Evidence { publisher, session_id: session_id.into(), producer, run: Arc::new(tokio::sync::Mutex::new(run)) }
     }
 
     /// One `publish` call: the output the model reads and whether it is an
@@ -148,14 +128,7 @@ impl Evidence {
             return ("publish needs at least one path in `files`".into(), true);
         }
         let mut run = self.run.lock().await;
-        let req = PublishRequest {
-            root: cwd.to_path_buf(),
-            files: input.files,
-            caption: input.caption.filter(|c| !c.trim().is_empty()),
-            session_id: self.session_id.clone(),
-            run: run.clone(),
-            producer: self.producer.clone(),
-        };
+        let req = PublishRequest { root: cwd.to_path_buf(), files: input.files, caption: input.caption.filter(|c| !c.trim().is_empty()), session_id: self.session_id.clone(), run: run.clone(), producer: self.producer.clone() };
         let publisher = self.publisher.clone();
         // The upload is blocking network work, off the runtime, which must
         // stay free to hear an interrupt.
@@ -182,31 +155,13 @@ impl Evidence {
 /// `acceptEdits` and `bypassPermissions`, asked about under `default`,
 /// refused in plan — and a `Read` deny rule denies it too: uploading a file
 /// is reading it out. One rule whichever backend asks.
-pub fn call(
-    cwd: &Path,
-    input: &serde_json::Value,
-) -> Result<crate::permissions::Call, (String, bool)> {
-    let i = PublishInput::deserialize(input)
-        .map_err(|e| (format!("invalid input for publish: {e}"), true))?;
+pub fn call(cwd: &Path, input: &serde_json::Value) -> Result<crate::permissions::Call, (String, bool)> {
+    let i = PublishInput::deserialize(input).map_err(|e| (format!("invalid input for publish: {e}"), true))?;
     let at = |f: &String| {
         let p = Path::new(f.trim());
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        }
+        if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
     };
-    Ok(crate::permissions::Call {
-        tool: "Publish".into(),
-        access: crate::permissions::Access::Publish(
-            i.files
-                .iter()
-                .filter(|f| !f.trim().is_empty())
-                .map(at)
-                .collect(),
-        ),
-        subject: None,
-    })
+    Ok(crate::permissions::Call { tool: "Publish".into(), access: crate::permissions::Access::Publish(i.files.iter().filter(|f| !f.trim().is_empty()).map(at).collect()), subject: None })
 }
 
 /// A host without a publisher still offers the tool — its definition is
@@ -225,69 +180,24 @@ mod tests {
         let seen = asked.clone();
         let publisher: Publisher = Arc::new(move |r: &PublishRequest| {
             seen.lock().unwrap().push(r.clone());
-            Ok(Published {
-                text: format!("published {}", r.files.join(", ")),
-                run: Some(r.run.clone().unwrap_or_else(|| "run_1".into())),
-                for_person: Vec::new(),
-            })
+            Ok(Published { text: format!("published {}", r.files.join(", ")), run: Some(r.run.clone().unwrap_or_else(|| "run_1".into())), for_person: Vec::new() })
         });
-        let producer = Producer {
-            engine: "gruntas".into(),
-            model: "claude-sonnet-4-6".into(),
-            provider: "anthropic".into(),
-        };
+        let producer = Producer { engine: "gruntas".into(), model: "claude-sonnet-4-6".into(), provider: "anthropic".into() };
         let ev = Evidence::new(publisher, "s-1", None, producer.clone());
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         rt.block_on(async {
-            let (out, err) = ev
-                .publish(
-                    Path::new("/repo"),
-                    &serde_json::json!({"files": ["shot.png"], "caption": "the fix"}),
-                    &tx,
-                )
-                .await;
+            let (out, err) = ev.publish(Path::new("/repo"), &serde_json::json!({"files": ["shot.png"], "caption": "the fix"}), &tx).await;
             assert_eq!((out.as_str(), err), ("published shot.png", false));
-            assert_eq!(
-                rx.try_recv().unwrap(),
-                EngineEvent::RunOpened {
-                    run: "run_1".into()
-                }
-            );
-            ev.publish(
-                Path::new("/repo"),
-                &serde_json::json!({"files": ["diff.txt"]}),
-                &tx,
-            )
-            .await;
+            assert_eq!(rx.try_recv().unwrap(), EngineEvent::RunOpened { run: "run_1".into() });
+            ev.publish(Path::new("/repo"), &serde_json::json!({"files": ["diff.txt"]}), &tx).await;
             assert!(rx.try_recv().is_err(), "the run is logged once");
-            let (out, err) = ev
-                .publish(
-                    Path::new("/repo"),
-                    &serde_json::json!({"paths": ["x"]}),
-                    &tx,
-                )
-                .await;
+            let (out, err) = ev.publish(Path::new("/repo"), &serde_json::json!({"paths": ["x"]}), &tx).await;
             assert!(err && out.starts_with("invalid input for publish"), "{out}");
         });
         let asked = asked.lock().unwrap();
-        assert_eq!(
-            (asked[0].run.as_deref(), asked[1].run.as_deref()),
-            (None, Some("run_1"))
-        );
-        assert_eq!(
-            (
-                asked[0].session_id.as_str(),
-                asked[0].caption.as_deref(),
-                asked[0].root.as_path()
-            ),
-            ("s-1", Some("the fix"), Path::new("/repo"))
-        );
-        assert_eq!(
-            asked[0].producer, producer,
-            "R-EVID-2: each publish carries what did the work"
-        );
+        assert_eq!((asked[0].run.as_deref(), asked[1].run.as_deref()), (None, Some("run_1")));
+        assert_eq!((asked[0].session_id.as_str(), asked[0].caption.as_deref(), asked[0].root.as_path()), ("s-1", Some("the fix"), Path::new("/repo")));
+        assert_eq!(asked[0].producer, producer, "R-EVID-2: each publish carries what did the work");
     }
 }

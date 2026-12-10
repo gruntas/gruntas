@@ -144,10 +144,7 @@ impl Source for Claude {
     fn parents(&self, _env: Env, refs: &[Ref]) -> std::collections::HashMap<String, String> {
         refs.iter()
             .filter_map(|r| {
-                let mut parts = Path::new(&r.path)
-                    .components()
-                    .rev()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned());
+                let mut parts = Path::new(&r.path).components().rev().map(|c| c.as_os_str().to_string_lossy().into_owned());
                 let (_file, dir, session) = (parts.next()?, parts.next()?, parts.next()?);
                 (dir == SUBAGENTS_DIR).then(|| (r.id.clone(), session))
             })
@@ -166,10 +163,7 @@ impl Source for Claude {
 pub fn messages_from(file: &mut std::fs::File, from: u64) -> Result<Vec<Message>, ImportError> {
     let mut b = Builder::default();
     let size = file.metadata()?.len();
-    read_jsonl(file, JsonlCursor { offset: from, size }, |n, raw| {
-        b.line(n, raw)
-    })
-    .map_err(|e| context(e, "claude"))?;
+    read_jsonl(file, JsonlCursor { offset: from, size }, |n, raw| b.line(n, raw)).map_err(|e| context(e, "claude"))?;
     Ok(b.messages)
 }
 
@@ -356,11 +350,7 @@ impl TokenUsage {
     fn from(v: &Value) -> TokenUsage {
         let n = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
         let output = n("output_tokens");
-        let thinking = v
-            .pointer("/output_tokens_details/thinking_tokens")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .clamp(0, output.max(0));
+        let thinking = v.pointer("/output_tokens_details/thinking_tokens").and_then(Value::as_i64).unwrap_or(0).clamp(0, output.max(0));
         TokenUsage {
             input: n("input_tokens"),
             output: output - thinking,
@@ -378,8 +368,7 @@ impl TokenUsage {
         t.cost_reasoning += self.reasoning;
         t.cost_cache_read += self.cache_read;
         t.cost_cache_write += self.cache_write;
-        t.cost_total +=
-            self.input + self.output + self.reasoning + self.cache_read + self.cache_write;
+        t.cost_total += self.input + self.output + self.reasoning + self.cache_read + self.cache_write;
     }
 }
 
@@ -501,10 +490,7 @@ impl Builder {
             ..TurnCandidate::default()
         });
         self.messages.push(msg);
-        self.usages.push((
-            l.message.as_ref().map(|m| m.id.clone()).unwrap_or_default(),
-            usage,
-        ));
+        self.usages.push((l.message.as_ref().map(|m| m.id.clone()).unwrap_or_default(), usage));
     }
 
     /// The line's uuid, or one synthesised from the ref and line number. A
@@ -685,15 +671,8 @@ impl Builder {
                 // streams: a message is counted once, at its largest.
                 let mut calls: Vec<(&str, TokenUsage)> = Vec::new();
                 for (id, u) in self.usages.iter().take(span.end).skip(span.start) {
-                    match calls
-                        .iter_mut()
-                        .find(|(seen, _)| !id.is_empty() && *seen == id.as_str())
-                    {
-                        Some((_, best))
-                            if u.output + u.reasoning > best.output + best.reasoning =>
-                        {
-                            *best = *u
-                        }
+                    match calls.iter_mut().find(|(seen, _)| !id.is_empty() && *seen == id.as_str()) {
+                        Some((_, best)) if u.output + u.reasoning > best.output + best.reasoning => *best = *u,
                         Some(_) => {}
                         None => calls.push((id, *u)),
                     }
@@ -853,7 +832,10 @@ mod tests {
     const PROMPTS: usize = 3;
     /// Hand-counted lines in the main fixture.
     const LINES: usize = 34;
-    const TESTDATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/claude");
+    const TESTDATA: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testdata/claude"
+    );
 
     /// testdata materialised in a temp dir: a home with the transcripts, a
     /// git checkout for them to have run in, and a plain directory. The paths
@@ -1154,11 +1136,7 @@ mod tests {
             assert_eq!((t.cost_reasoning, t.cost_usd_micros), (0, None));
             assert_eq!(
                 t.cost_total,
-                t.cost_input
-                    + t.cost_output
-                    + t.cost_reasoning
-                    + t.cost_cache_read
-                    + t.cost_cache_write
+                t.cost_input + t.cost_output + t.cost_reasoning + t.cost_cache_read + t.cost_cache_write
             );
             (got.input, got.output, got.cache_read, got.cache_write) = (
                 got.input + t.cost_input,
@@ -1477,10 +1455,8 @@ mod tests {
     }
 
     fn open_store(name: &str) -> (PathBuf, rusqlite::Connection) {
-        let home = std::env::temp_dir().join(format!(
-            "gruntas-claude-store-{name}-{}",
-            std::process::id()
-        ));
+        let home =
+            std::env::temp_dir().join(format!("gruntas-claude-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let h = home.display().to_string();
@@ -1595,18 +1571,10 @@ mod tests {
         let slug = dir.join("home/.claude/projects/-work");
         std::fs::create_dir_all(&slug).unwrap();
         std::fs::create_dir_all(dir.join("home/work")).unwrap();
-        let home = dir
-            .join("home")
-            .canonicalize()
-            .unwrap()
-            .display()
-            .to_string();
+        let home = dir.join("home").canonicalize().unwrap().display().to_string();
         let cwd = format!("{home}/work");
         let sid = "55555555-5555-4555-8555-555555555555";
-        let line = |kind: &str, uuid: &str, message: Value| {
-            json!({ "type": kind, "uuid": uuid, "sessionId": sid, "cwd": cwd, "message": message })
-                .to_string()
-        };
+        let line = |kind: &str, uuid: &str, message: Value| json!({ "type": kind, "uuid": uuid, "sessionId": sid, "cwd": cwd, "message": message }).to_string();
         let asst = |model: &str, id: &str| json!({ "id": id, "role": "assistant", "model": model, "content": [{ "type": "text", "text": "ok" }], "usage": { "input_tokens": 1, "output_tokens": 1 } });
         let body = [
             line("user", "u1", json!({ "role": "user", "content": "first" })),
@@ -1617,35 +1585,13 @@ mod tests {
         ]
         .join("\n");
         std::fs::write(slug.join(format!("{sid}.jsonl")), body + "\n").unwrap();
-        let env = move |k: &str| {
-            if k == "HOME" {
-                home.clone()
-            } else {
-                String::new()
-            }
-        };
+        let env = move |k: &str| if k == "HOME" { home.clone() } else { String::new() };
         let r = Claude.discover(&env).unwrap().into_iter().next().unwrap();
         let (th, _, _) = Claude.read(&env, &r, "").unwrap();
         assert_eq!(th.turns.len(), 2);
-        let links: Vec<(Option<i64>, &str)> = th
-            .messages
-            .iter()
-            .map(|m| (m.turn_seq, m.model.as_str()))
-            .collect();
-        assert_eq!(
-            links,
-            vec![
-                (Some(0), ""),
-                (Some(0), "claude-opus-5"),
-                (Some(1), ""),
-                (Some(1), "claude-sonnet-5"),
-                (Some(1), "<synthetic>")
-            ]
-        );
-        assert_eq!(
-            th.session.model, "claude-sonnet-5",
-            "a synthetic line names no session model"
-        );
+        let links: Vec<(Option<i64>, &str)> = th.messages.iter().map(|m| (m.turn_seq, m.model.as_str())).collect();
+        assert_eq!(links, vec![(Some(0), ""), (Some(0), "claude-opus-5"), (Some(1), ""), (Some(1), "claude-sonnet-5"), (Some(1), "<synthetic>")]);
+        assert_eq!(th.session.model, "claude-sonnet-5", "a synthetic line names no session model");
         // msg_2 streams as two more lines of one call: counted once, at its end.
         let more = [
             line("assistant", "a4", json!({ "id": "msg_2", "role": "assistant", "model": "claude-sonnet-5", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }], "usage": { "input_tokens": 1, "output_tokens": 40, "output_tokens_details": { "thinking_tokens": 30 } } })),
@@ -1657,11 +1603,7 @@ mod tests {
         std::fs::write(&path, body).unwrap();
         let (th, _, _) = Claude.read(&env, &r, "").unwrap();
         let t = &th.turns[1];
-        assert_eq!(
-            (t.cost_input, t.cost_output, t.cost_reasoning),
-            (1 + 1, 1 + 10, 30),
-            "msg_2 once at 40 (30 thinking), msg_3 once"
-        );
+        assert_eq!((t.cost_input, t.cost_output, t.cost_reasoning), (1 + 1, 1 + 10, 30), "msg_2 once at 40 (30 thinking), msg_3 once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

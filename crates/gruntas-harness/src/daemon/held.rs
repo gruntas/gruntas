@@ -34,7 +34,7 @@ use super::lists::Store;
 use crate::protocol::Attendance;
 use gruntas_client::lists::{Choice, DecisionState, Resolution};
 use gruntas_client::permission::{self, Prompt};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -52,34 +52,13 @@ const NO_PROJECT: &str = "local";
 /// decision's id; none when it is off or the tool is never held. `attendance`
 /// and `repository` are the session's registration's.
 #[allow(clippy::too_many_arguments)]
-pub fn open(
-    dir: &Path,
-    sessions: &Path,
-    session: &str,
-    tool: &str,
-    input: &Value,
-    attendance: Option<Attendance>,
-    repository: Option<&str>,
-    now: jiff::Timestamp,
-) -> Result<Option<String>, String> {
+pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Value, attendance: Option<Attendance>, repository: Option<&str>, now: jiff::Timestamp) -> Result<Option<String>, String> {
     if crate::sync::remote::permission_prompts(sessions) == "off" {
         return Ok(None);
     }
-    let Some(prompt) = Prompt::new(
-        session,
-        tool,
-        input,
-        attendance != Some(Attendance::Unattended),
-    ) else {
-        return Ok(None);
-    };
-    let project = repository
-        .and_then(gruntas_client::presence::normalise_origin)
-        .unwrap_or_else(|| NO_PROJECT.into());
-    let held = Store::update(dir, now, |s| {
-        s.hold(session, &project, prompt, now, gruntas_store::new_id)
-            .map(|d| d.id.clone())
-    });
+    let Some(prompt) = Prompt::new(session, tool, input, attendance != Some(Attendance::Unattended)) else { return Ok(None) };
+    let project = repository.and_then(gruntas_client::presence::normalise_origin).unwrap_or_else(|| NO_PROJECT.into());
+    let held = Store::update(dir, now, |s| s.hold(session, &project, prompt, now, gruntas_store::new_id).map(|d| d.id.clone()));
     match held {
         Ok(Ok(id)) => Ok(Some(id)),
         Ok(Err(r)) => Err(r.to_string()),
@@ -90,29 +69,13 @@ pub fn open(
 /// `session`'s open held prompts withdrawn, those for the call `call`
 /// names (`permission::call_key`), or all: the session's own dialog
 /// answered them. Their ids.
-pub fn withdraw(
-    dir: &Path,
-    session: &str,
-    call: Option<&str>,
-    now: jiff::Timestamp,
-) -> Vec<String> {
+pub fn withdraw(dir: &Path, session: &str, call: Option<&str>, now: jiff::Timestamp) -> Vec<String> {
     // Read first: most calls' ends withdraw nothing, and write nothing.
-    let any = Store::read(dir, now).map_or(true, |s| {
-        s.decisions().iter().any(|d| {
-            d.opened_by == session
-                && d.state == DecisionState::Open
-                && d.permission
-                    .as_ref()
-                    .is_some_and(|p| call.is_none_or(|c| p.call == c))
-        })
-    });
+    let any = Store::read(dir, now).map_or(true, |s| s.decisions().iter().any(|d| d.opened_by == session && d.state == DecisionState::Open && d.permission.as_ref().is_some_and(|p| call.is_none_or(|c| p.call == c))));
     if !any {
         return Vec::new();
     }
-    Store::update(dir, now, |s| Ok(s.withdraw_held(session, call, now)))
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
+    Store::update(dir, now, |s| Ok(s.withdraw_held(session, call, now))).ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// What a held prompt's hook returns.
@@ -147,16 +110,9 @@ pub fn wait(dir: &Path, id: &str, until: Instant, poll: Duration, stop: &AtomicB
         let now = jiff::Timestamp::now();
         let last = stop.load(Ordering::Relaxed) || Instant::now() >= until;
         let look = |s: &mut Store| -> Result<Option<Held>, gruntas_client::lists::Refusal> {
-            let Some(d) = s.decision(id) else {
-                return Ok(Some(Held::Nothing));
-            };
+            let Some(d) = s.decision(id) else { return Ok(Some(Held::Nothing)) };
             let held = match (d.state, d.answer.as_ref().map(|a| &a.choice)) {
-                (DecisionState::Answered, Some(Choice::Option(o)))
-                    if o == permission::ALLOW
-                        && d.permission.as_ref().is_some_and(|p| !p.deny_only) =>
-                {
-                    Held::Allow
-                }
+                (DecisionState::Answered, Some(Choice::Option(o))) if o == permission::ALLOW && d.permission.as_ref().is_some_and(|p| !p.deny_only) => Held::Allow,
                 (DecisionState::Answered, Some(Choice::Option(_))) => Held::Deny,
                 (DecisionState::Open, _) if !last => return Ok(None),
                 (DecisionState::Open, _) => {
@@ -169,11 +125,7 @@ pub fn wait(dir: &Path, id: &str, until: Instant, poll: Duration, stop: &AtomicB
             Ok(Some(held))
         };
         // Read without the lock while nothing changes; written under it.
-        let open = !last
-            && Store::read(dir, now).is_ok_and(|s| {
-                s.decision(id)
-                    .is_some_and(|d| d.state == DecisionState::Open)
-            });
+        let open = !last && Store::read(dir, now).is_ok_and(|s| s.decision(id).is_some_and(|d| d.state == DecisionState::Open));
         if !open {
             match Store::update(dir, now, look) {
                 Ok(Ok(Some(held))) => return held,

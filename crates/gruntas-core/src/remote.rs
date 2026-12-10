@@ -45,10 +45,7 @@ const ADDS: [(Remote, &[&str]); 4] = [
     (Remote::Answer, &["lists", "decide", "ring", "showDecision"]),
     // `continue`: a `take` from the synced log, its host asleep (central
     // state D18).
-    (
-        Remote::Steer,
-        &["message", "interrupt", "continue", "assistantRequest"],
-    ),
+    (Remote::Steer, &["message", "interrupt", "continue", "assistantRequest"]),
     (Remote::Full, &["read", "changes", "ledger"]),
 ];
 
@@ -62,24 +59,13 @@ impl Remote {
 
     pub fn parse(s: &str) -> Result<Remote, String> {
         let s = s.trim();
-        Remote::ALL
-            .into_iter()
-            .find(|r| r.name() == s)
-            .ok_or_else(|| {
-                format!(
-                    "{:?} is not a remote setting — use {}",
-                    s.escape_debug().to_string(),
-                    Remote::NAMES.join(", ")
-                )
-            })
+        Remote::ALL.into_iter().find(|r| r.name() == s).ok_or_else(|| format!("{:?} is not a remote setting — use {}", s.escape_debug().to_string(), Remote::NAMES.join(", ")))
     }
 
     /// The lowest level that takes `command` from a browser; none for a
     /// command a browser never sends.
     pub fn needed(command: &str) -> Option<Remote> {
-        ADDS.iter()
-            .find(|(_, adds)| adds.contains(&command))
-            .map(|(r, _)| *r)
+        ADDS.iter().find(|(_, adds)| adds.contains(&command)).map(|(r, _)| *r)
     }
 
     /// Whether a browser may send `command` here.
@@ -89,10 +75,7 @@ impl Remote {
 
     /// Every command a browser may send here, in level order.
     pub fn commands(self) -> Vec<&'static str> {
-        ADDS.iter()
-            .filter(|(r, _)| *r <= self)
-            .flat_map(|(_, adds)| adds.iter().copied())
-            .collect()
+        ADDS.iter().filter(|(r, _)| *r <= self).flat_map(|(_, adds)| adds.iter().copied()).collect()
     }
 }
 
@@ -108,12 +91,7 @@ pub enum Lowered {
 }
 
 impl Lowered {
-    pub const ALL: [Lowered; 4] = [
-        Lowered::Remote,
-        Lowered::Steer,
-        Lowered::Decide,
-        Lowered::Permissions,
-    ];
+    pub const ALL: [Lowered; 4] = [Lowered::Remote, Lowered::Steer, Lowered::Decide, Lowered::Permissions];
 
     /// Its name, as the `lower` command and the spec say it.
     pub fn name(self) -> &'static str {
@@ -163,9 +141,7 @@ impl Lowered {
     pub fn raise_with(self, value: &str) -> Option<String> {
         match self {
             Lowered::Remote => Some(format!("gruntas remote {value}")),
-            Lowered::Steer | Lowered::Decide | Lowered::Permissions => {
-                Some(format!("gruntas config set {} {value}", self.name()))
-            }
+            Lowered::Steer | Lowered::Decide | Lowered::Permissions => Some(format!("gruntas config set {} {value}", self.name())),
         }
     }
 }

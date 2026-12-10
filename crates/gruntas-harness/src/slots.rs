@@ -32,11 +32,7 @@ pub const RETRY: Duration = Duration::from_millis(250);
 /// listens and the slots are. Only named here; `Pool` makes it when a slot
 /// is first taken.
 pub fn runtime_dir(env: &dyn Fn(&str) -> String) -> PathBuf {
-    let absolute = |k: &str| {
-        Some(env(k))
-            .filter(|v| !v.is_empty() && Path::new(v).is_absolute())
-            .map(PathBuf::from)
-    };
+    let absolute = |k: &str| Some(env(k)).filter(|v| !v.is_empty() && Path::new(v).is_absolute()).map(PathBuf::from);
     if let Some(run) = absolute("XDG_RUNTIME_DIR") {
         return run.join("gruntas");
     }
@@ -81,11 +77,7 @@ impl Pool {
     /// The pool `name` under the runtime directory `runtime`, of `size`
     /// slots (at least one).
     pub fn new(runtime: PathBuf, name: &str, size: usize) -> Pool {
-        Pool {
-            runtime,
-            name: name.into(),
-            size: size.max(1),
-        }
+        Pool { runtime, name: name.into(), size: size.max(1) }
     }
 
     pub fn size(&self) -> usize {
@@ -104,8 +96,7 @@ impl Pool {
         // rules, only to make when missing: `%LOCALAPPDATA%\gruntas` before
         // its `run`.
         if let Some(parent) = self.runtime.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("{} could not be made: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("{} could not be made: {e}", parent.display()))?;
         }
         gruntas_api::home::make(&self.runtime)?;
         let dir = self.dir();
@@ -116,15 +107,11 @@ impl Pool {
             o.create(true).truncate(false).write(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-            let f = o
-                .open(&path)
-                .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+            let f = o.open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
             match f.try_lock() {
                 Ok(()) => return Ok(Some(Slot { index, _held: f })),
                 Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(format!("{} could not be locked: {e}", path.display()));
-                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
             }
         }
         Ok(None)
@@ -149,9 +136,7 @@ impl Pool {
             match f.try_lock_shared() {
                 Ok(()) => {}
                 Err(std::fs::TryLockError::WouldBlock) => held += 1,
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(format!("{} could not be locked: {e}", path.display()));
-                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
             }
         }
         Ok(held)
@@ -162,10 +147,7 @@ impl Pool {
     /// when the first try finds none (and awaited, so it can say so on a
     /// channel). Dropping the future stops the wait — an interrupted turn
     /// drops its call. Returns the slot and how long it waited.
-    pub async fn take<F: std::future::Future<Output = ()>>(
-        &self,
-        waiting: impl FnOnce(usize) -> F,
-    ) -> Result<(Slot, Duration), String> {
+    pub async fn take<F: std::future::Future<Output = ()>>(&self, waiting: impl FnOnce(usize) -> F) -> Result<(Slot, Duration), String> {
         let started = Instant::now();
         let mut waiting = Some(waiting);
         loop {
@@ -193,32 +175,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_runtime_dir_is_the_daemons_without_the_home() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map_or_else(String::new, |(_, v)| v.to_string())
-            }
-        };
-        assert_eq!(
-            runtime_dir(&env(&[
-                ("XDG_RUNTIME_DIR", "/run/user/1000"),
-                ("TMPDIR", "/var/tmp")
-            ])),
-            PathBuf::from("/run/user/1000/gruntas")
-        );
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map_or_else(String::new, |(_, v)| v.to_string());
+        assert_eq!(runtime_dir(&env(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("TMPDIR", "/var/tmp")])), PathBuf::from("/run/user/1000/gruntas"));
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        assert_eq!(
-            runtime_dir(&env(&[("TMPDIR", "/var/folders/x")])),
-            PathBuf::from(format!("/var/folders/x/gruntas-{uid}"))
-        );
-        assert_eq!(
-            runtime_dir(&env(&[("XDG_RUNTIME_DIR", "relative"), ("TMPDIR", "also")])),
-            PathBuf::from(format!("/tmp/gruntas-{uid}")),
-            "only absolute paths count"
-        );
+        assert_eq!(runtime_dir(&env(&[("TMPDIR", "/var/folders/x")])), PathBuf::from(format!("/var/folders/x/gruntas-{uid}")));
+        assert_eq!(runtime_dir(&env(&[("XDG_RUNTIME_DIR", "relative"), ("TMPDIR", "also")])), PathBuf::from(format!("/tmp/gruntas-{uid}")), "only absolute paths count");
     }
 
     /// Slice 02 (R-ALLOC-1): the occupancy a machine announces is the
@@ -235,10 +197,7 @@ mod tests {
         drop(a);
         assert_eq!(pool.in_use().unwrap(), 1);
         let c = pool.try_take().unwrap().expect("the one let go");
-        assert!(
-            pool.try_take().unwrap().is_some(),
-            "the third is still free"
-        );
+        assert!(pool.try_take().unwrap().is_some(), "the third is still free");
         drop((b, c));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -250,23 +209,14 @@ mod tests {
         let a = pool.try_take().unwrap().expect("a free slot");
         let b = pool.try_take().unwrap().expect("a second");
         assert_eq!((a.index(), b.index()), (0, 1));
-        assert!(
-            pool.try_take().unwrap().is_none(),
-            "both held, even by this process"
-        );
+        assert!(pool.try_take().unwrap().is_none(), "both held, even by this process");
         drop(a);
         assert_eq!(pool.try_take().unwrap().expect("freed on drop").index(), 0);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            assert_eq!(
-                std::fs::metadata(pool.dir()).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
+            assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(pool.dir()).unwrap().permissions().mode() & 0o777, 0o700);
         }
         let _ = std::fs::remove_dir_all(d);
     }
@@ -275,11 +225,7 @@ mod tests {
     fn a_runtime_dir_whose_parents_are_missing_is_made() {
         // As `%LOCALAPPDATA%\gruntas\run` is on a first run: `gruntas` not there yet.
         let d = dir("parents");
-        let pool = Pool::new(
-            d.join("local").join("gruntas").join("run"),
-            "build-slots",
-            1,
-        );
+        let pool = Pool::new(d.join("local").join("gruntas").join("run"), "build-slots", 1);
         assert_eq!(pool.try_take().unwrap().expect("a free slot").index(), 0);
         assert!(pool.dir().is_dir());
         let _ = std::fs::remove_dir_all(d);
@@ -291,9 +237,7 @@ mod tests {
         let d = dir("link");
         std::fs::create_dir_all(d.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(d.join("elsewhere"), d.join("build-slots")).unwrap();
-        let err = Pool::new(d.clone(), "build-slots", 1)
-            .try_take()
-            .unwrap_err();
+        let err = Pool::new(d.clone(), "build-slots", 1).try_take().unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         let _ = std::fs::remove_dir_all(d);
     }
@@ -308,22 +252,16 @@ mod tests {
             drop(held);
         });
         let said = std::sync::Mutex::new(Vec::new());
-        let (slot, waited) = pool
-            .take(|n| {
-                said.lock().unwrap().push(n);
-                async {}
-            })
-            .await
-            .unwrap();
+        let (slot, waited) = pool.take(|n| {
+            said.lock().unwrap().push(n);
+            async {}
+        }).await.unwrap();
         freer.join().unwrap();
         assert_eq!((slot.index(), said.into_inner().unwrap()), (0, vec![1]));
         assert!(waited >= Duration::from_millis(500), "{waited:?}");
         // Free from the start: no wait to tell.
         drop(slot);
-        let (_, waited) = pool
-            .take(|_| async { panic!("nothing to wait for") })
-            .await
-            .unwrap();
+        let (_, waited) = pool.take(|_| async { panic!("nothing to wait for") }).await.unwrap();
         assert!(waited < RETRY);
         let _ = std::fs::remove_dir_all(d);
     }
@@ -333,22 +271,9 @@ mod tests {
     /// killed. Run any other way it does nothing.
     #[test]
     fn holder() {
-        let Ok(runtime) = std::env::var("GRUNTAS_TEST_SLOT_HOLDER") else {
-            return;
-        };
-        let (name, size) = std::env::var("GRUNTAS_TEST_SLOT_POOL")
-            .ok()
-            .and_then(|p| {
-                Some((
-                    p.split_once(':')?.0.to_string(),
-                    p.split_once(':')?.1.parse().ok()?,
-                ))
-            })
-            .unwrap_or(("build-slots".into(), 1));
-        let _slot = Pool::new(PathBuf::from(runtime), &name, size)
-            .try_take()
-            .unwrap()
-            .expect("the slot is free");
+        let Ok(runtime) = std::env::var("GRUNTAS_TEST_SLOT_HOLDER") else { return };
+        let (name, size) = std::env::var("GRUNTAS_TEST_SLOT_POOL").ok().and_then(|p| Some((p.split_once(':')?.0.to_string(), p.split_once(':')?.1.parse().ok()?))).unwrap_or(("build-slots".into(), 1));
+        let _slot = Pool::new(PathBuf::from(runtime), &name, size).try_take().unwrap().expect("the slot is free");
         println!("\nslot-held");
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -358,12 +283,7 @@ mod tests {
     fn other_process(runtime: &Path, name: &str, size: usize) -> std::process::Child {
         use std::io::BufRead;
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "slots::tests::holder",
-                "--nocapture",
-                "--test-threads=1",
-            ])
+            .args(["--exact", "slots::tests::holder", "--nocapture", "--test-threads=1"])
             .env("GRUNTAS_TEST_SLOT_HOLDER", runtime)
             .env("GRUNTAS_TEST_SLOT_POOL", format!("{name}:{size}"))
             .stdout(std::process::Stdio::piped())
@@ -371,10 +291,7 @@ mod tests {
             .spawn()
             .unwrap();
         let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        assert!(
-            lines.any(|l| l.is_ok_and(|l| l.trim() == "slot-held")),
-            "the holder never took the slot"
-        );
+        assert!(lines.any(|l| l.is_ok_and(|l| l.trim() == "slot-held")), "the holder never took the slot");
         child
     }
 
@@ -386,33 +303,20 @@ mod tests {
         let d = dir("agents");
         let pool = Pool::new(d.clone(), "agent-slots", 2);
         let mut child = other_process(&d, "agent-slots", 2);
-        let _second = pool
-            .try_take()
-            .unwrap()
-            .expect("the second agent runs beside the other process's");
-        assert!(
-            pool.try_take().unwrap().is_none(),
-            "the third finds both held"
-        );
+        let _second = pool.try_take().unwrap().expect("the second agent runs beside the other process's");
+        assert!(pool.try_take().unwrap().is_none(), "the third finds both held");
         let ender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
             child.kill().unwrap();
             child.wait().unwrap();
         });
         let said = std::sync::Mutex::new(Vec::new());
-        let (third, waited) = pool
-            .take(|n| {
-                said.lock().unwrap().push(n);
-                async {}
-            })
-            .await
-            .unwrap();
+        let (third, waited) = pool.take(|n| {
+            said.lock().unwrap().push(n);
+            async {}
+        }).await.unwrap();
         ender.join().unwrap();
-        assert_eq!(
-            (third.index(), said.into_inner().unwrap()),
-            (0, vec![2]),
-            "the other process's slot, after a wait said once"
-        );
+        assert_eq!((third.index(), said.into_inner().unwrap()), (0, vec![2]), "the other process's slot, after a wait said once");
         assert!(waited >= Duration::from_millis(400), "{waited:?}");
         let _ = std::fs::remove_dir_all(d);
     }
@@ -422,17 +326,11 @@ mod tests {
         let d = dir("killed");
         let mut child = other_process(&d, "build-slots", 1);
         let pool = Pool::new(d.clone(), "build-slots", 1);
-        assert!(
-            pool.try_take().unwrap().is_none(),
-            "another process holds it"
-        );
+        assert!(pool.try_take().unwrap().is_none(), "another process holds it");
         child.kill().unwrap();
         child.wait().unwrap();
         // Free as soon as the process is gone: no timeout, no stale file.
-        assert_eq!(
-            pool.try_take().unwrap().expect("freed by the kill").index(),
-            0
-        );
+        assert_eq!(pool.try_take().unwrap().expect("freed by the kill").index(), 0);
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -45,24 +45,14 @@ impl Api for Wasm {
             .iter()
             .map(|w| {
                 let bytes = field(&w, "bytes");
-                (
-                    field(&w, "slot").as_string().unwrap(),
-                    (!bytes.is_null()).then(|| bytes.unchecked_into::<Uint8Array>().to_vec()),
-                )
+                (field(&w, "slot").as_string().unwrap(), (!bytes.is_null()).then(|| bytes.unchecked_into::<Uint8Array>().to_vec()))
             })
             .collect()
     }
     fn state(&mut self) -> Result<Value, String> {
         self.0.state().map(json).map_err(words)
     }
-    fn pair_start(
-        &mut self,
-        name: &str,
-        os: &str,
-        user: &str,
-        a: &str,
-        code: &str,
-    ) -> Result<Vec<u8>, String> {
+    fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
         self.0.pair_start(name, os, user, a, code).map_err(words)
     }
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
@@ -79,16 +69,10 @@ impl Api for Wasm {
     }
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
         let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
-        self.0
-            .adopt_device_list(to_js(&list))
-            .map(json)
-            .map_err(words)
+        self.0.adopt_device_list(to_js(&list)).map(json).map_err(words)
     }
     fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String> {
-        self.0
-            .adopt_key_generation(to_js(&wraps))
-            .map(json)
-            .map_err(words)
+        self.0.adopt_key_generation(to_js(&wraps)).map(json).map_err(words)
     }
     fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String> {
         self.0.open_presence(host, sealed).map(json).map_err(words)
@@ -97,144 +81,49 @@ impl Api for Wasm {
         self.0.open_board(host, sealed).map(json).map_err(words)
     }
     fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
-        self.0
-            .open_answer(command, host, sealed)
-            .map(json)
-            .map_err(words)
+        self.0.open_answer(command, host, sealed).map(json).map_err(words)
     }
-    fn open_answer_record(
-        &mut self,
-        command: &str,
-        host: &str,
-        sealed: &[u8],
-    ) -> Result<Value, String> {
-        self.0
-            .open_answer_record(command, host, sealed)
-            .map(json)
-            .map_err(words)
+    fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String> {
+        self.0.open_answer_record(command, host, sealed).map(json).map_err(words)
     }
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String> {
-        self.0
-            .sign_request(method, target, now as f64)
-            .map(json)
-            .map_err(words)
+        self.0.sign_request(method, target, now as f64).map(json).map_err(words)
     }
-    fn sign_telegram_binding(
-        &mut self,
-        user: &str,
-        init_data: &str,
-        now: i64,
-    ) -> Result<Value, String> {
-        self.0
-            .sign_telegram_binding(user, init_data, now as f64)
-            .map(json)
-            .map_err(words)
+    fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_telegram_binding(user, init_data, now as f64).map(json).map_err(words)
     }
-    fn seal_host_command(
-        &mut self,
-        user: &str,
-        to: &str,
-        command: Value,
-        now: i64,
-    ) -> Result<Value, String> {
-        self.0
-            .seal_host_command(user, to, to_js(&command), now as f64)
-            .map(json)
-            .map_err(words)
+    fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
+        self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
     }
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String> {
         let mut copy = seed.to_vec();
-        let r = self
-            .0
-            .approve(&mut copy, to_js(&act), epoch as f64)
-            .map(json)
-            .map_err(words);
+        let r = self.0.approve(&mut copy, to_js(&act), epoch as f64).map(json).map_err(words);
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String> {
         let mut copy = seed.to_vec();
-        let r = self
-            .0
-            .publish_approval_key(user, &mut copy)
-            .map(json)
-            .map_err(words);
+        let r = self.0.publish_approval_key(user, &mut copy).map(json).map_err(words);
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
-    fn record_write(
-        &mut self,
-        user: &str,
-        sealed: Option<&[u8]>,
-        revision: u64,
-        write: Value,
-        seed: &[u8],
-        now: i64,
-    ) -> Result<Value, String> {
+    fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String> {
         let mut copy = seed.to_vec();
-        let r = self
-            .0
-            .record_write(
-                user,
-                sealed.map(<[u8]>::to_vec),
-                revision as f64,
-                to_js(&write),
-                &mut copy,
-                now as f64,
-            )
-            .map(json)
-            .map_err(words);
+        let r = self.0.record_write(user, sealed.map(<[u8]>::to_vec), revision as f64, to_js(&write), &mut copy, now as f64).map(json).map_err(words);
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
-    fn permission_input_hash(
-        &self,
-        session: &str,
-        tool: &str,
-        input: Value,
-    ) -> Result<String, String> {
-        self.0
-            .permission_input_hash(session, tool, to_js(&input))
-            .map_err(words)
+    fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String> {
+        self.0.permission_input_hash(session, tool, to_js(&input)).map_err(words)
     }
-    fn approval_key_put(
-        &mut self,
-        user: &str,
-        seed: &[u8],
-        record: Option<(&[u8], u64)>,
-    ) -> Result<Value, String> {
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String> {
         let mut copy = seed.to_vec();
-        let r = self
-            .0
-            .approval_key_put(
-                user,
-                &mut copy,
-                record.map(|(b, _)| b.to_vec()),
-                record.map_or(0, |(_, r)| r) as f64,
-                common::NOW as f64,
-            )
-            .map(json)
-            .map_err(words);
+        let r = self.0.approval_key_put(user, &mut copy, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, common::NOW as f64).map(json).map_err(words);
         assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
         r
     }
-    fn open_assistant(
-        &mut self,
-        user: &str,
-        record: Option<(&[u8], u64)>,
-        notebook: Option<(&[u8], u64)>,
-    ) -> Result<Value, String> {
-        self.0
-            .open_assistant(
-                user,
-                record.map(|(b, _)| b.to_vec()),
-                record.map_or(0, |(_, r)| r) as f64,
-                notebook.map(|(b, _)| b.to_vec()),
-                notebook.map_or(0, |(_, r)| r) as f64,
-                common::NOW as f64,
-            )
-            .map(json)
-            .map_err(words)
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
+        self.0.open_assistant(user, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, notebook.map(|(b, _)| b.to_vec()), notebook.map_or(0, |(_, r)| r) as f64, common::NOW as f64).map(json).map_err(words)
     }
     fn lock(&mut self) {
         self.0.lock()
@@ -242,8 +131,7 @@ impl Api for Wasm {
 }
 
 fn to_js<T: serde::Serialize>(v: &T) -> JsValue {
-    v.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .unwrap()
+    v.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).unwrap()
 }
 
 macro_rules! scenarios {

@@ -91,14 +91,7 @@ impl SseParser {
             return None;
         }
         self.has_data = false;
-        Some(SseEvent {
-            event: if event.is_empty() {
-                "message".into()
-            } else {
-                event
-            },
-            data: std::mem::take(&mut self.data),
-        })
+        Some(SseEvent { event: if event.is_empty() { "message".into() } else { event }, data: std::mem::take(&mut self.data) })
     }
 }
 
@@ -111,40 +104,18 @@ mod tests {
         let stream = "event: ping\r\ndata: {}\r\n\r\n: a comment\nevent: a\ndata: one\ndata: two\n\nevent: b\rdata:x\r\rdata: ą\n\n";
         let whole = SseParser::default().push(stream.as_bytes());
         let want = vec![
-            SseEvent {
-                event: "ping".into(),
-                data: "{}".into(),
-            },
-            SseEvent {
-                event: "a".into(),
-                data: "one\ntwo".into(),
-            },
-            SseEvent {
-                event: "b".into(),
-                data: "x".into(),
-            },
-            SseEvent {
-                event: "message".into(),
-                data: "ą".into(),
-            },
+            SseEvent { event: "ping".into(), data: "{}".into() },
+            SseEvent { event: "a".into(), data: "one\ntwo".into() },
+            SseEvent { event: "b".into(), data: "x".into() },
+            SseEvent { event: "message".into(), data: "ą".into() },
         ];
         assert_eq!(whole, want);
         // A byte at a time: through the middle of \r\n and of ą.
         let mut p = SseParser::default();
-        let bytewise: Vec<SseEvent> = stream
-            .as_bytes()
-            .iter()
-            .flat_map(|b| p.push(&[*b]))
-            .collect();
+        let bytewise: Vec<SseEvent> = stream.as_bytes().iter().flat_map(|b| p.push(&[*b])).collect();
         assert_eq!(bytewise, want);
         let mut p = SseParser::default();
         assert!(p.push(b"event: last\ndata: tail").is_empty());
-        assert_eq!(
-            p.finish(),
-            Some(SseEvent {
-                event: "last".into(),
-                data: "tail".into()
-            })
-        );
+        assert_eq!(p.finish(), Some(SseEvent { event: "last".into(), data: "tail".into() }));
     }
 }

@@ -11,9 +11,7 @@
 
 #![cfg(unix)]
 
-use gruntas_client::presence::{
-    AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, Slots,
-};
+use gruntas_client::presence::{AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, Slots};
 use gruntas_client::protocol::ModelRef;
 use gruntas_harness::sync::handoff::{self, Bundle};
 use gruntas_harness::sync::placement::{self, Ask, Candidate, Failure, Pick};
@@ -23,60 +21,23 @@ use std::path::{Path, PathBuf};
 const ORIGIN: &str = "github.com/acme/app";
 
 fn scratch(name: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("gruntas-alloc-e2e-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("gruntas-alloc-e2e-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// A machine as its announcement says, with `in_use` of its 3 build slots
 /// taken.
 fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
-    let capacity = Capacity {
-        cores: 8,
-        load_1m: 0.5,
-        free_memory: 16 << 30,
-        build_slots: Slots {
-            in_use: builds_in_use,
-            total: 3,
-        },
-        agent_slots: Slots {
-            in_use: 0,
-            total: 8,
-        },
-    };
-    let instance = AnnouncedInstance {
-        name: "anthropic".into(),
-        kind: "anthropic".into(),
-        ready: true,
-        state: "ready".into(),
-        fix: None,
-        models: vec!["claude-opus-5-5".into()],
-        limit: None,
-    };
+    let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: builds_in_use, total: 3 }, agent_slots: Slots { in_use: 0, total: 8 } };
+    let instance = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None };
     let announcement = Announcement {
         device: format!("{name}-id"),
         name: name.into(),
@@ -87,24 +48,15 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
         directories: vec![format!("/{name}/app")],
         sessions: Vec::new(),
         capacity: Some(capacity),
-        repositories: vec![AnnouncedRepository {
-            directory: format!("/{name}/app"),
-            origin: ORIGIN.into(),
-        }],
+        repositories: vec![AnnouncedRepository { directory: format!("/{name}/app"), origin: ORIGIN.into() }],
         accepting: true,
         not_accepting_reason: None,
         steer: None,
-        form: None,
-        capabilities: Vec::new(),
+        form: None, capabilities: Vec::new(),
         assistant_record: 0,
         teammates: None,
     };
-    Candidate {
-        announcement,
-        online: true,
-        here,
-        placed_recently: 0,
-    }
+    Candidate { announcement, online: true, here, placed_recently: 0 }
 }
 
 /// Slice 10: with A's build slots full the task goes to B, from A's exact
@@ -112,22 +64,11 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
 /// untouched.
 #[test]
 fn alloc_10_with_this_machine_busy_the_task_runs_on_the_other_and_lands_here() {
-    let model = ModelRef {
-        instance: "anthropic".into(),
-        model: "claude-opus-5-5".into(),
-    };
-    let ask = Ask {
-        origin: ORIGIN,
-        clone_url: "https://github.com/acme/app.git",
-        model: &model,
-        host: None,
-    };
+    let model = ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() };
+    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None };
     let choice = placement::choose(&[machine("a", true, 3), machine("b", false, 0)], &ask).unwrap();
     assert_eq!(choice.picks[0], Pick::There(1));
-    assert_eq!(
-        choice.why,
-        "this machine is busy (3 of 3 build slots in use)"
-    );
+    assert_eq!(choice.why, "this machine is busy (3 of 3 build slots in use)");
 
     let root = scratch("ci");
     let seed = root.join("seed");
@@ -148,46 +89,19 @@ fn alloc_10_with_this_machine_busy_the_task_runs_on_the_other_and_lands_here() {
     let head = git(&a, &["rev-parse", "HEAD"]);
 
     let session = "0190f3c2-0000-7000-8000-00000000000a";
-    let job = Bundle::decode(
-        &handoff::pack_job(&a, session, "add fixed.rs")
-            .unwrap()
-            .encode(),
-        session,
-    )
-    .unwrap();
+    let job = Bundle::decode(&handoff::pack_job(&a, session, "add fixed.rs").unwrap().encode(), session).unwrap();
     let on_b = handoff::apply_job(&job, &b, &root.join("b-worktrees")).unwrap();
     let wt = on_b.applied.worktree.path.clone();
-    assert_eq!(
-        std::fs::read_to_string(wt.join("lib.rs")).unwrap(),
-        "fn a() {}\nfn uncommitted() {}\n",
-        "B starts from A's exact state"
-    );
+    assert_eq!(std::fs::read_to_string(wt.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B starts from A's exact state");
     assert!(wt.join("unpushed.rs").exists());
     std::fs::write(wt.join("fixed.rs"), "fn fixed() {}\n").unwrap();
 
     let child = "0190f3c2-0000-7000-8000-00000000000b";
-    let result = Bundle::decode(
-        &handoff::pack_result(&wt, &on_b.snapshot, child)
-            .unwrap()
-            .encode(),
-        child,
-    )
-    .unwrap();
+    let result = Bundle::decode(&handoff::pack_result(&wt, &on_b.snapshot, child).unwrap().encode(), child).unwrap();
     let (_, landed) = handoff::apply_result(&job, &result, &a, &root.join("a-worktrees")).unwrap();
-    assert!(
-        matches!(&landed, Applied::Applied(files) if files == &["fixed.rs".to_string()]),
-        "{landed:?}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(a.join("fixed.rs")).unwrap(),
-        "fn fixed() {}\n",
-        "B's change is in A's working tree"
-    );
-    assert_eq!(
-        std::fs::read_to_string(a.join("lib.rs")).unwrap(),
-        "fn a() {}\nfn uncommitted() {}\n",
-        "A's own uncommitted change is kept"
-    );
+    assert!(matches!(&landed, Applied::Applied(files) if files == &["fixed.rs".to_string()]), "{landed:?}");
+    assert_eq!(std::fs::read_to_string(a.join("fixed.rs")).unwrap(), "fn fixed() {}\n", "B's change is in A's working tree");
+    assert_eq!(std::fs::read_to_string(a.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "A's own uncommitted change is kept");
     assert_eq!(git(&a, &["rev-parse", "HEAD"]), head);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -196,35 +110,9 @@ fn alloc_10_with_this_machine_busy_the_task_runs_on_the_other_and_lands_here() {
 /// move to, once; a machine dropping mid-run fails with the message.
 #[test]
 fn alloc_10_a_refusal_moves_on_once_and_a_dropped_machine_fails_plainly() {
-    let model = ModelRef {
-        instance: "anthropic".into(),
-        model: "claude-opus-5-5".into(),
-    };
-    let ask = Ask {
-        origin: ORIGIN,
-        clone_url: "https://github.com/acme/app.git",
-        model: &model,
-        host: None,
-    };
-    let choice = placement::choose(
-        &[
-            machine("a", true, 3),
-            machine("b", false, 0),
-            machine("c", false, 1),
-        ],
-        &ask,
-    )
-    .unwrap();
-    assert_eq!(
-        choice.picks,
-        [Pick::There(1), Pick::There(2), Pick::Here],
-        "B, then C once, then here"
-    );
-    assert_eq!(
-        Failure::Offline {
-            machine: "b".into()
-        }
-        .to_string(),
-        "b went offline mid-task; its work is in a worktree there."
-    );
+    let model = ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() };
+    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None };
+    let choice = placement::choose(&[machine("a", true, 3), machine("b", false, 0), machine("c", false, 1)], &ask).unwrap();
+    assert_eq!(choice.picks, [Pick::There(1), Pick::There(2), Pick::Here], "B, then C once, then here");
+    assert_eq!(Failure::Offline { machine: "b".into() }.to_string(), "b went offline mid-task; its work is in a worktree there.");
 }

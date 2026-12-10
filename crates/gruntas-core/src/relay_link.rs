@@ -33,9 +33,7 @@
 //! the connection closed (crypto.md → the end of a stream).
 
 use crate::e2e::{self, Direction, Error, Opener, Sealer, SessionKey};
-use crate::protocol::frame::{
-    ENC_XCHACHA20_POLY1305, HEADER, KIND_BATCH, KIND_FRAME, KIND_ROUTED, V,
-};
+use crate::protocol::frame::{ENC_XCHACHA20_POLY1305, HEADER, KIND_BATCH, KIND_FRAME, KIND_ROUTED, V};
 use std::collections::HashMap;
 
 /// The flags byte's bit saying a chain ends with this message.
@@ -68,10 +66,7 @@ fn split(bytes: &[u8]) -> Result<([u8; HEADER], &[u8]), Error> {
     if bytes.len() < HEADER {
         return Err(err("an envelope shorter than its header"));
     }
-    Ok((
-        bytes[..HEADER].try_into().expect("the header"),
-        &bytes[HEADER..],
-    ))
+    Ok((bytes[..HEADER].try_into().expect("the header"), &bytes[HEADER..]))
 }
 
 fn seq_of(h: &[u8; HEADER]) -> u64 {
@@ -80,10 +75,7 @@ fn seq_of(h: &[u8; HEADER]) -> u64 {
 
 fn check(h: &[u8; HEADER], kind: u8, session: &[u8; 16]) -> Result<(), Error> {
     if h[0] != V || h[1] != kind || h[3] != ENC_XCHACHA20_POLY1305 || &h[4..20] != session {
-        return Err(err(format!(
-            "an envelope of kind {} for another session, kind or encryption, where a sealed kind {kind} of this session belongs",
-            h[1]
-        )));
+        return Err(err(format!("an envelope of kind {} for another session, kind or encryption, where a sealed kind {kind} of this session belongs", h[1])));
     }
     Ok(())
 }
@@ -97,13 +89,8 @@ fn seal(sealer: &mut Sealer, h: [u8; HEADER], flags: u8, body: &[u8]) -> Result<
 #[derive(Debug, PartialEq)]
 pub enum Inbound {
     /// A new viewer said hello: answer with `HostLink::welcome`.
-    Hello {
-        body: Vec<u8>,
-    },
-    Frame {
-        body: Vec<u8>,
-        last: bool,
-    },
+    Hello { body: Vec<u8> },
+    Frame { body: Vec<u8>, last: bool },
 }
 
 struct Chain {
@@ -130,14 +117,7 @@ impl HostLink {
     /// A fresh stream: 16 random bytes, its batches numbered from 1.
     pub fn new(key: &SessionKey, session: [u8; 16]) -> HostLink {
         let stream = e2e::random();
-        HostLink {
-            key: key.clone(),
-            session,
-            stream,
-            batches: Sealer::new(key, session, Direction::HostToClient, stream),
-            viewers: HashMap::new(),
-            challenges: Default::default(),
-        }
+        HostLink { key: key.clone(), session, stream, batches: Sealer::new(key, session, Direction::HostToClient, stream), viewers: HashMap::new(), challenges: Default::default() }
     }
 
     pub fn stream(&self) -> [u8; 16] {
@@ -161,12 +141,7 @@ impl HostLink {
     /// The next batch of the stream, as the envelope to send. `last` ends it.
     pub fn batch(&mut self, body: &[u8], last: bool) -> Result<Vec<u8>, Error> {
         let seq = self.batches.next_counter() + 1;
-        seal(
-            &mut self.batches,
-            header(KIND_BATCH, &self.session, seq),
-            if last { FINAL } else { 0 },
-            body,
-        )
+        seal(&mut self.batches, header(KIND_BATCH, &self.session, seq), if last { FINAL } else { 0 }, body)
     }
 
     /// Opens what the relay routed from viewer `link` (the routed
@@ -176,41 +151,21 @@ impl HostLink {
         check(&h, KIND_FRAME, &self.session)?;
         if let Some(chain) = self.viewers.get_mut(&link) {
             let plain = chain.frames.open(&h, sealed)?;
-            let (flags, body) = plain
-                .split_first()
-                .ok_or_else(|| err("an empty sealed frame"))?;
-            return Ok(Inbound::Frame {
-                body: body.to_vec(),
-                last: flags & FINAL != 0,
-            });
+            let (flags, body) = plain.split_first().ok_or_else(|| err("an empty sealed frame"))?;
+            return Ok(Inbound::Frame { body: body.to_vec(), last: flags & FINAL != 0 });
         }
-        let mut hello = Opener::for_epoch(
-            &self.key,
-            self.session,
-            Direction::ClientToHost,
-            hello_epoch(link),
-        );
+        let mut hello = Opener::for_epoch(&self.key, self.session, Direction::ClientToHost, hello_epoch(link));
         let plain = hello.open(&h, sealed)?;
         if hello.last() != Some(0) || plain.len() < 17 {
-            return Err(err(
-                "a viewer's first frame is its hello: counter 0, its challenge first",
-            ));
+            return Err(err("a viewer's first frame is its hello: counter 0, its challenge first"));
         }
         let challenge: [u8; 16] = plain[1..17].try_into().expect("sixteen bytes");
         if !self.challenges.insert(challenge) {
-            return Err(err(
-                "a hello whose challenge this host has answered before: a replay, refused",
-            ));
+            return Err(err("a hello whose challenge this host has answered before: a replay, refused"));
         }
-        let chain = Chain {
-            routed: Sealer::new(&self.key, self.session, Direction::HostToClient, challenge),
-            frames: Opener::new(&self.key, self.session, Direction::ClientToHost),
-            welcomed: false,
-        };
+        let chain = Chain { routed: Sealer::new(&self.key, self.session, Direction::HostToClient, challenge), frames: Opener::new(&self.key, self.session, Direction::ClientToHost), welcomed: false };
         self.viewers.insert(link, chain);
-        Ok(Inbound::Hello {
-            body: plain[17..].to_vec(),
-        })
+        Ok(Inbound::Hello { body: plain[17..].to_vec() })
     }
 
     /// The answer to a viewer's hello, routed to it alone: the stream it
@@ -218,10 +173,7 @@ impl HostLink {
     /// challenge bound in, then `body`.
     pub fn welcome(&mut self, link: u64, body: &[u8]) -> Result<Vec<u8>, Error> {
         let (stream, session) = (self.stream, self.session);
-        let chain = self
-            .viewers
-            .get_mut(&link)
-            .ok_or_else(|| err(format!("viewer {link} has not said hello")))?;
+        let chain = self.viewers.get_mut(&link).ok_or_else(|| err(format!("viewer {link} has not said hello")))?;
         if chain.welcomed {
             return Err(err(format!("viewer {link} was welcomed already")));
         }
@@ -234,21 +186,13 @@ impl HostLink {
     /// command, or the log it asked to be caught up from.
     pub fn to_viewer(&mut self, link: u64, body: &[u8], last: bool) -> Result<Vec<u8>, Error> {
         let session = self.session;
-        let chain = self
-            .viewers
-            .get_mut(&link)
-            .filter(|c| c.welcomed)
-            .ok_or_else(|| err(format!("viewer {link} has not been welcomed")))?;
+        let chain = self.viewers.get_mut(&link).filter(|c| c.welcomed).ok_or_else(|| err(format!("viewer {link} has not been welcomed")))?;
         routed(chain, &session, link, if last { FINAL } else { 0 }, body)
     }
 
     /// The links welcomed and still here.
     pub fn viewers(&self) -> Vec<u64> {
-        self.viewers
-            .iter()
-            .filter(|(_, c)| c.welcomed)
-            .map(|(l, _)| *l)
-            .collect()
+        self.viewers.iter().filter(|(_, c)| c.welcomed).map(|(l, _)| *l).collect()
     }
 
     /// A viewer left: its chains go with it.
@@ -262,19 +206,8 @@ impl HostLink {
     }
 }
 
-fn routed(
-    chain: &mut Chain,
-    session: &[u8; 16],
-    link: u64,
-    flags: u8,
-    body: &[u8],
-) -> Result<Vec<u8>, Error> {
-    let inner = seal(
-        &mut chain.routed,
-        header(KIND_BATCH, session, 0),
-        flags,
-        body,
-    )?;
+fn routed(chain: &mut Chain, session: &[u8; 16], link: u64, flags: u8, body: &[u8]) -> Result<Vec<u8>, Error> {
+    let inner = seal(&mut chain.routed, header(KIND_BATCH, session, 0), flags, body)?;
     // The outer header is the relay's to read: kind 5, `seq` the link.
     let mut out = header(KIND_ROUTED, session, link).to_vec();
     out.extend_from_slice(&inner);
@@ -285,14 +218,8 @@ fn routed(
 #[derive(Debug, PartialEq)]
 pub enum Outbound {
     /// The host's answer to this connection's hello: the stream from here on.
-    Welcome {
-        stream: [u8; 16],
-        body: Vec<u8>,
-    },
-    Routed {
-        body: Vec<u8>,
-        last: bool,
-    },
+    Welcome { stream: [u8; 16], body: Vec<u8> },
+    Routed { body: Vec<u8>, last: bool },
 }
 
 /// A viewer's end, for one connection; `reconnect` carries the streams it
@@ -314,12 +241,7 @@ impl ViewerLink {
         ViewerLink::with_streams(key, session, link, HashMap::new())
     }
 
-    fn with_streams(
-        key: &SessionKey,
-        session: [u8; 16],
-        link: u64,
-        streams: HashMap<[u8; 16], Opener>,
-    ) -> ViewerLink {
+    fn with_streams(key: &SessionKey, session: [u8; 16], link: u64, streams: HashMap<[u8; 16], Opener>) -> ViewerLink {
         let challenge: [u8; 16] = e2e::random();
         ViewerLink {
             key: key.clone(),
@@ -359,27 +281,14 @@ impl ViewerLink {
             return Err(err("a connection says hello once"));
         }
         let plain = [&self.challenge[..], body].concat();
-        seal(
-            &mut self.hello,
-            header(KIND_FRAME, &self.session, 0),
-            0,
-            &plain,
-        )
+        seal(&mut self.hello, header(KIND_FRAME, &self.session, 0), 0, &plain)
     }
 
     /// A frame to the host, once it has welcomed this connection.
     pub fn frame(&mut self, body: &[u8], last: bool) -> Result<Vec<u8>, Error> {
         let session = self.session;
-        let s = self
-            .frames
-            .as_mut()
-            .ok_or_else(|| err("the host has not answered this connection's hello yet"))?;
-        seal(
-            s,
-            header(KIND_FRAME, &session, 0),
-            if last { FINAL } else { 0 },
-            body,
-        )
+        let s = self.frames.as_mut().ok_or_else(|| err("the host has not answered this connection's hello yet"))?;
+        seal(s, header(KIND_FRAME, &session, 0), if last { FINAL } else { 0 }, body)
     }
 
     /// Opens a routed envelope's payload: the welcome first, then the rest
@@ -388,43 +297,24 @@ impl ViewerLink {
         let (h, sealed) = split(envelope)?;
         check(&h, KIND_BATCH, &self.session)?;
         let plain = self.routed.open(&h, sealed)?;
-        let (flags, body) = plain
-            .split_first()
-            .ok_or_else(|| err("an empty routed message"))?;
+        let (flags, body) = plain.split_first().ok_or_else(|| err("an empty routed message"))?;
         if self.frames.is_some() {
-            return Ok(Outbound::Routed {
-                body: body.to_vec(),
-                last: flags & FINAL != 0,
-            });
+            return Ok(Outbound::Routed { body: body.to_vec(), last: flags & FINAL != 0 });
         }
         if self.routed.last() != Some(0) || body.len() < 32 {
-            return Err(err(
-                "the host's first routed message is its welcome: counter 0, the stream and the frames' epoch first",
-            ));
+            return Err(err("the host's first routed message is its welcome: counter 0, the stream and the frames' epoch first"));
         }
         let stream: [u8; 16] = body[..16].try_into().expect("sixteen bytes");
         let epoch: [u8; 16] = body[16..32].try_into().expect("sixteen bytes");
         if stream == self.challenge || epoch == self.challenge || stream == epoch {
-            return Err(err(
-                "the welcome reuses this connection's challenge as an epoch, refused",
-            ));
+            return Err(err("the welcome reuses this connection's challenge as an epoch, refused"));
         }
-        self.frames = Some(Sealer::new(
-            &self.key,
-            self.session,
-            Direction::ClientToHost,
-            epoch,
-        ));
+        self.frames = Some(Sealer::new(&self.key, self.session, Direction::ClientToHost, epoch));
         // Accepted once: an epoch seen before keeps its counter.
         let (key, session) = (self.key.clone(), self.session);
-        self.streams
-            .entry(stream)
-            .or_insert_with(|| Opener::for_epoch(&key, session, Direction::HostToClient, stream));
+        self.streams.entry(stream).or_insert_with(|| Opener::for_epoch(&key, session, Direction::HostToClient, stream));
         self.current = Some(stream);
-        Ok(Outbound::Welcome {
-            stream,
-            body: body[32..].to_vec(),
-        })
+        Ok(Outbound::Welcome { stream, body: body[32..].to_vec() })
     }
 
     /// Opens a batch of the stream the host announced, answering its body,
@@ -434,20 +324,11 @@ impl ViewerLink {
     /// Before the welcome there is no stream to open it with: the caller
     /// holds it until then.
     pub fn open_batch_gap(&mut self, envelope: &[u8]) -> Result<(Vec<u8>, bool, bool), Error> {
-        let stream = self
-            .current
-            .ok_or_else(|| err("a batch before the host announced its stream"))?;
+        let stream = self.current.ok_or_else(|| err("a batch before the host announced its stream"))?;
         let before = self.streams.get(&stream).and_then(|o| o.last());
         let (body, last) = self.open_batch(envelope)?;
-        let now = self
-            .streams
-            .get(&stream)
-            .and_then(|o| o.last())
-            .expect("just opened");
-        let gap = match before {
-            Some(b) => now != b + 1,
-            None => false,
-        };
+        let now = self.streams.get(&stream).and_then(|o| o.last()).expect("just opened");
+        let gap = match before { Some(b) => now != b + 1, None => false };
         Ok((body, last, gap))
     }
 
@@ -455,20 +336,12 @@ impl ViewerLink {
     pub fn open_batch(&mut self, envelope: &[u8]) -> Result<(Vec<u8>, bool), Error> {
         let (h, sealed) = split(envelope)?;
         check(&h, KIND_BATCH, &self.session)?;
-        let stream = self
-            .current
-            .ok_or_else(|| err("a batch before the host announced its stream"))?;
-        let opener = self
-            .streams
-            .get_mut(&stream)
-            .expect("the current stream is accepted");
+        let stream = self.current.ok_or_else(|| err("a batch before the host announced its stream"))?;
+        let opener = self.streams.get_mut(&stream).expect("the current stream is accepted");
         let plain = opener.open(&h, sealed)?;
         let counter = opener.last().expect("just opened");
         if seq_of(&h) != counter + 1 {
-            return Err(err(format!(
-                "batch seq {} carries sealed counter {counter}: the relay's count and the host's disagree, refused",
-                seq_of(&h)
-            )));
+            return Err(err(format!("batch seq {} carries sealed counter {counter}: the relay's count and the host's disagree, refused", seq_of(&h))));
         }
         let (flags, body) = plain.split_first().ok_or_else(|| err("an empty batch"))?;
         Ok((body.to_vec(), flags & FINAL != 0))
@@ -498,25 +371,10 @@ mod tests {
     fn welcomed(link: u64) -> (SessionKey, HostLink, ViewerLink) {
         let (key, mut host, mut viewer) = pair(link);
         let hello = viewer.hello(b"{}").unwrap();
-        assert_eq!(
-            host.open(link, &hello).unwrap(),
-            Inbound::Hello {
-                body: b"{}".to_vec()
-            }
-        );
+        assert_eq!(host.open(link, &hello).unwrap(), Inbound::Hello { body: b"{}".to_vec() });
         let w = host.welcome(link, b"head").unwrap();
-        assert_eq!(
-            seq_of(&w[..HEADER].try_into().unwrap()),
-            link,
-            "the relay routes by the link"
-        );
-        assert_eq!(
-            viewer.open_routed(inner(&w)).unwrap(),
-            Outbound::Welcome {
-                stream: host.stream(),
-                body: b"head".to_vec()
-            }
-        );
+        assert_eq!(seq_of(&w[..HEADER].try_into().unwrap()), link, "the relay routes by the link");
+        assert_eq!(viewer.open_routed(inner(&w)).unwrap(), Outbound::Welcome { stream: host.stream(), body: b"head".to_vec() });
         (key, host, viewer)
     }
 
@@ -528,34 +386,15 @@ mod tests {
         for n in 1..=3u64 {
             let b = host.batch(format!("batch {n}").as_bytes(), false).unwrap();
             assert_eq!(seq_of(&b[..HEADER].try_into().unwrap()), n);
-            assert_eq!(
-                viewer.open_batch(&b).unwrap(),
-                (format!("batch {n}").into_bytes(), false)
-            );
+            assert_eq!(viewer.open_batch(&b).unwrap(), (format!("batch {n}").into_bytes(), false));
         }
         assert_eq!(viewer.cursor(), Some((host.stream(), 3)));
         let f = viewer.frame(b"prompt", false).unwrap();
-        assert_eq!(
-            host.open(3, &f).unwrap(),
-            Inbound::Frame {
-                body: b"prompt".to_vec(),
-                last: false
-            }
-        );
+        assert_eq!(host.open(3, &f).unwrap(), Inbound::Frame { body: b"prompt".to_vec(), last: false });
         let r = host.to_viewer(3, b"ack", false).unwrap();
-        assert_eq!(
-            viewer.open_routed(inner(&r)).unwrap(),
-            Outbound::Routed {
-                body: b"ack".to_vec(),
-                last: false
-            }
-        );
+        assert_eq!(viewer.open_routed(inner(&r)).unwrap(), Outbound::Routed { body: b"ack".to_vec(), last: false });
         let end = host.batch(b"", true).unwrap();
-        assert_eq!(
-            viewer.open_batch(&end).unwrap(),
-            (Vec::new(), true),
-            "the stream's end is sealed"
-        );
+        assert_eq!(viewer.open_batch(&end).unwrap(), (Vec::new(), true), "the stream's end is sealed");
     }
 
     /// R-E2E-1: a batch replayed, one whose header seq was changed, and a
@@ -568,10 +407,7 @@ mod tests {
         assert!(viewer.open_batch(&b1).is_err(), "a replay");
         let mut b2 = host.batch(b"two", false).unwrap();
         b2[27] = 9;
-        assert!(
-            viewer.open_batch(&b2).is_err(),
-            "a changed seq is in the associated data"
-        );
+        assert!(viewer.open_batch(&b2).is_err(), "a changed seq is in the associated data");
         let f = viewer.frame(b"x", false).unwrap();
         assert!(viewer.open_routed(&f).is_err(), "a frame is not the host's");
     }
@@ -587,10 +423,7 @@ mod tests {
         let mut later = ViewerLink::new(&key, SESSION, 5);
         later.hello(b"").unwrap();
         assert!(later.open_routed(inner(&w)).is_err());
-        assert!(
-            later.frame(b"prompt", false).is_err(),
-            "nothing is sent before a welcome"
-        );
+        assert!(later.frame(b"prompt", false).is_err(), "nothing is sent before a welcome");
     }
 
     /// A viewer accepts a stream epoch once: reconnected to the same stream
@@ -606,20 +439,9 @@ mod tests {
         host.forget(1);
         let mut viewer = viewer.reconnect(2);
         host.open(2, &viewer.hello(b"").unwrap()).unwrap();
-        viewer
-            .open_routed(inner(&host.welcome(2, b"").unwrap()))
-            .unwrap();
-        assert!(
-            viewer.open_batch(&old[2]).is_err(),
-            "a batch already opened"
-        );
-        assert_eq!(
-            viewer
-                .open_batch(&host.batch(b"new", false).unwrap())
-                .unwrap()
-                .0,
-            b"new"
-        );
+        viewer.open_routed(inner(&host.welcome(2, b"").unwrap())).unwrap();
+        assert!(viewer.open_batch(&old[2]).is_err(), "a batch already opened");
+        assert_eq!(viewer.open_batch(&host.batch(b"new", false).unwrap()).unwrap().0, b"new");
         assert_eq!(viewer.cursor().unwrap().1, 4);
     }
 
@@ -628,11 +450,7 @@ mod tests {
     fn r_e2e_1_another_streams_batch_does_not_open() {
         let (key, _host, mut viewer) = welcomed(1);
         let mut other = HostLink::new(&key, SESSION);
-        assert!(
-            viewer
-                .open_batch(&other.batch(b"x", false).unwrap())
-                .is_err()
-        );
+        assert!(viewer.open_batch(&other.batch(b"x", false).unwrap()).is_err());
     }
 
     /// A hello only opens as counter 0 on its own link, and a frame of a

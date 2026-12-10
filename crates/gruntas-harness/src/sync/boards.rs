@@ -53,10 +53,7 @@ impl Coalescer {
     /// publish, or one is owed, and the last was at least `COALESCE` ago.
     pub fn due(&self, tasks: &[Task], now: Instant) -> bool {
         let wanted = self.owed || self.sent.as_deref() != Some(tasks);
-        wanted
-            && self
-                .sent_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= COALESCE)
+        wanted && self.sent_at.is_none_or(|at| now.saturating_duration_since(at) >= COALESCE)
     }
 
     /// `tasks` was published at `now`.
@@ -80,12 +77,7 @@ impl Coalescer {
 /// neither be read nor written: the caller then keeps one for its run.
 pub fn statistics_id(home: Option<&Path>) -> Option<String> {
     let path = home?.join(STATISTICS_ID_FILE);
-    let kept = |path: &Path| {
-        std::fs::read_to_string(path)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| status::is_statistics_id(s))
-    };
+    let kept = |path: &Path| std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| status::is_statistics_id(s));
     if let Some(id) = kept(&path) {
         return Some(id);
     }
@@ -93,14 +85,13 @@ pub fn statistics_id(home: Option<&Path>) -> Option<String> {
     // meanwhile wins, so a machine sends under one id.
     let id = status::statistics_id();
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let written =
-        write_new(&tmp, id.as_bytes()).and_then(|()| match std::fs::hard_link(&tmp, &path) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match kept(&path) {
-                Some(_) => Ok(()),
-                None => std::fs::rename(&tmp, &path),
-            },
-            other => other,
-        });
+    let written = write_new(&tmp, id.as_bytes()).and_then(|()| match std::fs::hard_link(&tmp, &path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match kept(&path) {
+            Some(_) => Ok(()),
+            None => std::fs::rename(&tmp, &path),
+        },
+        other => other,
+    });
     let _ = std::fs::remove_file(&tmp);
     written.ok()?;
     kept(&path)
@@ -112,12 +103,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let mut f = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -140,21 +126,13 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
                     t.status.message.clone_from(&r.status.message);
                 }
                 t.history.clone_from(&r.history);
-                t.metadata
-                    .gruntas
-                    .phase
-                    .clone_from(&r.metadata.gruntas.phase);
+                t.metadata.gruntas.phase.clone_from(&r.metadata.gruntas.phase);
                 t.metadata.gruntas.pr.clone_from(&r.metadata.gruntas.pr);
             }
             t
         })
         .collect();
-    tasks.extend(
-        registry
-            .board_tasks()
-            .into_iter()
-            .filter(|t| kept.get(&t.id).is_none()),
-    );
+    tasks.extend(registry.board_tasks().into_iter().filter(|t| kept.get(&t.id).is_none()));
     tasks.sort_by(|a, b| a.id.cmp(&b.id));
     let tasks: Vec<Task> = tasks
         .into_iter()
@@ -163,26 +141,13 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
             t
         })
         .collect();
-    Board {
-        device: device.to_string(),
-        published_at: jiff::Timestamp::now().to_string(),
-        sessions: tasks.iter().map(|t| t.id.clone()).collect(),
-        tasks,
-        load_history: Vec::new(),
-    }
+    Board { device: device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
 }
 
 /// One check of the board, `c` deciding: published when due, with its
 /// counts under `statistics_id`; and its sessions' records in the central
 /// store, `store` deciding. An error is `(code, message)`.
-pub fn tick(
-    c: &mut Coalescer,
-    store: Option<&mut super::status_store::Publisher>,
-    dir: &Path,
-    a: &Announcer,
-    statistics_id: &str,
-    load: &[status::LoadSample],
-) -> Result<(), (String, String)> {
+pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher>, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample]) -> Result<(), (String, String)> {
     let mut b = board(dir, &a.device);
     b.load_history = load.to_vec();
     c.changes.observe(dir, &b.tasks, jiff::Timestamp::now());
@@ -206,14 +171,9 @@ pub fn tick(
 
 /// `b` sealed and put as this device's board, then its counts.
 pub fn publish(b: &Board, a: &Announcer, statistics_id: &str) -> Result<(), (String, String)> {
-    let sealed = status::seal_board(b, &a.keys, a.chain.generation(), &a.device)
-        .map_err(|e| ("status_board_unsealed".to_string(), e))?;
-    a.api
-        .put_status_board(&sealed)
-        .map_err(|e| (e.code(), super::announce::words(&e)))?;
-    a.api
-        .put_statistics(statistics_id, &Counts::of(b))
-        .map_err(|e| (e.code(), super::announce::words(&e)))
+    let sealed = status::seal_board(b, &a.keys, a.chain.generation(), &a.device).map_err(|e| ("status_board_unsealed".to_string(), e))?;
+    a.api.put_status_board(&sealed).map_err(|e| (e.code(), super::announce::words(&e)))?;
+    a.api.put_statistics(statistics_id, &Counts::of(b)).map_err(|e| (e.code(), super::announce::words(&e)))
 }
 
 /// One device's board as a reader received it.
@@ -236,58 +196,31 @@ pub struct Read {
 /// each one's board fetched and opened against `chain` with `keys`. A
 /// device that published none is left out; one whose board cannot be
 /// fetched or does not open is listed with why.
-pub fn read(
-    api: &gruntas_api::Client,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<Vec<Read>, gruntas_api::Error> {
+pub fn read(api: &gruntas_api::Client, keys: &UserKeys, chain: &Chain) -> Result<Vec<Read>, gruntas_api::Error> {
     let presences = match api.list_presences() {
         Ok(p) => p,
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let devices = listed(
-        presences.iter().map(|p| (p.device.as_str(), p.online)),
-        chain
-            .devices()
-            .iter()
-            .filter(|d| d.kind != Kind::Recovery)
-            .map(|d| d.id().to_string()),
-    );
+    let devices = listed(presences.iter().map(|p| (p.device.as_str(), p.online)), chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| d.id().to_string()));
     let mut out = Vec::new();
     for (device, online) in devices {
         // One device's board that cannot be fetched is listed with why.
         let record = match api.status_board(&device) {
             Ok(None) => continue,
             Ok(Some(r)) => Ok(r),
-            Err(e) => Err(format!(
-                "its status board could not be fetched: {} ({})",
-                super::announce::words(&e),
-                e.code()
-            )),
+            Err(e) => Err(format!("its status board could not be fetched: {} ({})", super::announce::words(&e), e.code())),
         };
         let received_at = jiff::Timestamp::now();
-        let board = record.and_then(|r| {
-            DeviceId::parse(&device)
-                .ok_or_else(|| "not a device id".to_string())
-                .and_then(|d| status::open_board(&r.sealed, &d, keys, chain))
-        });
-        out.push(Read {
-            device,
-            online,
-            received_at,
-            board,
-        });
+        let board = record.and_then(|r| DeviceId::parse(&device).ok_or_else(|| "not a device id".to_string()).and_then(|d| status::open_board(&r.sealed, &d, keys, chain)));
+        out.push(Read { device, online, received_at, board });
     }
     Ok(out)
 }
 
 /// The devices to read, each once, with whether its presence is live: the
 /// presences, then each device on the verified list with none, offline.
-pub(super) fn listed<'a>(
-    presences: impl Iterator<Item = (&'a str, bool)>,
-    verified: impl Iterator<Item = String>,
-) -> Vec<(String, bool)> {
+pub(super) fn listed<'a>(presences: impl Iterator<Item = (&'a str, bool)>, verified: impl Iterator<Item = String>) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
     for (device, online) in presences {
         if !out.iter().any(|(d, _)| d.eq_ignore_ascii_case(device)) {
@@ -308,16 +241,7 @@ mod tests {
     use gruntas_client::status::{TaskMetadata, TaskState, TaskStatus};
 
     fn task(id: &str) -> Task {
-        Task {
-            id: id.into(),
-            status: TaskStatus {
-                state: TaskState::Working,
-                message: None,
-                timestamp: "2026-11-23T12:00:00Z".into(),
-            },
-            history: Vec::new(),
-            metadata: TaskMetadata::default(),
-        }
+        Task { id: id.into(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: "2026-11-23T12:00:00Z".into() }, history: Vec::new(), metadata: TaskMetadata::default() }
     }
 
     /// SL05 (D8): the first board goes at once; a burst of changes after
@@ -329,10 +253,7 @@ mod tests {
         let t0 = Instant::now();
         assert!(c.due(&[], t0), "the first board goes at once");
         c.sent(Vec::new(), t0);
-        assert!(
-            !c.due(&[], t0 + COALESCE * 3),
-            "nothing changed, nothing owed"
-        );
+        assert!(!c.due(&[], t0 + COALESCE * 3), "nothing changed, nothing owed");
         let mut published = 0;
         let mut tasks = Vec::new();
         // Twenty changes in a second, then a poll each 100 ms for 6 s.
@@ -342,10 +263,7 @@ mod tests {
                 tasks.push(task(&format!("s{i}")));
             }
             if c.due(&tasks, now) {
-                assert!(
-                    now.duration_since(t0) >= COALESCE,
-                    "never within 5 s of the last"
-                );
+                assert!(now.duration_since(t0) >= COALESCE, "never within 5 s of the last");
                 c.sent(tasks.clone(), now);
                 published += 1;
             }
@@ -354,15 +272,9 @@ mod tests {
         let at = t0 + Duration::from_secs(6);
         c.refreshed();
         assert!(!c.due(&tasks, at), "owed, but the last was within 5 s");
-        assert!(
-            c.due(&tasks, at + COALESCE),
-            "owed, and due once 5 s passed"
-        );
+        assert!(c.due(&tasks, at + COALESCE), "owed, and due once 5 s passed");
         c.failed(at + COALESCE);
-        assert!(
-            !c.due(&tasks, at + COALESCE + POLL) && c.due(&tasks, at + COALESCE * 2),
-            "a refused publish is owed, tried again 5 s on"
-        );
+        assert!(!c.due(&tasks, at + COALESCE + POLL) && c.due(&tasks, at + COALESCE * 2), "a refused publish is owed, tried again 5 s on");
     }
 
     /// SL04: the board carries the daemon's observed states, and a session
@@ -374,63 +286,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gruntas-board-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let reg = |id: &str| {
-            Activity::Register(Registration {
-                session_id: id.into(),
-                harness: PluginHarness::Claude,
-                harness_pid: None,
-                config_home: None,
-                cwd: None,
-                repository: None,
-                transcript_path: None,
-                attendance: None,
-            })
-        };
+        let reg = |id: &str| Activity::Register(Registration { session_id: id.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None });
         let mut t = tasks::Tasks::default();
         t.apply(&reg("kept"), "2026-11-23T12:00:00Z");
-        t.apply(
-            &Activity::PermissionRequest {
-                session_id: "kept".into(),
-                tool_name: None,
-                tool_input: None,
-            },
-            "2026-11-23T12:00:01Z",
-        );
+        t.apply(&Activity::PermissionRequest { session_id: "kept".into(), tool_name: None, tool_input: None }, "2026-11-23T12:00:01Z");
         t.save(&dir).unwrap();
         let mut r = registry::Registry::default();
         r.apply(&reg("kept"));
         r.apply(&reg("new"));
         r.save(&dir).unwrap();
-        r.report(
-            "kept",
-            "the summary",
-            &gruntas_client::status::Report::default(),
-            jiff::Timestamp::now(),
-        );
+        r.report("kept", "the summary", &gruntas_client::status::Report::default(), jiff::Timestamp::now());
         r.save(&dir).unwrap();
         let b = board(&dir, &DeviceId([7; 16]));
-        let states: Vec<(&str, TaskState)> = b
-            .tasks
-            .iter()
-            .map(|t| (t.id.as_str(), t.status.state))
-            .collect();
-        assert_eq!(
-            states,
-            [
-                ("kept", TaskState::InputRequired),
-                ("new", TaskState::Working)
-            ]
-        );
-        assert_eq!(
-            b.tasks[0]
-                .status
-                .message
-                .as_ref()
-                .map(|m| m.summary())
-                .as_deref(),
-            Some("the summary"),
-            "the report's summary rides on the observed state"
-        );
+        let states: Vec<(&str, TaskState)> = b.tasks.iter().map(|t| (t.id.as_str(), t.status.state)).collect();
+        assert_eq!(states, [("kept", TaskState::InputRequired), ("new", TaskState::Working)]);
+        assert_eq!(b.tasks[0].status.message.as_ref().map(|m| m.summary()).as_deref(), Some("the summary"), "the report's summary rides on the observed state");
         assert_eq!(b.tasks[0].history.len(), 1);
         assert_eq!(b.sessions, ["kept", "new"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -442,39 +312,21 @@ mod tests {
     fn sl07_a_device_without_a_presence_is_read_offline() {
         let presences = [("AA", true), ("bb", false)];
         let verified = ["aa", "cc"].map(String::from);
-        assert_eq!(
-            listed(presences.into_iter(), verified.into_iter()),
-            [
-                ("AA".to_string(), true),
-                ("bb".to_string(), false),
-                ("cc".to_string(), false)
-            ]
-        );
+        assert_eq!(listed(presences.into_iter(), verified.into_iter()), [("AA".to_string(), true), ("bb".to_string(), false), ("cc".to_string(), false)]);
     }
 
     #[test]
     fn sl05_the_statistics_id_is_drawn_once_and_kept() {
-        let home =
-            std::env::temp_dir().join(format!("gruntas-statistics-id-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("gruntas-statistics-id-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let id = statistics_id(Some(&home)).unwrap();
         assert!(status::is_statistics_id(&id));
         assert_eq!(statistics_id(Some(&home)), Some(id));
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(home.join(STATISTICS_ID_FILE))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(home.join(STATISTICS_ID_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::write(home.join(STATISTICS_ID_FILE), "not one").unwrap();
-        assert!(
-            statistics_id(Some(&home)).is_some_and(|id| status::is_statistics_id(&id)),
-            "one that does not read is drawn again"
-        );
+        assert!(statistics_id(Some(&home)).is_some_and(|id| status::is_statistics_id(&id)), "one that does not read is drawn again");
         assert_eq!(statistics_id(None), None);
         let _ = std::fs::remove_dir_all(&home);
     }

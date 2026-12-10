@@ -66,18 +66,11 @@ impl Prompt {
     /// The prompt for `tool` with `input`, or none for a tool name it is
     /// never held for (empty, too long, or with a control character).
     pub fn new(session: &str, tool: &str, input: &Value, attended: bool) -> Option<Prompt> {
-        if tool.is_empty() || tool.chars().count() > MAX_TOOL || tool.chars().any(char::is_control)
-        {
+        if tool.is_empty() || tool.chars().count() > MAX_TOOL || tool.chars().any(char::is_control) {
             return None;
         }
         let fits = canonical_within(input, MAX_INPUT).is_ok();
-        Some(Prompt {
-            tool: tool.into(),
-            input: fits.then(|| input.clone()),
-            deny_only: !fits || DENY_ONLY_TOOLS.contains(&tool),
-            attended,
-            call: call_key(session, tool, input),
-        })
+        Some(Prompt { tool: tool.into(), input: fits.then(|| input.clone()), deny_only: !fits || DENY_ONLY_TOOLS.contains(&tool), attended, call: call_key(session, tool, input) })
     }
 
     /// The question a person reads above the options.
@@ -108,9 +101,7 @@ fn write(out: &mut String, v: &Value, most: usize) -> Result<(), String> {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&number(
-            n.as_f64().ok_or("a number with no IEEE 754 double")?,
-        )?),
+        Value::Number(n) => out.push_str(&number(n.as_f64().ok_or("a number with no IEEE 754 double")?)?),
         Value::String(s) => string(out, s),
         Value::Array(a) => {
             out.push('[');
@@ -171,9 +162,7 @@ fn number(f: f64) -> Result<String, String> {
         return Ok("0".into());
     }
     let sci = format!("{:e}", f.abs());
-    let (mantissa, exp) = sci
-        .split_once('e')
-        .ok_or("a number Rust did not print in exponent form")?;
+    let (mantissa, exp) = sci.split_once('e').ok_or("a number Rust did not print in exponent form")?;
     let exp: i32 = exp.parse().map_err(|_| "a number's exponent")?;
     let digits = closest(mantissa.replace('.', ""), exp, f.abs());
     let (k, n) = (digits.len() as i32, exp + 1);
@@ -185,11 +174,7 @@ fn number(f: f64) -> Result<String, String> {
         format!("0.{}{digits}", "0".repeat((-n) as usize))
     } else {
         let e = n - 1;
-        let m = if k == 1 {
-            digits.clone()
-        } else {
-            format!("{}.{}", &digits[..1], &digits[1..])
-        };
+        let m = if k == 1 { digits.clone() } else { format!("{}.{}", &digits[..1], &digits[1..]) };
         format!("{m}e{}{}", if e < 0 { '-' } else { '+' }, e.abs())
     };
     Ok(if f < 0.0 { format!("-{body}") } else { body })
@@ -202,24 +187,16 @@ fn closest(digits: String, exp: i32, v: f64) -> String {
     let k = digits.len();
     // A double's exact expansion: at most 767 significant digits.
     let exact = format!("{v:.800e}");
-    let Some((m, e)) = exact.split_once('e') else {
-        return digits;
-    };
+    let Some((m, e)) = exact.split_once('e') else { return digits };
     let exact_digits = m.replace('.', "");
     if e.parse::<i32>() != Ok(exp) || k > 18 || exact_digits.len() < k {
         return digits;
     }
-    let Ok(below) = exact_digits[..k].parse::<u64>() else {
-        return digits;
-    };
+    let Ok(below) = exact_digits[..k].parse::<u64>() else { return digits };
     let rest = exact_digits[k..].trim_end_matches('0');
     let reads = |n: u64| -> Option<String> {
         let d = n.to_string();
-        let spelled = if d.len() == 1 {
-            format!("{d}e{exp}")
-        } else {
-            format!("{}.{}e{exp}", &d[..1], &d[1..])
-        };
+        let spelled = if d.len() == 1 { format!("{d}e{exp}") } else { format!("{}.{}e{exp}", &d[..1], &d[1..]) };
         (d.len() == k && spelled.parse::<f64>() == Ok(v)).then_some(d)
     };
     let half = rest.cmp("5");
@@ -228,11 +205,7 @@ fn closest(digits: String, exp: i32, v: f64) -> String {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Equal => below % 2 == 1,
     };
-    let (first, second) = if up {
-        (below + 1, below)
-    } else {
-        (below, below + 1)
-    };
+    let (first, second) = if up { (below + 1, below) } else { (below, below + 1) };
     reads(first).or_else(|| reads(second)).unwrap_or(digits)
 }
 
@@ -261,12 +234,7 @@ fn sorted(v: &Value) -> Value {
         Value::Object(o) => {
             let mut members: Vec<(&String, &Value)> = o.iter().collect();
             members.sort_by(|a, b| a.0.cmp(b.0));
-            Value::Object(
-                members
-                    .into_iter()
-                    .map(|(k, x)| (k.clone(), sorted(x)))
-                    .collect(),
-            )
+            Value::Object(members.into_iter().map(|(k, x)| (k.clone(), sorted(x))).collect())
         }
         other => other.clone(),
     }
@@ -321,15 +289,8 @@ mod tests {
             assert_eq!(number(f64::from_bits(bits)).unwrap(), want, "{bits:#x}");
         }
         let sorted = canonical(&serde_json::json!({"\u{20ac}": "Euro Sign", "\r": "Carriage Return", "\u{fb33}": "Hebrew Letter Dalet With Dagesh", "1": "One", "\u{1f600}": "Emoji: Grinning Face", "\u{80}": "Control", "\u{f6}": "Latin Small Letter O With Diaeresis"})).unwrap();
-        assert_eq!(
-            sorted,
-            "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u{80}\":\"Control\",\"\u{f6}\":\"Latin Small Letter O With Diaeresis\",\"\u{20ac}\":\"Euro Sign\",\"\u{1f600}\":\"Emoji: Grinning Face\",\"\u{fb33}\":\"Hebrew Letter Dalet With Dagesh\"}"
-        );
-        assert_eq!(
-            canonical(&serde_json::json!({"b": [1.0, false, null, "\u{1}\u{7f}/"], "a": {}}))
-                .unwrap(),
-            "{\"a\":{},\"b\":[1,false,null,\"\\u0001\u{7f}/\"]}"
-        );
+        assert_eq!(sorted, "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u{80}\":\"Control\",\"\u{f6}\":\"Latin Small Letter O With Diaeresis\",\"\u{20ac}\":\"Euro Sign\",\"\u{1f600}\":\"Emoji: Grinning Face\",\"\u{fb33}\":\"Hebrew Letter Dalet With Dagesh\"}");
+        assert_eq!(canonical(&serde_json::json!({"b": [1.0, false, null, "\u{1}\u{7f}/"], "a": {}})).unwrap(), "{\"a\":{},\"b\":[1,false,null,\"\\u0001\u{7f}/\"]}");
     }
 
     /// TG05 (D12): the excluded tools and an input over 16 KB are
@@ -349,29 +310,11 @@ mod tests {
         // At 16 KB of canonical input it is carried; a byte over, not.
         let at = |n: usize| serde_json::json!({ "c": "x".repeat(n - "{\"c\":\"\"}".len()) });
         assert_eq!(canonical(&at(MAX_INPUT)).unwrap().len(), MAX_INPUT);
-        assert!(
-            !Prompt::new("s", "Write", &at(MAX_INPUT), false)
-                .unwrap()
-                .deny_only
-        );
-        assert!(
-            Prompt::new("s", "Write", &at(MAX_INPUT + 1), false)
-                .unwrap()
-                .deny_only
-        );
+        assert!(!Prompt::new("s", "Write", &at(MAX_INPUT), false).unwrap().deny_only);
+        assert!(Prompt::new("s", "Write", &at(MAX_INPUT + 1), false).unwrap().deny_only);
         // A call is named at any size; an excluded tool's by its tool alone.
-        assert_ne!(
-            call_key("s", "Write", &at(MAX_INPUT + 1)),
-            call_key("s", "Write", &at(MAX_INPUT + 2))
-        );
-        assert_eq!(
-            call_key("s", "AskUserQuestion", &small),
-            call_key(
-                "s",
-                "AskUserQuestion",
-                &serde_json::json!({ "answers": {} })
-            )
-        );
+        assert_ne!(call_key("s", "Write", &at(MAX_INPUT + 1)), call_key("s", "Write", &at(MAX_INPUT + 2)));
+        assert_eq!(call_key("s", "AskUserQuestion", &small), call_key("s", "AskUserQuestion", &serde_json::json!({ "answers": {} })));
         assert_eq!(Prompt::new("s", "Bash\n", &small, false), None);
     }
 }

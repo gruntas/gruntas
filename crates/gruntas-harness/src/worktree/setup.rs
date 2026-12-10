@@ -78,10 +78,7 @@ pub fn port_base(slot: &crate::slots::Slot) -> u16 {
 /// in: the workspace profile over it alone, with `policy`'s home, fences
 /// and secrets, held by bubblewrap where it works, else by the container
 /// gruntas runs in. None where this machine has neither.
-pub fn sandbox(
-    policy: &crate::permissions::Policy,
-    worktree: &Path,
-) -> Option<crate::sandbox::Plan> {
+pub fn sandbox(policy: &crate::permissions::Policy, worktree: &Path) -> Option<crate::sandbox::Plan> {
     use crate::sandbox::{By, Plan, Profile, Sandbox};
     let by = if crate::sandbox::enforcer().is_ok() {
         By::Bubblewrap
@@ -90,31 +87,16 @@ pub fn sandbox(
     } else {
         return None;
     };
-    Some(Plan::new(
-        Sandbox {
-            profile: Profile::Workspace,
-            by,
-        },
-        worktree,
-        &[],
-        &policy.read_dirs,
-        &policy.protected,
-        &policy.secrets,
-        policy.home.as_deref(),
-    ))
+    Some(Plan::new(Sandbox { profile: Profile::Workspace, by }, worktree, &[], &policy.read_dirs, &policy.protected, &policy.secrets, policy.home.as_deref()))
 }
 
 /// The setup step (see the module docs).
 pub(super) fn setup(p: &Prepare<'_>) -> Option<String> {
-    if p.cancel
-        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-    {
+    if p.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
         return None;
     }
     if p.foreign {
-        let configured = p.config.setup().is_some()
-            || p.project.is_some_and(|w| w.setup().is_some())
-            || p.worktree.main.join(super::include::INCLUDE_FILE).exists();
+        let configured = p.config.setup().is_some() || p.project.is_some_and(|w| w.setup().is_some()) || p.worktree.main.join(super::include::INCLUDE_FILE).exists();
         return configured.then(|| format!("worktrees.setup and .worktreeinclude did not run: {} is on neither this checkout nor origin's default branch, so its code was not run beside the person's files", p.worktree.base));
     }
     let mut notes = Vec::new();
@@ -149,48 +131,24 @@ enum Ended {
 /// wrong, if anything.
 fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> Option<String> {
     let wt = p.worktree;
-    let gate = |why: &str| {
-        Some(format!(
-            "the worktree's setup command (`{command}`, from {from}) did not run: {why}. Set up what your task needs yourself."
-        ))
-    };
+    let gate = |why: &str| Some(format!("the worktree's setup command (`{command}`, from {from}) did not run: {why}. Set up what your task needs yourself."));
     let plan = match p.sandbox {
         Some(plan) => match &plan.refused {
             Some(why) => return gate(why),
             None => Some(plan),
         },
         None if p.trusted => None,
-        None => {
-            return gate(
-                "this machine has no sandbox to run it in, and outside one gruntas runs it only for a repository the person has trusted",
-            );
-        }
+        None => return gate("this machine has no sandbox to run it in, and outside one gruntas runs it only for a repository the person has trusted"),
     };
     let deadline = Instant::now() + timeout;
-    let mut env: Vec<(String, String)> = vec![
-        ("GRUNTAS_PROJECT_ROOT".into(), wt.main.display().to_string()),
-        (
-            "GRUNTAS_WORKTREE_PATH".into(),
-            wt.path.display().to_string(),
-        ),
-    ];
-    env.extend(
-        p.port_base
-            .map(|b| ("GRUNTAS_PORT_BASE".to_string(), b.to_string())),
-    );
+    let mut env: Vec<(String, String)> = vec![("GRUNTAS_PROJECT_ROOT".into(), wt.main.display().to_string()), ("GRUNTAS_WORKTREE_PATH".into(), wt.path.display().to_string())];
+    env.extend(p.port_base.map(|b| ("GRUNTAS_PORT_BASE".to_string(), b.to_string())));
     // A heavy command waits for a build slot as the bash tool's would,
     // within its own time.
-    let stopped = || {
-        p.cancel
-            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-    };
+    let stopped = || p.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let mut ended = None;
     let builds = p.builds.filter(|_| crate::builds::heavy(command));
-    env.extend(
-        builds
-            .and_then(|b| b.jobs.clone())
-            .map(|n| ("CARGO_BUILD_JOBS".to_string(), n)),
-    );
+    env.extend(builds.and_then(|b| b.jobs.clone()).map(|n| ("CARGO_BUILD_JOBS".to_string(), n)));
     let _slot = match builds.and_then(|b| b.pool.as_ref()) {
         Some(pool) => loop {
             match pool.try_take() {
@@ -211,21 +169,14 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
         None => None,
     };
     let (ended, output, removed) = match ended {
-        Some(e) => (
-            e,
-            b"(it was still waiting for a build slot)\n".to_vec(),
-            Vec::new(),
-        ),
+        Some(e) => (e, b"(it was still waiting for a build slot)\n".to_vec(), Vec::new()),
         None => run_in(plan, command, &wt.path, &env, deadline, &stopped),
     };
     let how = match &ended {
         Ended::Exited(0) => None,
         Ended::Exited(code) => Some(format!("exited with code {code}")),
         Ended::Signal(n) => Some(format!("was killed by signal {n}")),
-        Ended::TimedOut => Some(format!(
-            "timed out after {} s and was stopped",
-            timeout.as_secs()
-        )),
+        Ended::TimedOut => Some(format!("timed out after {} s and was stopped", timeout.as_secs())),
         Ended::Interrupted => Some("was stopped: the turn was interrupted".to_string()),
         Ended::NotStarted(why) => Some(format!("could not be started: {why}")),
     };
@@ -237,20 +188,14 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
     for r in &removed {
         log.push_str(&format!("the sandbox removed {}, which the command created: git and agents run what such a directory names\n", r.display()));
     }
-    log.push_str(&format!(
-        "({})\n",
-        how.as_deref().unwrap_or("exited with code 0")
-    ));
+    log.push_str(&format!("({})\n", how.as_deref().unwrap_or("exited with code 0")));
     let logged = write_log(wt, &log);
     let how = how?;
     let at = match logged {
         Ok(at) => format!("Its output is in {}", at.display()),
         Err(e) => format!("Its output could not be kept ({e})"),
     };
-    Some(format!(
-        "the worktree's setup command (`{command}`, from {from}) {how}, so the worktree may not be ready for your task. {at}; its last lines:\n```\n{}\n```",
-        tail(&text)
-    ))
+    Some(format!("the worktree's setup command (`{command}`, from {from}) {how}, so the worktree may not be ready for your task. {at}; its last lines:\n```\n{}\n```", tail(&text)))
 }
 
 /// The last `NOTE_LINES` lines of `text`, kept to their last `NOTE_BYTES`.
@@ -271,19 +216,9 @@ fn tail(text: &str) -> String {
 /// none — until it ends, `deadline` passes or `stopped` says so, with
 /// stdout and stderr on one pipe in the order they were written. How it
 /// ended, the end of its output, and what the sandbox removed after it.
-fn run_in(
-    plan: Option<&crate::sandbox::Plan>,
-    command: &str,
-    dir: &Path,
-    env: &[(String, String)],
-    deadline: Instant,
-    stopped: &dyn Fn() -> bool,
-) -> (Ended, Vec<u8>, Vec<PathBuf>) {
+fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool) -> (Ended, Vec<u8>, Vec<PathBuf>) {
     let not_started = |e: String| (Ended::NotStarted(e), Vec::new(), Vec::new());
-    let mut cmd = match plan
-        .filter(|p| p.kernel)
-        .map(|p| crate::sandbox::bash(p, command, env))
-    {
+    let mut cmd = match plan.filter(|p| p.kernel).map(|p| crate::sandbox::bash(p, command, env)) {
         None => {
             let mut c = Command::new("bash");
             c.arg("-c").arg(command).envs(env.iter().cloned());
@@ -297,9 +232,7 @@ fn run_in(
         }
         Some(Err(fix)) => return not_started(fix),
     };
-    let mut unfenced = plan
-        .filter(|p| p.kernel)
-        .map(crate::sandbox::Unfenced::before);
+    let mut unfenced = plan.filter(|p| p.kernel).map(crate::sandbox::Unfenced::before);
     let r = match std::io::pipe().and_then(|(r, w)| Ok((r, w.try_clone()?, w))) {
         Ok((r, w1, w2)) => {
             cmd.stdout(w1).stderr(w2);
@@ -353,8 +286,7 @@ fn run_in(
             kept.drain(..kept.len() - LOG_CAP);
         }
         if cut > 0 {
-            let mut marked =
-                format!("[… the first {cut} bytes of the output are not kept …]\n").into_bytes();
+            let mut marked = format!("[… the first {cut} bytes of the output are not kept …]\n").into_bytes();
             marked.extend(kept);
             kept = marked;
         }
@@ -386,12 +318,7 @@ fn run_in(
     };
     // A process that left its session can hold the pipe for good: read
     // on only briefly once the command is over.
-    let output = finished
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_else(|_| {
-            b"(its output could not be read to the end: a process it started still holds it)\n"
-                .to_vec()
-        });
+    let output = finished.recv_timeout(Duration::from_secs(1)).unwrap_or_else(|_| b"(its output could not be read to the end: a process it started still holds it)\n".to_vec());
     let removed = unfenced.as_mut().map(|u| u.appeared()).unwrap_or_default();
     (ended, output, removed)
 }
@@ -409,20 +336,9 @@ fn exit(status: std::process::ExitStatus) -> Ended {
 /// and the file is made new, never opened through a link. Where it is.
 fn write_log(wt: &super::Worktree, text: &str) -> Result<PathBuf, String> {
     use std::io::Write;
-    let admin = PathBuf::from(
-        read(
-            query(&wt.path)
-                .map_err(|e| e.to_string())?
-                .args(["rev-parse", "--absolute-git-dir"]),
-            "rev-parse",
-        )
-        .map_err(|e| e.to_string())?,
-    );
+    let admin = PathBuf::from(read(query(&wt.path).map_err(|e| e.to_string())?.args(["rev-parse", "--absolute-git-dir"]), "rev-parse").map_err(|e| e.to_string())?);
     if !admin.starts_with(wt.common.join("worktrees")) {
-        return Err(format!(
-            "{} is not the worktree's own git directory",
-            admin.display()
-        ));
+        return Err(format!("{} is not the worktree's own git directory", admin.display()));
     }
     let at = admin.join(LOG_FILE);
     if at.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
@@ -436,8 +352,7 @@ fn write_log(wt: &super::Worktree, text: &str) -> Result<PathBuf, String> {
         o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut f = o.open(&at).map_err(|e| format!("{}: {e}", at.display()))?;
-    f.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", at.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", at.display()))?;
     Ok(at)
 }
 
@@ -451,20 +366,14 @@ mod tests {
     /// A scratch directory outside `/tmp`, which the sandbox replaces with
     /// a private one.
     fn scratch(name: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/tmp")
-            .join(format!("gruntas-setup-{name}-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp").join(format!("gruntas-setup-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
     }
 
     fn setup_config(command: &str, timeout: Option<u64>) -> WorktreesConfig {
-        WorktreesConfig {
-            setup: Some(command.into()),
-            setup_timeout: timeout,
-            ..WorktreesConfig::default()
-        }
+        WorktreesConfig { setup: Some(command.into()), setup_timeout: timeout, ..WorktreesConfig::default() }
     }
 
     /// The worktree's setup log.
@@ -484,56 +393,26 @@ mod tests {
         }
         let d = scratch("trusted");
         let (_, main, root) = repo_in(&d, "trusted");
-        let project = setup_config(
-            "echo $GRUNTAS_PORT_BASE > port && touch ready && echo set up",
-            None,
-        );
+        let project = setup_config("echo $GRUNTAS_PORT_BASE > port && touch ready && echo set up", None);
         let user = setup_config("touch from-user", None);
-        let (a, b) = (
-            create(&main, &root, "s1").unwrap(),
-            create(&main, &root, "s2").unwrap(),
-        );
+        let (a, b) = (create(&main, &root, "s1").unwrap(), create(&main, &root, "s2").unwrap());
         let outside = d.join("outside.txt");
         std::fs::write(&outside, "untouched\n").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, log_of(&a)).unwrap();
-        let (sa, sb) = (
-            port_slot(d.join("run")).unwrap().unwrap(),
-            port_slot(d.join("run")).unwrap().unwrap(),
-        );
+        let (sa, sb) = (port_slot(d.join("run")).unwrap().unwrap(), port_slot(d.join("run")).unwrap().unwrap());
         for (w, slot) in [(&a, &sa), (&b, &sb)] {
             let plan = sandbox(&crate::permissions::Policy::default(), &w.path);
-            let p = Prepare {
-                project: Some(&project),
-                trusted: true,
-                sandbox: plan.as_ref(),
-                port_base: Some(port_base(slot)),
-                ..Prepare::new(w, &user)
-            };
+            let p = Prepare { project: Some(&project), trusted: true, sandbox: plan.as_ref(), port_base: Some(port_base(slot)), ..Prepare::new(w, &user) };
             assert_eq!(prepare(&p), Vec::<String>::new());
             assert!(w.path.join("ready").is_file());
-            assert!(
-                !w.path.join("from-user").exists(),
-                "the repository's command is the one that runs"
-            );
-            assert_eq!(
-                std::fs::read_to_string(w.path.join("port")).unwrap().trim(),
-                port_base(slot).to_string()
-            );
+            assert!(!w.path.join("from-user").exists(), "the repository's command is the one that runs");
+            assert_eq!(std::fs::read_to_string(w.path.join("port")).unwrap().trim(), port_base(slot).to_string());
             let log = std::fs::read_to_string(log_of(w)).unwrap();
-            assert!(
-                log.starts_with("$ echo $GRUNTAS_PORT_BASE")
-                    && log.contains("set up\n")
-                    && log.ends_with("(exited with code 0)\n"),
-                "{log}"
-            );
+            assert!(log.starts_with("$ echo $GRUNTAS_PORT_BASE") && log.contains("set up\n") && log.ends_with("(exited with code 0)\n"), "{log}");
         }
         assert_eq!((port_base(&sa), port_base(&sb)), (20000, 20010));
-        assert_eq!(
-            std::fs::read_to_string(&outside).unwrap(),
-            "untouched\n",
-            "the log replaced the link rather than writing through it"
-        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched\n", "the log replaced the link rather than writing through it");
         // Its files are the agent's changes: the worktree is kept.
         assert!(matches!(finish(&a).unwrap(), Finished::Kept { .. }));
         let _ = std::fs::remove_dir_all(&d);
@@ -552,39 +431,20 @@ mod tests {
         let (_, main, root) = repo_in(&d, "untrusted");
         let project = setup_config("touch from-project", None);
         let w = create(&main, &root, "s1").unwrap();
-        let notes = prepare(&Prepare {
-            project: Some(&project),
-            ..Prepare::new(&w, &WorktreesConfig::default())
-        });
+        let notes = prepare(&Prepare { project: Some(&project), ..Prepare::new(&w, &WorktreesConfig::default()) });
         assert!(!w.path.join("from-project").exists());
         assert_eq!(notes.len(), 1);
-        assert!(
-            notes[0].contains("worktrees.setup command (in its .gruntas/config.json) did not run")
-                && notes[0].contains("not trusted"),
-            "{notes:?}"
-        );
+        assert!(notes[0].contains("worktrees.setup command (in its .gruntas/config.json) did not run") && notes[0].contains("not trusted"), "{notes:?}");
         // The person's own, with no sandbox to run it in: not for an
         // untrusted repository.
         let user = setup_config("touch from-user", None);
         let notes = prepare(&Prepare::new(&w, &user));
         assert!(!w.path.join("from-user").exists());
-        assert!(
-            notes[0].contains("did not run: this machine has no sandbox"),
-            "{notes:?}"
-        );
+        assert!(notes[0].contains("did not run: this machine has no sandbox"), "{notes:?}");
         if crate::sandbox::enforcer().is_ok() {
             let plan = sandbox(&crate::permissions::Policy::default(), &w.path);
-            assert_eq!(
-                prepare(&Prepare {
-                    sandbox: plan.as_ref(),
-                    ..Prepare::new(&w, &user)
-                }),
-                Vec::<String>::new()
-            );
-            assert!(
-                w.path.join("from-user").is_file(),
-                "the person's own runs in the sandbox"
-            );
+            assert_eq!(prepare(&Prepare { sandbox: plan.as_ref(), ..Prepare::new(&w, &user) }), Vec::<String>::new());
+            assert!(w.path.join("from-user").is_file(), "the person's own runs in the sandbox");
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -598,37 +458,20 @@ mod tests {
             return;
         }
         if let Err(why) = crate::sandbox::enforcer() {
-            assert!(
-                !cfg!(target_os = "linux") || std::env::var_os("CI").is_none(),
-                "CI on Linux must run the sandbox's tests, and {why}"
-            );
+            assert!(!cfg!(target_os = "linux") || std::env::var_os("CI").is_none(), "CI on Linux must run the sandbox's tests, and {why}");
             eprintln!("skipped: {why}");
             return;
         }
         let d = scratch("fenced");
         let (_, main, root) = repo_in(&d, "fenced");
         let w = create(&main, &root, "s1").unwrap();
-        let user = setup_config(
-            "touch here && echo changed > \"$GRUNTAS_PROJECT_ROOT/a.txt\"",
-            None,
-        );
+        let user = setup_config("touch here && echo changed > \"$GRUNTAS_PROJECT_ROOT/a.txt\"", None);
         let plan = sandbox(&crate::permissions::Policy::default(), &w.path);
-        let notes = prepare(&Prepare {
-            sandbox: plan.as_ref(),
-            trusted: true,
-            ..Prepare::new(&w, &user)
-        });
+        let notes = prepare(&Prepare { sandbox: plan.as_ref(), trusted: true, ..Prepare::new(&w, &user) });
         assert!(w.path.join("here").is_file(), "the worktree is writable");
-        assert_eq!(
-            std::fs::read_to_string(main.join("a.txt")).unwrap(),
-            "a\n",
-            "the main checkout is not"
-        );
+        assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "a\n", "the main checkout is not");
         assert_eq!(notes.len(), 1);
-        assert!(
-            notes[0].contains("exited with code 1") && notes[0].contains("Read-only file system"),
-            "{notes:?}"
-        );
+        assert!(notes[0].contains("exited with code 1") && notes[0].contains("Read-only file system"), "{notes:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -645,40 +488,18 @@ mod tests {
         let (_, main, root) = repo_in(&d, "fails");
         let w = create(&main, &root, "s1").unwrap();
         let plan = sandbox(&crate::permissions::Policy::default(), &w.path);
-        let run = |cfg: &WorktreesConfig| {
-            prepare(&Prepare {
-                sandbox: plan.as_ref(),
-                trusted: true,
-                ..Prepare::new(&w, cfg)
-            })
-        };
-        let notes = run(&setup_config(
-            "echo installing; echo broken >&2; exit 3",
-            None,
-        ));
+        let run = |cfg: &WorktreesConfig| prepare(&Prepare { sandbox: plan.as_ref(), trusted: true, ..Prepare::new(&w, cfg) });
+        let notes = run(&setup_config("echo installing; echo broken >&2; exit 3", None));
         let prompt = first_prompt(&notes, "Fix the build.");
         assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (`echo installing; echo broken >&2; exit 3`, from gruntas's config.json) exited with code 3"), "{prompt}");
-        assert!(
-            prompt.contains("```\ninstalling\nbroken\n```")
-                && prompt.contains(&log_of(&w).display().to_string())
-                && prompt.ends_with("\n\nFix the build."),
-            "{prompt}"
-        );
+        assert!(prompt.contains("```\ninstalling\nbroken\n```") && prompt.contains(&log_of(&w).display().to_string()) && prompt.ends_with("\n\nFix the build."), "{prompt}");
         let started = Instant::now();
         let notes = run(&setup_config("echo started; sleep 5", Some(1)));
-        assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "stopped at its timeout: {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(4), "stopped at its timeout: {:?}", started.elapsed());
         let prompt = first_prompt(&notes, "Fix the build.");
         assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (`echo started; sleep 5`, from gruntas's config.json) timed out after 1 s"), "{prompt}");
         assert!(prompt.contains("```\nstarted\n```"), "{prompt}");
-        assert!(
-            std::fs::read_to_string(log_of(&w))
-                .unwrap()
-                .ends_with("(timed out after 1 s and was stopped)\n")
-        );
+        assert!(std::fs::read_to_string(log_of(&w)).unwrap().ends_with("(timed out after 1 s and was stopped)\n"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -705,21 +526,13 @@ mod tests {
         let user = setup_config(&format!("echo leaked >&{fd}; ls /proc/self/fd"), None);
         let plan = sandbox(&crate::permissions::Policy::default(), &w.path);
         for plan in [plan.as_ref(), None] {
-            prepare(&Prepare {
-                sandbox: plan,
-                trusted: true,
-                ..Prepare::new(&w, &user)
-            });
+            prepare(&Prepare { sandbox: plan, trusted: true, ..Prepare::new(&w, &user) });
             let log = std::fs::read_to_string(log_of(&w)).unwrap();
             assert!(log.contains("Bad file descriptor"), "{log}");
         }
         // SAFETY: the descriptor dup'd above, closed once.
         unsafe { libc::close(fd) };
-        assert_eq!(
-            std::fs::read_to_string(&outside).unwrap(),
-            "",
-            "nothing was written through it"
-        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "", "nothing was written through it");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -740,39 +553,22 @@ mod tests {
         let started = Instant::now();
         let r = std::thread::scope(|s| {
             s.spawn(|| {
-                while !w.path.join("started").exists()
-                    && started.elapsed() < Duration::from_secs(10)
-                {
+                while !w.path.join("started").exists() && started.elapsed() < Duration::from_secs(10) {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             });
-            super::super::prepare_or_discard(&Prepare {
-                sandbox: plan.as_ref(),
-                trusted: true,
-                cancel: Some(&cancel),
-                ..Prepare::new(&w, &user)
-            })
+            super::super::prepare_or_discard(&Prepare { sandbox: plan.as_ref(), trusted: true, cancel: Some(&cancel), ..Prepare::new(&w, &user) })
         });
         assert_eq!(r, Err(super::super::Error::Interrupted));
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "stopped promptly: {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "stopped promptly: {:?}", started.elapsed());
         assert!(!w.path.exists());
         assert_eq!(git_ok(&main, &["branch", "--list", "gruntas/*"]), "");
         assert!(!git_ok(&main, &["worktree", "list"]).contains(&w.hex));
         // Not interrupted: readied as ever.
         let w = create(&main, &root, "s2").unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        assert_eq!(
-            super::super::prepare_or_discard(&Prepare {
-                cancel: Some(&cancel),
-                ..Prepare::new(&w, &WorktreesConfig::default())
-            }),
-            Ok(Vec::new())
-        );
+        assert_eq!(super::super::prepare_or_discard(&Prepare { cancel: Some(&cancel), ..Prepare::new(&w, &WorktreesConfig::default()) }), Ok(Vec::new()));
         assert!(w.path.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -786,10 +582,6 @@ mod tests {
         assert!(t.starts_with("line 50\n") && t.ends_with("line 99"), "{t}");
         let wide = "é".repeat(10_000);
         let t = tail(&wide);
-        assert!(
-            t.len() <= NOTE_BYTES + "…".len() && t.starts_with('…'),
-            "{}",
-            t.len()
-        );
+        assert!(t.len() <= NOTE_BYTES + "…".len() && t.starts_with('…'), "{}", t.len());
     }
 }

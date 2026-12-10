@@ -17,18 +17,18 @@
 //! sockets, the registry calls, the clock and the race for a direct path
 //! (with mDNS) are the harness's; what is shown, sent and when is the core's.
 
-use super::Join;
-use super::direct::{Candidate, LanAt};
 use super::store::{self, Head};
+use super::direct::{Candidate, LanAt};
+use super::Join;
 use crate::protocol::Command;
 use futures_util::StreamExt;
 use gruntas_api::Client;
-use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{self, DeviceId, SessionKeys, SigningKey};
+use gruntas_client::device_chain::Chain;
 use gruntas_client::session_record::Signer;
-use gruntas_client::sync::viewer::{Effect, ViewerCore};
-pub use gruntas_client::sync::viewer::{HELD_MAX, PROBE, REPROBE, REPROBE_MAX, Update};
 use gruntas_client::user_key::UserKeys;
+use gruntas_client::sync::viewer::{Effect, ViewerCore};
+pub use gruntas_client::sync::viewer::{Update, HELD_MAX, PROBE, REPROBE, REPROBE_MAX};
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ use tokio_tungstenite::tungstenite::Message;
 /// The listing of synced sessions, shared by every client (R-CLIENT-1):
 /// `gruntas_client::sync::store` declares it, re-exported here so the
 /// harness's paths do not move.
-pub use gruntas_client::sync::store::{Listed, list};
+pub use gruntas_client::sync::store::{list, Listed};
 
 pub struct Options {
     pub relay: String,
@@ -76,11 +76,7 @@ pub const ADDR_RACE_EVERY: Duration = Duration::from_secs(10);
 
 /// This machine's interface addresses (`getifaddrs`).
 fn own_addrs() -> Vec<IpAddr> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|i| i.ip())
-        .collect()
+    if_addrs::get_if_addrs().unwrap_or_default().into_iter().map(|i| i.ip()).collect()
 }
 
 /// The addresses a viewer follows, and whether a change awaits its race.
@@ -94,12 +90,7 @@ struct Addrs {
 impl Addrs {
     fn new(at: LanAt) -> Addrs {
         let seen = Addrs::read(&at);
-        Addrs {
-            at,
-            seen,
-            changed: false,
-            raced_ms: None,
-        }
+        Addrs { at, seen, changed: false, raced_ms: None }
     }
 
     /// What `at` reads, loopback and link-local left out: those change
@@ -109,9 +100,7 @@ impl Addrs {
             IpAddr::V4(v4) => v4.is_link_local(),
             IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
         };
-        at().into_iter()
-            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !link_local(ip))
-            .collect()
+        at().into_iter().filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !link_local(ip)).collect()
     }
 
     /// Reads the addresses at `now_ms`: true when a race is due for a
@@ -123,11 +112,7 @@ impl Addrs {
             self.changed = true;
         }
         let every = u64::try_from(ADDR_RACE_EVERY.as_millis()).unwrap_or(u64::MAX);
-        if !self.changed
-            || self
-                .raced_ms
-                .is_some_and(|r| now_ms < r.saturating_add(every))
-        {
+        if !self.changed || self.raced_ms.is_some_and(|r| now_ms < r.saturating_add(every)) {
             return false;
         }
         (self.changed, self.raced_ms) = (false, Some(now_ms));
@@ -161,21 +146,12 @@ pub async fn attach(o: Options) -> Result<Viewer, String> {
     let (key, attached, host) = {
         let o = o.clone();
         tokio::task::spawn_blocking(move || -> Result<_, String> {
-            let s = o
-                .api
-                .show_sync_session(&o.session)
-                .map_err(|e| e.to_string())?;
+            let s = o.api.show_sync_session(&o.session).map_err(|e| e.to_string())?;
             let key = store::open_session_key(&s, &o.session, &o.keys, &o.chain, Signer::EverHeld)?;
             let index = store::open_index(&key, &o.session, &s.sealed_index)?;
             let a = store::attach(&o.api, &key, &o.session, index, o.known)?;
             // `open_session_key` checked the signer against this list already.
-            let host = e2e::DeviceId::parse(&s.signer).and_then(|id| {
-                o.chain
-                    .devices()
-                    .iter()
-                    .find(|d| d.id() == id)
-                    .map(|d| d.name.clone())
-            });
+            let host = e2e::DeviceId::parse(&s.signer).and_then(|id| o.chain.devices().iter().find(|d| d.id() == id).map(|d| d.name.clone()));
             Ok((key, a, host))
         })
         .await
@@ -191,35 +167,13 @@ pub async fn attach(o: Options) -> Result<Viewer, String> {
     let (core, first) = ViewerCore::new(key.clone(), &o.session, o.device, &o.relay, attached, 0);
     let (won_tx, won) = mpsc::unbounded_channel();
     let addrs = Addrs::new(o.addrs.clone().unwrap_or_else(|| Arc::new(own_addrs)));
-    let mut d = Driver {
-        o,
-        key,
-        core,
-        start,
-        ws: None,
-        leaving: None,
-        pending: None,
-        out: tx,
-        handed: handed.clone(),
-        won_tx,
-        race: 0,
-        racing: None,
-        addrs,
-    };
+    let mut d = Driver { o, key, core, start, ws: None, leaving: None, pending: None, out: tx, handed: handed.clone(), won_tx, race: 0, racing: None, addrs };
     // The session as read at rest goes out before `attach` answers, and
     // the first join is set for now.
     if d.carry_out(first).await {
         tokio::spawn(d.run(rx, handoff_rx, won));
     }
-    Ok(Viewer {
-        commands,
-        handoff,
-        updates,
-        attach_time,
-        handed,
-        title,
-        host,
-    })
+    Ok(Viewer { commands, handoff, updates, attach_time, handed, title, host })
 }
 
 /// A race's end: the first candidate that joined, its connection and
@@ -236,9 +190,7 @@ enum Msg {
 
 /// The next message on `ws`; with none, never.
 async fn next(ws: &mut Option<super::Ws>) -> Msg {
-    let Some(w) = ws.as_mut() else {
-        return std::future::pending().await;
-    };
+    let Some(w) = ws.as_mut() else { return std::future::pending().await };
     match w.next().await {
         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => Msg::Closed,
         Some(Ok(Message::Binary(b))) => Msg::Binary(b.to_vec()),
@@ -285,15 +237,9 @@ impl Driver {
         }
     }
 
-    async fn run(
-        mut self,
-        mut commands: mpsc::UnboundedReceiver<Command>,
-        mut handoff: mpsc::UnboundedReceiver<()>,
-        mut won: mpsc::UnboundedReceiver<(u64, Won)>,
-    ) {
+    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>, mut handoff: mpsc::UnboundedReceiver<()>, mut won: mpsc::UnboundedReceiver<(u64, Won)>) {
         // Only while a viewer runs: an idle daemon reads no addresses.
-        let mut check =
-            tokio::time::interval_at(tokio::time::Instant::now() + ADDR_CHECK, ADDR_CHECK);
+        let mut check = tokio::time::interval_at(tokio::time::Instant::now() + ADDR_CHECK, ADDR_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let wake = self.core.next_wake();
@@ -333,30 +279,18 @@ impl Driver {
     /// The join the core asked for, now: a fresh ticket (off the runtime),
     /// then the relay. A ticket not had is asked again in a second.
     async fn join(&mut self) -> Vec<Effect> {
-        let Some((extra, _)) = self.pending.take() else {
-            return Vec::new();
-        };
+        let Some((extra, _)) = self.pending.take() else { return Vec::new() };
         let o = self.o.clone();
         let api = o.api.clone();
         let (id, device, env) = (o.session.clone(), o.device.to_string(), o.env.clone());
-        let ticket =
-            match tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, &env)).await {
-                Ok(Ok(t)) => t.relay_ticket,
-                _ => {
-                    self.pending = Some((extra, self.now() + 1000));
-                    return Vec::new();
-                }
-            };
-        let j = Join {
-            relay: &o.relay,
-            session: &o.session,
-            env: &o.env,
-            ticket: &ticket,
-            device: o.device,
-            signing: &o.signing,
-            role: e2e::RELAY_ROLE_VIEWER,
-            extra,
+        let ticket = match tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, &env)).await {
+            Ok(Ok(t)) => t.relay_ticket,
+            _ => {
+                self.pending = Some((extra, self.now() + 1000));
+                return Vec::new();
+            }
         };
+        let j = Join { relay: &o.relay, session: &o.session, env: &o.env, ticket: &ticket, device: o.device, signing: &o.signing, role: e2e::RELAY_ROLE_VIEWER, extra };
         match super::join(j).await {
             Ok((w, joined)) => {
                 self.ws = Some(w);
@@ -402,27 +336,20 @@ impl Driver {
         while let Some(e) = todo.pop_front() {
             match e {
                 Effect::Send(b) => {
-                    if let Some(w) = self.ws.as_mut()
-                        && !super::send(w, b).await
-                    {
+                    if let Some(w) = self.ws.as_mut() && !super::send(w, b).await {
                         self.ws = None;
                         todo.extend(self.core.closed(self.now()));
                     }
                 }
                 Effect::Ping => {
-                    if let Some(w) = self.ws.as_mut()
-                        && !super::ping(w).await
-                    {
+                    if let Some(w) = self.ws.as_mut() && !super::ping(w).await {
                         self.ws = None;
                         todo.extend(self.core.closed(self.now()));
                     }
                 }
                 Effect::Show(us) => {
                     // R-LAG-7's measure: when each frame was handed on.
-                    self.handed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(Instant::now());
+                    self.handed.lock().unwrap_or_else(|e| e.into_inner()).push(Instant::now());
                     if self.out.send(us).await.is_err() {
                         return false;
                     }
@@ -430,20 +357,12 @@ impl Driver {
                 // Read inline, as nothing else is acted on until it is in:
                 // the core holds what comes meanwhile anyway.
                 Effect::ReadChunks { want } => {
-                    let (api, key, id) =
-                        (self.o.api.clone(), self.key.clone(), self.o.session.clone());
+                    let (api, key, id) = (self.o.api.clone(), self.key.clone(), self.o.session.clone());
                     let mut a = self.core.attached().clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        store::catch_up(&api, &key, &id, &mut a, want).map(|f| (f, a))
-                    })
-                    .await;
+                    let read = tokio::task::spawn_blocking(move || store::catch_up(&api, &key, &id, &mut a, want).map(|f| (f, a))).await;
                     // A read that did not finish failed, for now: never a
                     // welcome acted on without its prefix check.
-                    let read = read.unwrap_or_else(|e| {
-                        Err(store::ReadError::transient(format!(
-                            "the chunk read did not finish: {e}"
-                        )))
-                    });
+                    let read = read.unwrap_or_else(|e| Err(store::ReadError::transient(format!("the chunk read did not finish: {e}"))));
                     todo.extend(self.core.chunks_read(read, self.now()));
                 }
                 Effect::Join { extra, at_ms } => {
@@ -452,13 +371,7 @@ impl Driver {
                 }
                 Effect::Probe => {
                     self.race += 1;
-                    let r = tokio::spawn(race(
-                        self.o.clone(),
-                        self.core.candidates().to_vec(),
-                        self.core.cursor_extra(),
-                        self.race,
-                        self.won_tx.clone(),
-                    ));
+                    let r = tokio::spawn(race(self.o.clone(), self.core.candidates().to_vec(), self.core.cursor_extra(), self.race, self.won_tx.clone()));
                     self.racing = Some(r.abort_handle());
                 }
                 Effect::Leave => self.leaving = None,
@@ -472,18 +385,10 @@ impl Driver {
 /// Races every candidate: joins each, at the viewer's cursor, with a fresh
 /// ticket, and hands on the first that joins, or None when none does. The
 /// rest are dropped as it returns.
-async fn race(
-    o: Arc<Options>,
-    candidates: Vec<Candidate>,
-    extra: serde_json::Value,
-    n: u64,
-    won: mpsc::UnboundedSender<(u64, Won)>,
-) {
+async fn race(o: Arc<Options>, candidates: Vec<Candidate>, extra: serde_json::Value, n: u64, won: mpsc::UnboundedSender<(u64, Won)>) {
     let api = o.api.clone();
     let (id, device, env) = (o.session.clone(), o.device.to_string(), o.env.clone());
-    let Ok(Ok(ticket)) =
-        tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, &env)).await
-    else {
+    let Ok(Ok(ticket)) = tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, &env)).await else {
         let _ = won.send((n, None));
         return;
     };
@@ -492,21 +397,9 @@ async fn race(
     let try_one = |set: &mut tokio::task::JoinSet<_>, c: Candidate| {
         let (o, ticket, extra) = (o.clone(), ticket.clone(), extra.clone());
         set.spawn(async move {
-            let signing =
-                SigningKey::from_secret(&*o.signing.secret_bytes()).map_err(|e| e.to_string())?;
-            let j = Join {
-                relay: &c.url,
-                session: &o.session,
-                env: &o.env,
-                ticket: &ticket,
-                device: o.device,
-                signing: &signing,
-                role: e2e::RELAY_ROLE_VIEWER,
-                extra,
-            };
-            let (w, joined) = tokio::time::timeout(PROBE, super::join(j))
-                .await
-                .map_err(|_| "timed out".to_string())??;
+            let signing = SigningKey::from_secret(&*o.signing.secret_bytes()).map_err(|e| e.to_string())?;
+            let j = Join { relay: &c.url, session: &o.session, env: &o.env, ticket: &ticket, device: o.device, signing: &signing, role: e2e::RELAY_ROLE_VIEWER, extra };
+            let (w, joined) = tokio::time::timeout(PROBE, super::join(j)).await.map_err(|_| "timed out".to_string())??;
             Ok::<_, String>((c, w, joined))
         });
     };
@@ -519,9 +412,7 @@ async fn race(
     if candidates.iter().any(Candidate::on_lan) {
         let session = crate::daemon::ws::uuid(&o.session);
         let loopback = candidates.iter().any(|c| c.url.starts_with("ws://127."));
-        tokio::task::spawn_blocking(move || {
-            super::mdns::browse(session, PROBE, loopback, found_tx)
-        });
+        tokio::task::spawn_blocking(move || super::mdns::browse(session, PROBE, loopback, found_tx));
     } else {
         drop(found_tx);
     }
@@ -571,11 +462,7 @@ mod tests {
         let src: LanAt = Arc::new(move || {
             let mut v: Vec<IpAddr> = vec![[192, 168, 1, a.load(Ordering::SeqCst) / 2 + 5].into()];
             if a.load(Ordering::SeqCst) % 2 == 1 {
-                v.extend::<[IpAddr; 3]>([
-                    [127, 0, 0, 2].into(),
-                    [169, 254, 3, 4].into(),
-                    "fe80::1".parse().unwrap(),
-                ]);
+                v.extend::<[IpAddr; 3]>([[127, 0, 0, 2].into(), [169, 254, 3, 4].into(), "fe80::1".parse().unwrap()]);
             }
             v
         });
@@ -589,10 +476,7 @@ mod tests {
         at.store(4, Ordering::SeqCst);
         assert!(!w.check(10_000), "not twice in ten seconds");
         assert!(!w.check(14_000));
-        assert!(
-            w.check(16_000),
-            "the change seen meanwhile races at the end of them"
-        );
+        assert!(w.check(16_000), "the change seen meanwhile races at the end of them");
         assert!(!w.check(28_000));
     }
 }

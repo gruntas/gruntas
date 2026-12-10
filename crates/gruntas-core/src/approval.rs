@@ -30,9 +30,9 @@
 //! the current epoch. A delegate step approved from a browser counts
 //! against `DELEGATED_STARTS_PER_DAY` on the target (`DelegatedStarts`).
 
-use crate::assistant::{Body, MAX_STEPS, RecordKind, Rule};
+use crate::assistant::{Body, RecordKind, Rule, MAX_STEPS};
 use crate::device_chain::{Chain, Kind};
-use crate::e2e::{self, DeviceId, LABEL_APPROVAL_KEY_V1, LABEL_APPROVAL_V1, SigningKey};
+use crate::e2e::{self, DeviceId, SigningKey, LABEL_APPROVAL_KEY_V1, LABEL_APPROVAL_V1};
 use crate::lists::Refusal;
 use crate::remote::Remote;
 use schemars::JsonSchema;
@@ -56,20 +56,13 @@ pub mod refusal {
 
 /// A step-up act (D10), as its approval signs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Act {
     /// A plan approved: its steps' hashes, in order, exactly as `gruntas
     /// ok` writes them (`assistant::Plan::hashes`), and when it was
     /// approved, RFC 3339 in UTC: the 30 minutes its steps may start in
     /// run from it (D11), so no writer moves them later.
-    Plan {
-        steps: Vec<String>,
-        approved_at: String,
-    },
+    Plan { steps: Vec<String>, approved_at: String },
     /// A rule accepted, in its canonical form (`rule_bytes`).
     RuleAccept { rule: Rule },
     /// A rule deleted, in its canonical form: a kind of its own, so a
@@ -104,10 +97,7 @@ fn framed(m: &mut Vec<u8>, b: &[u8]) {
 
 /// 32 bytes from 64 lowercase hex characters, the one spelling taken.
 fn hash32(what: &str, s: &str) -> Result<[u8; 32], String> {
-    e2e::unhex(s)
-        .filter(|b| e2e::hex(b) == s)
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| format!("{what} is not 64 lowercase hex characters"))
+    e2e::unhex(s).filter(|b| e2e::hex(b) == s).and_then(|b| b.try_into().ok()).ok_or_else(|| format!("{what} is not 64 lowercase hex characters"))
 }
 
 /// A rule's canonical form: every field, in its order, each
@@ -148,19 +138,13 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
     match act {
         Act::Plan { steps, approved_at } => {
             if steps.is_empty() || steps.len() > MAX_STEPS {
-                return Err(format!(
-                    "a plan has 1 to {MAX_STEPS} steps, not {}",
-                    steps.len()
-                ));
+                return Err(format!("a plan has 1 to {MAX_STEPS} steps, not {}", steps.len()));
             }
             m.extend_from_slice(&(steps.len() as u32).to_be_bytes());
             for s in steps {
                 m.extend_from_slice(&hash32("a step's hash", s)?);
             }
-            framed(
-                &mut m,
-                utc("a plan's approval time", approved_at)?.as_bytes(),
-            );
+            framed(&mut m, utc("a plan's approval time", approved_at)?.as_bytes());
         }
         Act::RuleAccept { rule } | Act::RuleDelete { rule } => {
             rule.check().map_err(|e| e.to_string())?;
@@ -168,30 +152,22 @@ pub fn message(act: &Act, epoch: u64) -> Result<Vec<u8>, String> {
         }
         Act::Lease { lapses } => framed(&mut m, utc("a lapse time", lapses)?.as_bytes()),
         Act::Resume { day } => {
-            let d: jiff::civil::Date = day
-                .parse()
-                .map_err(|_| format!("{day:?} is not a day (YYYY-MM-DD)"))?;
+            let d: jiff::civil::Date = day.parse().map_err(|_| format!("{day:?} is not a day (YYYY-MM-DD)"))?;
             if d.to_string() != *day {
                 return Err(format!("{day:?} is not a day (YYYY-MM-DD)"));
             }
             framed(&mut m, day.as_bytes());
         }
-        Act::Permission { input_hash } => {
-            m.extend_from_slice(&hash32("a permission's input hash", input_hash)?)
-        }
+        Act::Permission { input_hash } => m.extend_from_slice(&hash32("a permission's input hash", input_hash)?),
     }
     Ok(m)
 }
 
 /// `t`, an RFC 3339 time in its one UTC spelling (`jiff::Timestamp`'s).
 fn utc<'t>(what: &str, t: &'t str) -> Result<&'t str, String> {
-    let at: jiff::Timestamp = t
-        .parse()
-        .map_err(|_| format!("{what} {t:?} is not an RFC 3339 time"))?;
+    let at: jiff::Timestamp = t.parse().map_err(|_| format!("{what} {t:?} is not an RFC 3339 time"))?;
     if at.to_string() != t {
-        return Err(format!(
-            "{what} {t:?} is not a time in its one UTC spelling ({at})"
-        ));
+        return Err(format!("{what} {t:?} is not a time in its one UTC spelling ({at})"));
     }
     Ok(t)
 }
@@ -214,10 +190,7 @@ pub struct ApprovalKey(ed25519_dalek::SigningKey);
 
 impl ApprovalKey {
     pub fn from_seed(seed: &[u8]) -> Result<ApprovalKey, String> {
-        let seed = zeroize::Zeroizing::new(
-            <[u8; 32]>::try_from(seed)
-                .map_err(|_| "an approval key's seed is 32 bytes".to_string())?,
-        );
+        let seed = zeroize::Zeroizing::new(<[u8; 32]>::try_from(seed).map_err(|_| "an approval key's seed is 32 bytes".to_string())?);
         Ok(ApprovalKey(ed25519_dalek::SigningKey::from_bytes(&seed)))
     }
 
@@ -234,10 +207,7 @@ impl ApprovalKey {
     pub fn approve(&self, act: &Act, epoch: u64) -> Result<Approval, String> {
         use ed25519_dalek::Signer as _;
         let m = message(act, epoch)?;
-        Ok(Approval {
-            key: e2e::hex(&self.public()),
-            signature: e2e::hex(&self.0.sign(&m).to_bytes()),
-        })
+        Ok(Approval { key: e2e::hex(&self.public()), signature: e2e::hex(&self.0.sign(&m).to_bytes()) })
     }
 }
 
@@ -269,9 +239,7 @@ impl Pin {
     /// The pins a config's `approvalPins` holds; none when it is absent or
     /// does not read, so a broken value never pins anything.
     pub fn read(value: Option<&serde_json::Value>) -> Vec<Pin> {
-        value
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default()
+        value.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
     }
 }
 
@@ -304,20 +272,10 @@ impl StepUpRefusal {
 impl std::fmt::Display for StepUpRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StepUpRefusal::RemoteTooLow { machine, remote } => write!(
-                f,
-                "{machine} doesn't take this from a phone: its remote is {}. On {machine}, run gruntas remote full.",
-                remote.name()
-            ),
-            StepUpRefusal::NotPinned { why } => write!(
-                f,
-                "the approval key is not pinned here: {why}. On this machine, run gruntas remote full to pin it."
-            ),
+            StepUpRefusal::RemoteTooLow { machine, remote } => write!(f, "{machine} doesn't take this from a phone: its remote is {}. On {machine}, run gruntas remote full.", remote.name()),
+            StepUpRefusal::NotPinned { why } => write!(f, "the approval key is not pinned here: {why}. On this machine, run gruntas remote full to pin it."),
             StepUpRefusal::Invalid { why } => write!(f, "the approval does not verify: {why}"),
-            StepUpRefusal::CapReached => write!(
-                f,
-                "this machine took {DELEGATED_STARTS_PER_DAY} delegated starts approved from a phone today; the next waits for tomorrow or a terminal"
-            ),
+            StepUpRefusal::CapReached => write!(f, "this machine took {DELEGATED_STARTS_PER_DAY} delegated starts approved from a phone today; the next waits for tomorrow or a terminal"),
         }
     }
 }
@@ -331,36 +289,17 @@ impl std::fmt::Display for StepUpRefusal {
 /// An approval is good for its act under its epoch, again and again: what
 /// may happen once (a permission's Allow, a plan's steps) is held to once by
 /// its caller, as `basis::plan_step` claims a step.
-pub fn verify(
-    act: &Act,
-    epoch: u64,
-    from: &DeviceId,
-    approval: &Approval,
-    pins: &[Pin],
-) -> Result<(), StepUpRefusal> {
+pub fn verify(act: &Act, epoch: u64, from: &DeviceId, approval: &Approval, pins: &[Pin]) -> Result<(), StepUpRefusal> {
     let invalid = |why: &str| StepUpRefusal::Invalid { why: why.into() };
     let key = hash32("the approval key", &approval.key).map_err(|e| invalid(&e))?;
     let fp = fingerprint(&key);
-    if !pins
-        .iter()
-        .any(|p| p.device == from.to_string() && p.fingerprint == fp)
-    {
-        return Err(StepUpRefusal::NotPinned {
-            why: format!(
-                "no pin of key {} for device {}",
-                grouped(&fp),
-                from.grouped()
-            ),
-        });
+    if !pins.iter().any(|p| p.device == from.to_string() && p.fingerprint == fp) {
+        return Err(StepUpRefusal::NotPinned { why: format!("no pin of key {} for device {}", grouped(&fp), from.grouped()) });
     }
     let m = message(act, epoch).map_err(|e| invalid(&e))?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&key)
-        .map_err(|_| invalid("the key is no Ed25519 key"))?;
-    let sig: [u8; 64] = e2e::unhex(&approval.signature)
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(|| invalid("the signature is not 64 bytes of hex"))?;
-    key.verify_strict(&m, &ed25519_dalek::Signature::from_bytes(&sig))
-        .map_err(|_| invalid("it signs another act, or the same under another epoch"))
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| invalid("the key is no Ed25519 key"))?;
+    let sig: [u8; 64] = e2e::unhex(&approval.signature).and_then(|s| s.try_into().ok()).ok_or_else(|| invalid("the signature is not 64 bytes of hex"))?;
+    key.verify_strict(&m, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| invalid("it signs another act, or the same under another epoch"))
 }
 
 /// The target as it judges a step-up act.
@@ -378,30 +317,12 @@ pub struct Target<'a> {
 /// A step-up act from the browser device `from` (D10, R-TG-9): taken only
 /// at `remote` full, from a browser on the list, with an approval under a
 /// key pinned for it that verifies over this act and the current epoch.
-pub fn accept(
-    t: &Target<'_>,
-    from: &DeviceId,
-    act: &Act,
-    approval: &Approval,
-) -> Result<(), StepUpRefusal> {
+pub fn accept(t: &Target<'_>, from: &DeviceId, act: &Act, approval: &Approval) -> Result<(), StepUpRefusal> {
     if t.remote < Remote::Full {
-        return Err(StepUpRefusal::RemoteTooLow {
-            machine: t.machine.into(),
-            remote: t.remote,
-        });
+        return Err(StepUpRefusal::RemoteTooLow { machine: t.machine.into(), remote: t.remote });
     }
-    if !t
-        .chain
-        .devices()
-        .iter()
-        .any(|d| d.id() == *from && d.kind == Kind::Browser)
-    {
-        return Err(StepUpRefusal::NotPinned {
-            why: format!(
-                "device {} is no browser on your device list",
-                from.grouped()
-            ),
-        });
+    if !t.chain.devices().iter().any(|d| d.id() == *from && d.kind == Kind::Browser) {
+        return Err(StepUpRefusal::NotPinned { why: format!("device {} is no browser on your device list", from.grouped()) });
     }
     verify(act, t.epoch, from, approval, t.pins)
 }
@@ -421,10 +342,7 @@ impl DelegatedStarts {
     /// `DELEGATED_STARTS_PER_DAY`, counting afresh on a new day.
     pub fn claim(&mut self, day: &str) -> Result<u32, StepUpRefusal> {
         if self.day != day {
-            *self = DelegatedStarts {
-                day: day.into(),
-                count: 0,
-            };
+            *self = DelegatedStarts { day: day.into(), count: 0 };
         }
         if self.count >= DELEGATED_STARTS_PER_DAY {
             return Err(StepUpRefusal::CapReached);
@@ -451,21 +369,10 @@ pub struct PublishedKey {
 }
 
 /// `key`'s public half, signed by the device `device` with its signing key.
-pub fn publish(
-    person: &str,
-    device: &DeviceId,
-    signing: &SigningKey,
-    key: &ApprovalKey,
-) -> Result<PublishedKey, String> {
+pub fn publish(person: &str, device: &DeviceId, signing: &SigningKey, key: &ApprovalKey) -> Result<PublishedKey, String> {
     let public = key.public();
-    let signature = signing
-        .sign_approval_key(&publication_message(person, device, &public))
-        .map_err(|e| e.0)?;
-    Ok(PublishedKey {
-        device: device.to_string(),
-        key: e2e::hex(&public),
-        signature: e2e::hex(&signature),
-    })
+    let signature = signing.sign_approval_key(&publication_message(person, device, &public)).map_err(|e| e.0)?;
+    Ok(PublishedKey { device: device.to_string(), key: e2e::hex(&public), signature: e2e::hex(&signature) })
 }
 
 /// An approval key a reader takes: its device on the list, a browser.
@@ -492,20 +399,11 @@ impl ApprovalKeys {
             .iter()
             .filter_map(|p| {
                 let device = DeviceId::parse(&p.device).filter(|d| d.to_string() == p.device)?;
-                let d = chain
-                    .devices()
-                    .iter()
-                    .find(|d| d.id() == device && d.kind == Kind::Browser)?;
+                let d = chain.devices().iter().find(|d| d.id() == device && d.kind == Kind::Browser)?;
                 let key = hash32("", &p.key).ok()?;
                 let signature = e2e::unhex(&p.signature)?;
-                d.signing
-                    .verify_approval_key(&signature, &publication_message(person, &device, &key))
-                    .ok()?;
-                Some(Listed {
-                    device,
-                    name: d.name.clone(),
-                    fingerprint: fingerprint(&key),
-                })
+                d.signing.verify_approval_key(&signature, &publication_message(person, &device, &key)).ok()?;
+                Some(Listed { device, name: d.name.clone(), fingerprint: fingerprint(&key) })
             })
             .collect()
     }
@@ -513,18 +411,7 @@ impl ApprovalKeys {
     /// The record with `published` as its device's one key, and without the
     /// keys of devices no longer on `chain`.
     pub fn with(&self, published: PublishedKey, chain: &Chain) -> ApprovalKeys {
-        let mut keys: Vec<PublishedKey> = self
-            .keys
-            .iter()
-            .filter(|k| {
-                k.device != published.device
-                    && chain
-                        .devices()
-                        .iter()
-                        .any(|d| d.id().to_string() == k.device)
-            })
-            .cloned()
-            .collect();
+        let mut keys: Vec<PublishedKey> = self.keys.iter().filter(|k| k.device != published.device && chain.devices().iter().any(|d| d.id().to_string() == k.device)).cloned().collect();
         keys.push(published);
         ApprovalKeys { keys }
     }
@@ -534,23 +421,11 @@ impl Body for ApprovalKeys {
     const KIND: RecordKind = RecordKind::ApprovalKeys;
     fn check(&self) -> Result<(), Refusal> {
         if self.keys.len() > MAX_KEYS {
-            return Err(Refusal::Cap {
-                what: format!("the approval keys ({})", self.keys.len()),
-                most: MAX_KEYS,
-            });
+            return Err(Refusal::Cap { what: format!("the approval keys ({})", self.keys.len()), most: MAX_KEYS });
         }
-        let hex = |s: &str, n: usize| {
-            s.len() == n * 2 && e2e::unhex(s).is_some_and(|b| e2e::hex(&b) == s)
-        };
-        match self
-            .keys
-            .iter()
-            .find(|k| !hex(&k.device, 16) || !hex(&k.key, 32) || !hex(&k.signature, 64))
-        {
-            Some(_) => Err(Refusal::Invalid(
-                "an approval key's device, key or signature is not lowercase hex of its length"
-                    .into(),
-            )),
+        let hex = |s: &str, n: usize| s.len() == n * 2 && e2e::unhex(s).is_some_and(|b| e2e::hex(&b) == s);
+        match self.keys.iter().find(|k| !hex(&k.device, 16) || !hex(&k.key, 32) || !hex(&k.signature, 64)) {
+            Some(_) => Err(Refusal::Invalid("an approval key's device, key or signature is not lowercase hex of its length".into())),
             None => Ok(()),
         }
     }

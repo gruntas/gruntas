@@ -21,10 +21,10 @@
 //! not yet gone through need it. `gruntas machines recovery discard-old` drops it,
 //! when the person says so.
 
+use super::chain::{keystore_at, Me};
 use super::Ctx;
-use super::chain::{Me, keystore_at};
 use gruntas_api::sync::SyncSession;
-use gruntas_api::{Client, Error, fail};
+use gruntas_api::{fail, Client, Error};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{self, SessionKeys};
 use gruntas_client::keystore::{FileStorage, Slot};
@@ -73,23 +73,13 @@ pub(super) fn set_aside(home: &Path) -> Result<Option<Old>, Error> {
 /// live ones stay until the new ones replace them.
 pub(super) fn copy_aside(home: &Path) -> Result<(), Error> {
     let dir = aside_dir(home);
-    let failed = |e: std::io::Error| {
-        fail(
-            "sync_setup_failed",
-            format!(
-                "the old device list could not be set aside in {}: {e} — nothing was changed",
-                dir.display()
-            ),
-        )
-    };
+    let failed = |e: std::io::Error| fail("sync_setup_failed", format!("the old device list could not be set aside in {}: {e} — nothing was changed", dir.display()));
     std::fs::create_dir_all(&dir).map_err(failed)?;
     for name in [Slot::UserKeys.file_name(), Slot::DeviceList.file_name()] {
         let from = home.join(name);
         if from.exists() {
             let tmp = dir.join(format!("{name}.tmp"));
-            std::fs::copy(&from, &tmp)
-                .and_then(|_| std::fs::rename(&tmp, dir.join(name)))
-                .map_err(failed)?;
+            std::fs::copy(&from, &tmp).and_then(|_| std::fs::rename(&tmp, dir.join(name))).map_err(failed)?;
         }
     }
     Ok(())
@@ -97,39 +87,17 @@ pub(super) fn copy_aside(home: &Path) -> Result<(), Error> {
 
 /// Seals again, under `keys` and `chain`, every session the old keys open
 /// in the workspace `client`'s key is for; one page after another.
-pub(super) fn run(
-    ctx: &Ctx,
-    client: &Client,
-    me: &Me,
-    old: &Old,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<Count, Error> {
+pub(super) fn run(ctx: &Ctx, client: &Client, me: &Me, old: &Old, keys: &UserKeys, chain: &Chain) -> Result<Count, Error> {
     walk(ctx, client, me, old, keys, chain, true)
 }
 
 /// How many sessions in this workspace the old keys open and the new ones
 /// don't: what dropping the aside would lose.
-pub(super) fn still_left(
-    ctx: &Ctx,
-    client: &Client,
-    me: &Me,
-    old: &Old,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<usize, Error> {
+pub(super) fn still_left(ctx: &Ctx, client: &Client, me: &Me, old: &Old, keys: &UserKeys, chain: &Chain) -> Result<usize, Error> {
     walk(ctx, client, me, old, keys, chain, false).map(|c| c.left)
 }
 
-fn walk(
-    ctx: &Ctx,
-    client: &Client,
-    me: &Me,
-    old: &Old,
-    keys: &UserKeys,
-    chain: &Chain,
-    write: bool,
-) -> Result<Count, Error> {
+fn walk(ctx: &Ctx, client: &Client, me: &Me, old: &Old, keys: &UserKeys, chain: &Chain, write: bool) -> Result<Count, Error> {
     let api = me.sign(client);
     let env = gruntas_api::relay_env(&api.base_url, ctx.io.env);
     let mut count = Count::default();
@@ -166,65 +134,30 @@ fn refused(e: &Error) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn one(
-    api: &Client,
-    env: &str,
-    me: &Me,
-    s: &SyncSession,
-    old: &Old,
-    keys: &UserKeys,
-    chain: &Chain,
-    write: bool,
-) -> Result<Step, Error> {
+fn one(api: &Client, env: &str, me: &Me, s: &SyncSession, old: &Old, keys: &UserKeys, chain: &Chain, write: bool) -> Result<Step, Error> {
     if open(s, keys, chain).is_ok() {
         return Ok(Step::Already);
     }
-    let Ok(key) = open(s, &old.keys, &old.chain) else {
-        return Ok(Step::Foreign);
-    };
+    let Ok(key) = open(s, &old.keys, &old.chain) else { return Ok(Step::Foreign) };
     if !write {
         return Ok(Step::Left);
     }
-    let raw = session_id(&s.id).ok_or_else(|| {
-        fail(
-            "malformed_response",
-            format!(
-                "the registry lists a session under {:?}, which is no session id",
-                s.id
-            ),
-        )
-    })?;
+    let raw = session_id(&s.id).ok_or_else(|| fail("malformed_response", format!("the registry lists a session under {:?}, which is no session id", s.id)))?;
     // A key epoch more: a device of the old list that the new one does not
     // name holds every key so far, and nothing written from here is under
     // one of them (crypto.md → Key epochs).
     // A ring already at the most epochs it may hold is left, as a refused
     // write is: the rest of the walk goes on.
-    let Ok(key) = key.rotated() else {
-        return Ok(Step::Left);
-    };
-    let sealed = e2e::seal_session_keys(&key, &raw, keys, chain.generation())
-        .map_err(|e| fail("sync_failed", e.0))?;
-    let signature = session_record::sign(
-        &raw,
-        &sealed,
-        session_record::SEAL_USER,
-        keys.newest(),
-        &me.signing,
-    )
-    .map_err(|e| fail("sync_failed", e.0))?;
+    let Ok(key) = key.rotated() else { return Ok(Step::Left) };
+    let sealed = e2e::seal_session_keys(&key, &raw, keys, chain.generation()).map_err(|e| fail("sync_failed", e.0))?;
+    let signature = session_record::sign(&raw, &sealed, session_record::SEAL_USER, keys.newest(), &me.signing).map_err(|e| fail("sync_failed", e.0))?;
     let device = me.device.id().to_string();
     let lease = match api.acquire_lease(&s.id, &device, LEASE_TTL, env) {
         Ok(l) => l,
         Err(e) if refused(&e) => return Ok(Step::Left),
         Err(e) => return Err(e),
     };
-    let put = api.put_sync_session(
-        &s.id,
-        &e2e::hex(&sealed),
-        Some((&e2e::hex(&signature), &device)),
-        None,
-        Some(&lease.token),
-    );
+    let put = api.put_sync_session(&s.id, &e2e::hex(&sealed), Some((&e2e::hex(&signature), &device)), None, Some(&lease.token));
     let _ = api.release_lease(&s.id, &lease.token);
     match put {
         Ok(_) => Ok(Step::Sealed),
@@ -238,23 +171,10 @@ fn one(
 fn open(s: &SyncSession, keys: &UserKeys, chain: &Chain) -> Result<SessionKeys, String> {
     let raw = session_id(&s.id).ok_or("no session id")?;
     let wrapped = e2e::unhex(&s.wrapped_key).ok_or("the wrapped key is not hex")?;
-    let seal = if s.seal.is_empty() {
-        session_record::SEAL_USER
-    } else {
-        s.seal.as_str()
-    };
+    let seal = if s.seal.is_empty() { session_record::SEAL_USER } else { s.seal.as_str() };
     let signer = e2e::DeviceId::parse(&s.signer).ok_or("no signer")?;
     let signature = e2e::unhex(&s.record_signature).ok_or("no signature")?;
-    session_record::verify(
-        &raw,
-        &wrapped,
-        seal,
-        signer,
-        &signature,
-        chain,
-        Signer::EverHeld,
-    )
-    .map_err(|e| e.0)?;
+    session_record::verify(&raw, &wrapped, seal, signer, &signature, chain, Signer::EverHeld).map_err(|e| e.0)?;
     e2e::unwrap_session_keys(&wrapped, &raw, keys).map_err(|e| e.0)
 }
 
@@ -272,13 +192,7 @@ mod tests {
 
     fn listed(ks: &Keystore, name: &str) -> (Chain, gruntas_client::device_chain::Batch) {
         let (device, signing) = (ks.device_key().unwrap(), ks.signing_key().unwrap());
-        let me = Subject {
-            kind: Kind::Device,
-            name: name.into(),
-            os: "linux".into(),
-            device: device.public(),
-            signing: signing.public(),
-        };
+        let me = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
         Chain::start(me, &signing, None, 1_790_000_000).unwrap()
     }
 
@@ -295,41 +209,21 @@ mod tests {
         let (old_chain, old) = listed(&ks, "laptop");
         ks.save_device_list(&old.entries).unwrap();
         let g2 = old.newest.next().unwrap();
-        ks.save_user_keys(
-            &UserKeys::new(g2.clone(), [g2.wrap_previous(&old.newest).unwrap()]).unwrap(),
-        )
-        .unwrap();
+        ks.save_user_keys(&UserKeys::new(g2.clone(), [g2.wrap_previous(&old.newest).unwrap()]).unwrap()).unwrap();
         let device = ks.device().unwrap().unwrap().id();
 
         copy_aside(&home).unwrap();
-        assert!(
-            ks.user_keys().unwrap().is_some(),
-            "the live keys stay until the new ones replace them"
-        );
+        assert!(ks.user_keys().unwrap().is_some(), "the live keys stay until the new ones replace them");
         let (new_chain, new) = listed(&ks, "laptop");
         ks.forget_user_keys().unwrap();
-        ks.save_user_keys(&UserKeys::new(new.newest.clone(), Vec::new()).unwrap())
-            .unwrap();
+        ks.save_user_keys(&UserKeys::new(new.newest.clone(), Vec::new()).unwrap()).unwrap();
         ks.save_device_list(&new.entries).unwrap();
 
-        assert_eq!(
-            ks.device().unwrap().unwrap().id(),
-            device,
-            "the device key is kept"
-        );
-        assert!(
-            !aside_dir(&home).join("device.json").exists(),
-            "no second copy of the device key"
-        );
-        let back = set_aside(&home)
-            .unwrap()
-            .expect("the old list and keys, aside");
+        assert_eq!(ks.device().unwrap().unwrap().id(), device, "the device key is kept");
+        assert!(!aside_dir(&home).join("device.json").exists(), "no second copy of the device key");
+        let back = set_aside(&home).unwrap().expect("the old list and keys, aside");
         assert_eq!(back.chain.root(), old_chain.root());
-        assert_eq!(
-            back.keys.open(1).unwrap(),
-            old.newest,
-            "the old keys still open every old generation"
-        );
+        assert_eq!(back.keys.open(1).unwrap(), old.newest, "the old keys still open every old generation");
         assert_eq!(ks.user_keys().unwrap().unwrap().newest().generation(), 1);
         assert_eq!(ks.device_list().unwrap().unwrap().root(), new_chain.root());
         let _ = std::fs::remove_dir_all(&home);

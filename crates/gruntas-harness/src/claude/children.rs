@@ -69,12 +69,7 @@ pub const DROPPED: &str = "<dropped-lines>";
 /// `local_agent`, not one a subagent started, at the first depth (or none
 /// said) — not a shell, and not an agent's agent.
 pub fn own(msg: &Value) -> bool {
-    msg["task_type"] == "local_agent"
-        && msg["owned_by_subagent"] != true
-        && msg
-            .get("spawn_depth")
-            .and_then(Value::as_u64)
-            .is_none_or(|d| d <= 1)
+    msg["task_type"] == "local_agent" && msg["owned_by_subagent"] != true && msg.get("spawn_depth").and_then(Value::as_u64).is_none_or(|d| d <= 1)
 }
 
 struct Child {
@@ -133,42 +128,18 @@ fn wrap(task_id: &str, evs: Vec<EngineEvent>) -> impl Iterator<Item = EngineEven
     evs.into_iter().map(move |ev| {
         // The agent's spend is the parent's `SubagentResponse`, counted once.
         let ev = match ev {
-            EngineEvent::ResponseCompleted {
-                response_id,
-                model,
-                stop_reason,
-                item_ids,
-                ..
-            } => EngineEvent::ResponseCompleted {
-                response_id,
-                model,
-                usage: Usage::default(),
-                stop_reason,
-                item_ids,
-            },
+            EngineEvent::ResponseCompleted { response_id, model, stop_reason, item_ids, .. } => EngineEvent::ResponseCompleted { response_id, model, usage: Usage::default(), stop_reason, item_ids },
             ev => ev,
         };
-        EngineEvent::BackendChild {
-            task_id: task_id.to_string(),
-            event: Box::new(ev),
-        }
+        EngineEvent::BackendChild { task_id: task_id.to_string(), event: Box::new(ev) }
     })
 }
 
 fn item(task_id: &str, item: Item) -> [EngineEvent; 2] {
     let item_id = gruntas_store::new_id();
     [
-        EngineEvent::BackendChild {
-            task_id: task_id.into(),
-            event: Box::new(EngineEvent::ItemStarted {
-                item_id: item_id.clone(),
-                kind: ItemKind::UserText,
-            }),
-        },
-        EngineEvent::BackendChild {
-            task_id: task_id.into(),
-            event: Box::new(EngineEvent::ItemCompleted { item_id, item }),
-        },
+        EngineEvent::BackendChild { task_id: task_id.into(), event: Box::new(EngineEvent::ItemStarted { item_id: item_id.clone(), kind: ItemKind::UserText }) },
+        EngineEvent::BackendChild { task_id: task_id.into(), event: Box::new(EngineEvent::ItemCompleted { item_id, item }) },
     ]
 }
 
@@ -212,24 +183,11 @@ impl Children {
                     background: msg["is_backgrounded"] == true,
                 });
                 out.extend(item(task, Item::user(prompt)));
-                self.agents.insert(
-                    call.into(),
-                    Child {
-                        task_id: task.into(),
-                        translator: Some(Translator::child()),
-                        background: msg["is_backgrounded"] == true,
-                        answered: false,
-                        end: None,
-                        unlisted: false,
-                    },
-                );
+                self.agents.insert(call.into(), Child { task_id: task.into(), translator: Some(Translator::child()), background: msg["is_backgrounded"] == true, answered: false, end: None, unlisted: false });
                 self.under.insert(call.into(), call.into());
                 self.release(call, out);
                 if let Some((_, tokens)) = early {
-                    out.push(EngineEvent::BackendChild {
-                        task_id: task.into(),
-                        event: Box::new(EngineEvent::Progress { tokens }),
-                    });
+                    out.push(EngineEvent::BackendChild { task_id: task.into(), event: Box::new(EngineEvent::Progress { tokens }) });
                 }
             }
             "task_updated" => {
@@ -251,9 +209,7 @@ impl Children {
                 self.progress(task, msg, out);
                 self.early.retain(|_, (t, _)| t != task);
                 let st = state(s(msg, "status"));
-                let error = (st == ChildState::Failed)
-                    .then(|| Some(s(msg, "summary").to_string()).filter(|e| !e.is_empty()))
-                    .flatten();
+                let error = (st == ChildState::Failed).then(|| Some(s(msg, "summary").to_string()).filter(|e| !e.is_empty())).flatten();
                 self.finished(task, st, error, out);
             }
             // Claude Code takes a background agent off its list before it
@@ -261,23 +217,11 @@ impl Children {
             // so its end waits for that word, or for the conversation to
             // go on without it.
             "background_tasks_changed" => {
-                let listed: Vec<&str> = msg["tasks"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|t| t["task_id"].as_str()).collect())
-                    .unwrap_or_default();
-                let gone: Vec<String> = self
-                    .agents
-                    .iter_mut()
-                    .filter(|(_, c)| {
-                        c.background
-                            && c.translator.is_some()
-                            && !listed.contains(&c.task_id.as_str())
-                    })
-                    .map(|(k, c)| {
-                        c.unlisted = true;
-                        k.clone()
-                    })
-                    .collect();
+                let listed: Vec<&str> = msg["tasks"].as_array().map(|a| a.iter().filter_map(|t| t["task_id"].as_str()).collect()).unwrap_or_default();
+                let gone: Vec<String> = self.agents.iter_mut().filter(|(_, c)| c.background && c.translator.is_some() && !listed.contains(&c.task_id.as_str())).map(|(k, c)| {
+                    c.unlisted = true;
+                    k.clone()
+                }).collect();
                 for call in gone {
                     if self.agents.get(&call).is_some_and(|c| c.end.is_some()) {
                         self.end(&call, out);
@@ -297,30 +241,16 @@ impl Children {
     /// yet, the last count is kept for when it has, by the call that
     /// starts it (`tool_use_id`).
     fn progress(&mut self, task: &str, msg: &Value, out: &mut Vec<EngineEvent>) {
-        let Some(tokens) = msg.pointer("/usage/total_tokens").and_then(Value::as_i64) else {
-            return;
-        };
-        if self
-            .agents
-            .values()
-            .any(|c| c.task_id == task && c.translator.is_some())
-        {
-            out.push(EngineEvent::BackendChild {
-                task_id: task.into(),
-                event: Box::new(EngineEvent::Progress { tokens }),
-            });
+        let Some(tokens) = msg.pointer("/usage/total_tokens").and_then(Value::as_i64) else { return };
+        if self.agents.values().any(|c| c.task_id == task && c.translator.is_some()) {
+            out.push(EngineEvent::BackendChild { task_id: task.into(), event: Box::new(EngineEvent::Progress { tokens }) });
             return;
         }
         // A call made inside an agent's conversation starts a grandchild
         // or a shell, never one of the session's agents.
         let call = s(msg, "tool_use_id");
-        let known = self.agents.contains_key(call)
-            || self.under.contains_key(call)
-            || self.agents.values().any(|c| c.task_id == task);
-        if !call.is_empty()
-            && !known
-            && (self.early.len() < WAITING || self.early.contains_key(call))
-        {
+        let known = self.agents.contains_key(call) || self.under.contains_key(call) || self.agents.values().any(|c| c.task_id == task);
+        if !call.is_empty() && !known && (self.early.len() < WAITING || self.early.contains_key(call)) {
             self.early.insert(call.into(), (task.into(), tokens));
         }
     }
@@ -337,21 +267,13 @@ impl Children {
             return Some(c.task_id.clone());
         }
         let ancestor = self.under.get(tool_use_id?)?;
-        self.agents
-            .get(ancestor)
-            .filter(open)
-            .map(|c| c.task_id.clone())
+        self.agents.get(ancestor).filter(open).map(|c| c.task_id.clone())
     }
 
     /// Background agents no longer listed, whose end Claude Code never
     /// said: finished, as the list says, and said to be unsaid.
     fn unlisted(&mut self, out: &mut Vec<EngineEvent>) {
-        let open: Vec<String> = self
-            .agents
-            .iter()
-            .filter(|(_, c)| c.unlisted && c.translator.is_some())
-            .map(|(k, _)| k.clone())
-            .collect();
+        let open: Vec<String> = self.agents.iter().filter(|(_, c)| c.unlisted && c.translator.is_some()).map(|(k, _)| k.clone()).collect();
         for call in open {
             if let Some(c) = self.agents.get_mut(&call) {
                 c.end.get_or_insert((ChildState::Done, Some(UNSAID.into())));
@@ -362,20 +284,8 @@ impl Children {
 
     /// Claude Code said a task ended: its end is reported now, or once
     /// nothing more of it can come.
-    fn finished(
-        &mut self,
-        task: &str,
-        status: ChildState,
-        error: Option<String>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        let Some((call, c)) = self
-            .agents
-            .iter_mut()
-            .find(|(_, c)| c.task_id == task && c.translator.is_some())
-        else {
-            return;
-        };
+    fn finished(&mut self, task: &str, status: ChildState, error: Option<String>, out: &mut Vec<EngineEvent>) {
+        let Some((call, c)) = self.agents.iter_mut().find(|(_, c)| c.task_id == task && c.translator.is_some()) else { return };
         if c.end.is_none() {
             c.end = Some((status, error));
         }
@@ -391,16 +301,10 @@ impl Children {
         if msg["type"] != "user" {
             return;
         }
-        let content = msg
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let content = msg.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
         for b in content.iter().filter(|b| b["type"] == "tool_result") {
             let call = s(b, "tool_use_id");
-            let Some(c) = self.agents.get_mut(call) else {
-                continue;
-            };
+            let Some(c) = self.agents.get_mut(call) else { continue };
             c.answered = true;
             if c.end.is_some() && !c.background {
                 self.end(call, out);
@@ -428,32 +332,14 @@ impl Children {
             h.lines.push_back(msg);
             return;
         };
-        let Some(c) = self.agents.get_mut(&ancestor) else {
-            return;
-        };
-        let Some(t) = c.translator.as_mut() else {
-            return;
-        };
-        let evs = if ancestor == call {
-            t.apply(&msg).unwrap_or_default()
-        } else {
-            t.aside(&msg)
-        };
+        let Some(c) = self.agents.get_mut(&ancestor) else { return };
+        let Some(t) = c.translator.as_mut() else { return };
+        let evs = if ancestor == call { t.apply(&msg).unwrap_or_default() } else { t.aside(&msg) };
         out.extend(wrap(&c.task_id, evs));
         // The calls it makes are its own, and a line naming one is its.
-        let calls: Vec<String> = msg
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|b| b["type"] == "tool_use")
-            .map(|b| s(b, "id").to_string())
-            .filter(|id| !id.is_empty())
-            .collect();
+        let calls: Vec<String> = msg.pointer("/message/content").and_then(Value::as_array).into_iter().flatten().filter(|b| b["type"] == "tool_use").map(|b| s(b, "id").to_string()).filter(|id| !id.is_empty()).collect();
         for id in calls {
-            self.under
-                .entry(id.clone())
-                .or_insert_with(|| ancestor.clone());
+            self.under.entry(id.clone()).or_insert_with(|| ancestor.clone());
             self.release(&id, out);
         }
     }
@@ -461,17 +347,12 @@ impl Children {
     /// Lines held for `call`, now that it is known: what was dropped said
     /// first, in the agent's transcript.
     fn release(&mut self, call: &str, out: &mut Vec<EngineEvent>) {
-        let Some(h) = self.held.remove(call) else {
-            return;
-        };
+        let Some(h) = self.held.remove(call) else { return };
         self.waiting.retain(|w| w != call);
         if h.dropped > 0
             && let Some(c) = self.under.get(call).and_then(|a| self.agents.get(a))
         {
-            let note = format!(
-                "{DROPPED}{} of this agent's first lines came before Claude Code said it started, more than gruntas holds, and are not in this transcript.</dropped-lines>",
-                h.dropped
-            );
+            let note = format!("{DROPPED}{} of this agent's first lines came before Claude Code said it started, more than gruntas holds, and are not in this transcript.</dropped-lines>", h.dropped);
             out.extend(item(&c.task_id.clone(), Item::user(note)));
         }
         for l in h.lines {
@@ -481,21 +362,13 @@ impl Children {
 
     /// Reports an agent's end: what its translator still holds, then how.
     fn end(&mut self, call: &str, out: &mut Vec<EngineEvent>) {
-        let Some(c) = self.agents.get_mut(call) else {
-            return;
-        };
-        let Some(mut t) = c.translator.take() else {
-            return;
-        };
+        let Some(c) = self.agents.get_mut(call) else { return };
+        let Some(mut t) = c.translator.take() else { return };
         let mut rest = Vec::new();
         t.finish(&mut rest);
         out.extend(wrap(&c.task_id, rest));
         let (status, error) = c.end.take().unwrap_or((ChildState::Interrupted, None));
-        out.push(EngineEvent::BackendChildEnded {
-            task_id: c.task_id.clone(),
-            status,
-            error,
-        });
+        out.push(EngineEvent::BackendChildEnded { task_id: c.task_id.clone(), status, error });
     }
 
     /// A turn's `result` was read: its foreground agents end with it, as
@@ -505,18 +378,10 @@ impl Children {
     /// a background agent runs on, whose agents' lines may still come.
     pub fn turn_ended(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        let open: Vec<String> = self
-            .agents
-            .iter()
-            .filter(|(_, c)| !c.background && c.translator.is_some())
-            .map(|(k, _)| k.clone())
-            .collect();
+        let open: Vec<String> = self.agents.iter().filter(|(_, c)| !c.background && c.translator.is_some()).map(|(k, _)| k.clone()).collect();
         for call in open {
             if let Some(c) = self.agents.get_mut(&call) {
-                c.end.get_or_insert((
-                    ChildState::Interrupted,
-                    Some("the turn that ran it ended before Claude Code said it finished".into()),
-                ));
+                c.end.get_or_insert((ChildState::Interrupted, Some("the turn that ran it ended before Claude Code said it finished".into())));
             }
             self.end(&call, &mut out);
         }
@@ -536,16 +401,10 @@ impl Children {
     /// ends interrupted, saying `why`. Nothing of it is kept.
     pub fn gone(&mut self, why: &str) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        let open: Vec<String> = self
-            .agents
-            .iter()
-            .filter(|(_, c)| c.translator.is_some())
-            .map(|(k, _)| k.clone())
-            .collect();
+        let open: Vec<String> = self.agents.iter().filter(|(_, c)| c.translator.is_some()).map(|(k, _)| k.clone()).collect();
         for call in open {
             if let Some(c) = self.agents.get_mut(&call) {
-                c.end
-                    .get_or_insert((ChildState::Interrupted, Some(why.into())));
+                c.end.get_or_insert((ChildState::Interrupted, Some(why.into())));
             }
             self.end(&call, &mut out);
         }
@@ -599,29 +458,13 @@ mod tests {
             &mut c,
             &[
                 started("a1", "call_a", 1, false),
-                says(
-                    "call_a",
-                    "m1",
-                    json!({"type": "tool_use", "id": "call_g", "name": "Agent", "input": {"prompt": "go deeper"}}),
-                ),
+                says("call_a", "m1", json!({"type": "tool_use", "id": "call_g", "name": "Agent", "input": {"prompt": "go deeper"}})),
                 started("g1", "call_g", 2, true),
-                says(
-                    "call_g",
-                    "m2",
-                    json!({"type": "text", "text": "the grandchild's words"}),
-                ),
+                says("call_g", "m2", json!({"type": "text", "text": "the grandchild's words"})),
                 // The ancestor's message goes on after a grandchild's line:
                 // still one response.
-                says(
-                    "call_a",
-                    "m1",
-                    json!({"type": "text", "text": "waiting on it"}),
-                ),
-                says(
-                    "call_g",
-                    "m3",
-                    json!({"type": "tool_use", "id": "call_g_bash", "name": "Bash", "input": {"command": "ls"}}),
-                ),
+                says("call_a", "m1", json!({"type": "text", "text": "waiting on it"})),
+                says("call_g", "m3", json!({"type": "tool_use", "id": "call_g_bash", "name": "Bash", "input": {"command": "ls"}})),
                 result("call_g", "call_g_bash", "a.txt"),
                 result("call_a", "call_g", "deeper done"),
                 says("call_a", "m4", json!({"type": "text", "text": "all done"})),
@@ -630,16 +473,7 @@ mod tests {
                 json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_a", "content": "ok"}]}}),
             ],
         );
-        let starts: Vec<&str> = evs
-            .iter()
-            .filter_map(|e| {
-                if let EngineEvent::BackendChildStarted { task_id, .. } = e {
-                    Some(task_id.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let starts: Vec<&str> = evs.iter().filter_map(|e| if let EngineEvent::BackendChildStarted { task_id, .. } = e { Some(task_id.as_str()) } else { None }).collect();
         assert_eq!(starts, ["a1"], "one child: the grandchild is its");
         let got = items(&evs, "a1");
         let names: Vec<String> = got
@@ -647,162 +481,66 @@ mod tests {
             .map(|i| match i {
                 Item::UserText { text, .. } => format!("user {text}"),
                 Item::ToolCall { name, call_id, .. } => format!("call {name} {call_id}"),
-                Item::ToolResult {
-                    call_id, output, ..
-                } => format!("result {call_id} {output}"),
+                Item::ToolResult { call_id, output, .. } => format!("result {call_id} {output}"),
                 Item::AssistantText { text } => format!("text {text}"),
                 other => format!("{other:?}"),
             })
             .collect();
-        assert_eq!(
-            names,
-            [
-                "user do a1",
-                "call Agent call_g",
-                "text waiting on it",
-                "call Bash call_g_bash",
-                "result call_g_bash a.txt",
-                "result call_g deeper done",
-                "text all done"
-            ]
-        );
+        assert_eq!(names, ["user do a1", "call Agent call_g", "text waiting on it", "call Bash call_g_bash", "result call_g_bash a.txt", "result call_g deeper done", "text all done"]);
         let responses: Vec<String> = evs
             .iter()
             .filter_map(|e| match e {
                 EngineEvent::BackendChild { event, .. } => match &**event {
-                    EngineEvent::ResponseCompleted {
-                        response_id,
-                        item_ids,
-                        ..
-                    } => Some(format!(
-                        "{} {}",
-                        response_id.as_deref().unwrap_or_default(),
-                        item_ids.len()
-                    )),
+                    EngineEvent::ResponseCompleted { response_id, item_ids, .. } => Some(format!("{} {}", response_id.as_deref().unwrap_or_default(), item_ids.len())),
                     _ => None,
                 },
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            responses,
-            ["m1 2", "m4 1"],
-            "the ancestor's own responses, each once, none for the grandchild"
-        );
-        assert!(
-            matches!(evs.last(), Some(EngineEvent::BackendChildEnded { task_id, status: ChildState::Done, error: None }) if task_id == "a1")
-        );
-        assert_eq!(
-            evs.iter()
-                .filter(|e| matches!(e, EngineEvent::BackendChildEnded { .. }))
-                .count(),
-            1
-        );
+        assert_eq!(responses, ["m1 2", "m4 1"], "the ancestor's own responses, each once, none for the grandchild");
+        assert!(matches!(evs.last(), Some(EngineEvent::BackendChildEnded { task_id, status: ChildState::Done, error: None }) if task_id == "a1"));
+        assert_eq!(evs.iter().filter(|e| matches!(e, EngineEvent::BackendChildEnded { .. })).count(), 1);
     }
 
     #[test]
-    fn r_sub_7_at_most_256_lines_are_held_before_task_started_and_the_drop_is_said_after_the_prompt()
-     {
+    fn r_sub_7_at_most_256_lines_are_held_before_task_started_and_the_drop_is_said_after_the_prompt() {
         let mut c = Children::default();
-        let early: Vec<Value> = (0..HOLD + 3)
-            .map(|i| {
-                says(
-                    "call_a",
-                    &format!("m{i}"),
-                    json!({"type": "text", "text": format!("line {i}")}),
-                )
-            })
-            .collect();
+        let early: Vec<Value> = (0..HOLD + 3).map(|i| says("call_a", &format!("m{i}"), json!({"type": "text", "text": format!("line {i}")}))).collect();
         assert!(feed(&mut c, &early).is_empty(), "held, nothing said yet");
         let evs = c.apply(&started("a1", "call_a", 1, false));
-        assert!(
-            matches!(&evs[0], EngineEvent::BackendChildStarted { task_id, prompt, .. } if task_id == "a1" && prompt == "do a1")
-        );
+        assert!(matches!(&evs[0], EngineEvent::BackendChildStarted { task_id, prompt, .. } if task_id == "a1" && prompt == "do a1"));
         let got = items(&evs, "a1");
         assert_eq!(got[0], Item::user("do a1"), "the prompt first");
-        assert!(
-            matches!(&got[1], Item::UserText { text, .. } if text.starts_with(DROPPED) && text.contains("3 of this agent's first lines")),
-            "{:?}",
-            got[1]
-        );
-        assert_eq!(
-            got[2],
-            Item::AssistantText {
-                text: "line 3".into()
-            },
-            "the oldest dropped"
-        );
-        assert_eq!(
-            (got.len(), got.last()),
-            (
-                2 + HOLD,
-                Some(&Item::AssistantText {
-                    text: format!("line {}", HOLD + 2)
-                })
-            )
-        );
+        assert!(matches!(&got[1], Item::UserText { text, .. } if text.starts_with(DROPPED) && text.contains("3 of this agent's first lines")), "{:?}", got[1]);
+        assert_eq!(got[2], Item::AssistantText { text: "line 3".into() }, "the oldest dropped");
+        assert_eq!((got.len(), got.last()), (2 + HOLD, Some(&Item::AssistantText { text: format!("line {}", HOLD + 2) })));
         // Each response is the agent's, with no usage: metering is the session's.
         assert!(evs.iter().all(|e| !matches!(e, EngineEvent::BackendChild { event, .. } if matches!(&**event, EngineEvent::ResponseCompleted { usage, .. } if *usage != Usage::default()))));
         // The process let go: it ends interrupted, saying why.
         let gone = c.gone("Claude Code was let go");
-        assert!(
-            matches!(gone.last(), Some(EngineEvent::BackendChildEnded { status: ChildState::Interrupted, error: Some(e), .. }) if e == "Claude Code was let go")
-        );
-        assert!(
-            matches!(&gone[0], EngineEvent::BackendChild { event, .. } if matches!(&**event, EngineEvent::ResponseCompleted { response_id: Some(r), .. } if *r == format!("m{}", HOLD + 2))),
-            "the last response closed first: {gone:?}"
-        );
+        assert!(matches!(gone.last(), Some(EngineEvent::BackendChildEnded { status: ChildState::Interrupted, error: Some(e), .. }) if e == "Claude Code was let go"));
+        assert!(matches!(&gone[0], EngineEvent::BackendChild { event, .. } if matches!(&**event, EngineEvent::ResponseCompleted { response_id: Some(r), .. } if *r == format!("m{}", HOLD + 2))), "the last response closed first: {gone:?}");
     }
 
     #[test]
-    fn r_sub_7_at_most_32_agents_lines_are_held_and_a_turns_end_lets_them_go_unless_a_background_agent_runs()
-     {
+    fn r_sub_7_at_most_32_agents_lines_are_held_and_a_turns_end_lets_them_go_unless_a_background_agent_runs() {
         let mut c = Children::default();
         // An older binary: agents' lines, and no task_started for any.
-        let lines: Vec<Value> = (0..WAITING + 2)
-            .map(|i| {
-                says(
-                    &format!("call_{i}"),
-                    &format!("m{i}"),
-                    json!({"type": "text", "text": "x"}),
-                )
-            })
-            .collect();
+        let lines: Vec<Value> = (0..WAITING + 2).map(|i| says(&format!("call_{i}"), &format!("m{i}"), json!({"type": "text", "text": "x"}))).collect();
         assert!(feed(&mut c, &lines).is_empty());
         assert_eq!((c.held.len(), c.waiting.len()), (WAITING, WAITING));
-        assert!(
-            !c.held.contains_key("call_0")
-                && !c.held.contains_key("call_1")
-                && c.held.contains_key("call_2"),
-            "the agents held longest went, whole"
-        );
+        assert!(!c.held.contains_key("call_0") && !c.held.contains_key("call_1") && c.held.contains_key("call_2"), "the agents held longest went, whole");
         // Started late, an evicted agent gets nothing held; a kept one does.
         assert!(items(&c.apply(&started("a0", "call_0", 1, false)), "a0").len() == 1);
-        assert_eq!(
-            items(&c.apply(&started("a2", "call_2", 1, false)), "a2").len(),
-            2
-        );
+        assert_eq!(items(&c.apply(&started("a2", "call_2", 1, false)), "a2").len(), 2);
         // The turn ends: its agents end, what is left of them goes, and so
         // does every line still held.
         let ended = c.turn_ended();
-        assert_eq!(
-            ended
-                .iter()
-                .filter(|e| matches!(e, EngineEvent::BackendChildEnded { .. }))
-                .count(),
-            2
-        );
+        assert_eq!(ended.iter().filter(|e| matches!(e, EngineEvent::BackendChildEnded { .. })).count(), 2);
         assert!(c.held.is_empty() && c.waiting.is_empty() && c.agents.is_empty());
         // Their calls stay known: a late line of an ended agent is dropped,
         // not held as one not started yet.
-        assert!(
-            c.apply(&says(
-                "call_2",
-                "late",
-                json!({"type": "text", "text": "late"})
-            ))
-            .is_empty()
-        );
+        assert!(c.apply(&says("call_2", "late", json!({"type": "text", "text": "late"}))).is_empty());
         assert!(c.held.is_empty());
         // With a background agent running on, its lines may still come.
         let mut bg = started("b1", "call_b", 1, false);
@@ -813,11 +551,7 @@ mod tests {
         assert_eq!((c.held.len(), c.agents.len()), (1, 1));
         // While the hold lives on, an ended agent's late lines — its own or
         // its agent's — take no slot.
-        c.apply(&says(
-            "call_2",
-            "late2",
-            json!({"type": "tool_use", "id": "x", "name": "Bash", "input": {}}),
-        ));
+        c.apply(&says("call_2", "late2", json!({"type": "tool_use", "id": "x", "name": "Bash", "input": {}})));
         c.apply(&result("call_0", "y", "late result"));
         assert_eq!(c.held.len(), 1, "only the line of an agent never started");
     }
@@ -833,11 +567,7 @@ mod tests {
         let mut bg = started("b1", "call_b", 1, false);
         bg["is_backgrounded"] = json!(true);
         c.apply(&bg);
-        c.apply(&says(
-            "call_b",
-            "m1",
-            json!({"type": "tool_use", "id": "call_g", "name": "Agent", "input": {}}),
-        ));
+        c.apply(&says("call_b", "m1", json!({"type": "tool_use", "id": "call_g", "name": "Agent", "input": {}})));
         for i in 0..WAITING + 8 {
             let (task, call) = (format!("sh{i}"), format!("call_sh{i}"));
             c.apply(&progress(&task, &call, 10));
@@ -850,11 +580,7 @@ mod tests {
             }
         }
         c.apply(&progress("g1", "call_g", 99));
-        assert!(
-            c.early.is_empty(),
-            "no shell's or grandchild's count kept: {:?}",
-            c.early
-        );
+        assert!(c.early.is_empty(), "no shell's or grandchild's count kept: {:?}", c.early);
         c.apply(&progress("a2", "call_a2", 1234));
         let evs = c.apply(&started("a2", "call_a2", 1, false));
         assert!(evs.iter().any(|e| matches!(e, EngineEvent::BackendChild { task_id, event } if task_id == "a2" && matches!(**event, EngineEvent::Progress { tokens: 1234 }))), "{evs:?}");
@@ -862,38 +588,22 @@ mod tests {
     }
 
     #[test]
-    fn r_sub_7_a_background_agent_claude_code_stops_listing_ends_with_the_status_it_says_or_as_finished()
-     {
+    fn r_sub_7_a_background_agent_claude_code_stops_listing_ends_with_the_status_it_says_or_as_finished() {
         let mut c = Children::default();
         let mut bg = started("b1", "call_b", 1, false);
         bg["is_backgrounded"] = json!(true);
-        let unlisted =
-            json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []});
+        let unlisted = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []});
         // As recorded: off the list, then its status.
         let evs = feed(&mut c, &[bg.clone(), unlisted.clone()]);
-        assert!(
-            !evs.iter()
-                .any(|e| matches!(e, EngineEvent::BackendChildEnded { .. })),
-            "it waits for the word on how"
-        );
+        assert!(!evs.iter().any(|e| matches!(e, EngineEvent::BackendChildEnded { .. })), "it waits for the word on how");
         let evs = c.apply(&json!({"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"status": "failed", "error": "boom"}}));
-        assert!(
-            matches!(evs.last(), Some(EngineEvent::BackendChildEnded { status: ChildState::Failed, error: Some(e), .. }) if e == "boom")
-        );
+        assert!(matches!(evs.last(), Some(EngineEvent::BackendChildEnded { status: ChildState::Failed, error: Some(e), .. }) if e == "boom"));
         // Never told: done once Claude Code goes on with the conversation.
         let mut c = Children::default();
         bg["task_id"] = json!("b2");
-        feed(
-            &mut c,
-            &[
-                bg,
-                json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b2"}]}),
-            ],
-        );
+        feed(&mut c, &[bg, json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b2"}]})]);
         assert!(feed(&mut c, &[unlisted]).is_empty());
         let evs = c.apply(&json!({"type": "system", "subtype": "init"}));
-        assert!(
-            matches!(evs.last(), Some(EngineEvent::BackendChildEnded { task_id, status: ChildState::Done, error: Some(e) }) if task_id == "b2" && e == UNSAID)
-        );
+        assert!(matches!(evs.last(), Some(EngineEvent::BackendChildEnded { task_id, status: ChildState::Done, error: Some(e) }) if task_id == "b2" && e == UNSAID));
     }
 }

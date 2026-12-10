@@ -60,30 +60,16 @@ const TEN_MINUTE_TASK: &str = "a-ten-minute-task-4c07";
 /// answer is typed until it is interrupted; two agents, as Claude Code ran
 /// them once, the sleeper waiting to be stopped.
 fn scenario_text() -> String {
-    let fixtures =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude");
     let limited = std::fs::read_to_string(fixtures.join("limited.jsonl")).unwrap();
-    let limited = limited
-        .split("\n---\n")
-        .next()
-        .unwrap()
-        .trim_end()
-        .to_string();
-    let low = std::fs::read_to_string(fixtures.join("low.jsonl"))
-        .unwrap()
-        .replace("claude-code answered", ANSWER);
+    let limited = limited.split("\n---\n").next().unwrap().trim_end().to_string();
+    let low = std::fs::read_to_string(fixtures.join("low.jsonl")).unwrap().replace("claude-code answered", ANSWER);
     // A long answer, four words in when the interrupt comes: the stream
     // stops there, and Claude Code ends the message as aborted.
-    let event = |e: serde_json::Value| {
-        serde_json::json!({"type": "stream_event", "event": e, "session_id": "{{SESSION}}", "parent_tool_use_id": null}).to_string()
-    };
+    let event = |e: serde_json::Value| serde_json::json!({"type": "stream_event", "event": e, "session_id": "{{SESSION}}", "parent_tool_use_id": null}).to_string();
     let mut long = vec![
-        event(
-            serde_json::json!({"type": "message_start", "message": {"model": "{{MODEL}}", "id": "msg_long", "type": "message", "role": "assistant", "content": [], "usage": {"input_tokens": 3, "output_tokens": 1}}}),
-        ),
-        event(
-            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-        ),
+        event(serde_json::json!({"type": "message_start", "message": {"model": "{{MODEL}}", "id": "msg_long", "type": "message", "role": "assistant", "content": [], "usage": {"input_tokens": 3, "output_tokens": 1}}})),
+        event(serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})),
     ];
     for i in 0..4 {
         long.push(event(serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": format!("word{i} ")}})));
@@ -94,16 +80,8 @@ fn scenario_text() -> String {
 {"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"session_id":"{{SESSION}}"}
 {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":[],"session_id":"{{SESSION}}"}"#;
     let sections = [
-        format!(
-            "@when make the allowed file\n{}\n@touch allowed.txt\n{}",
-            fake::asks_bash("toolu_allowed", "touch allowed.txt"),
-            fake::answer("made it")
-        ),
-        format!(
-            "@when make the denied file\n{}\n{}",
-            fake::asks_bash("toolu_denied", "touch denied.txt"),
-            "@touch denied.txt\n".to_string() + &fake::answer("did not")
-        ),
+        format!("@when make the allowed file\n{}\n@touch allowed.txt\n{}", fake::asks_bash("toolu_allowed", "touch allowed.txt"), fake::answer("made it")),
+        format!("@when make the denied file\n{}\n{}", fake::asks_bash("toolu_denied", "touch denied.txt"), "@touch denied.txt\n".to_string() + &fake::answer("did not")),
         format!("@when a long answer\n{long}\n@await-interrupt\n{interrupted}"),
         format!("@when run two agents\n{}", agents().0),
         format!("@when {LIMITED}\n{limited}"),
@@ -111,19 +89,10 @@ fn scenario_text() -> String {
         format!("@when attach round trip\n{}", fake::answer(ATTACH_ANSWER)),
         // A handed-over task: one file made, then done; or a long one, for
         // a machine to drop under (ten minutes at this pace).
-        format!(
-            "@when {DELEGATED}\n@touch delegated.txt\n{}",
-            fake::answer("made delegated.txt")
-        ),
-        format!(
-            "@when {TEN_MINUTE_TASK}\n{}",
-            fake::typed(30_000, 0.02, "taskword", 1)
-        ),
+        format!("@when {DELEGATED}\n@touch delegated.txt\n{}", fake::answer("made delegated.txt")),
+        format!("@when {TEN_MINUTE_TASK}\n{}", fake::typed(30_000, 0.02, "taskword", 1)),
         // Every user line holds this: the answer to anything else.
-        format!(
-            "@when \"type\":\"user\"\n{}",
-            fake::answer(&format!("{ANSWER} one two three"))
-        ),
+        format!("@when \"type\":\"user\"\n{}", fake::answer(&format!("{ANSWER} one two three"))),
     ];
     sections.join("\n---\n") + "\n"
 }
@@ -132,32 +101,15 @@ fn scenario_text() -> String {
 /// fake waiting where the recording stopped the one called `sleeper`; and
 /// that agent's task id.
 fn agents() -> (String, String) {
-    let raw = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../gruntas-harness/tests/fixtures/claude/recorded/agents_parallel.txt"),
-    )
-    .unwrap();
-    let printed: Vec<serde_json::Value> = raw
-        .lines()
-        .filter_map(|l| l.strip_prefix("<< "))
-        .map(|j| serde_json::from_str(j).unwrap())
-        .collect();
-    let sleeper = printed
-        .iter()
-        .find(|m| m["subtype"] == "task_started" && m["description"] == "sleeper")
-        .unwrap()["task_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let raw = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/recorded/agents_parallel.txt")).unwrap();
+    let printed: Vec<serde_json::Value> = raw.lines().filter_map(|l| l.strip_prefix("<< ")).map(|j| serde_json::from_str(j).unwrap()).collect();
+    let sleeper = printed.iter().find(|m| m["subtype"] == "task_started" && m["description"] == "sleeper").unwrap()["task_id"].as_str().unwrap().to_string();
     let init = printed.iter().position(|m| m["subtype"] == "init").unwrap();
     let mut lines = Vec::new();
     for m in &printed[init + 1..] {
-        let said_stopped = m["task_id"] == sleeper.as_str()
-            && (m["patch"]["status"] == "killed" || m["status"] == "stopped");
+        let said_stopped = m["task_id"] == sleeper.as_str() && (m["patch"]["status"] == "killed" || m["status"] == "stopped");
         match m["type"].as_str() {
-            _ if said_stopped && m["subtype"] == "task_updated" => {
-                lines.push("@await-stop".to_string())
-            }
+            _ if said_stopped && m["subtype"] == "task_updated" => lines.push("@await-stop".to_string()),
             _ if said_stopped => {}
             Some("control_request" | "control_response") => {}
             _ if m["isReplay"] == true => {}
@@ -199,56 +151,21 @@ struct Machine {
 
 impl World {
     fn new(name: &str) -> World {
-        let root =
-            std::env::temp_dir().join(format!("gruntas-sync-cli-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gruntas-sync-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let shift = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let registry = gruntas_devregistry::start(
-            TcpListener::bind("127.0.0.1:0").unwrap(),
-            gruntas_devregistry::Config {
-                clock: Some(gruntas_devregistry::shifted_clock(shift.clone())),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), ..Default::default() }).unwrap();
         let api = format!("{}/v1", registry.url());
         let relay = TcpListener::bind("127.0.0.1:0").unwrap();
         let relay_url = format!("ws://{}", relay.local_addr().unwrap());
-        let roster = format!(
-            r#"{{"ticketKeys": {{"{}": "{}"}}}}"#,
-            e2e::hex(&gruntas_devregistry::TICKET_KID),
-            e2e::hex(&gruntas_devregistry::ticket_public_key())
-        );
+        let roster = format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, e2e::hex(&gruntas_devregistry::TICKET_KID), e2e::hex(&gruntas_devregistry::ticket_public_key()));
         let roster = gruntas_harness::relay::Roster::parse(&roster).unwrap();
-        std::thread::spawn(move || {
-            gruntas_harness::relay::run(
-                relay,
-                gruntas_harness::relay::Config {
-                    roster,
-                    origin: None,
-                    limits: Default::default(),
-                    state: None,
-                    origins: Vec::new(),
-                    whois: None,
-                    pin: None,
-                },
-            )
-        });
+        std::thread::spawn(move || gruntas_harness::relay::run(relay, gruntas_harness::relay::Config { roster, origin: None, limits: Default::default(), state: None, origins: Vec::new(), whois: None, pin: None }));
         let root = root.canonicalize().unwrap();
         let scenario = root.join("scenario.jsonl");
         std::fs::write(&scenario, scenario_text()).unwrap();
-        World {
-            name: name.into(),
-            root,
-            api,
-            relay: relay_url,
-            scenario,
-            account: AccountKey::generate(),
-            people: Default::default(),
-            shift,
-            _registry: registry,
-        }
+        World { name: name.into(), root, api, relay: relay_url, scenario, account: AccountKey::generate(), people: Default::default(), shift, _registry: registry }
     }
 
     /// The environment that gives a machine's home Claude Code — the fake,
@@ -257,29 +174,14 @@ impl World {
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // `fake::binary()` is the harness crate's path, not this one's.
-        std::os::unix::fs::symlink(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../gruntas-harness/tests/fixtures/claude/fake-claude"),
-            bin.join("claude"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), bin.join("claude")).unwrap();
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::write(home.join(".claude/fake-login"), "").unwrap();
-        std::fs::write(
-            home.join(".gruntas/trusted.json"),
-            serde_json::json!({"directories": [repo]}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [repo]}).to_string()).unwrap();
         vec![
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
-            (
-                "FAKE_CLAUDE_SCENARIO".into(),
-                self.scenario.display().to_string(),
-            ),
-            (
-                "FAKE_CLAUDE_LOG".into(),
-                home.join("fake-claude.log").display().to_string(),
-            ),
+            ("FAKE_CLAUDE_SCENARIO".into(), self.scenario.display().to_string()),
+            ("FAKE_CLAUDE_LOG".into(), home.join("fake-claude.log").display().to_string()),
         ]
     }
 
@@ -291,23 +193,14 @@ impl World {
         // Scripts pipe commands into `sync attach` in most of these tests: an
         // agent with no session to the host, which only `any` lets steer
         // (D6). The tests of the setting itself set their own.
-        std::fs::write(
-            home.join(".gruntas/config.json"),
-            serde_json::json!({"steer": "any"}).to_string(),
-        )
-        .unwrap();
-        let run = PathBuf::from(format!(
-            "/tmp/gruntas-sc-{}-{name}-{}",
-            self.name,
-            std::process::id()
-        ));
+        std::fs::write(home.join(".gruntas/config.json"), serde_json::json!({"steer": "any"}).to_string()).unwrap();
+        let run = PathBuf::from(format!("/tmp/gruntas-sc-{}-{name}-{}", self.name, std::process::id()));
         let _ = std::fs::remove_dir_all(&run);
         std::fs::create_dir_all(&run).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let ks = Keystore::new(&home.join(".gruntas"));
-        ks.recover(AccountKey::from_bytes(*self.account.as_bytes()))
-            .unwrap();
+        ks.recover(AccountKey::from_bytes(*self.account.as_bytes())).unwrap();
         let api = {
             let mut people = self.people.lock().unwrap();
             people.enlist(&ks, name);
@@ -326,39 +219,21 @@ impl World {
             ("GRUNTAS_RELAY_URL".into(), self.relay.clone()),
             // No tailscaled unless a test fakes one: never the one this
             // machine may run.
-            (
-                "GRUNTAS_TAILSCALE_SOCKET".into(),
-                run.join("no-tailscaled.sock").display().to_string(),
-            ),
+            ("GRUNTAS_TAILSCALE_SOCKET".into(), run.join("no-tailscaled.sock").display().to_string()),
         ];
         env.extend(self.claude(&home, &repo));
-        Machine {
-            home,
-            repo,
-            run,
-            env,
-            api,
-        }
+        Machine { home, repo, run, env, api }
     }
 
     /// A machine that has not set sync up: a home with a config.json and
     /// no keys at all, its registry and relay `api` and `relay`.
-    fn bare(
-        &self,
-        name: &str,
-        api: &str,
-        relay: &str,
-    ) -> (PathBuf, Vec<(String, String)>, PathBuf) {
+    fn bare(&self, name: &str, api: &str, relay: &str) -> (PathBuf, Vec<(String, String)>, PathBuf) {
         let home = self.root.join(name);
         let repo = home.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(home.join(".gruntas")).unwrap();
         std::fs::write(home.join(".gruntas/config.json"), "{}").unwrap();
-        let run = PathBuf::from(format!(
-            "/tmp/gruntas-sc-{}-{name}-{}",
-            self.name,
-            std::process::id()
-        ));
+        let run = PathBuf::from(format!("/tmp/gruntas-sc-{}-{name}-{}", self.name, std::process::id()));
         let _ = std::fs::remove_dir_all(&run);
         std::fs::create_dir_all(&run).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -372,10 +247,7 @@ impl World {
             ("GRUNTAS_API_URL".into(), api.into()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, name)),
             ("GRUNTAS_RELAY_URL".into(), relay.into()),
-            (
-                "GRUNTAS_TAILSCALE_SOCKET".into(),
-                run.join("no-tailscaled.sock").display().to_string(),
-            ),
+            ("GRUNTAS_TAILSCALE_SOCKET".into(), run.join("no-tailscaled.sock").display().to_string()),
         ];
         env.extend(self.claude(&home, &repo));
         (repo, env, run)
@@ -391,32 +263,20 @@ impl Drop for World {
 impl Machine {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args)
-            .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&self.repo);
+        c.args(args).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).current_dir(&self.repo);
         c
     }
 
     /// The one session this machine has logged.
     fn session(&self) -> String {
         let dir = self.home.join(".gruntas/sessions");
-        std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|n| n.len() == 36)
-            .expect("a session was logged")
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.len() == 36).expect("a session was logged")
     }
 }
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        let _ = self
-            .command(&["host", "stop", "--force"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = self.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
         let _ = std::fs::remove_dir_all(&self.run);
     }
 }
@@ -431,12 +291,7 @@ struct Running {
 
 impl Running {
     fn spawn(mut c: Command) -> Running {
-        let mut child = c
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let lines = |r: Box<dyn std::io::Read + Send>| {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -448,12 +303,7 @@ impl Running {
         };
         let out = lines(Box::new(child.stdout.take().unwrap()));
         let err = lines(Box::new(child.stderr.take().unwrap()));
-        Running {
-            child,
-            out,
-            err,
-            seen: Vec::new(),
-        }
+        Running { child, out, err, seen: Vec::new() }
     }
 
     fn type_line(&mut self, line: &str) {
@@ -462,55 +312,29 @@ impl Running {
 
     /// Reads stdout until a line passes `want`, failing on a command A
     /// refused.
-    fn until(
-        &mut self,
-        what: &str,
-        want: impl Fn(&serde_json::Value) -> bool,
-    ) -> serde_json::Value {
+    fn until(&mut self, what: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         self.heard(what, true, want)
     }
 
     /// Reads stdout until a line passes `want`; with `refusing`, failing on
     /// a command A refused first.
-    fn heard(
-        &mut self,
-        what: &str,
-        refusing: bool,
-        want: impl Fn(&serde_json::Value) -> bool,
-    ) -> serde_json::Value {
+    fn heard(&mut self, what: &str, refusing: bool, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         self.heard_within(what, refusing, Duration::from_secs(20), want)
     }
 
     /// `heard`, waiting up to `within`.
-    fn heard_within(
-        &mut self,
-        what: &str,
-        refusing: bool,
-        within: Duration,
-        want: impl Fn(&serde_json::Value) -> bool,
-    ) -> serde_json::Value {
+    fn heard_within(&mut self, what: &str, refusing: bool, within: Duration, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
-            let Ok(l) = self.out.recv_timeout(Duration::from_millis(100)) else {
-                continue;
-            };
+            let Ok(l) = self.out.recv_timeout(Duration::from_millis(100)) else { continue };
             self.seen.push(l.clone());
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) else {
-                continue;
-            };
-            assert!(
-                !(refusing && v["type"] == "sync.acked" && !v["error"].is_null()),
-                "A refused a command: {l}"
-            );
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) else { continue };
+            assert!(!(refusing && v["type"] == "sync.acked" && !v["error"].is_null()), "A refused a command: {l}");
             if want(&v) {
                 return v;
             }
         }
-        panic!(
-            "no {what} within {within:?}: {:#?}\nstderr: {:?}",
-            self.seen,
-            self.err.try_iter().collect::<Vec<_>>()
-        );
+        panic!("no {what} within {within:?}: {:#?}\nstderr: {:?}", self.seen, self.err.try_iter().collect::<Vec<_>>());
     }
 
     /// Reads stderr until a line passes `want`.
@@ -518,18 +342,13 @@ impl Running {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut seen = Vec::new();
         while Instant::now() < deadline {
-            let Ok(l) = self.err.recv_timeout(Duration::from_millis(100)) else {
-                continue;
-            };
+            let Ok(l) = self.err.recv_timeout(Duration::from_millis(100)) else { continue };
             if want(&l) {
                 return l;
             }
             seen.push(l);
         }
-        panic!(
-            "no {what} on stderr within 20s: {seen:#?}\nstdout: {:#?}",
-            self.seen
-        );
+        panic!("no {what} on stderr within 20s: {seen:#?}\nstdout: {:#?}", self.seen);
     }
 
     fn stderr(&self) -> Vec<String> {
@@ -558,47 +377,28 @@ fn r_perm_2_sync_attach_approves_denies_and_interrupts_from_stdin() {
     let w = World::new("attach");
     let a = w.machine("a");
     let b = w.machine("b");
-    let made = a
-        .command(&["-p", "hello", "--model", "claude/sonnet"])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "A makes a session: {}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let made = a.command(&["-p", "hello", "--model", "claude/sonnet"]).output().unwrap();
+    assert!(made.status.success(), "A makes a session: {}", String::from_utf8_lossy(&made.stderr));
     let session = a.session();
 
     let mut host = Running::spawn(a.command(&["sync", "host", &session]));
     // B attaches once A's bridge has put the session in the registry.
     let deadline = Instant::now() + Duration::from_secs(20);
     while a.api.show_sync_session(&session).is_err() {
-        assert!(
-            Instant::now() < deadline && host.child.try_wait().unwrap().is_none(),
-            "A syncs the session: {:?}",
-            host.stderr()
-        );
+        assert!(Instant::now() < deadline && host.child.try_wait().unwrap().is_none(), "A syncs the session: {:?}", host.stderr());
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
 
     // Allowed: the file is made once B says so, and not before.
     view.type_line("make the allowed file");
     let req = view.until("an approval", is("approval.requested"));
-    let id = req["requestId"]
-        .as_str()
-        .expect("the line carries its requestId")
-        .to_string();
+    let id = req["requestId"].as_str().expect("the line carries its requestId").to_string();
     assert!(!a.repo.join("allowed.txt").exists(), "A waits on B");
     view.type_line(&format!("/approve {id}"));
     view.until("the turn's end", is("result"));
-    assert!(
-        a.repo.join("allowed.txt").exists(),
-        "B's /approve ran the call on A"
-    );
+    assert!(a.repo.join("allowed.txt").exists(), "B's /approve ran the call on A");
 
     // Denied: the turn ends without it.
     view.type_line("make the denied file");
@@ -606,37 +406,20 @@ fn r_perm_2_sync_attach_approves_denies_and_interrupts_from_stdin() {
     let id = req["requestId"].as_str().unwrap().to_string();
     view.type_line(&format!("/deny {id}"));
     view.until("the turn's end", is("result"));
-    assert!(
-        !a.repo.join("denied.txt").exists(),
-        "B's /deny refused the call"
-    );
+    assert!(!a.repo.join("denied.txt").exists(), "B's /deny refused the call");
 
     // Interrupted: part way through a long answer.
     view.type_line("give me a long answer");
     view.until("the answer starting", |v| v.to_string().contains("word3"));
     view.type_line("/interrupt");
     let result = view.until("the turn's end", is("result"));
-    assert_eq!(
-        result["status"], "interrupted",
-        "B's /interrupt stopped the turn: {result}"
-    );
-    assert_eq!(
-        result["result"], "word0 word1 word2 word3 ",
-        "the answer as far as it got: {result}"
-    );
+    assert_eq!(result["status"], "interrupted", "B's /interrupt stopped the turn: {result}");
+    assert_eq!(result["result"], "word0 word1 word2 word3 ", "the answer as far as it got: {result}");
 
     // Said on stderr beside each approval line: what answers it.
     let said = view.stderr();
-    assert!(
-        said.iter()
-            .any(|l| l.contains("wants approval") && l.contains("/approve")),
-        "stderr names the command that answers: {said:?}"
-    );
-    assert!(
-        host.child.try_wait().unwrap().is_none(),
-        "A still hosts: {:?}",
-        host.stderr()
-    );
+    assert!(said.iter().any(|l| l.contains("wants approval") && l.contains("/approve")), "stderr names the command that answers: {said:?}");
+    assert!(host.child.try_wait().unwrap().is_none(), "A still hosts: {:?}", host.stderr());
 }
 
 /// R-SUB-12 through the command line: B, attached with `gruntas sync
@@ -650,29 +433,15 @@ fn r_sub_12_sync_attach_stops_one_subagent_by_its_id() {
     let (_host, session) = hosted(&w, &a);
     let sleeper = agents().1;
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
     view.type_line("run two agents");
-    let started = view.until("the sleeper", |v| {
-        v["type"] == "subagent.started" && v.to_string().contains(&sleeper)
-    });
-    let child = started["subagentSessionId"]
-        .as_str()
-        .expect("the line names the child")
-        .to_string();
+    let started = view.until("the sleeper", |v| v["type"] == "subagent.started" && v.to_string().contains(&sleeper));
+    let child = started["subagentSessionId"].as_str().expect("the line names the child").to_string();
     view.type_line(&format!("/interrupt {child}"));
-    let ended = view.until("the subagent's end", |v| {
-        v["type"] == "turn.completed" && v["sessionId"] == child.as_str()
-    });
+    let ended = view.until("the subagent's end", |v| v["type"] == "turn.completed" && v["sessionId"] == child.as_str());
     assert_eq!(ended["status"], "interrupted", "{ended}");
-    let result = view.until("the turn's end", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
-    assert_eq!(
-        result["status"], "completed",
-        "the turn went on past its stopped subagent: {result}"
-    );
+    let result = view.until("the turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
+    assert_eq!(result["status"], "completed", "the turn went on past its stopped subagent: {result}");
 }
 
 /// Todo 29b: a prompt from `gruntas sync attach` that A's daemon refuses
@@ -687,76 +456,33 @@ fn sync_attach_hears_a_prompt_the_host_refuses_as_untrusted_and_the_next_runs_on
     let b = w.machine("b");
     // A's repository on no trusted list.
     std::fs::remove_file(a.home.join(".gruntas/trusted.json")).unwrap();
-    let added = a
-        .command(&["providers", "add", "claude", "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        added.status.success(),
-        "A adds Claude Code: {}",
-        String::from_utf8_lossy(&added.stderr)
-    );
-    let made = a
-        .command(&["-p", "hello", "--model", "claude/sonnet", "--trust"])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "A makes a session: {}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let added = a.command(&["providers", "add", "claude", "--json"]).output().unwrap();
+    assert!(added.status.success(), "A adds Claude Code: {}", String::from_utf8_lossy(&added.stderr));
+    let made = a.command(&["-p", "hello", "--model", "claude/sonnet", "--trust"]).output().unwrap();
+    assert!(made.status.success(), "A makes a session: {}", String::from_utf8_lossy(&made.stderr));
     let trusted = a.home.join(".gruntas/trusted.json");
     assert!(!trusted.exists(), "--trust is for one run");
     let session = a.session();
     let host = Running::spawn(a.command(&["sync", "host", &session]));
     let deadline = Instant::now() + Duration::from_secs(20);
     while a.api.show_sync_session(&session).is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "A syncs the session: {:?}",
-            host.stderr()
-        );
+        assert!(Instant::now() < deadline, "A syncs the session: {:?}", host.stderr());
         std::thread::sleep(Duration::from_millis(50));
     }
 
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
     view.type_line("hello from b");
     let acked = view.heard("the refusal", false, is("sync.acked"));
-    assert!(
-        acked["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("untrusted_directory")),
-        "B hears why A refused: {acked}\nA: {:?}",
-        host.stderr()
-    );
-    assert_eq!(
-        view.seen
-            .iter()
-            .filter(|l| l.contains("\"turn.started\""))
-            .count(),
-        1,
-        "no turn ran on A but its first: {:?}",
-        view.seen
-    );
+    assert!(acked["error"].as_str().is_some_and(|e| e.contains("untrusted_directory")), "B hears why A refused: {acked}\nA: {:?}", host.stderr());
+    assert_eq!(view.seen.iter().filter(|l| l.contains("\"turn.started\"")).count(), 1, "no turn ran on A but its first: {:?}", view.seen);
 
-    std::fs::write(
-        &trusted,
-        serde_json::json!({"directories": [a.repo]}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(&trusted, serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
     view.type_line("hello again from b");
     let acked = view.until("the ack", is("sync.acked"));
     assert!(acked["error"].is_null(), "{acked}");
-    let result = view.until("the turn's end", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
-    assert_eq!(
-        result["status"], "completed",
-        "the turn ran once A trusted the repository: {result}"
-    );
+    let result = view.until("the turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
+    assert_eq!(result["status"], "completed", "the turn ran once A trusted the repository: {result}");
 }
 
 /// R-SWITCH-4, R-INST-7, R-CRED-1: a turn B prompts with `gruntas sync
@@ -772,77 +498,28 @@ fn r_switch_4_sync_attach_names_a_limits_offer_and_switch_takes_it() {
     let other = personal(&w, &a);
     let (_host, session) = hosted_on(&a, "claude/sonnet");
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
 
     view.type_line("/switch");
-    view.said("the refusal", |l| {
-        l == "gruntas: no switch offer is waiting"
-    });
+    view.said("the refusal", |l| l == "gruntas: no switch offer is waiting");
     view.type_line(&format!("say {LIMITED}"));
-    let result = view.until("the limited turn's end", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
-    assert_eq!(
-        result["switchOffer"]["to"]["instance"], "claude:personal",
-        "{result}"
-    );
+    let result = view.until("the limited turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
+    assert_eq!(result["switchOffer"]["to"]["instance"], "claude:personal", "{result}");
     view.said("the offer", |l| l == "gruntas: claude/sonnet is at its limit — type /switch to continue on claude:personal/sonnet");
 
     view.type_line("/switch");
-    let result = view.until("the turn again", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
-    assert_eq!(
-        (
-            result["status"].as_str(),
-            result["model"]["instance"].as_str()
-        ),
-        (Some("completed"), Some("claude:personal")),
-        "{result}"
-    );
-    assert!(
-        result["result"]
-            .as_str()
-            .is_some_and(|r| r.contains("on the other")),
-        "{result}"
-    );
-    let log = std::fs::read_to_string(
-        a.home
-            .join(".gruntas/sessions")
-            .join(&session)
-            .join("events.jsonl"),
-    )
-    .unwrap();
-    let events: Vec<serde_json::Value> = log
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let switched: Vec<_> = events
-        .iter()
-        .filter(|e| e["type"] == "model.switched")
-        .collect();
+    let result = view.until("the turn again", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
+    assert_eq!((result["status"].as_str(), result["model"]["instance"].as_str()), (Some("completed"), Some("claude:personal")), "{result}");
+    assert!(result["result"].as_str().is_some_and(|r| r.contains("on the other")), "{result}");
+    let log = std::fs::read_to_string(a.home.join(".gruntas/sessions").join(&session).join("events.jsonl")).unwrap();
+    let events: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let switched: Vec<_> = events.iter().filter(|e| e["type"] == "model.switched").collect();
     assert_eq!(switched.len(), 1, "{switched:?}");
     assert_eq!(switched[0]["to"]["instance"], "claude:personal");
-    let turns: Vec<_> = events
-        .iter()
-        .filter(|e| e["type"] == "turn.started")
-        .collect();
-    assert_eq!(
-        turns.last().unwrap()["model"]["instance"],
-        "claude:personal",
-        "the prompt again ran on the offered instance"
-    );
-    assert_eq!(
-        turns.len(),
-        3,
-        "hello, the limited turn, and once again: {turns:?}"
-    );
-    assert!(
-        prompts(&other).last().is_some_and(|p| p.contains(LIMITED)),
-        "B's last prompt was sent again"
-    );
+    let turns: Vec<_> = events.iter().filter(|e| e["type"] == "turn.started").collect();
+    assert_eq!(turns.last().unwrap()["model"]["instance"], "claude:personal", "the prompt again ran on the offered instance");
+    assert_eq!(turns.len(), 3, "hello, the limited turn, and once again: {turns:?}");
+    assert!(prompts(&other).last().is_some_and(|p| p.contains(LIMITED)), "B's last prompt was sent again");
 }
 
 /// R-ROLL-12, D10: an early offer, from a turn that succeeded, is named on
@@ -855,60 +532,28 @@ fn r_roll_12_sync_attach_switch_takes_an_early_offer_without_sending_again() {
     let b = w.machine("b");
     let other = personal(&w, &a);
     let (_host, session) = hosted_on(&a, "claude/sonnet");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     // Five hours 90% used before the turn takes it to 96%; the other
     // account seen with room, on the same model.
     let usage = gruntas_harness::usage::Usage::in_home(&a.home.join(".gruntas"));
     for (instance, used) in [("claude", 90.0), ("claude:personal", 20.0)] {
-        usage
-            .record_instance(instance, instance, &["sonnet".to_string()], now)
-            .unwrap();
-        let limit = gruntas_harness::protocol::LimitStatus {
-            status: gruntas_harness::protocol::LimitState::Allowed,
-            window: Some("five_hour".into()),
-            used_percent: Some(used),
-            resets_at_ms: Some(now + 3_600_000),
-        };
+        usage.record_instance(instance, instance, &["sonnet".to_string()], now).unwrap();
+        let limit = gruntas_harness::protocol::LimitStatus { status: gruntas_harness::protocol::LimitState::Allowed, window: Some("five_hour".into()), used_percent: Some(used), resets_at_ms: Some(now + 3_600_000) };
         usage.record_limit(instance, &limit, now).unwrap();
     }
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
 
     view.type_line(&format!("say {NEARLY_OUT}"));
-    let result = view.until("the turn's end", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
-    assert_eq!(
-        (
-            result["status"].as_str(),
-            result["switchOffer"]["early"].as_bool()
-        ),
-        (Some("completed"), Some(true)),
-        "{result}"
-    );
+    let result = view.until("the turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
+    assert_eq!((result["status"].as_str(), result["switchOffer"]["early"].as_bool()), (Some("completed"), Some(true)), "{result}");
     view.said("the offer", |l| l.starts_with("gruntas: claude/sonnet is running low — type /switch to continue on claude:personal/sonnet ("));
     view.type_line("/switch");
-    view.until("the switch", |v| {
-        v["type"] == "model.switched" && v["to"]["instance"] == "claude:personal"
-    });
+    view.until("the switch", |v| v["type"] == "model.switched" && v["to"]["instance"] == "claude:personal");
     std::thread::sleep(Duration::from_millis(500));
     assert!(prompts(&other).is_empty(), "nothing was sent again");
-    let log = std::fs::read_to_string(
-        a.home
-            .join(".gruntas/sessions")
-            .join(&session)
-            .join("events.jsonl"),
-    )
-    .unwrap();
-    let turns = log
-        .lines()
-        .filter(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["type"] == "turn.started")
-        .count();
+    let log = std::fs::read_to_string(a.home.join(".gruntas/sessions").join(&session).join("events.jsonl")).unwrap();
+    let turns = log.lines().filter(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["type"] == "turn.started").count();
     assert_eq!(turns, 2, "hello and the early one, no third");
 }
 
@@ -919,14 +564,7 @@ fn personal(w: &World, a: &Machine) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("fake-login"), "").unwrap();
     let scenario = w.root.join("other.jsonl");
-    std::fs::write(
-        &scenario,
-        format!(
-            "@when \"type\":\"user\"\n{}\n",
-            fake::answer(&format!("{ANSWER} on the other"))
-        ),
-    )
-    .unwrap();
+    std::fs::write(&scenario, format!("@when \"type\":\"user\"\n{}\n", fake::answer(&format!("{ANSWER} on the other")))).unwrap();
     let log = a.home.join("claude-personal.log");
     let env = serde_json::json!({"FAKE_CLAUDE_SCENARIO": scenario, "FAKE_CLAUDE_LOG": log});
     let config = serde_json::json!({"steer": "any", "instances": {"claude:personal": {"kind": "claude-code", "configDir": dir, "env": env}}});
@@ -936,13 +574,7 @@ fn personal(w: &World, a: &Machine) -> PathBuf {
 
 /// The prompts a fake `claude` logging to `log` was sent.
 fn prompts(log: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.strip_prefix("in "))
-        .filter(|l| l.starts_with(r#"{"type":"user""#))
-        .map(String::from)
-        .collect()
+    std::fs::read_to_string(log).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("in ")).filter(|l| l.starts_with(r#"{"type":"user""#)).map(String::from).collect()
 }
 
 /// A's session made with `gruntas -p` and hosted by `gruntas sync host`, synced
@@ -954,24 +586,13 @@ fn hosted(w: &World, a: &Machine) -> (Running, String) {
 
 /// `hosted`, the session made on `model`.
 fn hosted_on(a: &Machine, model: &str) -> (Running, String) {
-    let made = a
-        .command(&["-p", "hello", "--model", model])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "A makes a session: {}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let made = a.command(&["-p", "hello", "--model", model]).output().unwrap();
+    assert!(made.status.success(), "A makes a session: {}", String::from_utf8_lossy(&made.stderr));
     let session = a.session();
     let host = Running::spawn(a.command(&["sync", "host", &session]));
     let deadline = Instant::now() + Duration::from_secs(20);
     while a.api.show_sync_session(&session).is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "A syncs the session: {:?}",
-            host.stderr()
-        );
+        assert!(Instant::now() < deadline, "A syncs the session: {:?}", host.stderr());
         std::thread::sleep(Duration::from_millis(50));
     }
     (host, session)
@@ -990,36 +611,14 @@ fn r_cut_9_sync_attach_on_a_terminal_prints_stream_json_and_takes_stdin_commands
     c.env("TERM", "xterm-256color");
     let mut t = pty::Pty::spawn(c, 120, 40);
     for what in [ANSWER, "\"sync.host\""] {
-        assert!(
-            t.wait_for(what, Duration::from_secs(20)).is_some(),
-            "no {what:?}: {:?}\nA: {:?}",
-            t.text(),
-            host.stderr()
-        );
+        assert!(t.wait_for(what, Duration::from_secs(20)).is_some(), "no {what:?}: {:?}\nA: {:?}", t.text(), host.stderr());
     }
     t.write(b"attach round trip\r");
-    assert!(
-        t.wait_for("\"sync.acked\"", Duration::from_secs(20))
-            .is_some(),
-        "no ack: {:?}",
-        t.text()
-    );
-    assert!(
-        t.wait_for(ATTACH_ANSWER, Duration::from_secs(20)).is_some(),
-        "no answer: {:?}",
-        t.text()
-    );
-    assert!(
-        !t.text().contains("Attached to"),
-        "nothing is drawn: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for("\"sync.acked\"", Duration::from_secs(20)).is_some(), "no ack: {:?}", t.text());
+    assert!(t.wait_for(ATTACH_ANSWER, Duration::from_secs(20)).is_some(), "no answer: {:?}", t.text());
+    assert!(!t.text().contains("Attached to"), "nothing is drawn: {:?}", t.text());
     t.write(b"\x04");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "attach ends with stdin: {:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "attach ends with stdin: {:?}", t.text());
 }
 
 /// R-CUT-9: `gruntas --resume` of a session only another machine holds, on a
@@ -1033,24 +632,11 @@ fn r_cut_9_resume_of_a_synced_session_on_a_terminal_follows_it_as_stream_json() 
     let mut c = b.command(&["--resume", &session]);
     c.env("TERM", "xterm-256color");
     let mut t = pty::Pty::spawn(c, 120, 40);
-    for what in [
-        ANSWER,
-        "following it through sync as stream-json",
-        "\"sync.host\"",
-    ] {
-        assert!(
-            t.wait_for(what, Duration::from_secs(20)).is_some(),
-            "no {what:?}: {:?}\nA: {:?}",
-            t.text(),
-            host.stderr()
-        );
+    for what in [ANSWER, "following it through sync as stream-json", "\"sync.host\""] {
+        assert!(t.wait_for(what, Duration::from_secs(20)).is_some(), "no {what:?}: {:?}\nA: {:?}", t.text(), host.stderr());
     }
     t.write(b"\x04");
-    assert!(
-        t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()),
-        "B leaves: {:?}",
-        t.text()
-    );
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "B leaves: {:?}", t.text());
 }
 
 /// D11: `gruntas sync attach` printing stream-json ends when its stdin does,
@@ -1062,9 +648,7 @@ fn d11_sync_attach_as_jsonl_ends_with_stdin_once_its_commands_are_answered() {
     let b = w.machine("b");
     let (_host, session) = hosted(&w, &a);
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
     view.type_line("hello again");
     drop(view.child.stdin.take());
     view.until("its ack", is("sync.acked"));
@@ -1073,11 +657,7 @@ fn d11_sync_attach_as_jsonl_ends_with_stdin_once_its_commands_are_answered() {
         if let Some(s) = view.child.try_wait().unwrap() {
             break s;
         }
-        assert!(
-            Instant::now() < deadline,
-            "attach ends with stdin: {:?}",
-            view.seen
-        );
+        assert!(Instant::now() < deadline, "attach ends with stdin: {:?}", view.seen);
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "{status:?}: {:?}", view.stderr());
@@ -1094,22 +674,11 @@ fn sync_host_of_a_session_this_machine_does_not_have_fails_fast() {
     let started = Instant::now();
     let mut c = a.command(&["sync", "host", id]);
     let out = c.stdin(Stdio::null()).output().unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "it did not wait: {:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < Duration::from_secs(10), "it did not wait: {:?}", started.elapsed());
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("no session") && err.contains("gruntas sync host"),
-        "says why and what to do: {err}"
-    );
-    assert_eq!(
-        a.api.show_sync_session(id).unwrap_err().status,
-        404,
-        "nothing was made in the registry"
-    );
+    assert!(err.contains("no session") && err.contains("gruntas sync host"), "says why and what to do: {err}");
+    assert_eq!(a.api.show_sync_session(id).unwrap_err().status, 404, "nothing was made in the registry");
 }
 
 /// #206's review, M2: before it seals anything, a host takes the device
@@ -1129,27 +698,11 @@ fn sync_host_refuses_when_the_registry_cannot_give_it_the_device_list() {
     let dead_api = format!("http://{}/v1", dead.local_addr().unwrap());
     drop(dead);
     let started = Instant::now();
-    let out = a
-        .command(&["sync", "host", id])
-        .env("GRUNTAS_API_URL", &dead_api)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "it did not wait: {:?}",
-        started.elapsed()
-    );
+    let out = a.command(&["sync", "host", id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60), "it did not wait: {:?}", started.elapsed());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && err.contains("device list"),
-        "refused, and says why: {err}"
-    );
-    assert_eq!(
-        a.api.show_sync_session(id).unwrap_err().status,
-        404,
-        "nothing was sealed or made in the registry"
-    );
+    assert!(!out.status.success() && err.contains("device list"), "refused, and says why: {err}");
+    assert_eq!(a.api.show_sync_session(id).unwrap_err().status, 404, "nothing was sealed or made in the registry");
 }
 
 /// A native session stored before its gruntas.db row took its log's id is
@@ -1164,52 +717,21 @@ fn sync_host_takes_the_id_an_older_store_listed_a_session_under() {
     std::fs::create_dir_all(&log).unwrap();
     std::fs::write(log.join(gruntas_harness::log::EVENTS_FILE), "").unwrap();
     let home = a.home.display().to_string();
-    let env = |k: &str| {
-        if k == "HOME" {
-            home.clone()
-        } else {
-            String::new()
-        }
-    };
+    let env = |k: &str| if k == "HOME" { home.clone() } else { String::new() };
     let conn = gruntas_store::open(&env).unwrap();
-    let binding = gruntas_store::Binding {
-        provider: "krowk".into(),
-        harness: "krowk".into(),
-        foreign_session_id: log_id.into(),
-        ..Default::default()
-    };
-    let th = gruntas_store::Thread {
-        worktree: gruntas_store::Worktree {
-            path: a.repo.display().to_string(),
-            ..Default::default()
-        },
-        binding,
-        ..Default::default()
-    };
+    let binding = gruntas_store::Binding { provider: "krowk".into(), harness: "krowk".into(), foreign_session_id: log_id.into(), ..Default::default() };
+    let th = gruntas_store::Thread { worktree: gruntas_store::Worktree { path: a.repo.display().to_string(), ..Default::default() }, binding, ..Default::default() };
     gruntas_store::Writer::new(&conn).ingest(&th).unwrap();
-    let store_id: String = conn
-        .query_row("SELECT id FROM session", [], |r| r.get(0))
-        .unwrap();
+    let store_id: String = conn.query_row("SELECT id FROM session", [], |r| r.get(0)).unwrap();
     assert_ne!(store_id, log_id, "a row minted its own id, as before");
 
     let dead = TcpListener::bind("127.0.0.1:0").unwrap();
     let dead_api = format!("http://{}/v1", dead.local_addr().unwrap());
     drop(dead);
-    let out = a
-        .command(&["sync", "host", &store_id])
-        .env("GRUNTAS_API_URL", &dead_api)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = a.command(&["sync", "host", &store_id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !err.contains("no session"),
-        "the store's id names the log: {err}"
-    );
-    assert!(
-        !out.status.success() && err.contains("device list"),
-        "it got as far as the registry: {err}"
-    );
+    assert!(!err.contains("no session"), "the store's id names the log: {err}");
+    assert!(!out.status.success() && err.contains("device list"), "it got as far as the registry: {err}");
 }
 
 /// A tailscaled on a unix socket in `dir` answering `status` with `status`.
@@ -1226,10 +748,7 @@ fn tailscaled(dir: &std::path::Path, status: serde_json::Value) -> PathBuf {
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
             }
-            let _ = write!(
-                c,
-                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{status}"
-            );
+            let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{status}");
         }
     });
     socket
@@ -1238,10 +757,7 @@ fn tailscaled(dir: &std::path::Path, status: serde_json::Value) -> PathBuf {
 fn on_tailscale(m: &mut Machine, status: serde_json::Value) {
     let socket = tailscaled(&m.run, status);
     m.env.retain(|(k, _)| k != "GRUNTAS_TAILSCALE_SOCKET");
-    m.env.push((
-        "GRUNTAS_TAILSCALE_SOCKET".into(),
-        socket.display().to_string(),
-    ));
+    m.env.push(("GRUNTAS_TAILSCALE_SOCKET".into(), socket.display().to_string()));
 }
 
 /// Ticket 43: on a tailnet with no tags and no policy, `gruntas machines` on B
@@ -1255,105 +771,46 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     let w = World::new("hosts");
     let mut a = w.machine("a");
     let mut b = w.machine("b");
-    on_tailscale(
-        &mut a,
-        serde_json::json!({"BackendState": "Running", "Self": {"HostName": "a-box", "DNSName": "a-box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1"], "UserID": 1, "Online": true}, "Peer": {}}),
-    );
+    on_tailscale(&mut a, serde_json::json!({"BackendState": "Running", "Self": {"HostName": "a-box", "DNSName": "a-box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1"], "UserID": 1, "Online": true}, "Peer": {}}));
     let (host, session) = hosted(&w, &a);
     // Hosting is the lease, which the bridge takes after it publishes.
     let deadline = Instant::now() + Duration::from_secs(20);
-    while a
-        .api
-        .show_sync_session(&session)
-        .ok()
-        .and_then(|s| s.lease)
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "A holds the lease: {:?}",
-            host.stderr()
-        );
+    while a.api.show_sync_session(&session).ok().and_then(|s| s.lease).is_none() {
+        assert!(Instant::now() < deadline, "A holds the lease: {:?}", host.stderr());
         std::thread::sleep(Duration::from_millis(50));
     }
     let peers = serde_json::json!({
         "k1": {"HostName": "a-box", "DNSName": "a-box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1"], "UserID": 1, "Online": true},
         "k2": {"HostName": "stranger", "DNSName": "stranger.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"], "UserID": 2, "Online": true}});
     let b_plain = b.env.clone();
-    on_tailscale(
-        &mut b,
-        serde_json::json!({"BackendState": "Running", "Self": {"HostName": "b-box", "DNSName": "b-box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.3"], "UserID": 1, "Online": true}, "Peer": peers}),
-    );
+    on_tailscale(&mut b, serde_json::json!({"BackendState": "Running", "Self": {"HostName": "b-box", "DNSName": "b-box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.3"], "UserID": 1, "Online": true}, "Peer": peers}));
 
     let out = b.command(&["hosts", "--json"]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let hosts = v["machines"].as_array().unwrap();
     assert_eq!(hosts.len(), 1, "A alone: {v}");
     let h = &hosts[0];
-    assert_eq!(
-        (
-            h["name"].as_str(),
-            h["hosting"].as_bool(),
-            h["online"].as_bool(),
-            h["direct"].as_bool(),
-            h["thisMachine"].as_bool(),
-            h["sessions"].as_u64()
-        ),
-        (
-            Some("a"),
-            Some(true),
-            Some(true),
-            Some(true),
-            Some(false),
-            Some(1)
-        ),
-        "{h}"
-    );
+    assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
     assert_eq!(h["dnsName"], "a-box.tail1.ts.net");
 
     let human = b.command(&["hosts", "--format", "human"]).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
     // A's daemon may have announced A by now: its lines follow, indented.
-    assert!(
-        human
-            .lines()
-            .next()
-            .is_some_and(|l| l.starts_with("a  online  ")),
-        "{human}"
-    );
-    assert!(
-        human
-            .lines()
-            .any(|l| l == "  hosting  reachable directly  1 session"),
-        "{human}"
-    );
+    assert!(human.lines().next().is_some_and(|l| l.starts_with("a  online  ")), "{human}");
+    assert!(human.lines().any(|l| l == "  hosting  reachable directly  1 session"), "{human}");
 
     b.env = b_plain;
     let out = b.command(&["hosts", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["tailscale"], false);
-    assert_eq!(
-        (
-            v["machines"][0]["name"].as_str(),
-            v["machines"][0]["direct"].as_bool()
-        ),
-        (Some("a"), Some(false)),
-        "{v}"
-    );
+    assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a"), Some(false)), "{v}");
 }
 
 /// A tailscaled on a unix socket in `dir`, answering `status` for a node
 /// whose tailnet address is loopback, in `state`.
 fn fake_tailscaled(dir: &std::path::Path, state: &'static str) -> PathBuf {
-    tailscaled(
-        dir,
-        serde_json::json!({"BackendState": state, "Self": {"HostName": "a", "DNSName": "localhost.", "TailscaleIPs": ["127.0.0.1"], "Addrs": [], "UserID": 1, "Online": true}, "Peer": {}}),
-    )
+    tailscaled(dir, serde_json::json!({"BackendState": state, "Self": {"HostName": "a", "DNSName": "localhost.", "TailscaleIPs": ["127.0.0.1"], "Addrs": [], "UserID": 1, "Online": true}, "Peer": {}}))
 }
 
 /// What B's `sync attach` says of its path, until `want` passes.
@@ -1372,40 +829,22 @@ fn r_net_1_sync_host_goes_direct_with_the_ticket_keys_the_registry_publishes() {
     let b = w.machine("b");
     let socket = fake_tailscaled(&a.run, "Running");
     a.env.retain(|(k, _)| k != "GRUNTAS_TAILSCALE_SOCKET");
-    a.env.push((
-        "GRUNTAS_TAILSCALE_SOCKET".into(),
-        socket.display().to_string(),
-    ));
+    a.env.push(("GRUNTAS_TAILSCALE_SOCKET".into(), socket.display().to_string()));
     assert!(!a.env.iter().any(|(k, _)| k == "GRUNTAS_RELAY_TICKET_KEYS"));
     let kept = a.home.join(".gruntas/cache/relay-ticket-keys.json");
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     std::fs::write(&kept, serde_json::json!({"registry": w.api, "fetchedMs": now, "ticketKeys": {e2e::hex(&gruntas_devregistry::TICKET_KID): "ab".repeat(32)}}).to_string()).unwrap();
 
     let (host, session) = hosted(&w, &a);
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
     let moved = path_until(&mut view, "direct over Tailscale");
-    assert!(
-        moved["via"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("ws://127.0.0.1:"),
-        "{moved}"
-    );
-    assert!(
-        !host.stderr().iter().any(|l| l.contains("no direct path")),
-        "A offered a direct path"
-    );
+    assert!(moved["via"].as_str().unwrap_or_default().starts_with("ws://127.0.0.1:"), "{moved}");
+    assert!(!host.stderr().iter().any(|l| l.contains("no direct path")), "A offered a direct path");
 
     let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
     assert_eq!(kept["registry"], w.api.as_str());
-    assert_eq!(
-        kept["ticketKeys"][e2e::hex(&gruntas_devregistry::TICKET_KID)],
-        e2e::hex(&gruntas_devregistry::ticket_public_key())
-    );
+    assert_eq!(kept["ticketKeys"][e2e::hex(&gruntas_devregistry::TICKET_KID)], e2e::hex(&gruntas_devregistry::ticket_public_key()));
 }
 
 /// Ticket 42: with Tailscale stopped, the host says in one line that there
@@ -1418,32 +857,17 @@ fn r_net_1_with_tailscale_stopped_the_host_says_why_in_one_line_and_goes_by_the_
     let b = w.machine("b");
     let socket = fake_tailscaled(&a.run, "Stopped");
     a.env.retain(|(k, _)| k != "GRUNTAS_TAILSCALE_SOCKET");
-    a.env.push((
-        "GRUNTAS_TAILSCALE_SOCKET".into(),
-        socket.display().to_string(),
-    ));
+    a.env.push(("GRUNTAS_TAILSCALE_SOCKET".into(), socket.display().to_string()));
 
     let (host, session) = hosted(&w, &a);
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
     path_until(&mut view, "relay");
     view.type_line("still by the relay");
     view.until("the turn's end", is("result"));
-    let said: Vec<_> = host
-        .stderr()
-        .into_iter()
-        .filter(|l| l.contains("direct path"))
-        .collect();
+    let said: Vec<_> = host.stderr().into_iter().filter(|l| l.contains("direct path")).collect();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].contains("Tailscale isn't running: it is Stopped"),
-        "{said:?}"
-    );
-    assert!(
-        !a.home
-            .join(".gruntas/cache/relay-ticket-keys.json")
-            .exists(),
-        "no keys fetched"
-    );
+    assert!(said[0].contains("Tailscale isn't running: it is Stopped"), "{said:?}");
+    assert!(!a.home.join(".gruntas/cache/relay-ticket-keys.json").exists(), "no keys fetched");
 }
 
 /// Ticket 42: `GRUNTAS_RELAY_TICKET_KEYS` still wins over the registry's
@@ -1456,24 +880,10 @@ fn r_net_1_gruntas_relay_ticket_keys_overrides_the_published_keys() {
     let b = w.machine("b");
     let socket = fake_tailscaled(&a.run, "Running");
     let keys = a.run.join("keys.json");
-    std::fs::write(
-        &keys,
-        format!(
-            r#"{{"ticketKeys": {{"{}": "{}"}}}}"#,
-            e2e::hex(&gruntas_devregistry::TICKET_KID),
-            "ab".repeat(32)
-        ),
-    )
-    .unwrap();
+    std::fs::write(&keys, format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, e2e::hex(&gruntas_devregistry::TICKET_KID), "ab".repeat(32))).unwrap();
     a.env.retain(|(k, _)| k != "GRUNTAS_TAILSCALE_SOCKET");
-    a.env.push((
-        "GRUNTAS_TAILSCALE_SOCKET".into(),
-        socket.display().to_string(),
-    ));
-    a.env.push((
-        "GRUNTAS_RELAY_TICKET_KEYS".into(),
-        keys.display().to_string(),
-    ));
+    a.env.push(("GRUNTAS_TAILSCALE_SOCKET".into(), socket.display().to_string()));
+    a.env.push(("GRUNTAS_RELAY_TICKET_KEYS".into(), keys.display().to_string()));
 
     let (host, session) = hosted(&w, &a);
     let mut view = Running::spawn(b.command(&["sync", "attach", &session]));
@@ -1482,61 +892,30 @@ fn r_net_1_gruntas_relay_ticket_keys_overrides_the_published_keys() {
     std::thread::sleep(gruntas_harness::sync::viewer::PROBE + Duration::from_secs(2));
     view.type_line("still by the relay");
     view.until("the turn's end", is("result"));
-    assert!(
-        !view.seen.iter().any(|l| l.contains("direct over")),
-        "B joined under keys A does not hold: {:?}",
-        view.seen
-    );
-    assert!(
-        !a.home
-            .join(".gruntas/cache/relay-ticket-keys.json")
-            .exists(),
-        "the registry's keys were not fetched"
-    );
+    assert!(!view.seen.iter().any(|l| l.contains("direct over")), "B joined under keys A does not hold: {:?}", view.seen);
+    assert!(!a.home.join(".gruntas/cache/relay-ticket-keys.json").exists(), "the registry's keys were not fetched");
     let said = host.stderr();
-    assert!(
-        !said.iter().any(|l| l.contains("no direct path")),
-        "A listened, under the named keys: {said:?}"
-    );
-    assert!(
-        said.iter().any(|l| l.contains("bad_ticket")),
-        "B raced the direct path and its ticket was refused there: {said:?}"
-    );
+    assert!(!said.iter().any(|l| l.contains("no direct path")), "A listened, under the named keys: {said:?}");
+    assert!(said.iter().any(|l| l.contains("bad_ticket")), "B raced the direct path and its ticket was refused there: {said:?}");
 }
 
 /// Waits until `m`'s registry shows `session` with no lease, or panics.
 fn no_lease(m: &Machine, session: &str, within: Duration) {
     let deadline = Instant::now() + within;
     while a_lease(m, session).is_some() {
-        assert!(
-            Instant::now() < deadline,
-            "A still holds session {session}'s lease"
-        );
+        assert!(Instant::now() < deadline, "A still holds session {session}'s lease");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 fn a_lease(m: &Machine, session: &str) -> Option<String> {
-    m.api
-        .show_sync_session(session)
-        .ok()
-        .and_then(|s| s.lease)
-        .map(|l| l.device)
+    m.api.show_sync_session(session).ok().and_then(|s| s.lease).map(|l| l.device)
 }
 
 /// `gruntas sync status --json`'s data on `m`, with `env` added.
 fn sync_status(m: &Machine, env: &[(&str, &str)]) -> serde_json::Value {
-    let out = m
-        .command(&["sync", "status", "--json"])
-        .envs(env.iter().copied())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = m.command(&["sync", "status", "--json"]).envs(env.iter().copied()).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     v["data"].clone()
 }
@@ -1555,113 +934,47 @@ fn r_sync_3_a_daemon_session_is_listed_elsewhere_with_no_sync_command() {
     a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
     a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
     let started = Instant::now();
-    let made = a
-        .command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "A runs a turn in its daemon: {}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let made = a.command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).stdin(Stdio::null()).output().unwrap();
+    assert!(made.status.success(), "A runs a turn in its daemon: {}", String::from_utf8_lossy(&made.stderr));
     let session = a.session();
     let host_log = || std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default();
 
     let listed = loop {
-        let out = b
-            .command(&["sync", "sessions", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = b.command(&["sync", "sessions", "--json"]).stdin(Stdio::null()).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        if v["sessions"]
-            .as_array()
-            .is_some_and(|l| l.iter().any(|s| s["id"] == session.as_str()))
-        {
+        if v["sessions"].as_array().is_some_and(|l| l.iter().any(|s| s["id"] == session.as_str())) {
             break started.elapsed();
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "B never listed {session} within 5 s: {v}\nA's host.log: {}",
-            host_log()
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "B never listed {session} within 5 s: {v}\nA's host.log: {}", host_log());
         std::thread::sleep(Duration::from_millis(100));
     };
     eprintln!("listed on B {listed:?} after A's command started");
 
     // B follows it, live: a prompt it sends runs on A, and its result comes back.
     let mut view = Running::spawn(b.command(&["sync", "attach", &session, "--json"]));
-    view.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
     view.type_line("hello from b");
-    let result = view.until("the turn's end", |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
+    let result = view.until("the turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
     assert_eq!(result["status"], "completed", "{result}");
-    assert!(
-        result["result"]
-            .as_str()
-            .is_some_and(|r| r.contains(ANSWER)),
-        "{result}"
-    );
+    assert!(result["result"].as_str().is_some_and(|r| r.contains(ANSWER)), "{result}");
     drop(view);
 
     let data = sync_status(&a, &[]);
-    assert!(
-        data["bridged"].as_u64().is_some_and(|n| n >= 1),
-        "A's daemon bridges it: {data}"
-    );
-    assert_eq!(
-        (
-            data["autoSync"]["on"].as_bool(),
-            data["directory"]["synced"].as_bool()
-        ),
-        (Some(true), Some(true)),
-        "{data}"
-    );
+    assert!(data["bridged"].as_u64().is_some_and(|n| n >= 1), "A's daemon bridges it: {data}");
+    assert_eq!((data["autoSync"]["on"].as_bool(), data["directory"]["synced"].as_bool()), (Some(true), Some(true)), "{data}");
     // Off as this shell reads it, while the daemon — started with another
     // environment — syncs: said, rather than left as a plain "off".
-    let human = a
-        .command(&["sync", "status", "--format", "human"])
-        .env("GRUNTAS_SYNC_AUTO", "0")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let human = a.command(&["sync", "status", "--format", "human"]).env("GRUNTAS_SYNC_AUTO", "0").stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    assert!(
-        human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)")
-            && human.contains("the running host daemon still syncs 1 session(s)"),
-        "{human}"
-    );
+    assert!(human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)") && human.contains("the running host daemon still syncs 1 session(s)"), "{human}");
 
-    let again = a
-        .command(&["sync", "host", &session])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let again = a.command(&["sync", "host", &session]).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&again.stdout);
-    assert!(
-        again.status.success() && said.contains("synced already by this machine's host daemon"),
-        "{said}{}",
-        String::from_utf8_lossy(&again.stderr)
-    );
+    assert!(again.status.success() && said.contains("synced already by this machine's host daemon"), "{said}{}", String::from_utf8_lossy(&again.stderr));
 
-    assert!(
-        a_lease(&a, &session).is_some(),
-        "A holds the lease while its daemon runs"
-    );
-    let stopped = a
-        .command(&["host", "stop"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    assert!(a_lease(&a, &session).is_some(), "A holds the lease while its daemon runs");
+    let stopped = a.command(&["host", "stop"]).stdin(Stdio::null()).output().unwrap();
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
     // The exit grace gave it back, rather than leaving it to lapse (60 s).
     no_lease(&a, &session, Duration::from_secs(15));
 }
@@ -1674,82 +987,32 @@ fn r_sync_3_sync_status_says_what_applies_here() {
     let w = World::new("autostatus");
     let a = w.machine("a");
     let data = sync_status(&a, &[]);
-    assert_eq!(
-        data["autoSync"],
-        serde_json::json!({"on": true, "why": null}),
-        "{data}"
-    );
-    assert_eq!(
-        data["directory"],
-        serde_json::json!({"synced": true, "optedOutBy": null}),
-        "{data}"
-    );
+    assert_eq!(data["autoSync"], serde_json::json!({"on": true, "why": null}), "{data}");
+    assert_eq!(data["directory"], serde_json::json!({"synced": true, "optedOutBy": null}), "{data}");
     assert_eq!(data["bridged"], 0, "{data}");
-    let human = a
-        .command(&["sync", "status", "--format", "human"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let human = a.command(&["sync", "status", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    for line in [
-        "auto-sync: on",
-        "this directory: synced",
-        "bridged: 0 (no host daemon running)",
-    ] {
+    for line in ["auto-sync: on", "this directory: synced", "bridged: 0 (no host daemon running)"] {
         assert!(human.lines().any(|l| l == line), "{line:?} in {human}");
     }
 
     let data = sync_status(&a, &[("GRUNTAS_SYNC_AUTO", "0")]);
-    assert_eq!(
-        data["autoSync"],
-        serde_json::json!({"on": false, "why": "GRUNTAS_SYNC_AUTO"}),
-        "{data}"
-    );
+    assert_eq!(data["autoSync"], serde_json::json!({"on": false, "why": "GRUNTAS_SYNC_AUTO"}), "{data}");
     assert_eq!(data["directory"]["synced"], false, "{data}");
 
     let repo = a.repo.display().to_string();
-    std::fs::write(
-        a.home.join(".gruntas/config.json"),
-        serde_json::json!({"sync": {"exclude": [repo]}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(a.home.join(".gruntas/config.json"), serde_json::json!({"sync": {"exclude": [repo]}}).to_string()).unwrap();
     let data = sync_status(&a, &[]);
     assert_eq!(data["directory"]["synced"], false, "{data}");
-    assert!(
-        data["directory"]["optedOutBy"]
-            .as_str()
-            .is_some_and(|by| by.contains("sync.exclude") && by.contains(&repo)),
-        "names the entry: {data}"
-    );
-    let human = a
-        .command(&["sync", "status", "--format", "human"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    assert!(data["directory"]["optedOutBy"].as_str().is_some_and(|by| by.contains("sync.exclude") && by.contains(&repo)), "names the entry: {data}");
+    let human = a.command(&["sync", "status", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    assert!(
-        human
-            .lines()
-            .any(|l| l == format!("this directory: opted out by sync.exclude ({repo})")),
-        "{human}"
-    );
+    assert!(human.lines().any(|l| l == format!("this directory: opted out by sync.exclude ({repo})")), "{human}");
 
-    std::fs::write(
-        a.home.join(".gruntas/config.json"),
-        r#"{"sync": {"auto": "no"}}"#,
-    )
-    .unwrap();
+    std::fs::write(a.home.join(".gruntas/config.json"), r#"{"sync": {"auto": "no"}}"#).unwrap();
     let data = sync_status(&a, &[]);
-    assert_eq!(
-        data["autoSync"]["on"], false,
-        "a policy that does not read is off: {data}"
-    );
-    assert!(
-        data["autoSync"]["why"]
-            .as_str()
-            .is_some_and(|w| w.contains("sync.auto")),
-        "{data}"
-    );
+    assert_eq!(data["autoSync"]["on"], false, "a policy that does not read is off: {data}");
+    assert!(data["autoSync"]["why"].as_str().is_some_and(|w| w.contains("sync.auto")), "{data}");
 }
 
 /// A listener that counts the connections made to it.
@@ -1775,53 +1038,27 @@ fn counting() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 fn r_sync_1_a_machine_without_sync_makes_no_sync_call() {
     let w = World::new("nosync");
     let ((api, api_seen), (relay, relay_seen)) = (counting(), counting());
-    let (repo, env, run) = w.bare(
-        "bare",
-        &format!("http://{api}/v1"),
-        &format!("ws://{relay}"),
-    );
+    let (repo, env, run) = w.bare("bare", &format!("http://{api}/v1"), &format!("ws://{relay}"));
     let command = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&repo)
-            .stdin(Stdio::null());
+        c.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v))).current_dir(&repo).stdin(Stdio::null());
         c
     };
-    let made = command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "the turn runs: {}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let made = command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).output().unwrap();
+    assert!(made.status.success(), "the turn runs: {}", String::from_utf8_lossy(&made.stderr));
     assert!(String::from_utf8_lossy(&made.stdout).contains(ANSWER));
     std::thread::sleep(Duration::from_secs(3));
-    let seen = (
-        api_seen.load(std::sync::atomic::Ordering::SeqCst),
-        relay_seen.load(std::sync::atomic::Ordering::SeqCst),
-    );
+    let seen = (api_seen.load(std::sync::atomic::Ordering::SeqCst), relay_seen.load(std::sync::atomic::Ordering::SeqCst));
     // The supervisor was told of the turn, and its check stopped at the set-up.
-    let log = std::fs::read_to_string(repo.parent().unwrap().join(".gruntas/host.log"))
-        .unwrap_or_default();
+    let log = std::fs::read_to_string(repo.parent().unwrap().join(".gruntas/host.log")).unwrap_or_default();
 
     let status = command(&["sync", "status"]).output().unwrap();
     let _ = command(&["host", "stop", "--force"]).output();
     let _ = std::fs::remove_dir_all(&run);
     assert_eq!(seen, (0, 0), "no connection to the registry or the relay");
-    assert!(
-        log.contains("automatic sync is not set up here"),
-        "the daemon's check ran: {log}"
-    );
+    assert!(log.contains("automatic sync is not set up here"), "the daemon's check ran: {log}");
     let err = String::from_utf8_lossy(&status.stderr);
-    assert!(
-        !status.status.success()
-            && err.contains("not_set_up")
-            && err.contains("automatic sync is off until sync is set up here"),
-        "{err}"
-    );
+    assert!(!status.status.success() && err.contains("not_set_up") && err.contains("automatic sync is off until sync is set up here"), "{err}");
 }
 
 /// R-SYNC-3 (ticket 95), failing closed in the daemon itself: on a machine
@@ -1833,28 +1070,13 @@ fn r_sync_1_a_machine_without_sync_makes_no_sync_call() {
 fn r_sync_3_the_daemon_syncs_nothing_the_policy_leaves_out() {
     let w = World::new("autooff");
     let off = w.machine("a");
-    std::fs::write(
-        off.home.join(".gruntas/config.json"),
-        r#"{"sync": {"auto": false}}"#,
-    )
-    .unwrap();
+    std::fs::write(off.home.join(".gruntas/config.json"), r#"{"sync": {"auto": false}}"#).unwrap();
     let marked = w.machine("b");
     std::fs::create_dir_all(marked.repo.join(".gruntas")).unwrap();
     std::fs::write(marked.repo.join(".gruntas/no-sync"), "").unwrap();
-    for (m, why) in [
-        (&off, "automatic sync is off (sync.auto in config.json)"),
-        (&marked, "opts"),
-    ] {
-        let made = m
-            .command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
+    for (m, why) in [(&off, "automatic sync is off (sync.auto in config.json)"), (&marked, "opts")] {
+        let made = m.command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).stdin(Stdio::null()).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let session = m.session();
         let deadline = Instant::now() + Duration::from_secs(10);
         let log = loop {
@@ -1862,24 +1084,13 @@ fn r_sync_3_the_daemon_syncs_nothing_the_policy_leaves_out() {
             if log.contains(why) {
                 break log;
             }
-            assert!(
-                Instant::now() < deadline,
-                "host.log never said {why:?}: {log}"
-            );
+            assert!(Instant::now() < deadline, "host.log never said {why:?}: {log}");
             std::thread::sleep(Duration::from_millis(50));
         };
         if why == "opts" {
-            assert!(
-                log.contains(&format!("session {session} is not synced automatically"))
-                    && log.contains(".gruntas/no-sync"),
-                "{log}"
-            );
+            assert!(log.contains(&format!("session {session} is not synced automatically")) && log.contains(".gruntas/no-sync"), "{log}");
         }
-        assert_eq!(
-            m.api.show_sync_session(&session).unwrap_err().status,
-            404,
-            "the registry never heard of {session}"
-        );
+        assert_eq!(m.api.show_sync_session(&session).unwrap_err().status, 404, "the registry never heard of {session}");
     }
 }
 
@@ -1894,117 +1105,37 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
     let b = w.machine("b");
     a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
     a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
-    std::fs::write(
-        a.home.join(".gruntas/trusted.json"),
-        serde_json::json!({"directories": [a.repo]}).to_string(),
-    )
-    .unwrap();
-    let made = a
-        .command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    std::fs::write(a.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
+    let made = a.command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).stdin(Stdio::null()).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
 
     let deadline = Instant::now() + Duration::from_secs(20);
     let (v, h) = loop {
-        let out = b
-            .command(&["hosts", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = b.command(&["hosts", "--json"]).stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        if let Some(h) = v["machines"]
-            .as_array()
-            .and_then(|l| {
-                l.iter()
-                    .find(|h| h["name"] == "a" && h["announced"] == true)
-            })
-            .cloned()
-        {
+        if let Some(h) = v["machines"].as_array().and_then(|l| l.iter().find(|h| h["name"] == "a" && h["announced"] == true)).cloned() {
             break (v, h);
         }
-        assert!(
-            Instant::now() < deadline,
-            "B never saw A announced: {v}\nA's host.log: {}",
-            std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default()
-        );
+        assert!(Instant::now() < deadline, "B never saw A announced: {v}\nA's host.log: {}", std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(250));
     };
-    assert_eq!(
-        (v["tailscale"].as_bool(), v["unopened"].as_u64()),
-        (Some(false), Some(0)),
-        "{v}"
-    );
-    assert_eq!(
-        (
-            h["online"].as_bool(),
-            h["direct"].as_bool(),
-            h["thisMachine"].as_bool()
-        ),
-        (Some(true), Some(false), Some(false)),
-        "online with no Tailscale: {h}"
-    );
-    assert!(
-        h["lastSeen"].as_str().is_some_and(|s| !s.is_empty())
-            && h["version"].as_str().is_some_and(|s| !s.is_empty()),
-        "{h}"
-    );
-    let claude = h["instances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["kind"] == "claude-code")
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        (claude["ready"].as_bool(), claude["state"].as_str()),
-        (Some(true), Some("ready")),
-        "{h}"
-    );
-    assert!(
-        claude["models"].as_array().is_some_and(|m| !m.is_empty()),
-        "{h}"
-    );
+    assert_eq!((v["tailscale"].as_bool(), v["unopened"].as_u64()), (Some(false), Some(0)), "{v}");
+    assert_eq!((h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool()), (Some(true), Some(false), Some(false)), "online with no Tailscale: {h}");
+    assert!(h["lastSeen"].as_str().is_some_and(|s| !s.is_empty()) && h["version"].as_str().is_some_and(|s| !s.is_empty()), "{h}");
+    let claude = h["instances"].as_array().unwrap().iter().find(|i| i["kind"] == "claude-code").cloned().unwrap_or_default();
+    assert_eq!((claude["ready"].as_bool(), claude["state"].as_str()), (Some(true), Some("ready")), "{h}");
+    assert!(claude["models"].as_array().is_some_and(|m| !m.is_empty()), "{h}");
     assert_eq!(h["directories"], serde_json::json!([a.repo]), "{h}");
 
-    let human = b
-        .command(&["hosts", "--format", "human"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let human = b.command(&["hosts", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
     let mut lines = human.lines().skip_while(|l| !l.starts_with("a  "));
-    assert!(
-        lines.next().is_some_and(|l| l.starts_with("a  online  ")),
-        "{human}"
-    );
+    assert!(lines.next().is_some_and(|l| l.starts_with("a  online  ")), "{human}");
     // Hosting or not: its daemon's automatic sync may have taken the turn's session up.
-    assert!(
-        lines
-            .next()
-            .is_some_and(|l| l.contains("  Tailscale is not running here  ")),
-        "{human}"
-    );
-    assert!(
-        lines
-            .next()
-            .is_some_and(|l| l.starts_with("  online · gruntas ")),
-        "{human}"
-    );
-    assert!(
-        human.contains("  ready: claude (") && human.contains("  directories: "),
-        "{human}"
-    );
+    assert!(lines.next().is_some_and(|l| l.contains("  Tailscale is not running here  ")), "{human}");
+    assert!(lines.next().is_some_and(|l| l.starts_with("  online · gruntas ")), "{human}");
+    assert!(human.contains("  ready: claude (") && human.contains("  directories: "), "{human}");
 }
 
 /// A with sync set up, its repository trusted and its host daemon kept up
@@ -2015,42 +1146,22 @@ fn serving(w: &World) -> (Machine, Machine, Running) {
     let b = w.machine("b");
     a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
     a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
-    std::fs::write(
-        a.home.join(".gruntas/trusted.json"),
-        serde_json::json!({"directories": [a.repo]}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(a.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
     let serve = Running::spawn(a.command(&["host", "serve"]));
     a_as_b_sees_it(&b, &a, |h| h["announced"] == true && h["online"] == true);
     (a, b, serve)
 }
 
 /// A's row in B's `gruntas machines --json`, once it passes `want`.
-fn a_as_b_sees_it(
-    b: &Machine,
-    a: &Machine,
-    want: impl Fn(&serde_json::Value) -> bool,
-) -> serde_json::Value {
+fn a_as_b_sees_it(b: &Machine, a: &Machine, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let out = b
-            .command(&["hosts", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = b.command(&["hosts", "--json"]).stdin(Stdio::null()).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        if let Some(h) = v["machines"]
-            .as_array()
-            .and_then(|l| l.iter().find(|h| h["name"] == "a"))
-            .filter(|h| want(h))
-        {
+        if let Some(h) = v["machines"].as_array().and_then(|l| l.iter().find(|h| h["name"] == "a")).filter(|h| want(h)) {
             return h.clone();
         }
-        assert!(
-            Instant::now() < deadline,
-            "B never saw A as wanted: {v}\nA's host.log: {}",
-            std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default()
-        );
+        assert!(Instant::now() < deadline, "B never saw A as wanted: {v}\nA's host.log: {}", std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(250));
     }
 }
@@ -2058,36 +1169,16 @@ fn a_as_b_sees_it(
 /// The commands the stand-in holds, by its own read.
 fn commands_held(w: &World) -> Vec<serde_json::Value> {
     let url = format!("{}/_host_commands", w.api.trim_end_matches("/v1"));
-    let body = ureq::get(&url)
-        .call()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    serde_json::from_str::<serde_json::Value>(&body).unwrap()["commands"]
-        .as_array()
-        .cloned()
-        .unwrap()
+    let body = ureq::get(&url).call().unwrap().body_mut().read_to_string().unwrap();
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["commands"].as_array().cloned().unwrap()
 }
 
 /// `gruntas sync new` on B, run to its end, refused: its stderr.
 fn sync_new_refused(w: &World, b: &Machine, args: &[&str]) -> String {
-    let out = b
-        .command(&[&["sync", "new"], args].concat())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = b.command(&[&["sync", "new"], args].concat()).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        !out.status.success(),
-        "refused: {err}{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert_eq!(
-        commands_held(w),
-        Vec::<serde_json::Value>::new(),
-        "nothing was sent: {err}"
-    );
+    assert!(!out.status.success(), "refused: {err}{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(commands_held(w), Vec::<serde_json::Value>::new(), "nothing was sent: {err}");
     err
 }
 
@@ -2099,64 +1190,25 @@ fn r_host_4_sync_new_starts_a_session_on_a_and_b_follows_it_live() {
     let w = World::new("new");
     let (a, b, _serve) = serving(&w);
     let repo = a.repo.display().to_string();
-    let mut view = Running::spawn(b.command(&[
-        "sync", "new", "--host", "A", "--cwd", &repo, "--json", "say hi",
-    ]));
-    view.said("the wait", |l| {
-        l == "gruntas: asked a to start the session — waiting for it (up to 10 s)…"
-    });
+    let mut view = Running::spawn(b.command(&["sync", "new", "--host", "A", "--cwd", &repo, "--json", "say hi"]));
+    view.said("the wait", |l| l == "gruntas: asked a to start the session — waiting for it (up to 10 s)…");
     // A's next refresh takes the command up, within 10 s, and its
     // automatic sync the session; a loaded runner is given room for both.
-    let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| {
-        v["type"] == "turn.started"
-    });
+    let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| v["type"] == "turn.started");
     let h = a_as_b_sees_it(&b, &a, |h| h["announced"] == true);
-    let first = h["instances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["ready"] == true && i["models"][0].is_string())
-        .cloned()
-        .unwrap();
-    assert_eq!(
-        started["model"],
-        serde_json::json!({"instance": first["name"], "model": first["models"][0]}),
-        "A's first ready model: {started}"
-    );
-    let answer = view.until("the answer", |v| {
-        v["type"] == "item.completed" && v["item"]["kind"] == "assistantText"
-    });
-    assert!(
-        answer["item"]["text"]
-            .as_str()
-            .is_some_and(|t| t.contains(ANSWER)),
-        "{answer}"
-    );
+    let first = h["instances"].as_array().unwrap().iter().find(|i| i["ready"] == true && i["models"][0].is_string()).cloned().unwrap();
+    assert_eq!(started["model"], serde_json::json!({"instance": first["name"], "model": first["models"][0]}), "A's first ready model: {started}");
+    let answer = view.until("the answer", |v| v["type"] == "item.completed" && v["item"]["kind"] == "assistantText");
+    assert!(answer["item"]["text"].as_str().is_some_and(|t| t.contains(ANSWER)), "{answer}");
     view.until("the turn's end", |v| v["type"] == "turn.completed");
     let session = started["sessionId"].as_str().unwrap().to_string();
     drop(view);
     let held = commands_held(&w);
-    assert_eq!(
-        held.iter()
-            .map(|c| c["answered"].as_bool())
-            .collect::<Vec<_>>(),
-        [Some(true)],
-        "one command, answered: {held:?}"
-    );
+    assert_eq!(held.iter().map(|c| c["answered"].as_bool()).collect::<Vec<_>>(), [Some(true)], "one command, answered: {held:?}");
 
-    let out = a
-        .command(&["sync", "sessions", "--json"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = a.command(&["sync", "sessions", "--json"]).stdin(Stdio::null()).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let listed = v["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"] == session.as_str())
-        .cloned()
-        .unwrap_or_else(|| panic!("A lists {session}: {v}"));
+    let listed = v["sessions"].as_array().unwrap().iter().find(|s| s["id"] == session.as_str()).cloned().unwrap_or_else(|| panic!("A lists {session}: {v}"));
     assert_eq!(listed["cwd"], repo.as_str(), "{listed}");
     // A has the log: the one writer (R-SYNC-2).
     assert_eq!(a.session(), session);
@@ -2170,12 +1222,8 @@ fn r_ease_10_sessions_lists_every_machine_and_new_on_and_attach_work() {
     let w = World::new("easenew");
     let (a, b, _serve) = serving(&w);
     let repo = a.repo.display().to_string();
-    let mut view = Running::spawn(b.command(&[
-        "sessions", "new", "--on", "A", "--cwd", &repo, "--json", "say hi",
-    ]));
-    let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| {
-        v["type"] == "turn.started"
-    });
+    let mut view = Running::spawn(b.command(&["sessions", "new", "--on", "A", "--cwd", &repo, "--json", "say hi"]));
+    let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| v["type"] == "turn.started");
     view.until("the turn's end", |v| v["type"] == "turn.completed");
     let session = started["sessionId"].as_str().unwrap().to_string();
     drop(view);
@@ -2184,49 +1232,21 @@ fn r_ease_10_sessions_lists_every_machine_and_new_on_and_attach_work() {
     // a loaded runner is given room.
     let deadline = Instant::now() + Duration::from_secs(60);
     let listed = loop {
-        let out = b
-            .command(&["sessions", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = b.command(&["sessions", "--json"]).stdin(Stdio::null()).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        if let Some(s) = v["data"]["sessions"]
-            .as_array()
-            .and_then(|l| l.iter().find(|s| s["id"] == session.as_str()))
-        {
+        if let Some(s) = v["data"]["sessions"].as_array().and_then(|l| l.iter().find(|s| s["id"] == session.as_str())) {
             break s.clone();
         }
         assert!(Instant::now() < deadline, "B never listed {session}: {v}");
         std::thread::sleep(Duration::from_millis(250));
     };
-    assert_eq!(
-        (
-            listed["machine"].as_str(),
-            listed["this_machine"].as_bool(),
-            listed["synced"].as_bool(),
-            listed["directory"].as_str()
-        ),
-        (Some("a"), Some(false), Some(true), Some(repo.as_str())),
-        "{listed}"
-    );
-    let out = b
-        .command(&["sessions", "--format", "human"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    assert_eq!((listed["machine"].as_str(), listed["this_machine"].as_bool(), listed["synced"].as_bool(), listed["directory"].as_str()), (Some("a"), Some(false), Some(true), Some(repo.as_str())), "{listed}");
+    let out = b.command(&["sessions", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("Machine")
-            && text
-                .lines()
-                .any(|l| l.contains(&session) && l.split_whitespace().any(|w| w == "a")),
-        "{text}"
-    );
+    assert!(text.contains("Machine") && text.lines().any(|l| l.contains(&session) && l.split_whitespace().any(|w| w == "a")), "{text}");
 
     let mut view = Running::spawn(b.command(&["sessions", "attach", &session, "--json"]));
-    view.heard_within("the host", true, Duration::from_secs(45), |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.heard_within("the host", true, Duration::from_secs(45), |v| v["type"] == "sync.host" && v["present"] == true);
 }
 
 /// R-EASE-10: the `sync` forms and `sessions sync` work as before and are
@@ -2235,63 +1255,20 @@ fn r_ease_10_sessions_lists_every_machine_and_new_on_and_attach_work() {
 fn r_ease_10_the_old_forms_stay_but_are_hidden() {
     let w = World::new("easehid");
     let b = w.machine("b");
-    let help = |args: &[&str]| {
-        String::from_utf8_lossy(
-            &b.command(args)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .into_owned()
-    };
-    let (sessions, sync, all) = (
-        help(&["help", "sessions"]),
-        help(&["help", "sync"]),
-        help(&["help", "--all"]),
-    );
+    let help = |args: &[&str]| String::from_utf8_lossy(&b.command(args).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    let (sessions, sync, all) = (help(&["help", "sessions"]), help(&["help", "sync"]), help(&["help", "--all"]));
     let has = |text: &str, usage: &str| text.lines().any(|l| l.trim_start().starts_with(usage));
-    assert!(
-        has(&sessions, "attach <id>") && has(&sessions, "take <id>") && has(&sessions, "new --on"),
-        "{sessions}"
-    );
-    assert!(
-        !sessions.contains("gruntas sessions sync") && !has(&sessions, "sync [--no-network]"),
-        "{sessions}"
-    );
-    assert!(
-        !has(&sync, "sessions")
-            && !has(&sync, "attach")
-            && !has(&sync, "take")
-            && !has(&sync, "new")
-            && has(&sync, "status"),
-        "{sync}"
-    );
-    for old in [
-        "sync sessions",
-        "sync attach",
-        "sync take",
-        "sync new",
-        "sessions sync",
-    ] {
+    assert!(has(&sessions, "attach <id>") && has(&sessions, "take <id>") && has(&sessions, "new --on"), "{sessions}");
+    assert!(!sessions.contains("gruntas sessions sync") && !has(&sessions, "sync [--no-network]"), "{sessions}");
+    assert!(!has(&sync, "sessions") && !has(&sync, "attach") && !has(&sync, "take") && !has(&sync, "new") && has(&sync, "status"), "{sync}");
+    for old in ["sync sessions", "sync attach", "sync take", "sync new", "sessions sync"] {
         assert!(has(&all, old), "{old} is in help --all: {all}");
     }
     // Still routed: refused for want of keys or a session id, not as unknown.
-    for args in [
-        &["sync", "sessions"][..],
-        &["sync", "attach", "x"],
-        &["sync", "take", "x"],
-        &["sync", "new", "--host", "a", "--cwd", "/x", "hi"],
-        &["sessions", "attach", "x"],
-        &["sessions", "take", "x"],
-        &["sessions", "new", "--on", "a", "--cwd", "/x", "hi"],
-    ] {
+    for args in [&["sync", "sessions"][..], &["sync", "attach", "x"], &["sync", "take", "x"], &["sync", "new", "--host", "a", "--cwd", "/x", "hi"], &["sessions", "attach", "x"], &["sessions", "take", "x"], &["sessions", "new", "--on", "a", "--cwd", "/x", "hi"]] {
         let out = b.command(args).stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !err.contains("unknown command") && !err.contains("unknown flag"),
-            "{args:?}: {err}"
-        );
+        assert!(!err.contains("unknown command") && !err.contains("unknown flag"), "{args:?}: {err}");
     }
 }
 
@@ -2301,66 +1278,24 @@ fn r_ease_10_the_old_forms_stay_but_are_hidden() {
 fn r_host_4_an_offline_host_is_refused_and_nothing_is_sent() {
     let w = World::new("newoff");
     let (a, b, mut serve) = serving(&w);
-    let stopped = a
-        .command(&["host", "stop"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    let stopped = a.command(&["host", "stop"]).stdin(Stdio::null()).output().unwrap();
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
     // Its presence goes as it exits, after `host stop` has returned.
     let deadline = Instant::now() + Duration::from_secs(20);
     while serve.child.try_wait().unwrap().is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "A's daemon never exited: {:?}",
-            serve.stderr()
-        );
+        assert!(Instant::now() < deadline, "A's daemon never exited: {:?}", serve.stderr());
         std::thread::sleep(Duration::from_millis(100));
     }
-    let presences = || {
-        ureq::get(&format!("{}/_presences", w.api.trim_end_matches("/v1")))
-            .call()
-            .unwrap()
-            .body_mut()
-            .read_to_string()
-            .unwrap()
-    };
+    let presences = || ureq::get(&format!("{}/_presences", w.api.trim_end_matches("/v1"))).call().unwrap().body_mut().read_to_string().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while serde_json::from_str::<serde_json::Value>(&presences()).unwrap()["presences"]
-        != serde_json::json!([])
-    {
-        assert!(
-            Instant::now() < deadline,
-            "A's presence stayed: {}",
-            presences()
-        );
+    while serde_json::from_str::<serde_json::Value>(&presences()).unwrap()["presences"] != serde_json::json!([]) {
+        assert!(Instant::now() < deadline, "A's presence stayed: {}", presences());
         std::thread::sleep(Duration::from_millis(100));
     }
-    let err = sync_new_refused(
-        &w,
-        &b,
-        &[
-            "--host",
-            "a",
-            "--cwd",
-            &a.repo.display().to_string(),
-            "say hi",
-        ],
-    );
-    assert!(
-        err.contains("a is offline (")
-            && err.contains("): start gruntas there, or gruntas server install"),
-        "{err}"
-    );
+    let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &a.repo.display().to_string(), "say hi"]);
+    assert!(err.contains("a is offline (") && err.contains("): start gruntas there, or gruntas server install"), "{err}");
     let err = sync_new_refused(&w, &b, &["--host", "nobody", "--cwd", "/x", "say hi"]);
-    assert!(
-        err.contains("no machine named 'nobody' — gruntas machines lists yours"),
-        "{err}"
-    );
+    assert!(err.contains("no machine named 'nobody' — gruntas machines lists yours"), "{err}");
 }
 
 /// R-HOST-4: a directory A did not announce — its home, untrusted — is
@@ -2370,18 +1305,8 @@ fn r_host_4_a_directory_a_did_not_offer_is_refused() {
     let w = World::new("newdir");
     let (a, b, _serve) = serving(&w);
     let home = a.home.display().to_string();
-    let err = sync_new_refused(
-        &w,
-        &b,
-        &["--host", "a", "--cwd", &format!("{home}/"), "say hi"],
-    );
-    assert!(
-        err.contains(&format!(
-            "a does not offer {home}; it offers: {}",
-            a.repo.display()
-        )),
-        "{err}"
-    );
+    let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &format!("{home}/"), "say hi"]);
+    assert!(err.contains(&format!("a does not offer {home}; it offers: {}", a.repo.display())), "{err}");
 }
 
 /// R-SWITCH-4, R-HOST-4: a model on an instance A does not have, or has
@@ -2391,44 +1316,13 @@ fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix() {
     let w = World::new("newmodel");
     let (a, b, _serve) = serving(&w);
     let repo = a.repo.display().to_string();
-    let err = sync_new_refused(
-        &w,
-        &b,
-        &["--host", "a", "--cwd", &repo, "--model", "nope/x", "say hi"],
-    );
-    assert!(
-        err.contains("a can't run nope/x: it has no instance nope — its instances: "),
-        "{err}"
-    );
+    let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &repo, "--model", "nope/x", "say hi"]);
+    assert!(err.contains("a can't run nope/x: it has no instance nope — its instances: "), "{err}");
     let h = a_as_b_sees_it(&b, &a, |h| h["announced"] == true);
-    let unready = h["instances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["ready"] == false && i["fix"].is_string())
-        .cloned()
-        .unwrap_or_else(|| panic!("A announces an instance that is not ready: {h}"));
-    let (name, fix) = (
-        unready["name"].as_str().unwrap(),
-        unready["fix"].as_str().unwrap(),
-    );
-    let err = sync_new_refused(
-        &w,
-        &b,
-        &[
-            "--host",
-            "a",
-            "--cwd",
-            &repo,
-            "--model",
-            &format!("{name}/some-model"),
-            "say hi",
-        ],
-    );
-    assert!(
-        err.contains(&format!("a can't run {name}/some-model: {fix}")),
-        "{err}"
-    );
+    let unready = h["instances"].as_array().unwrap().iter().find(|i| i["ready"] == false && i["fix"].is_string()).cloned().unwrap_or_else(|| panic!("A announces an instance that is not ready: {h}"));
+    let (name, fix) = (unready["name"].as_str().unwrap(), unready["fix"].as_str().unwrap());
+    let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &repo, "--model", &format!("{name}/some-model"), "say hi"]);
+    assert!(err.contains(&format!("a can't run {name}/some-model: {fix}")), "{err}");
 }
 
 /// R-HOST-4: the host picks the permissions. `sync new` has no
@@ -2438,61 +1332,17 @@ fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix() {
 fn r_host_4_sync_new_offers_no_permission_mode() {
     let w = World::new("newmode");
     let b = w.machine("b");
-    let err = sync_new_refused(
-        &w,
-        &b,
-        &[
-            "--host",
-            "a",
-            "--cwd",
-            "/x",
-            "--permission-mode",
-            "unhinged",
-            "say hi",
-        ],
-    );
-    assert!(
-        err.contains("unknown flag --permission-mode for `gruntas sync new`"),
-        "{err}"
-    );
-    let help = b
-        .command(&["help", "sync", "new"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", "/x", "--permission-mode", "unhinged", "say hi"]);
+    assert!(err.contains("unknown flag --permission-mode for `gruntas sync new`"), "{err}");
+    let help = b.command(&["help", "sync", "new"]).stdin(Stdio::null()).output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(
-        help.contains("--host")
-            && help.contains("--cwd")
-            && help.contains("--model")
-            && !help
-                .lines()
-                .any(|l| l.trim_start().starts_with("--permission-mode")),
-        "{help}"
-    );
+    assert!(help.contains("--host") && help.contains("--cwd") && help.contains("--model") && !help.lines().any(|l| l.trim_start().starts_with("--permission-mode")), "{help}");
 }
 
 /// `git args…` in `dir`, which must succeed.
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).env_remove("GIT_DIR").output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// Kills every `gruntas sync take <session>` still running: the take a host
@@ -2508,24 +1358,13 @@ impl Drop for Takes {
                 .into_iter()
                 .flatten()
                 .flatten()
-                .filter_map(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .parse::<i32>()
-                        .ok()
-                        .filter(|_| {
-                            std::fs::read(e.path().join("cmdline"))
-                                .is_ok_and(|c| c.windows(want.len()).any(|w| w == want.as_bytes()))
-                        })
-                })
+                .filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok().filter(|_| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| c.windows(want.len()).any(|w| w == want.as_bytes()))))
                 .collect()
         };
         // SAFETY: signals to processes this test started.
-        let signal = |sig| {
-            running().into_iter().for_each(|pid| {
-                unsafe { libc::kill(pid, sig) };
-            })
-        };
+        let signal = |sig| running().into_iter().for_each(|pid| {
+            unsafe { libc::kill(pid, sig) };
+        });
         signal(libc::SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !running().is_empty() && Instant::now() < deadline {
@@ -2566,114 +1405,49 @@ impl Moving {
         git(&origin, &["commit", "-q", "-m", "one"]);
         for m in [&a, &b] {
             std::fs::remove_dir_all(&m.repo).unwrap();
-            git(
-                &w.root,
-                &[
-                    "clone",
-                    "-q",
-                    &origin.display().to_string(),
-                    &m.repo.display().to_string(),
-                ],
-            );
+            git(&w.root, &["clone", "-q", &origin.display().to_string(), &m.repo.display().to_string()]);
         }
         b.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
         b.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
         let mut env = b.env.clone();
         b_env(&mut env);
-        std::fs::write(
-            b.home.join(".gruntas/trusted.json"),
-            serde_json::json!({"directories": [b.repo]}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(b.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [b.repo]}).to_string()).unwrap();
         let mut serve = b.command(&["host", "serve"]);
         serve.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
         let serve = Running::spawn(serve);
         let (host_a, session) = hosted(w, &a);
         let takes = Takes(session.clone());
-        let device = |m: &Machine| {
-            Keystore::new(&m.home.join(".gruntas"))
-                .device()
-                .unwrap()
-                .unwrap()
-                .id()
-        };
+        let device = |m: &Machine| Keystore::new(&m.home.join(".gruntas")).device().unwrap().unwrap().id();
         let ids = [device(&a), device(&b), device(&c)];
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !c
-            .api
-            .list_presences()
-            .unwrap_or_default()
-            .iter()
-            .any(|p| p.device == ids[1].to_string() && p.online)
-        {
-            assert!(
-                Instant::now() < deadline,
-                "B never announced itself: {}",
-                std::fs::read_to_string(b.home.join(".gruntas/host.log")).unwrap_or_default()
-            );
+        while !c.api.list_presences().unwrap_or_default().iter().any(|p| p.device == ids[1].to_string() && p.online) {
+            assert!(Instant::now() < deadline, "B never announced itself: {}", std::fs::read_to_string(b.home.join(".gruntas/host.log")).unwrap_or_default());
             std::thread::sleep(Duration::from_millis(250));
         }
-        Moving {
-            _takes: takes,
-            _serve: serve,
-            _host_a: host_a,
-            a,
-            b,
-            c,
-            session,
-            ids,
-        }
+        Moving { _takes: takes, _serve: serve, _host_a: host_a, a, b, c, session, ids }
     }
 
     /// C's take `n` of the session into B's `cwd`, sent through gruntas-api
     /// as a viewer sends it, and B's answer, opened.
-    fn ask(
-        &self,
-        w: &World,
-        n: u32,
-        cwd: &std::path::Path,
-    ) -> gruntas_client::host_command::HostAnswer {
+    fn ask(&self, w: &World, n: u32, cwd: &std::path::Path) -> gruntas_client::host_command::HostAnswer {
         self.ask_as(w, n, cwd, None)
     }
 
     /// `ask`, the take carrying `origin`.
-    fn ask_as(
-        &self,
-        w: &World,
-        n: u32,
-        cwd: &std::path::Path,
-        origin: Option<gruntas_client::protocol::Origin>,
-    ) -> gruntas_client::host_command::HostAnswer {
-        let take = gruntas_client::host_command::HostCommand::Take {
-            session_id: self.session.clone(),
-            cwd: cwd.display().to_string(),
-            origin,
-            from_log: None,
-        };
+    fn ask_as(&self, w: &World, n: u32, cwd: &std::path::Path, origin: Option<gruntas_client::protocol::Origin>) -> gruntas_client::host_command::HostAnswer {
+        let take = gruntas_client::host_command::HostCommand::Take { session_id: self.session.clone(), cwd: cwd.display().to_string(), origin, from_log: None };
         self.send(w, n, &take)
     }
 
     /// C's `take` `n`, sent to B, and B's answer, opened.
-    fn send(
-        &self,
-        w: &World,
-        n: u32,
-        take: &gruntas_client::host_command::HostCommand,
-    ) -> gruntas_client::host_command::HostAnswer {
+    fn send(&self, w: &World, n: u32, take: &gruntas_client::host_command::HostCommand) -> gruntas_client::host_command::HostAnswer {
         use gruntas_client::host_command;
         let [_, b, c] = &self.ids;
-        let keys = Keystore::new(&self.c.home.join(".gruntas"))
-            .user_keys()
-            .unwrap()
-            .unwrap();
+        let keys = Keystore::new(&self.c.home.join(".gruntas")).user_keys().unwrap().unwrap();
         let chain = w.people.lock().unwrap().chain().clone();
         let id = format!("0190f3c1-8a2b-4c4d-9e5f-{n:012x}");
-        let sealed =
-            host_command::seal_command(take, &id, c, b, &keys, chain.generation()).unwrap();
-        self.c
-            .api
-            .send_host_command(&b.to_string(), &id, &sealed)
-            .unwrap();
+        let sealed = host_command::seal_command(take, &id, c, b, &keys, chain.generation()).unwrap();
+        self.c.api.send_host_command(&b.to_string(), &id, &sealed).unwrap();
         // B sees it at its next refresh, within 10 s, and the take waits on
         // A's handoff: a loaded runner is given room for both.
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -2681,11 +1455,7 @@ impl Moving {
             if let Some(sealed) = self.c.api.host_command(&b.to_string(), &id).unwrap().answer {
                 return host_command::open_answer(&sealed, &id, b, c, &keys, &chain).unwrap();
             }
-            assert!(
-                Instant::now() < deadline,
-                "B never answered: {}",
-                std::fs::read_to_string(self.b.home.join(".gruntas/host.log")).unwrap_or_default()
-            );
+            assert!(Instant::now() < deadline, "B never answered: {}", std::fs::read_to_string(self.b.home.join(".gruntas/host.log")).unwrap_or_default());
             std::thread::sleep(Duration::from_millis(250));
         }
     }
@@ -2711,60 +1481,23 @@ fn r_hand_4_a_third_device_moves_a_session_from_a_to_b() {
     let session = m.session.clone();
 
     let refused = m.ask(&w, 1, &m.b.home);
-    assert!(
-        matches!(&refused, HostAnswer::Refused { code, .. } if code == "directory_not_offered"),
-        "{refused:?}"
-    );
+    assert!(matches!(&refused, HostAnswer::Refused { code, .. } if code == "directory_not_offered"), "{refused:?}");
     assert_eq!(m.holder(), Some(a_id), "nothing moved");
 
     let taken = m.ask(&w, 2, &m.b.repo);
-    assert_eq!(
-        taken,
-        HostAnswer::Taken {
-            session_id: session.clone()
-        },
-        "B's take.log: {}",
-        std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{session}.log")))
-            .unwrap_or_default()
-    );
+    assert_eq!(taken, HostAnswer::Taken { session_id: session.clone() }, "B's take.log: {}", std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{session}.log"))).unwrap_or_default());
     assert_eq!(m.holder(), Some(b_id), "the lease is B's (R-SYNC-2)");
-    let b_log = || {
-        std::fs::read_to_string(
-            m.b.home
-                .join(".gruntas/sessions")
-                .join(&session)
-                .join("events.jsonl"),
-        )
-        .unwrap_or_default()
-    };
-    assert!(
-        b_log().contains("\"session.moved\""),
-        "B's log has session.moved: {}",
-        b_log()
-    );
+    let b_log = || std::fs::read_to_string(m.b.home.join(".gruntas/sessions").join(&session).join("events.jsonl")).unwrap_or_default();
+    assert!(b_log().contains("\"session.moved\""), "B's log has session.moved: {}", b_log());
 
     // The next prompt, from C, runs on B.
     let mut view = Running::spawn(m.c.command(&["sync", "attach", &session, "--json"]));
-    view.heard_within("the host", true, Duration::from_secs(60), |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    view.heard_within("the host", true, Duration::from_secs(60), |v| v["type"] == "sync.host" && v["present"] == true);
     view.type_line("hello from c on b");
-    let result = view.heard_within("the turn's end", true, Duration::from_secs(60), |v| {
-        v["type"] == "result" && v["sessionId"] == session.as_str()
-    });
+    let result = view.heard_within("the turn's end", true, Duration::from_secs(60), |v| v["type"] == "result" && v["sessionId"] == session.as_str());
     assert_eq!(result["status"], "completed", "{result}");
-    assert!(
-        b_log().contains("hello from c on b"),
-        "the turn ran on B: {}",
-        b_log()
-    );
-    let a_log = std::fs::read_to_string(
-        m.a.home
-            .join(".gruntas/sessions")
-            .join(&session)
-            .join("events.jsonl"),
-    )
-    .unwrap_or_default();
+    assert!(b_log().contains("hello from c on b"), "the turn ran on B: {}", b_log());
+    let a_log = std::fs::read_to_string(m.a.home.join(".gruntas/sessions").join(&session).join("events.jsonl")).unwrap_or_default();
     assert!(!a_log.contains("hello from c on b"), "and not on A");
 }
 
@@ -2784,96 +1517,35 @@ fn cs09_a_session_whose_host_sleeps_continues_on_another_machine_from_its_synced
     // B's clone names the repository by a remote that normalises (a local
     // path does not), fetched from the local origin.
     let origin = w.root.join("origin").display().to_string();
-    git(
-        &m.b.repo,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://git.example.invalid/acme/app.git",
-        ],
-    );
-    git(
-        &m.b.repo,
-        &[
-            "config",
-            &format!("url.{origin}.insteadOf"),
-            "https://git.example.invalid/acme/app.git",
-        ],
-    );
-    let person = Some(Origin {
-        role: None,
-        kind: OriginKind::Person,
-        session_id: None,
-        device: None,
-        attendance: Some(Attendance::Attended),
-        via: None,
-    });
-    let cont = |project: &str| HostCommand::Take {
-        session_id: m.session.clone(),
-        cwd: String::new(),
-        origin: person.clone(),
-        from_log: Some(project.into()),
-    };
+    git(&m.b.repo, &["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"]);
+    git(&m.b.repo, &["config", &format!("url.{origin}.insteadOf"), "https://git.example.invalid/acme/app.git"]);
+    let person = Some(Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: Some(Attendance::Attended), via: None });
+    let cont = |project: &str| HostCommand::Take { session_id: m.session.clone(), cwd: String::new(), origin: person.clone(), from_log: Some(project.into()) };
 
     let none = m.send(&w, 1, &cont("git.example.invalid/acme/other"));
-    assert!(
-        matches!(&none, HostAnswer::Refused { code, .. } if code == "no_clone"),
-        "{none:?}"
-    );
+    assert!(matches!(&none, HostAnswer::Refused { code, .. } if code == "no_clone"), "{none:?}");
     let awake = m.send(&w, 2, &cont("git.example.invalid/acme/app"));
-    let HostAnswer::Refused { code, message } = &awake else {
-        panic!("not refused while A hosts: {awake:?}")
-    };
-    assert!(
-        code == "take_refused" && message.contains("has a host that is up"),
-        "a host that is up hands its work over instead: {message}"
-    );
+    let HostAnswer::Refused { code, message } = &awake else { panic!("not refused while A hosts: {awake:?}") };
+    assert!(code == "take_refused" && message.contains("has a host that is up"), "a host that is up hands its work over instead: {message}");
     assert_eq!(m.holder(), Some(m.ids[0].to_string()), "nothing moved");
 
     // A sleeps: its host gone without a word, its lease lapsed.
     let _ = m._host_a.child.kill();
     let _ = m._host_a.child.wait();
-    w.shift.store(
-        (gruntas_harness::sync::host::LEASE_TTL as i64 + 5) * 1000,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    w.shift.store((gruntas_harness::sync::host::LEASE_TTL as i64 + 5) * 1000, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(m.holder(), None, "A's lease lapsed");
 
     let taken = m.send(&w, 3, &cont("git.example.invalid/acme/app"));
-    assert_eq!(
-        taken,
-        HostAnswer::Taken {
-            session_id: m.session.clone()
-        },
-        "B's take.log: {}",
-        std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session)))
-            .unwrap_or_default()
-    );
+    assert_eq!(taken, HostAnswer::Taken { session_id: m.session.clone() }, "B's take.log: {}", std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default());
     let deadline = Instant::now() + Duration::from_secs(30);
     while m.holder() != Some(m.ids[1].to_string()) {
         assert!(Instant::now() < deadline, "B never took the lease");
         std::thread::sleep(Duration::from_millis(250));
     }
-    let take_log =
-        std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session)))
-            .unwrap_or_default();
-    assert!(
-        take_log.contains("from its synced log")
-            && take_log.contains("uncommitted work on its last machine stays there"),
-        "{take_log}"
-    );
-    let b_log = std::fs::read_to_string(
-        m.b.home
-            .join(".gruntas/sessions")
-            .join(&m.session)
-            .join("events.jsonl"),
-    )
-    .unwrap_or_default();
-    assert!(
-        b_log.contains("\"session.moved\""),
-        "the session keeps its id and its log on B: {b_log}"
-    );
+    let take_log = std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default();
+    assert!(take_log.contains("from its synced log") && take_log.contains("uncommitted work on its last machine stays there"), "{take_log}");
+    let b_log = std::fs::read_to_string(m.b.home.join(".gruntas/sessions").join(&m.session).join("events.jsonl")).unwrap_or_default();
+    assert!(b_log.contains("\"session.moved\""), "the session keeps its id and its log on B: {b_log}");
 }
 
 /// R-CRED-1, R-HAND-4: B has no Claude Code for the instance the session runs on.
@@ -2888,19 +1560,10 @@ fn r_cred_1_a_take_b_cannot_run_is_refused_with_its_fix_and_the_session_stays() 
         env.push(("PATH".into(), "/usr/bin:/bin".into()));
     });
     let refused = m.ask(&w, 1, &m.b.repo);
-    let HostAnswer::Refused { code, message } = &refused else {
-        panic!("not refused: {refused:?}")
-    };
+    let HostAnswer::Refused { code, message } = &refused else { panic!("not refused: {refused:?}") };
     assert_eq!(code, "take_refused", "{message}");
-    assert!(
-        message.contains("stays where it is") && !message.contains('{'),
-        "the take's own fix: {message}"
-    );
-    assert_eq!(
-        m.holder(),
-        Some(m.ids[0].to_string()),
-        "the session stays on A"
-    );
+    assert!(message.contains("stays where it is") && !message.contains('{'), "the take's own fix: {message}");
+    assert_eq!(m.holder(), Some(m.ids[0].to_string()), "the session stays on A");
 }
 
 /// R-SEC-4, D4: a take, as a host command, is held to B's `steer` setting
@@ -2914,67 +1577,20 @@ fn r_sec_4_a_take_is_held_to_the_steer_setting_of_the_host_that_takes() {
     use gruntas_client::protocol::{Attendance, Origin, OriginKind};
     let w = World::new("takesteer");
     let m = Moving::new(&w, |_| {});
-    let agent = |session: Option<&str>, attendance| {
-        Some(Origin {
-            role: None,
-            kind: OriginKind::Agent,
-            session_id: session.map(String::from),
-            device: None,
-            attendance,
-            via: None,
-        })
-    };
+    let agent = |session: Option<&str>, attendance| Some(Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None });
     let other = "01a0ec7b-0000-7000-8000-0000000000b2";
-    std::fs::write(
-        m.b.home.join(".gruntas/config.json"),
-        serde_json::json!({"steer": "attended"}).to_string(),
-    )
-    .unwrap();
-    for (n, who, origin) in [
-        (1, "an agent with no session", agent(None, None)),
-        (
-            2,
-            "an unattended agent",
-            agent(Some(other), Some(Attendance::Unattended)),
-        ),
-    ] {
+    std::fs::write(m.b.home.join(".gruntas/config.json"), serde_json::json!({"steer": "attended"}).to_string()).unwrap();
+    for (n, who, origin) in [(1, "an agent with no session", agent(None, None)), (2, "an unattended agent", agent(Some(other), Some(Attendance::Unattended)))] {
         let refused = m.ask_as(&w, n, &m.b.repo, origin);
-        let HostAnswer::Refused { code, message } = &refused else {
-            panic!("{who}: not refused: {refused:?}")
-        };
+        let HostAnswer::Refused { code, message } = &refused else { panic!("{who}: not refused: {refused:?}") };
         assert_eq!(code, "steer_refused", "{who}: {message}");
-        assert!(
-            message.contains("steer setting is attended")
-                && message.contains("gruntas config set steer")
-                && message.contains("terminal"),
-            "{who}: {message}"
-        );
-        assert_eq!(
-            m.holder(),
-            Some(m.ids[0].to_string()),
-            "{who}: the session stays on A"
-        );
+        assert!(message.contains("steer setting is attended") && message.contains("gruntas config set steer") && message.contains("terminal"), "{who}: {message}");
+        assert_eq!(m.holder(), Some(m.ids[0].to_string()), "{who}: the session stays on A");
     }
-    std::fs::write(
-        m.b.home.join(".gruntas/config.json"),
-        serde_json::json!({"steer": "any"}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(m.b.home.join(".gruntas/config.json"), serde_json::json!({"steer": "any"}).to_string()).unwrap();
     let taken = m.ask_as(&w, 3, &m.b.repo, agent(None, None));
-    assert_eq!(
-        taken,
-        HostAnswer::Taken {
-            session_id: m.session.clone()
-        },
-        "B's take.log: {}",
-        std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session)))
-            .unwrap_or_default()
-    );
-    assert_eq!(
-        m.holder(),
-        Some(m.ids[1].to_string()),
-        "under `any` the take moved it"
-    );
+    assert_eq!(taken, HostAnswer::Taken { session_id: m.session.clone() }, "B's take.log: {}", std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default());
+    assert_eq!(m.holder(), Some(m.ids[1].to_string()), "under `any` the take moved it");
 }
 
 /// R-SEC-5, D6: `sync attach` marks what it sends as a person's only when its
@@ -2990,39 +1606,19 @@ fn r_sec_5_sync_attach_is_a_person_only_on_a_terminal() {
     std::fs::remove_file(a.home.join(".gruntas/config.json")).unwrap();
 
     let mut piped = Running::spawn(b.command(&["sync", "attach", &session]));
-    piped.until("the host", |v| {
-        v["type"] == "sync.host" && v["present"] == true
-    });
+    piped.until("the host", |v| v["type"] == "sync.host" && v["present"] == true);
     piped.type_line("/interrupt");
-    let acked = piped.heard("its refusal", false, |v| {
-        v["type"] == "sync.acked" && !v["error"].is_null()
-    });
+    let acked = piped.heard("its refusal", false, |v| v["type"] == "sync.acked" && !v["error"].is_null());
     let error = acked["error"].as_str().unwrap();
-    assert!(
-        error.contains("steer setting is attended")
-            && error.contains("gruntas config set steer")
-            && error.contains("terminal"),
-        "{error}"
-    );
+    assert!(error.contains("steer setting is attended") && error.contains("gruntas config set steer") && error.contains("terminal"), "{error}");
     drop(piped.child.stdin.take());
 
     let mut c = b.command(&["sync", "attach", &session]);
     c.env("TERM", "xterm-256color");
     let mut t = pty::Pty::spawn(c, 120, 40);
-    assert!(
-        t.wait_for("\"sync.host\"", Duration::from_secs(20))
-            .is_some(),
-        "{:?}\nA: {:?}",
-        t.text(),
-        host.stderr()
-    );
+    assert!(t.wait_for("\"sync.host\"", Duration::from_secs(20)).is_some(), "{:?}\nA: {:?}", t.text(), host.stderr());
     t.write(b"/interrupt\r");
-    assert!(
-        t.wait_for("no turn running", Duration::from_secs(20))
-            .is_some(),
-        "a person's passes the setting: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for("no turn running", Duration::from_secs(20)).is_some(), "a person's passes the setting: {:?}", t.text());
     assert!(!t.text().contains("steer setting"), "{:?}", t.text());
     t.write(b"\x04");
     assert!(t.wait(Duration::from_secs(20)).is_some(), "{:?}", t.text());
@@ -3034,26 +1630,7 @@ fn r_sec_5_sync_attach_is_a_person_only_on_a_terminal() {
 fn allocating(w: &World) -> (Machine, Machine, Running) {
     let mut a = w.machine("a");
     let b = w.machine("b");
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        assert!(
-            Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "init.defaultBranch=main"
-                ])
-                .args(args)
-                .current_dir(dir)
-                .stdout(Stdio::null())
-                .status()
-                .unwrap()
-                .success(),
-            "git {args:?}"
-        )
-    };
+    let git = |dir: &std::path::Path, args: &[&str]| assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).stdout(Stdio::null()).status().unwrap().success(), "git {args:?}");
     let seed = w.root.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);
@@ -3063,65 +1640,26 @@ fn allocating(w: &World) -> (Machine, Machine, Running) {
     git(&w.root, &["clone", "-q", "--bare", "seed", "origin.git"]);
     for m in [&a, &b] {
         std::fs::remove_dir_all(&m.repo).unwrap();
-        git(
-            &w.root,
-            &["clone", "-q", "origin.git", m.repo.to_str().unwrap()],
-        );
-        git(
-            &m.repo,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                "https://github.com/acme/app.git",
-            ],
-        );
+        git(&w.root, &["clone", "-q", "origin.git", m.repo.to_str().unwrap()]);
+        git(&m.repo, &["remote", "set-url", "origin", "https://github.com/acme/app.git"]);
     }
     a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
     a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
-    std::fs::write(
-        a.home.join(".gruntas/trusted.json"),
-        serde_json::json!({"directories": [a.repo]}).to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        a.home.join(".gruntas/config.json"),
-        serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(a.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
+    std::fs::write(a.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string()).unwrap();
     let serve = Running::spawn(a.command(&["host", "serve"]));
-    let _ = machines_row(&b, "a", |m| {
-        m["online"] == true
-            && m["accepting"] == true
-            && m["repositories"].as_array().is_some_and(|r| !r.is_empty())
-    });
+    let _ = machines_row(&b, "a", |m| m["online"] == true && m["accepting"] == true && m["repositories"].as_array().is_some_and(|r| !r.is_empty()));
     (a, b, serve)
 }
 
 /// `name`'s row in `m`'s `gruntas machines --json`, once it passes `want`.
-fn machines_row(
-    m: &Machine,
-    name: &str,
-    want: impl Fn(&serde_json::Value) -> bool,
-) -> serde_json::Value {
+fn machines_row(m: &Machine, name: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let out = m
-            .command(&["machines", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = m.command(&["machines", "--json"]).stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        if let Some(row) = v["machines"]
-            .as_array()
-            .and_then(|l| l.iter().find(|r| r["name"] == name))
-            .filter(|r| want(r))
-        {
+        if let Some(row) = v["machines"].as_array().and_then(|l| l.iter().find(|r| r["name"] == name)).filter(|r| want(r)) {
             return row.clone();
         }
         assert!(Instant::now() < deadline, "never saw {name} as wanted: {v}");
@@ -3139,15 +1677,7 @@ struct Mcp {
 
 impl Mcp {
     fn start(m: &Machine) -> Mcp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp"))
-            .env_clear()
-            .envs(m.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&m.repo)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(m.env.iter().map(|(k, v)| (k, v))).current_dir(&m.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, out) = mpsc::channel();
@@ -3156,46 +1686,22 @@ impl Mcp {
                 let _ = tx.send(serde_json::from_str(&line).unwrap_or_default());
             }
         });
-        let mut mcp = Mcp {
-            child,
-            stdin,
-            out,
-            next: 0,
-        };
-        mcp.ask(
-            "initialize",
-            serde_json::json!({"protocolVersion": "2025-06-18"}),
-        );
+        let mut mcp = Mcp { child, stdin, out, next: 0 };
+        mcp.ask("initialize", serde_json::json!({"protocolVersion": "2025-06-18"}));
         mcp
     }
 
     fn ask(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
         self.next += 1;
         writeln!(self.stdin, "{}", serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
-        self.out
-            .recv_timeout(Duration::from_secs(400))
-            .expect("gruntas-mcp answered")
+        self.out.recv_timeout(Duration::from_secs(400)).expect("gruntas-mcp answered")
     }
 
     /// A tool's result: its text, and whether it is an error.
-    fn call(
-        &mut self,
-        tool: &str,
-        arguments: serde_json::Value,
-    ) -> (String, bool, serde_json::Value) {
-        let r = self.ask(
-            "tools/call",
-            serde_json::json!({"name": tool, "arguments": arguments}),
-        );
-        let text = r["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        (
-            text,
-            r["result"]["isError"] == true,
-            r["result"]["structuredContent"].clone(),
-        )
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> (String, bool, serde_json::Value) {
+        let r = self.ask("tools/call", serde_json::json!({"name": tool, "arguments": arguments}));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        (text, r["result"]["isError"] == true, r["result"]["structuredContent"].clone())
     }
 }
 
@@ -3219,60 +1725,16 @@ fn alloc_03_gruntas_machines_lists_each_machine_and_hosts_is_its_alias() {
     let w = World::new("machines");
     let (_a, b, _serve) = allocating(&w);
     let row = machines_row(&b, "a", |_| true);
-    assert!(
-        row["capacity"]["cores"].as_u64().is_some_and(|c| c >= 1)
-            && row["capacity"]["agentSlots"]["total"]
-                .as_u64()
-                .is_some_and(|t| t >= 1),
-        "{row}"
-    );
-    assert_eq!(
-        row["repositories"][0]["origin"], "github.com/acme/app",
-        "{row}"
-    );
+    assert!(row["capacity"]["cores"].as_u64().is_some_and(|c| c >= 1) && row["capacity"]["agentSlots"]["total"].as_u64().is_some_and(|t| t >= 1), "{row}");
+    assert_eq!(row["repositories"][0]["origin"], "github.com/acme/app", "{row}");
     assert_eq!(row["here"], "ready", "ready for B's repository: {row}");
     let shape = |args: &[&str]| -> serde_json::Value {
-        let v: serde_json::Value = serde_json::from_slice(
-            &b.command(args)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap();
-        v["machines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| {
-                (
-                    m["name"].clone(),
-                    m.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
-                )
-            })
-            .map(|(n, k)| serde_json::json!([n, k]))
-            .collect()
+        let v: serde_json::Value = serde_json::from_slice(&b.command(args).stdin(Stdio::null()).output().unwrap().stdout).unwrap();
+        v["machines"].as_array().unwrap().iter().map(|m| (m["name"].clone(), m.as_object().unwrap().keys().cloned().collect::<Vec<_>>())).map(|(n, k)| serde_json::json!([n, k])).collect()
     };
-    assert_eq!(
-        shape(&["hosts", "--json"]),
-        shape(&["machines", "--json"]),
-        "gruntas machines is gruntas machines"
-    );
-    let human = String::from_utf8_lossy(
-        &b.command(&["machines", "--format", "human"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .into_owned();
-    assert!(
-        human
-            .lines()
-            .any(|l| l.starts_with("a ") && l.contains("accepting"))
-            && human.contains("ready"),
-        "{human}"
-    );
+    assert_eq!(shape(&["hosts", "--json"]), shape(&["machines", "--json"]), "gruntas machines is gruntas machines");
+    let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    assert!(human.lines().any(|l| l.starts_with("a ") && l.contains("accepting")) && human.contains("ready"), "{human}");
 }
 
 /// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,
@@ -3287,54 +1749,19 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     a.env.retain(|(k, _)| k != "GRUNTAS_TEST_POWER");
     a.env.push(("GRUNTAS_TEST_POWER".into(), "battery".into()));
     let _serve = Running::spawn(a.command(&["host", "serve"]));
-    let row = machines_row(&b, "a", |m| {
-        m["online"] == true && m["notAcceptingReason"] == "on_battery"
-    });
-    assert_eq!(
-        (&row["accepting"], &row["here"]),
-        (
-            &serde_json::json!(false),
-            &serde_json::json!("on battery — it takes work again on mains power")
-        ),
-        "{row}"
-    );
-    let human = String::from_utf8_lossy(
-        &b.command(&["machines", "--format", "human"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .into_owned();
-    assert!(
-        human.contains("not accepting: on battery")
-            && human.contains("a  on battery — it takes work again on mains power")
-            && !human.contains("accept on"),
-        "{human}"
-    );
+    let row = machines_row(&b, "a", |m| m["online"] == true && m["notAcceptingReason"] == "on_battery");
+    assert_eq!((&row["accepting"], &row["here"]), (&serde_json::json!(false), &serde_json::json!("on battery — it takes work again on mains power")), "{row}");
+    let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    assert!(human.contains("not accepting: on battery") && human.contains("a  on battery — it takes work again on mains power") && !human.contains("accept on"), "{human}");
     let mut mcp = Mcp::start(&b);
     let (said, err, machines) = mcp.call("gruntas_machines", serde_json::json!({}));
     assert!(!err, "{said}");
-    let listed = machines["machines"]
-        .as_array()
-        .and_then(|l| l.iter().find(|r| r["name"] == "a"))
-        .cloned()
-        .unwrap_or_default();
+    let listed = machines["machines"].as_array().and_then(|l| l.iter().find(|r| r["name"] == "a")).cloned().unwrap_or_default();
     assert_eq!(listed["notAcceptingReason"], "on_battery", "{machines}");
-    let (said, err, started) = mcp.call(
-        "gruntas_delegate",
-        serde_json::json!({"task": DELEGATED, "host": "a"}),
-    );
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "a"}));
     assert!(!err, "{said}");
-    let (said, _, _) = mcp.call(
-        "gruntas_collect",
-        serde_json::json!({"task_id": started["task_id"]}),
-    );
-    assert!(
-        said.contains("a is on battery — it takes work again on mains power")
-            && !said.contains("accept on"),
-        "{said}"
-    );
+    let (said, _, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(said.contains("a is on battery — it takes work again on mains power") && !said.contains("accept on"), "{said}");
 }
 
 /// Slice 08 (R-ALLOC-11, D18): from gruntas-mcp on B, a task pinned to A is
@@ -3345,40 +1772,22 @@ fn alloc_08_gruntas_mcp_delegates_collects_and_lands_the_result() {
     let w = World::new("delegate");
     let (_a, b, _serve) = allocating(&w);
     let mut mcp = Mcp::start(&b);
-    let (said, err, started) = mcp.call(
-        "gruntas_delegate",
-        serde_json::json!({"task": DELEGATED, "host": "a"}),
-    );
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "a"}));
     assert!(!err, "{said}");
-    let id = started["task_id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a task id: {started}"))
-        .to_string();
-    let (said, err, _) = mcp.call(
-        "gruntas_collect",
-        serde_json::json!({"task_id": id, "wait_seconds": 0}),
-    );
+    let id = started["task_id"].as_str().unwrap_or_else(|| panic!("a task id: {started}")).to_string();
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 0}));
     assert!(!err && said.contains("still running"), "{said}");
     let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(!err, "{said}");
     assert_eq!(done["machine"], "a", "{done}");
-    assert_eq!(
-        std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(),
-        "",
-        "the change is in B's working tree"
-    );
+    assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "", "the change is in B's working tree");
 }
 
 /// `m` on a local branch with a commit its origin never saw and an
 /// uncommitted change: the state a task must start from (D8). Its HEAD.
 fn mid_work(m: &Machine) -> String {
     let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(&m.repo)
-            .output()
-            .unwrap();
+        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&m.repo).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
@@ -3399,27 +1808,8 @@ fn gruntas_mcp_machines_lists_what_gruntas_machines_json_does() {
     let mut mcp = Mcp::start(&b);
     let (said, err, got) = mcp.call("gruntas_machines", serde_json::json!({}));
     assert!(!err, "{said}");
-    let cli: serde_json::Value = serde_json::from_slice(
-        &b.command(&["machines", "--json"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    let shape = |v: &serde_json::Value| -> Vec<(String, Vec<String>)> {
-        v["machines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| {
-                (
-                    m["name"].as_str().unwrap().to_string(),
-                    m.as_object().unwrap().keys().cloned().collect(),
-                )
-            })
-            .collect()
-    };
+    let cli: serde_json::Value = serde_json::from_slice(&b.command(&["machines", "--json"]).stdin(Stdio::null()).output().unwrap().stdout).unwrap();
+    let shape = |v: &serde_json::Value| -> Vec<(String, Vec<String>)> { v["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap().to_string(), m.as_object().unwrap().keys().cloned().collect())).collect() };
     assert_eq!(shape(&got), shape(&cli), "{got}");
     assert!(shape(&got).iter().any(|(n, _)| n == "a"), "{got}");
 }
@@ -3431,31 +1821,16 @@ fn gruntas_mcp_machines_lists_what_gruntas_machines_json_does() {
 fn gruntas_mcp_runs_a_task_pinned_here_in_a_worktree() {
     let w = World::new("mcp-here");
     let (_a, b, _serve) = allocating(&w);
-    std::fs::write(
-        b.home.join(".gruntas/trusted.json"),
-        serde_json::json!({"directories": [b.repo]}).to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        b.home.join(".gruntas/config.json"),
-        serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(b.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [b.repo]}).to_string()).unwrap();
+    std::fs::write(b.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string()).unwrap();
     let mut mcp = Mcp::start(&b);
-    let (said, err, started) = mcp.call(
-        "gruntas_delegate",
-        serde_json::json!({"task": DELEGATED, "host": "b"}),
-    );
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "b"}));
     assert!(!err, "{said}");
     let id = started["task_id"].as_str().unwrap().to_string();
     let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(!err, "{said}");
     assert_eq!(done["machine"], "b", "pinned here: {done}");
-    assert_eq!(
-        std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(),
-        "",
-        "{said}"
-    );
+    assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "", "{said}");
 }
 
 /// Slice 10, the CI case through gruntas-mcp: B has every build slot held,
@@ -3476,15 +1851,8 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
     assert!(!err, "{said}");
     assert_eq!(done["machine"], "a", "B is busy, so A: {done}");
     assert!(said.contains("build slots in use"), "why A: {said}");
-    assert_eq!(
-        std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(),
-        ""
-    );
-    assert_eq!(
-        std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(),
-        "fn a() {}\nfn uncommitted() {}\n",
-        "B's own change is kept"
-    );
+    assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B's own change is kept");
 }
 
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
@@ -3495,46 +1863,26 @@ fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let w = World::new("dropped");
     let (a, b, serve) = allocating(&w);
     let mut mcp = Mcp::start(&b);
-    let (said, err, started) = mcp.call(
-        "gruntas_delegate",
-        serde_json::json!({"task": TEN_MINUTE_TASK, "host": "a"}),
-    );
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": TEN_MINUTE_TASK, "host": "a"}));
     assert!(!err, "{said}");
     let id = started["task_id"].as_str().unwrap().to_string();
     // Mid-task: once A has started it, not while it is still being placed
     // (a machine gone before it answers is one that did not take it).
     let since = Instant::now();
     loop {
-        let (said, _, _) = mcp.call(
-            "gruntas_collect",
-            serde_json::json!({"task_id": id, "wait_seconds": 2}),
-        );
+        let (said, _, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 2}));
         assert!(said.contains("still running"), "{said}");
         if said.contains("running on a") {
             break;
         }
-        assert!(
-            since.elapsed() < Duration::from_secs(60),
-            "never started on A: {said}"
-        );
+        assert!(since.elapsed() < Duration::from_secs(60), "never started on A: {said}");
     }
     drop(serve);
-    let _ = a
-        .command(&["host", "stop", "--force"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let dropped = Instant::now();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
-    assert!(
-        err && said.contains("a went offline mid-task; its work is in a worktree there."),
-        "{said}"
-    );
-    assert!(
-        dropped.elapsed() < Duration::from_secs(120),
-        "within the offline limit and a margin: {:?}",
-        dropped.elapsed()
-    );
+    assert!(err && said.contains("a went offline mid-task; its work is in a worktree there."), "{said}");
+    assert!(dropped.elapsed() < Duration::from_secs(120), "within the offline limit and a margin: {:?}", dropped.elapsed());
 }
 
 /// A machine with no sync for `gruntas server`'s own commands: its command
@@ -3545,11 +1893,7 @@ fn server_machine(w: &World, name: &str) -> (impl Fn(&[&str]) -> Command, PathBu
     let home = repo.parent().unwrap().to_path_buf();
     let command = move |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&repo)
-            .stdin(Stdio::null());
+        c.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v))).current_dir(&repo).stdin(Stdio::null());
         c
     };
     (command, home, run)
@@ -3559,18 +1903,8 @@ fn server_machine(w: &World, name: &str) -> (impl Fn(&[&str]) -> Command, PathBu
 /// envelope on stderr.
 fn json_of(c: &mut Command) -> (Option<i32>, serde_json::Value) {
     let out = c.output().unwrap();
-    let body = if out.stdout.is_empty() {
-        &out.stderr
-    } else {
-        &out.stdout
-    };
-    let v = serde_json::from_slice(body).unwrap_or_else(|e| {
-        panic!(
-            "{e}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-    });
+    let body = if out.stdout.is_empty() { &out.stderr } else { &out.stdout };
+    let v = serde_json::from_slice(body).unwrap_or_else(|e| panic!("{e}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
     (out.status.code(), v)
 }
 
@@ -3586,86 +1920,30 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
     let (command, home, run) = server_machine(&w, "a");
     let status = || json_of(&mut command(&["server", "status", "--json"])).1["data"].clone();
     // On demand, with the bare machine's five idle seconds.
-    let made = command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let made = command(&["-p", "--daemon", "hello", "--model", "claude/sonnet"]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let before = status();
-    assert_eq!(
-        (
-            before["daemon"]["mode"].as_str(),
-            before["daemon"]["idleWindow"].as_u64()
-        ),
-        (Some("on_demand"), Some(5_000)),
-        "{before}"
-    );
+    assert_eq!((before["daemon"]["mode"].as_str(), before["daemon"]["idleWindow"].as_u64()), (Some("on_demand"), Some(5_000)), "{before}");
     let pid = before["daemon"]["pid"].as_u64();
     let (code, v) = json_of(&mut command(&["server", "start", "--json"]));
-    assert_eq!(
-        (
-            code,
-            v["data"]["daemon"]["mode"].as_str(),
-            v["data"]["daemon"]["pid"].as_u64()
-        ),
-        (Some(0), Some("started"), pid),
-        "{v}"
-    );
+    assert_eq!((code, v["data"]["daemon"]["mode"].as_str(), v["data"]["daemon"]["pid"].as_u64()), (Some(0), Some("started"), pid), "{v}");
     assert!(v["data"]["daemon"]["idleWindow"].is_null(), "{v}");
     // Past its window, still up.
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(status()["daemon"]["pid"].as_u64(), pid, "it exited idle");
     // Again: nothing changes, and it says so.
-    let again = command(&["server", "start", "--format", "human"])
-        .output()
-        .unwrap();
+    let again = command(&["server", "start", "--format", "human"]).output().unwrap();
     let said = String::from_utf8_lossy(&again.stdout);
-    assert!(
-        again.status.success() && said.starts_with("The server already runs"),
-        "{said}{}",
-        String::from_utf8_lossy(&again.stderr)
-    );
-    assert_eq!(
-        (
-            status()["daemon"]["pid"].as_u64(),
-            status()["daemon"]["mode"].as_str()
-        ),
-        (pid, Some("started"))
-    );
+    assert!(again.status.success() && said.starts_with("The server already runs"), "{said}{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!((status()["daemon"]["pid"].as_u64(), status()["daemon"]["mode"].as_str()), (pid, Some("started")));
 
     // A turn that runs until it is interrupted, its client connected.
-    let mut turn = command(&[
-        "-p",
-        "--daemon",
-        "a long answer",
-        "--model",
-        "claude/sonnet",
-    ])
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
+    let mut turn = command(&["-p", "--daemon", "a long answer", "--model", "claude/sonnet"]).stdout(Stdio::piped()).spawn().unwrap();
     let session = running(&status);
     let (code, v) = json_of(&mut command(&["server", "stop", "--if-idle", "--json"]));
-    assert_eq!(
-        (code, v["error"]["error"].as_str()),
-        (Some(4), Some("server_in_use")),
-        "{v}"
-    );
-    assert_eq!(
-        (
-            v["error"]["details"]["sessions"].clone(),
-            v["error"]["details"]["clients"].as_u64()
-        ),
-        (serde_json::json!([session]), Some(1)),
-        "{v}"
-    );
-    assert!(
-        v["error"]["fix"].as_str().unwrap().contains(&session),
-        "{v}"
-    );
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(4), Some("server_in_use")), "{v}");
+    assert_eq!((v["error"]["details"]["sessions"].clone(), v["error"]["details"]["clients"].as_u64()), (serde_json::json!([session]), Some(1)), "{v}");
+    assert!(v["error"]["fix"].as_str().unwrap().contains(&session), "{v}");
     assert_eq!(status()["daemon"]["pid"].as_u64(), pid, "it was stopped");
     let _ = turn.kill();
     let _ = turn.wait();
@@ -3675,21 +1953,9 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
     // Installed, the service takes over from a daemon started on demand,
     // but not from one in use. No service manager on its PATH: none is
     // ever run.
-    let mut turn = command(&[
-        "-p",
-        "--daemon",
-        "a long answer",
-        "--model",
-        "claude/sonnet",
-    ])
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
+    let mut turn = command(&["-p", "--daemon", "a long answer", "--model", "claude/sonnet"]).stdout(Stdio::piped()).spawn().unwrap();
     let session = running(&status);
-    let (on_demand, pid) = (
-        status()["daemon"]["mode"].clone(),
-        status()["daemon"]["pid"].as_u64(),
-    );
+    let (on_demand, pid) = (status()["daemon"]["mode"].clone(), status()["daemon"]["pid"].as_u64());
     assert_eq!(on_demand, "on_demand");
     let unit = home.join(".config/systemd/user/gruntas-host.service");
     let agent = home.join("Library/LaunchAgents/com.gruntas.host.plist");
@@ -3698,16 +1964,9 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
         std::fs::write(f, "").unwrap();
     }
     let (code, v) = json_of(command(&["server", "start", "--json"]).env("PATH", &run));
-    assert_eq!(
-        (code, v["error"]["error"].as_str()),
-        (Some(4), Some("server_in_use")),
-        "{v}"
-    );
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(4), Some("server_in_use")), "{v}");
     let fix = v["error"]["fix"].as_str().unwrap();
-    assert!(
-        fix.contains(&session) && fix.contains("not handed to the service"),
-        "{v}"
-    );
+    assert!(fix.contains(&session) && fix.contains("not handed to the service"), "{v}");
     assert_eq!(status()["daemon"]["pid"].as_u64(), pid, "it was stopped");
     for f in [&unit, &agent] {
         std::fs::remove_file(f).unwrap();
@@ -3718,18 +1977,10 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
 
     // Nothing runs: one is started, with no idle exit; idle, it stops.
     let (code, v) = json_of(&mut command(&["server", "start", "--json"]));
-    assert_eq!(
-        (code, v["data"]["daemon"]["mode"].as_str()),
-        (Some(0), Some("started")),
-        "{v}"
-    );
+    assert_eq!((code, v["data"]["daemon"]["mode"].as_str()), (Some(0), Some("started")), "{v}");
     assert_ne!(v["data"]["daemon"]["pid"].as_u64(), pid);
     let (code, v) = json_of(&mut command(&["server", "stop", "--if-idle", "--json"]));
-    assert_eq!(
-        (code, v["data"]["stopped"].as_u64().is_some()),
-        (Some(0), true),
-        "{v}"
-    );
+    assert_eq!((code, v["data"]["stopped"].as_u64().is_some()), (Some(0), true), "{v}");
     assert_eq!(status()["running"], false);
     let _ = std::fs::remove_dir_all(&run);
 }
@@ -3738,10 +1989,7 @@ fn r_srv_7_server_start_keeps_the_daemon_up_and_stop_if_idle_stops_only_an_idle_
 fn running(status: &dyn Fn() -> serde_json::Value) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(s) = status()["daemon"]["sessions"]
-            .as_array()
-            .and_then(|s| s.iter().find(|s| s["running"] == true).cloned())
-        {
+        if let Some(s) = status()["daemon"]["sessions"].as_array().and_then(|s| s.iter().find(|s| s["running"] == true).cloned()) {
             return s["sessionId"].as_str().unwrap().to_string();
         }
         assert!(Instant::now() < deadline, "no turn ran: {}", status());
@@ -3766,48 +2014,22 @@ fn r_srv_7_server_logs_prints_the_last_lines_and_follows() {
     let w = World::new("srv7logs");
     let (command, home, run) = server_machine(&w, "a");
     let (code, v) = json_of(&mut command(&["server", "logs", "--json"]));
-    assert_eq!(
-        (code, v["error"]["error"].as_str()),
-        (Some(2), Some("no_log")),
-        "{v}"
-    );
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(2), Some("no_log")), "{v}");
     let log = home.join(".gruntas/host.log");
     let lines: String = (0..250).map(|i| format!("line {i}\n")).collect();
     std::fs::write(&log, &lines).unwrap();
     let out = command(&["server", "logs", "-n", "5"]).output().unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "line 245\nline 246\nline 247\nline 248\nline 249\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "line 245\nline 246\nline 247\nline 248\nline 249\n");
     let out = command(&["server", "logs"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 200);
     let (code, v) = json_of(&mut command(&["server", "logs", "-n", "2", "--json"]));
-    assert_eq!(
-        (code, v["data"]["lines"].clone()),
-        (Some(0), serde_json::json!(["line 248", "line 249"])),
-        "{v}"
-    );
+    assert_eq!((code, v["data"]["lines"].clone()), (Some(0), serde_json::json!(["line 248", "line 249"])), "{v}");
     let (code, v) = json_of(&mut command(&["server", "logs", "--follow", "--json"]));
-    assert_eq!(
-        (code, v["error"]["error"].as_str()),
-        (Some(1), Some("bad_flag")),
-        "{v}"
-    );
+    assert_eq!((code, v["error"]["error"].as_str()), (Some(1), Some("bad_flag")), "{v}");
     let follow = Running::spawn(command(&["server", "logs", "--follow", "-n", "1"]));
-    assert_eq!(
-        follow.out.recv_timeout(Duration::from_secs(10)).as_deref(),
-        Ok("line 249")
-    );
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&log)
-        .unwrap()
-        .write_all(b"appended later\n")
-        .unwrap();
-    assert_eq!(
-        follow.out.recv_timeout(Duration::from_secs(10)).as_deref(),
-        Ok("appended later")
-    );
+    assert_eq!(follow.out.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("line 249"));
+    std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"appended later\n").unwrap();
+    assert_eq!(follow.out.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("appended later"));
     drop(follow);
     let _ = std::fs::remove_dir_all(&run);
 }

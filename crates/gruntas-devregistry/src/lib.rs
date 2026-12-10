@@ -42,7 +42,7 @@ mod state;
 mod status;
 mod store;
 mod sync;
-pub use sync::{TICKET_KID, TICKET_SEED, ticket_public_key};
+pub use sync::{ticket_public_key, TICKET_KID, TICKET_SEED};
 mod uploads;
 mod view;
 mod xml;
@@ -56,8 +56,8 @@ use std::thread::{self, JoinHandle};
 use store::App;
 
 pub use store::{
-    CLI_AUTHORIZATION_GRACE, CLI_AUTHORIZATION_LIFETIME, Clock, DEFAULT_LIMIT_BYTES,
-    EPHEMERAL_LIFETIME, UPLOAD_URL_LIFETIME,
+    CLI_AUTHORIZATION_GRACE, CLI_AUTHORIZATION_LIFETIME, Clock, DEFAULT_LIMIT_BYTES, EPHEMERAL_LIFETIME,
+    UPLOAD_URL_LIFETIME,
 };
 
 /// How a registry is started: the `--limit-bytes` and `--site` flags, and the
@@ -77,10 +77,7 @@ pub struct Config {
 /// A clock that runs `shift_ms` milliseconds ahead of the real one, for a
 /// test to let a lease lapse without waiting it out.
 pub fn shifted_clock(shift_ms: Arc<std::sync::atomic::AtomicI64>) -> Clock {
-    Arc::new(move || {
-        jiff::Timestamp::now()
-            + jiff::SignedDuration::from_millis(shift_ms.load(std::sync::atomic::Ordering::SeqCst))
-    })
+    Arc::new(move || jiff::Timestamp::now() + jiff::SignedDuration::from_millis(shift_ms.load(std::sync::atomic::Ordering::SeqCst)))
 }
 
 /// A registry serving on its own thread, stopped when dropped.
@@ -104,11 +101,7 @@ impl Running {
     /// its listener closes.
     pub fn stop(mut self) -> io::Error {
         self.open.stop(self.addr);
-        self.thread
-            .take()
-            .unwrap()
-            .join()
-            .unwrap_or_else(|_| io::Error::other("the registry thread panicked"))
+        self.thread.take().unwrap().join().unwrap_or_else(|_| io::Error::other("the registry thread panicked"))
     }
 }
 
@@ -122,9 +115,7 @@ impl Drop for Running {
 }
 
 fn app(config: Config) -> Arc<App> {
-    let clock = config
-        .clock
-        .unwrap_or_else(|| Arc::new(jiff::Timestamp::now));
+    let clock = config.clock.unwrap_or_else(|| Arc::new(jiff::Timestamp::now));
     let app = App::new(config.limit_bytes, &config.site, clock);
     {
         let mut s = app.lock();
@@ -148,69 +139,33 @@ fn spawn(listener: TcpListener, app: Arc<App>) -> io::Result<Running> {
     let open = Arc::new(conn::Open::default());
     let o = Arc::clone(&open);
     let thread = thread::spawn(move || conn::accept(&listener, &o, &handler(app)));
-    Ok(Running {
-        addr,
-        open,
-        thread: Some(thread),
-    })
+    Ok(Running { addr, open, thread: Some(thread) })
 }
 
 /// Serves on an already-bound listener until accepting fails, and returns why.
 pub fn serve(listener: TcpListener, config: Config) -> io::Error {
-    conn::accept(
-        &listener,
-        &Arc::new(conn::Open::default()),
-        &handler(app(config)),
-    )
+    conn::accept(&listener, &Arc::new(conn::Open::default()), &handler(app(config)))
 }
 
 fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer {
     let mut target = rq.target.clone();
     let headers = rq.headers.clone();
-    let mut host = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("Host"))
-        .map(|h| h.1.clone())
-        .unwrap_or_default();
+    let mut host = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Host")).map(|h| h.1.clone()).unwrap_or_default();
     // An absolute-form target names the host itself, and Go prefers it.
-    if let Some(rest) = target
-        .strip_prefix("http://")
-        .or_else(|| target.strip_prefix("https://"))
-    {
+    if let Some(rest) = target.strip_prefix("http://").or_else(|| target.strip_prefix("https://")) {
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         host = authority.to_owned();
         target = path.to_owned();
     }
-    let (path, query) = target
-        .split_once('?')
-        .map_or((target.clone(), String::new()), |(p, q)| {
-            (p.into(), q.into())
-        });
-    let mut req = Req {
-        method: rq.method.clone(),
-        path,
-        query,
-        headers,
-        host,
-        remote: rq.remote.ip().to_string(),
-        body,
-    };
+    let (path, query) = target.split_once('?').map_or((target.clone(), String::new()), |(p, q)| (p.into(), q.into()));
+    let mut req = Req { method: rq.method.clone(), path, query, headers, host, remote: rq.remote.ip().to_string(), body };
     let resp = route(app, &mut req);
-    conn::Answer {
-        status: resp.status,
-        headers: resp.headers,
-        body: resp.body,
-        undo: resp.undo,
-    }
+    conn::Answer { status: resp.status, headers: resp.headers, body: resp.body, undo: resp.undo }
 }
 
 /// The origin baked into links: `--site` when given, else the request's host.
 fn site(req: &Req, over: &str) -> String {
-    if over.is_empty() {
-        format!("http://{}", req.host)
-    } else {
-        over.trim_end_matches('/').to_owned()
-    }
+    if over.is_empty() { format!("http://{}", req.host) } else { over.trim_end_matches('/').to_owned() }
 }
 
 /// What Go's ServeMux would do with the request: the same patterns, the same
@@ -224,10 +179,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         return r;
     }
     let clean = clean_path(&req.path);
-    let segs: Vec<String> = clean[1..]
-        .split('/')
-        .map(|s| unescape(s, false).unwrap_or_else(|| s.to_owned()))
-        .collect();
+    let segs: Vec<String> = clean[1..].split('/').map(|s| unescape(s, false).unwrap_or_else(|| s.to_owned())).collect();
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     let m = req.method.clone();
     let get = m == "GET" || m == "HEAD";
@@ -244,30 +196,19 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         (_, ["_storage", ..]) if get || m == "PUT" => {
             // Everything after the first segment, as sent, then unescaped whole.
             let rest = &clean[1..];
-            let key = unescape(&rest[rest.find('/').map_or(rest.len(), |i| i + 1)..], false)
-                .unwrap_or_default();
-            if get {
-                uploads::get_object(a, &key)
-            } else {
-                uploads::put_object(a, req, &key)
-            }
+            let key = unescape(&rest[rest.find('/').map_or(rest.len(), |i| i + 1)..], false).unwrap_or_default();
+            if get { uploads::get_object(a, &key) } else { uploads::put_object(a, req, &key) }
         }
         _ if trailing => no_such_endpoint(),
-        (_, [""]) if get => Resp::json(
-            200,
-            &Json::map([
-                ("service", Json::str("krowk-registry")),
-                ("versions", Json::Arr(vec![Json::str("v1")])),
-            ]),
-        ),
+        (_, [""]) if get => {
+            Resp::json(200, &Json::map([("service", Json::str("krowk-registry")), ("versions", Json::Arr(vec![Json::str("v1")]))]))
+        }
         ("POST", ["v1", "artifacts"]) => artifacts::create(a, req, &site(req, &a.site)),
         (_, ["v1", "artifacts"]) if get => artifacts::list(a, req),
         (_, ["v1", "artifacts", slug]) if get => artifacts::show(a, req, slug),
         ("DELETE", ["v1", "artifacts", slug]) => artifacts::destroy(a, req, slug),
         ("POST", ["v1", "artifacts", slug, "upload"]) => uploads::presign(a, req, slug),
-        ("PUT" | "PATCH", ["v1", "artifacts", slug, "finalization"]) => {
-            artifacts::finalize(a, req, slug)
-        }
+        ("PUT" | "PATCH", ["v1", "artifacts", slug, "finalization"]) => artifacts::finalize(a, req, slug),
         ("POST", ["v1", "artifacts", slug, "claim"]) => moves::claim(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "run"]) => moves::attach_run(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "visibility"]) => {
@@ -278,9 +219,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         ("PUT" | "PATCH", ["v1", "key", "device"]) => devices::claim(a, req),
         // The device's sealed announcement to the person's others (R-HOST-3),
         // signed by it.
-        ("PUT" | "PATCH" | "DELETE", ["v1", "key", "device", "presence"]) => {
-            devices::presence(a, req)
-        }
+        ("PUT" | "PATCH" | "DELETE", ["v1", "key", "device", "presence"]) => devices::presence(a, req),
         // The designated machine's flag (the chat-first Telegram spec, D17),
         // signed by it.
         ("PUT", ["v1", "key", "device", "assistant"]) => chat::flag(a, req),
@@ -288,32 +227,20 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         ("PUT", ["v1", "key", "device", "status_board"]) => status::put_board(a, req),
         // The host's answer to a command it was delivered (R-HOST-4), signed
         // by it.
-        ("PUT" | "PATCH", ["v1", "key", "device", "commands", id]) => {
-            sync::signed(a, req, |a, req, by| commands::answer(a, req, id, by))
-        }
+        ("PUT" | "PATCH", ["v1", "key", "device", "commands", id]) => sync::signed(a, req, |a, req, by| commands::answer(a, req, id, by)),
         // Its answer record, when the answer is too big for the answer
         // (god agent D3), signed by it.
-        ("PUT", ["v1", "key", "device", "commands", id, "answer_record"]) => {
-            sync::signed(a, req, |a, req, by| commands::put_record(a, req, id, by))
-        }
+        ("PUT", ["v1", "key", "device", "commands", id, "answer_record"]) => sync::signed(a, req, |a, req, by| commands::put_record(a, req, id, by)),
         // The approval screen is served by this process and nothing else, so its
         // link names the request's own host, never --site.
         ("POST", ["v1", "cli", "authorizations"]) => {
             let site = site(req, "");
             auth::create_cli_authorization(a, req, &site)
         }
-        (_, ["v1", "cli", "authorizations", slug]) if get => {
-            auth::show_cli_authorization(app, slug)
-        }
-        (_, ["_approve", "cli", "authorizations", "new"]) if get => {
-            auth::cli_authorization_page(a, req)
-        }
-        ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => {
-            auth::decide_cli_authorization(a, code, true)
-        }
-        ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => {
-            auth::decide_cli_authorization(a, code, false)
-        }
+        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, slug),
+        (_, ["_approve", "cli", "authorizations", "new"]) if get => auth::cli_authorization_page(a, req),
+        ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, code, true),
+        ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, code, false),
         ("POST", ["v1", "runs"]) => runs::create(a, req),
         (_, ["v1", "runs"]) if get => runs::list(a, req),
         (_, ["v1", "runs", slug]) if get => runs::show(a, req, slug),
@@ -322,9 +249,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // The account-key design's calls, gone as the registry has them:
         // registering a device with the workspace, and the approval mailbox,
         // for any key. Its device listing has no route left at all.
-        ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => {
-            auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset())
-        }
+        ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
         // A workspace's people list and cluster records (the clusters
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
@@ -332,105 +257,48 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.
-        (_, ["v1", "telegram", "pairing", rest @ ..]) => {
-            pairings::telegram_route(a, req, &m, rest).unwrap_or_else(no_such_endpoint)
-        }
+        (_, ["v1", "telegram", "pairing", rest @ ..]) => pairings::telegram_route(a, req, &m, rest).unwrap_or_else(no_such_endpoint),
         // Session reads are signed, as the registry has them: the key alone
         // reads nothing.
-        (_, ["v1", "sessions"]) if get => {
-            sync::signed(a, req, |a, req, _| sync::list_sessions(a, req))
-        }
-        (_, ["v1", "sessions", id]) if get => {
-            sync::signed(a, req, |a, req, _| sync::show_session(a, req, id))
-        }
-        ("PUT" | "PATCH", ["v1", "sessions", id]) => {
-            sync::signed(a, req, |a, req, by| sync::put_session(a, req, id, by))
-        }
+        (_, ["v1", "sessions"]) if get => sync::signed(a, req, |a, req, _| sync::list_sessions(a, req)),
+        (_, ["v1", "sessions", id]) if get => sync::signed(a, req, |a, req, _| sync::show_session(a, req, id)),
+        ("PUT" | "PATCH", ["v1", "sessions", id]) => sync::signed(a, req, |a, req, by| sync::put_session(a, req, id, by)),
         // Keyless: the ticket public keys are public, as the registry's are.
         (_, ["v1", "relay", "ticket_keys"]) if get => sync::ticket_keys(),
-        (_, ["v1", "sessions", id, "relay_ticket"]) if get => {
-            sync::signed(a, req, |a, req, by| sync::viewer_ticket(a, req, id, by))
-        }
-        ("POST", ["v1", "sessions", id, "lease"]) => {
-            sync::signed(a, req, |a, req, by| sync::acquire_lease(a, req, id, by))
-        }
-        ("PUT" | "PATCH", ["v1", "sessions", id, "lease"]) => {
-            sync::signed(a, req, |a, req, by| sync::renew_lease(a, req, id, by))
-        }
-        ("DELETE", ["v1", "sessions", id, "lease"]) => {
-            sync::signed(a, req, |a, req, by| sync::release_lease(a, req, id, by))
-        }
+        (_, ["v1", "sessions", id, "relay_ticket"]) if get => sync::signed(a, req, |a, req, by| sync::viewer_ticket(a, req, id, by)),
+        ("POST", ["v1", "sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::acquire_lease(a, req, id, by)),
+        ("PUT" | "PATCH", ["v1", "sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::renew_lease(a, req, id, by)),
+        ("DELETE", ["v1", "sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::release_lease(a, req, id, by)),
         ("POST", ["v1", "sessions", id, "chunks"]) => {
             let site = site(req, &a.site);
-            sync::signed(a, req, |a, req, by| {
-                sync::declare_chunk(a, req, id, &site, by)
-            })
+            sync::signed(a, req, |a, req, by| sync::declare_chunk(a, req, id, &site, by))
         }
-        (_, ["v1", "sessions", id, "chunks"]) if get => sync::signed(a, req, |a, req, _| {
-            sync::list_chunks(a, req, id, &site(req, &a.site))
-        }),
-        ("PUT" | "PATCH", ["v1", "sessions", id, "chunks", index, "finalization"]) => {
-            sync::signed(a, req, |a, req, by| {
-                sync::finalize_chunk(a, req, id, index, by)
-            })
-        }
+        (_, ["v1", "sessions", id, "chunks"]) if get => sync::signed(a, req, |a, req, _| sync::list_chunks(a, req, id, &site(req, &a.site))),
+        ("PUT" | "PATCH", ["v1", "sessions", id, "chunks", index, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_chunk(a, req, id, index, by)),
         ("POST", ["v1", "sessions", id, "images"]) => {
             let site = site(req, &a.site);
-            sync::signed(a, req, |a, req, by| {
-                sync::declare_image(a, req, id, &site, by)
-            })
+            sync::signed(a, req, |a, req, by| sync::declare_image(a, req, id, &site, by))
         }
-        (_, ["v1", "sessions", id, "images", name]) if get => sync::signed(a, req, |a, req, _| {
-            sync::show_image(a, req, id, name, &site(req, &a.site))
-        }),
-        ("PUT" | "PATCH", ["v1", "sessions", id, "images", name, "finalization"]) => {
-            sync::signed(a, req, |a, req, by| {
-                sync::finalize_image(a, req, id, name, by)
-            })
-        }
+        (_, ["v1", "sessions", id, "images", name]) if get => sync::signed(a, req, |a, req, _| sync::show_image(a, req, id, name, &site(req, &a.site))),
+        ("PUT" | "PATCH", ["v1", "sessions", id, "images", name, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_image(a, req, id, name, by)),
         ("POST", ["v1", "vintages"]) => {
             let site = site(req, &a.site);
-            sync::signed(a, req, |a, req, by| {
-                sync::declare_vintage(a, req, &site, by)
-            })
+            sync::signed(a, req, |a, req, by| sync::declare_vintage(a, req, &site, by))
         }
         (_, ["v1", "vintages"]) if get => sync::list_vintages(a, req, &site(req, &a.site)),
-        ("PUT" | "PATCH", ["v1", "vintages", slug, "finalization"]) => {
-            sync::signed(a, req, |a, req, by| {
-                sync::finalize_vintage(a, req, slug, by)
-            })
-        }
-        ("POST", ["v1", "vintages", slug, "restoration"]) => {
-            sync::signed(a, req, |a, req, by| sync::restore_vintage(a, req, slug, by))
-        }
+        ("PUT" | "PATCH", ["v1", "vintages", slug, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_vintage(a, req, slug, by)),
+        ("POST", ["v1", "vintages", slug, "restoration"]) => sync::signed(a, req, |a, req, by| sync::restore_vintage(a, req, slug, by)),
         ("POST", ["v1", "sessions", id, "transports"]) => {
             let site = site(req, &a.site);
-            sync::signed(a, req, |a, req, by| {
-                sync::declare_transport(a, req, id, &site, by)
-            })
+            sync::signed(a, req, |a, req, by| sync::declare_transport(a, req, id, &site, by))
         }
-        ("PUT" | "PATCH", ["v1", "transports", slug, "finalization"]) => {
-            sync::signed(a, req, |a, req, by| {
-                sync::finalize_transport(a, req, slug, by)
-            })
-        }
+        ("PUT" | "PATCH", ["v1", "transports", slug, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_transport(a, req, slug, by)),
         (_, ["v1", "transports", slug]) if get => {
             let site = site(req, &a.site);
-            sync::signed(a, req, |a, req, by| {
-                sync::show_transport(a, req, slug, &site, by)
-            })
+            sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
-        ("DELETE", ["v1", "transports", slug]) => {
-            sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by))
-        }
-        (
-            _,
-            [
-                "_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store"
-                | "_pushes" | "_rings" | "_chat",
-                ..,
-            ],
-        ) => stand_in_route(a, req, &m, &segs),
+        ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -481,17 +349,9 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         (_, ["devices", id, "key"]) if get => devices::user_key(a, req, id),
         // A sealed command for one of the person's hosts, and the sender's
         // poll for its answer (R-HOST-4), signed by the sender.
-        ("POST", ["devices", target, "commands"]) => {
-            sync::signed(a, req, |a, req, by| commands::send(a, req, target, by))
-        }
-        (_, ["devices", target, "commands", id]) if get => {
-            sync::signed(a, req, |a, req, by| commands::show(a, req, target, id, by))
-        }
-        (_, ["devices", target, "commands", id, "answer_record"]) if get => {
-            sync::signed(a, req, |a, req, by| {
-                commands::show_record(a, req, target, id, by)
-            })
-        }
+        ("POST", ["devices", target, "commands"]) => sync::signed(a, req, |a, req, by| commands::send(a, req, target, by)),
+        (_, ["devices", target, "commands", id]) if get => sync::signed(a, req, |a, req, by| commands::show(a, req, target, id, by)),
+        (_, ["devices", target, "commands", id, "answer_record"]) if get => sync::signed(a, req, |a, req, by| commands::show_record(a, req, target, id, by)),
         (_, ["presences"]) if get => devices::presences(a, req),
         // A device's sealed status board, and a machine's counts under its
         // random statistics id (R-STA-5, R-STA-6).
@@ -506,30 +366,18 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("DELETE", ["chat", "updates", id]) => chat::ack(a, req, id),
         // The person's ring preferences, from the Mini App (D8), signed by
         // one of their devices: a stand-in for the registry train's route.
-        ("PUT", ["ring_preferences"]) => {
-            sync::signed(a, req, |a, req, _| rings::put_preferences(a, req))
-        }
-        (_, ["ring_preferences"]) if get => {
-            sync::signed(a, req, |a, req, _| rings::show_preferences(a, req))
-        }
+        ("PUT", ["ring_preferences"]) => sync::signed(a, req, |a, req, _| rings::put_preferences(a, req)),
+        (_, ["ring_preferences"]) if get => sync::signed(a, req, |a, req, _| rings::show_preferences(a, req)),
         // The person's sealed records, the assistant's and its notebook
         // (the assistant's spec, D3), signed by one of their devices.
         ("PUT", ["records", _]) if records::oversized(req) => records::too_large(),
-        ("PUT", ["records", kind]) => {
-            sync::signed(a, req, |a, req, by| records::put(a, req, kind, by))
-        }
-        (_, ["records", kind]) if get => {
-            sync::signed(a, req, |a, req, _| records::show(a, req, kind))
-        }
+        ("PUT", ["records", kind]) => sync::signed(a, req, |a, req, by| records::put(a, req, kind, by)),
+        (_, ["records", kind]) if get => sync::signed(a, req, |a, req, _| records::show(a, req, kind)),
         (_, ["statistics", id]) if get => status::show_statistics(a, req, id),
         // The central state store's records and its one feed (R-CST-1,
         // R-CST-5), signed by one of the person's devices.
-        ("PUT", ["state", "records", id]) => {
-            sync::signed(a, req, |a, req, by| state::put(a, req, id, by))
-        }
-        ("DELETE", ["state", "records", id]) => {
-            sync::signed(a, req, |a, req, by| state::remove(a, req, id, by))
-        }
+        ("PUT", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::put(a, req, id, by)),
+        ("DELETE", ["state", "records", id]) => sync::signed(a, req, |a, req, by| state::remove(a, req, id, by)),
         (_, ["state", "feed"]) if get => sync::signed(a, req, |a, req, by| state::feed(a, req, by)),
         // A new machine's ask of the person's hosts to open a pairing, and its poll.
         ("POST", ["pairing_request"]) => pairing_requests::create(a, req),
@@ -589,67 +437,21 @@ mod tests {
     fn a_browser_login_shows_its_machine_and_refuses_one_the_registry_would() {
         let app = app(Config::default());
         let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::clone(&app)).unwrap();
-        let opened = call(
-            running.addr(),
-            "POST",
-            "/v1/cli/authorizations?action=login&machine=elvinas-arch%20%3Cb%3E",
-        );
+        let opened = call(running.addr(), "POST", "/v1/cli/authorizations?action=login&machine=elvinas-arch%20%3Cb%3E");
         assert!(opened.starts_with("HTTP/1.1 201"), "{opened}");
-        let page = call(
-            running.addr(),
-            "GET",
-            &format!(
-                "/_approve/cli/authorizations/new?code={}",
-                field(&opened, "code")
-            ),
-        );
-        assert!(
-            page.contains("A terminal on elvinas-arch &lt;b&gt; asked to sign in"),
-            "{page}"
-        );
+        let page = call(running.addr(), "GET", &format!("/_approve/cli/authorizations/new?code={}", field(&opened, "code")));
+        assert!(page.contains("A terminal on elvinas-arch &lt;b&gt; asked to sign in"), "{page}");
 
-        let unnamed = call(
-            running.addr(),
-            "POST",
-            "/v1/cli/authorizations?action=login",
-        );
-        let page = call(
-            running.addr(),
-            "GET",
-            &format!(
-                "/_approve/cli/authorizations/new?code={}",
-                field(&unnamed, "code")
-            ),
-        );
+        let unnamed = call(running.addr(), "POST", "/v1/cli/authorizations?action=login");
+        let page = call(running.addr(), "GET", &format!("/_approve/cli/authorizations/new?code={}", field(&unnamed, "code")));
         assert!(page.contains("A terminal asked to sign in"), "{page}");
 
         let at_most = "é".repeat(64);
-        let fits = call(
-            running.addr(),
-            "POST",
-            &format!(
-                "/v1/cli/authorizations?machine={}",
-                at_most
-                    .bytes()
-                    .map(|b| format!("%{b:02X}"))
-                    .collect::<String>()
-            ),
-        );
+        let fits = call(running.addr(), "POST", &format!("/v1/cli/authorizations?machine={}", at_most.bytes().map(|b| format!("%{b:02X}")).collect::<String>()));
         assert!(fits.starts_with("HTTP/1.1 201"), "{fits}");
-        let too_long = call(
-            running.addr(),
-            "POST",
-            &format!("/v1/cli/authorizations?machine={}", "a".repeat(65)),
-        );
-        assert!(
-            too_long.starts_with("HTTP/1.1 422") && too_long.contains("\"machine\""),
-            "{too_long}"
-        );
-        let control = call(
-            running.addr(),
-            "POST",
-            "/v1/cli/authorizations?machine=laptop%1B%5B31m",
-        );
+        let too_long = call(running.addr(), "POST", &format!("/v1/cli/authorizations?machine={}", "a".repeat(65)));
+        assert!(too_long.starts_with("HTTP/1.1 422") && too_long.contains("\"machine\""), "{too_long}");
+        let control = call(running.addr(), "POST", "/v1/cli/authorizations?machine=laptop%1B%5B31m");
         assert!(control.starts_with("HTTP/1.1 422"), "{control}");
     }
 
@@ -662,14 +464,7 @@ mod tests {
         let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::clone(&app)).unwrap();
         let opened = call(running.addr(), "POST", "/v1/cli/authorizations");
         let (slug, code) = (field(&opened, "slug"), field(&opened, "code"));
-        assert!(
-            call(
-                running.addr(),
-                "POST",
-                &format!("/_approve/cli/authorizations/{code}/approval")
-            )
-            .starts_with("HTTP/1.1 200")
-        );
+        assert!(call(running.addr(), "POST", &format!("/_approve/cli/authorizations/{code}/approval")).starts_with("HTTP/1.1 200"));
 
         let mut body: &[u8] = b"";
         let mut req = Req {
@@ -685,21 +480,10 @@ mod tests {
         assert_eq!(resp.status, 200);
         (resp.undo.expect("a delivery carries its undo"))();
 
-        let again = call(
-            running.addr(),
-            "GET",
-            &format!("/v1/cli/authorizations/{slug}"),
-        );
+        let again = call(running.addr(), "GET", &format!("/v1/cli/authorizations/{slug}"));
         assert!(field(&again, "token").starts_with("krowk_sk_"), "{again}");
-        let spent = call(
-            running.addr(),
-            "GET",
-            &format!("/v1/cli/authorizations/{slug}"),
-        );
-        assert!(
-            spent.starts_with("HTTP/1.1 410") && spent.contains("\"spent\""),
-            "{spent}"
-        );
+        let spent = call(running.addr(), "GET", &format!("/v1/cli/authorizations/{slug}"));
+        assert!(spent.starts_with("HTTP/1.1 410") && spent.contains("\"spent\""), "{spent}");
     }
 
     /// One GET on a connection kept open, its response read whole.
@@ -714,11 +498,7 @@ mod tests {
         let head = String::from_utf8_lossy(&head).into_owned();
         let len: usize = head
             .lines()
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .map(|v| v.trim().parse().unwrap())
-            })
+            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
             .unwrap_or(0);
         let mut body = vec![0; len];
         s.read_exact(&mut body)?;
@@ -743,16 +523,12 @@ mod tests {
                     thread::spawn(move || -> Result<TcpStream, String> {
                         at_once.wait();
                         let mut s = TcpStream::connect(addr).unwrap();
-                        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                            .unwrap();
+                        s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
                         let started = std::time::Instant::now();
-                        let head = keep_alive_get(&mut s, addr).map_err(|e| {
-                            format!("unanswered after {:?}: {e}", started.elapsed())
-                        })?;
+                        let head = keep_alive_get(&mut s, addr).map_err(|e| format!("unanswered after {:?}: {e}", started.elapsed()))?;
                         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
                         // And again on the same connection, which stays usable.
-                        keep_alive_get(&mut s, addr)
-                            .map_err(|e| format!("the second request: {e}"))?;
+                        keep_alive_get(&mut s, addr).map_err(|e| format!("the second request: {e}"))?;
                         Ok(s)
                     })
                 })
@@ -772,17 +548,10 @@ mod tests {
         let running = start(TcpListener::bind("127.0.0.1:0").unwrap(), Config::default()).unwrap();
         let addr = running.addr();
         let mut s = TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         keep_alive_get(&mut s, addr).unwrap();
         running.stop();
-        assert!(
-            keep_alive_get(&mut s, addr).is_err(),
-            "answered after the stop"
-        );
-        assert!(
-            TcpStream::connect(addr).is_err(),
-            "still accepting after the stop"
-        );
+        assert!(keep_alive_get(&mut s, addr).is_err(), "answered after the stop");
+        assert!(TcpStream::connect(addr).is_err(), "still accepting after the stop");
     }
 }

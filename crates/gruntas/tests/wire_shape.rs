@@ -19,34 +19,19 @@ use std::sync::{Arc, Mutex};
 
 #[test]
 fn wire_shape_matches_the_registrys_routes() {
-    let registry = gruntas_devregistry::start(
-        TcpListener::bind("127.0.0.1:0").unwrap(),
-        gruntas_devregistry::Config::default(),
-    )
-    .unwrap();
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let failures = Arc::new(Mutex::new(Vec::new()));
-    let proxy = start_proxy(
-        registry.addr(),
-        calls.clone(),
-        failures.clone(),
-        Arc::new(approve_logins),
-    );
+    let proxy = start_proxy(registry.addr(), calls.clone(), failures.clone(), Arc::new(approve_logins));
 
     let dir = scratch();
     let file = dir.join("shot.png");
     std::fs::write(&file, "some bytes").unwrap();
     let file = file.display().to_string();
-    let gruntas = Gruntas {
-        home: dir.join("home"),
-        api: format!("http://{proxy}/v1"),
-    };
+    let gruntas = Gruntas { home: dir.join("home"), api: format!("http://{proxy}/v1") };
 
     let pushed = gruntas.ok(&["push", &file], true);
-    let art = pushed["data"]["artifacts"][0]["slug"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let art = pushed["data"]["artifacts"][0]["slug"].as_str().unwrap().to_string();
     let run = pushed["data"]["run"]["slug"].as_str().unwrap().to_string();
     gruntas.ok(&["artifacts", "list"], true);
     gruntas.ok(&["artifacts", "show", &art], true);
@@ -60,15 +45,9 @@ fn wire_shape_matches_the_registrys_routes() {
     // Claiming needs an anonymous artifact to claim.
     let anonymous = gruntas.ok(&["push", &file], false);
     let anon = &anonymous["data"]["artifacts"][0];
-    let (slug, token) = (
-        anon["slug"].as_str().unwrap().to_string(),
-        anon["claim_token"].as_str().unwrap().to_string(),
-    );
+    let (slug, token) = (anon["slug"].as_str().unwrap().to_string(), anon["claim_token"].as_str().unwrap().to_string());
     gruntas.ok(&["claim", &slug, &token], true);
-    gruntas.ok(
-        &["artifacts", "attach", &slug, &format!("--run={run}")],
-        true,
-    );
+    gruntas.ok(&["artifacts", "attach", &slug, &format!("--run={run}")], true);
     // Taking it down again: a claimed artifact answers to the key that holds it.
     gruntas.ok(&["artifacts", "delete", &slug], true);
 
@@ -76,11 +55,7 @@ fn wire_shape_matches_the_registrys_routes() {
     // poll happens once. --no-browser: a test must not reach for the desktop.
     gruntas.ok(&["auth", "login", "--no-browser"], true);
 
-    assert!(
-        failures.lock().unwrap().is_empty(),
-        "standing in for the person at the browser: {:?}",
-        failures.lock().unwrap()
-    );
+    assert!(failures.lock().unwrap().is_empty(), "standing in for the person at the browser: {:?}", failures.lock().unwrap());
     let want = [
         // push, with a key: open a run, declare, finalize, close the run. The
         // two creates name their attempt so a retry of either costs nothing;
@@ -123,11 +98,7 @@ fn wire_shape_matches_the_registrys_routes() {
 #[cfg(all(feature = "harness", unix))]
 #[test]
 fn sync_wire_shape_matches_the_registrys_routes() {
-    let registry = gruntas_devregistry::start(
-        TcpListener::bind("127.0.0.1:0").unwrap(),
-        gruntas_devregistry::Config::default(),
-    )
-    .unwrap();
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let failures = Arc::new(Mutex::new(Vec::new()));
     // Its own directory: the test beside it clears `scratch()` as it goes.
@@ -141,66 +112,30 @@ fn sync_wire_shape_matches_the_registrys_routes() {
     let hook: Hook = Arc::new(|_registry, _method: &str, _path: &str, _answer: &[u8]| Ok(()));
     let proxy = start_proxy(registry.addr(), calls.clone(), failures.clone(), hook);
     *api.lock().unwrap() = format!("http://{proxy}/v1");
-    let laptop = Gruntas {
-        home: laptop_home,
-        api: api.lock().unwrap().clone(),
-    };
+    let laptop = Gruntas { home: laptop_home, api: api.lock().unwrap().clone() };
 
     // The laptop's device list, as `gruntas sync init` posts it: its first
     // entry adds the laptop, and the post binds the key making it to it.
     use gruntas_client::device_chain::{Chain, Kind, Subject};
-    use gruntas_client::e2e::{DeviceKey, DeviceSigner, SigningKey, hex};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
     let (key, signing) = (DeviceKey::generate(), SigningKey::generate());
-    let subject = Subject {
-        kind: Kind::Device,
-        name: "laptop".into(),
-        os: "linux".into(),
-        device: key.public(),
-        signing: signing.public(),
-    };
-    let (_, start) = Chain::start(
-        subject,
-        &signing,
-        None,
-        jiff::Timestamp::now().as_second() as u64,
-    )
-    .unwrap();
+    let subject = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: key.public(), signing: signing.public() };
+    let (_, start) = Chain::start(subject, &signing, None, jiff::Timestamp::now().as_second() as u64).unwrap();
     let post = gruntas_api::sync::ListPost {
-        entries: start
-            .entries
-            .iter()
-            .map(|e| (hex(&e.bytes), hex(&e.signatures_bytes())))
-            .collect(),
+        entries: start.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
         links: Vec::new(),
-        wraps: vec![(
-            key.id().to_string(),
-            hex(&start.newest.wrap_to(&key.public()).unwrap()),
-        )],
+        wraps: vec![(key.id().to_string(), hex(&start.newest.wrap_to(&key.public()).unwrap()))],
         start_over: false,
     };
-    let client = gruntas_api::Client::new(&laptop.api, "krowk_sk_test")
-        .signed_by(DeviceSigner::new(key.id(), signing).shared());
+    let client = gruntas_api::Client::new(&laptop.api, "krowk_sk_test").signed_by(DeviceSigner::new(key.id(), signing).shared());
     client.init_device_list(&post).unwrap();
     let device = key.id().to_string();
     let id = "0190f3a8-7c1e-7a9b-8c2d-3e4f5a6b7c8d";
-    client
-        .put_sync_session(id, &"00".repeat(74), None, Some(&"00".repeat(40)), None)
-        .unwrap();
+    client.put_sync_session(id, &"00".repeat(74), None, Some(&"00".repeat(40)), None).unwrap();
     let lease = client.acquire_lease(id, &device, 60, "production").unwrap();
-    client
-        .renew_lease(id, &device, &lease.token, 60, "production")
-        .unwrap();
-    assert!(
-        !lease.relay_ticket.is_empty(),
-        "the lease carries its holder's relay ticket"
-    );
-    assert!(
-        !client
-            .relay_ticket(id, &device, "development")
-            .unwrap()
-            .relay_ticket
-            .is_empty()
-    );
+    client.renew_lease(id, &device, &lease.token, 60, "production").unwrap();
+    assert!(!lease.relay_ticket.is_empty(), "the lease carries its holder's relay ticket");
+    assert!(!client.relay_ticket(id, &device, "development").unwrap().relay_ticket.is_empty());
     client.list_sync_sessions("", 50).unwrap();
     client.show_sync_session(id).unwrap();
     let sealed = b"sealed bytes stand-in";
@@ -209,53 +144,23 @@ fn sync_wire_shape_matches_the_registrys_routes() {
     assert_eq!(client.read_chunk(&listed.chunks[0]).unwrap(), sealed);
     assert_eq!(chunk.index, 0);
     let image = "A".repeat(43);
-    let object = client
-        .put_image_object(id, &image, b"sealed image stand-in", &lease.token)
-        .unwrap();
+    let object = client.put_image_object(id, &image, b"sealed image stand-in", &lease.token).unwrap();
     assert_eq!(object.state, "ready");
-    assert_eq!(
-        client
-            .put_image_object(id, &image, b"sealed image stand-in", &lease.token)
-            .unwrap()
-            .state,
-        "ready",
-        "a repeated name is a no-op"
-    );
-    assert_eq!(
-        client.get_image_object(id, &image).unwrap(),
-        b"sealed image stand-in"
-    );
+    assert_eq!(client.put_image_object(id, &image, b"sealed image stand-in", &lease.token).unwrap().state, "ready", "a repeated name is a no-op");
+    assert_eq!(client.get_image_object(id, &image).unwrap(), b"sealed image stand-in");
     client.put_presence(b"sealed", 30).unwrap();
     assert!(client.list_presences().unwrap()[0].online);
     // A command the laptop sends itself, the one device it has: delivered in
     // its refresh, answered, and the answer read back (R-HOST-4).
     let command = "0190f3a8-7c1e-4a9b-8c2d-3e4f5a6b7c8d";
-    client
-        .send_host_command(&device, command, b"sealed command")
-        .unwrap();
-    assert_eq!(
-        client.put_presence(b"sealed", 30).unwrap().commands[0].id,
-        command
-    );
-    client
-        .answer_host_command(command, b"sealed answer")
-        .unwrap();
-    assert_eq!(
-        client
-            .host_command(&device, command)
-            .unwrap()
-            .answer
-            .as_deref(),
-        Some(&b"sealed answer"[..])
-    );
+    client.send_host_command(&device, command, b"sealed command").unwrap();
+    assert_eq!(client.put_presence(b"sealed", 30).unwrap().commands[0].id, command);
+    client.answer_host_command(command, b"sealed answer").unwrap();
+    assert_eq!(client.host_command(&device, command).unwrap().answer.as_deref(), Some(&b"sealed answer"[..]));
     client.delete_presence().unwrap();
     client.release_lease(id, &lease.token).unwrap();
 
-    assert!(
-        failures.lock().unwrap().is_empty(),
-        "{:?}",
-        failures.lock().unwrap()
-    );
+    assert!(failures.lock().unwrap().is_empty(), "{:?}", failures.lock().unwrap());
     let want = [
         // The laptop's device list, started: the key's person first, whose
         // list it is, then the list's first entry. +signed marks the calls
@@ -330,14 +235,7 @@ impl Gruntas {
             cmd.env("GRUNTAS_TOKEN", "krowk_sk_test");
         }
         let out = cmd.output().unwrap();
-        (
-            out.status.success(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     }
 
     fn ok(&self, args: &[&str], keyed: bool) -> Value {
@@ -363,12 +261,7 @@ type Hook = Arc<HookFn>;
 /// A proxy of one request per connection — `Connection: close` both ways, so
 /// there is no keep-alive to follow — that records each API call as the pins
 /// read it, and runs `hook` on each answer before handing it on.
-fn start_proxy(
-    registry: SocketAddr,
-    calls: Arc<Mutex<Vec<String>>>,
-    failures: Arc<Mutex<Vec<String>>>,
-    hook: Hook,
-) -> SocketAddr {
+fn start_proxy(registry: SocketAddr, calls: Arc<Mutex<Vec<String>>>, failures: Arc<Mutex<Vec<String>>>, hook: Hook) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -385,12 +278,7 @@ fn start_proxy(
 }
 
 /// Approves a browser login the moment it is opened.
-fn approve_logins(
-    registry: SocketAddr,
-    method: &str,
-    path: &str,
-    answer: &[u8],
-) -> Result<(), String> {
+fn approve_logins(registry: SocketAddr, method: &str, path: &str, answer: &[u8]) -> Result<(), String> {
     if method == "POST" && path.split('?').next() == Some("/v1/cli/authorizations") {
         // Every login says what it is for, and `gruntas login` is a login.
         if !path.contains("action=login") {
@@ -398,39 +286,23 @@ fn approve_logins(
         }
         // And names the machine, for the approval page to ask about and the
         // key to be named after.
-        let named = path
-            .split(['?', '&'])
-            .any(|p| p.strip_prefix("machine=").is_some_and(|m| !m.is_empty()));
+        let named = path.split(['?', '&']).any(|p| p.strip_prefix("machine=").is_some_and(|m| !m.is_empty()));
         if !named {
-            return Err(format!(
-                "a browser login opened without naming its machine: {path}"
-            ));
+            return Err(format!("a browser login opened without naming its machine: {path}"));
         }
         approve(registry, answer)?;
     }
     Ok(())
 }
 
-fn relay(
-    mut client: TcpStream,
-    registry: SocketAddr,
-    calls: &Mutex<Vec<String>>,
-    hook: &HookFn,
-) -> Result<(), String> {
+fn relay(mut client: TcpStream, registry: SocketAddr, calls: &Mutex<Vec<String>>, hook: &HookFn) -> Result<(), String> {
     let (head, body) = read_request(&mut client)?;
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or_default().to_string();
     let mut parts = request_line.split(' ');
-    let (method, path) = (
-        parts.next().unwrap_or_default().to_string(),
-        parts.next().unwrap_or_default().to_string(),
-    );
+    let (method, path) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
     let headers: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
-    let has = |name: &str| {
-        headers
-            .iter()
-            .any(|h| h.to_ascii_lowercase().starts_with(name))
-    };
+    let has = |name: &str| headers.iter().any(|h| h.to_ascii_lowercase().starts_with(name));
     let keyed = has("idempotency-key:");
     let signed = has("x-krowk-device:") && has("x-krowk-timestamp:") && has("x-krowk-signature:");
     if let Some(call) = wire_call(&method, &path, keyed, signed) {
@@ -454,18 +326,13 @@ fn wire_call(method: &str, path: &str, keyed: bool, signed: bool) -> Option<Stri
     let slugged: Vec<String> = path
         .split('/')
         .map(|seg| {
-            let slug = ["art_", "aut_", "run_", "ws_", "dap_", "usr_"]
-                .iter()
-                .any(|p| seg.starts_with(p) && seg.len() > p.len());
+            let slug = ["art_", "aut_", "run_", "ws_", "dap_", "usr_"].iter().any(|p| seg.starts_with(p) && seg.len() > p.len());
             // A synced session is named by the UUID its client minted.
             let uuid = seg.len() == 36 && seg.bytes().filter(|b| *b == b'-').count() == 4;
             // A device by its fingerprint, 32 hex digits.
             let device = seg.len() == 32 && seg.bytes().all(|b| b.is_ascii_hexdigit());
             // A sealed image object by its keyed name: 43 url-safe characters.
-            let name = seg.len() == 43
-                && seg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            let name = seg.len() == 43 && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
             if name {
                 "{name}".to_string()
             } else if slug {
@@ -479,52 +346,29 @@ fn wire_call(method: &str, path: &str, keyed: bool, signed: bool) -> Option<Stri
             }
         })
         .collect();
-    Some(format!(
-        "{method} {}{}{}",
-        slugged.join("/"),
-        if keyed { " +key" } else { "" },
-        if signed { " +signed" } else { "" }
-    ))
+    Some(format!("{method} {}{}{}", slugged.join("/"), if keyed { " +key" } else { "" }, if signed { " +signed" } else { "" }))
 }
 
 /// One request to the registry, with `Connection: close`; the whole raw answer.
-fn exchange(
-    registry: SocketAddr,
-    request_line: &str,
-    headers: &[&str],
-    body: &[u8],
-) -> Result<Vec<u8>, String> {
+fn exchange(registry: SocketAddr, request_line: &str, headers: &[&str], body: &[u8]) -> Result<Vec<u8>, String> {
     let mut upstream = TcpStream::connect(registry).map_err(|e| e.to_string())?;
     let mut out = format!("{request_line}\r\n");
-    for h in headers
-        .iter()
-        .filter(|h| !h.to_ascii_lowercase().starts_with("connection:"))
-    {
+    for h in headers.iter().filter(|h| !h.to_ascii_lowercase().starts_with("connection:")) {
         out.push_str(h);
         out.push_str("\r\n");
     }
     out.push_str("Connection: close\r\n\r\n");
-    upstream
-        .write_all(out.as_bytes())
-        .and_then(|()| upstream.write_all(body))
-        .map_err(|e| e.to_string())?;
+    upstream.write_all(out.as_bytes()).and_then(|()| upstream.write_all(body)).map_err(|e| e.to_string())?;
     let mut answer = Vec::new();
-    upstream
-        .read_to_end(&mut answer)
-        .map_err(|e| e.to_string())?;
+    upstream.read_to_end(&mut answer).map_err(|e| e.to_string())?;
     Ok(force_close(&answer))
 }
 
 /// The answer with its own Connection header replaced by `close`.
 fn force_close(answer: &[u8]) -> Vec<u8> {
-    let Some(end) = find(answer, b"\r\n\r\n") else {
-        return answer.to_vec();
-    };
+    let Some(end) = find(answer, b"\r\n\r\n") else { return answer.to_vec() };
     let head = String::from_utf8_lossy(&answer[..end]);
-    let mut out: Vec<&str> = head
-        .split("\r\n")
-        .filter(|l| !l.to_ascii_lowercase().starts_with("connection:"))
-        .collect();
+    let mut out: Vec<&str> = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("connection:")).collect();
     out.push("Connection: close");
     let mut bytes = out.join("\r\n").into_bytes();
     bytes.extend_from_slice(&answer[end..]);
@@ -533,24 +377,11 @@ fn force_close(answer: &[u8]) -> Vec<u8> {
 
 fn approve(registry: SocketAddr, created: &[u8]) -> Result<(), String> {
     let body = response_body(created);
-    let login: Value = serde_json::from_slice(&body)
-        .map_err(|e| format!("opening a browser login answered no JSON: {e}"))?;
-    let code = login["code"]
-        .as_str()
-        .filter(|c| !c.is_empty())
-        .ok_or("opening a browser login answered no code")?;
+    let login: Value = serde_json::from_slice(&body).map_err(|e| format!("opening a browser login answered no JSON: {e}"))?;
+    let code = login["code"].as_str().filter(|c| !c.is_empty()).ok_or("opening a browser login answered no code")?;
     let line = format!("POST /_approve/cli/authorizations/{code}/approval HTTP/1.1");
-    let answer = exchange(
-        registry,
-        &line,
-        &["Host: localhost", "Content-Length: 0"],
-        b"",
-    )?;
-    let status = String::from_utf8_lossy(&answer)
-        .split(' ')
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
+    let answer = exchange(registry, &line, &["Host: localhost", "Content-Length: 0"], b"")?;
+    let status = String::from_utf8_lossy(&answer).split(' ').nth(1).unwrap_or_default().to_string();
     if status != "200" {
         return Err(format!("approving {code} answered {status}"));
     }
@@ -559,9 +390,7 @@ fn approve(registry: SocketAddr, created: &[u8]) -> Result<(), String> {
 
 /// The body of a raw HTTP answer, de-chunked when it came chunked.
 fn response_body(answer: &[u8]) -> Vec<u8> {
-    let Some(end) = find(answer, b"\r\n\r\n") else {
-        return Vec::new();
-    };
+    let Some(end) = find(answer, b"\r\n\r\n") else { return Vec::new() };
     let head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
     let body = &answer[end + 4..];
     if !head.contains("transfer-encoding: chunked") {
@@ -569,8 +398,7 @@ fn response_body(answer: &[u8]) -> Vec<u8> {
     }
     let (mut out, mut rest) = (Vec::new(), body);
     while let Some(nl) = find(rest, b"\r\n") {
-        let size =
-            usize::from_str_radix(String::from_utf8_lossy(&rest[..nl]).trim(), 16).unwrap_or(0);
+        let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..nl]).trim(), 16).unwrap_or(0);
         if size == 0 || rest.len() < nl + 2 + size {
             break;
         }
@@ -597,11 +425,7 @@ fn read_request(conn: &mut TcpStream) -> Result<(String, Vec<u8>), String> {
     let head = String::from_utf8_lossy(&buf[..end]).into_owned();
     let length = head
         .split("\r\n")
-        .find_map(|l| {
-            l.to_ascii_lowercase()
-                .strip_prefix("content-length:")
-                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-        })
+        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
         .unwrap_or(0);
     let mut body = buf[end + 4..].to_vec();
     while body.len() < length {

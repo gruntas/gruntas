@@ -17,7 +17,7 @@
 use super::announce::Announcer;
 use super::auto::Config;
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{self, HostAnswer, HostCommand, refusal};
+use gruntas_client::host_command::{self, refusal, HostAnswer, HostCommand};
 use std::time::{Duration, Instant};
 
 pub mod changes;
@@ -41,29 +41,8 @@ pub(crate) fn answer(c: &Config, id: &str, command: HostCommand) -> HostAnswer {
     match command {
         HostCommand::Changes { since } => changes::answer(c, &since),
         HostCommand::Read { session, page } => read::answer(c, &session, page.as_deref()),
-        HostCommand::Message {
-            session,
-            text,
-            origin,
-        } => steer(
-            c,
-            &session,
-            inbox::Steer::Message {
-                id: id.to_string(),
-                text,
-                origin,
-                at: now(),
-            },
-        ),
-        HostCommand::Interrupt { session, origin } => steer(
-            c,
-            &session,
-            inbox::Steer::Interrupt {
-                id: id.to_string(),
-                origin,
-                at: now(),
-            },
-        ),
+        HostCommand::Message { session, text, origin } => steer(c, &session, inbox::Steer::Message { id: id.to_string(), text, origin, at: now() }),
+        HostCommand::Interrupt { session, origin } => steer(c, &session, inbox::Steer::Interrupt { id: id.to_string(), origin, at: now() }),
         _ => HostAnswer::refused("bad_command", "not one of the god agent's commands"),
     }
 }
@@ -71,12 +50,7 @@ pub(crate) fn answer(c: &Config, id: &str, command: HostCommand) -> HostAnswer {
 /// A steer of `session`: the `steer` setting first, then the path its kind
 /// takes.
 fn steer(c: &Config, session: &str, s: inbox::Steer) -> HostAnswer {
-    if let Err(why) = crate::steer::allow(
-        crate::steer::read(&c.sessions),
-        s.origin(),
-        session,
-        &c.sessions,
-    ) {
+    if let Err(why) = crate::steer::allow(crate::steer::read(&c.sessions), s.origin(), session, &c.sessions) {
         return HostAnswer::refused(refusal::STEER_REFUSED, why);
     }
     deliver(c, session, &s)
@@ -109,51 +83,29 @@ const ASK_EVERY: Duration = Duration::from_millis(250);
 /// `host_outdated` for a host older than the command ("that machine needs
 /// updating"), `host_silent` for none in time, `bad_answer`, or the
 /// registry's code.
-pub fn ask(
-    a: &Announcer,
-    to: &DeviceId,
-    name: &str,
-    command: &HostCommand,
-    wait: Duration,
-) -> Result<HostAnswer, (String, String)> {
+pub fn ask(a: &Announcer, to: &DeviceId, name: &str, command: &HostCommand, wait: Duration) -> Result<HostAnswer, (String, String)> {
     let target = to.to_string();
     let id = super::fleet::command_id();
-    let sealed =
-        host_command::seal_command(command, &id, &a.device, to, &a.keys, a.chain.generation())
-            .map_err(|e| ("seal_failed".to_string(), e))?;
-    let registry =
-        |e: gruntas_api::Error| (e.code(), format!("{name} could not be asked: {}", e.fix()));
-    a.api
-        .send_host_command(&target, &id, &sealed)
-        .map_err(registry)?;
+    let sealed = host_command::seal_command(command, &id, &a.device, to, &a.keys, a.chain.generation()).map_err(|e| ("seal_failed".to_string(), e))?;
+    let registry = |e: gruntas_api::Error| (e.code(), format!("{name} could not be asked: {}", e.fix()));
+    a.api.send_host_command(&target, &id, &sealed).map_err(registry)?;
     let bad = |e: String| ("bad_answer".to_string(), e);
     let deadline = Instant::now() + wait;
     let answer = loop {
         let s = a.api.host_command(&target, &id).map_err(registry)?;
         if s.answered {
-            let sealed = s
-                .answer
-                .ok_or_else(|| bad(format!("{name} answered with nothing this gruntas reads")))?;
-            break host_command::open_answer(&sealed, &id, to, &a.device, &a.keys, &a.chain)
-                .map_err(bad)?;
+            let sealed = s.answer.ok_or_else(|| bad(format!("{name} answered with nothing this gruntas reads")))?;
+            break host_command::open_answer(&sealed, &id, to, &a.device, &a.keys, &a.chain).map_err(bad)?;
         }
         if Instant::now() >= deadline {
-            return Err((
-                "host_silent".into(),
-                format!("{name} didn't answer within {} s", wait.as_secs()),
-            ));
+            return Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs())));
         }
         std::thread::sleep(ASK_EVERY);
     };
     let answer = match answer {
         HostAnswer::Recorded => {
-            let record = a
-                .api
-                .answer_record(&target, &id)
-                .map_err(registry)?
-                .ok_or_else(|| bad(format!("{name} answered in a record that is not there")))?;
-            host_command::open_record(&record.sealed, &id, to, &a.device, &a.keys, &a.chain)
-                .map_err(bad)?
+            let record = a.api.answer_record(&target, &id).map_err(registry)?.ok_or_else(|| bad(format!("{name} answered in a record that is not there")))?;
+            host_command::open_record(&record.sealed, &id, to, &a.device, &a.keys, &a.chain).map_err(bad)?
         }
         answer => answer,
     };

@@ -22,9 +22,7 @@ use gruntas_harness::host::{Host, HostConfig};
 use gruntas_harness::instances::{InstancesConfig, Registry};
 use gruntas_harness::log;
 use gruntas_harness::permissions::Config;
-use gruntas_harness::protocol::{
-    Command, Item, LogBody, LogEvent, ModelRef, PermissionMode, RunResult, StreamLine,
-};
+use gruntas_harness::protocol::{Command, Item, LogBody, LogEvent, ModelRef, PermissionMode, RunResult, StreamLine};
 use mock::Reply;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -44,15 +42,7 @@ impl Home {
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
         let root = root.canonicalize().unwrap();
-        let instances = InstancesConfig {
-            instances: [(
-                "claude".to_string(),
-                fake::claude(&root, "claude", scenario),
-            )]
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        };
+        let instances = InstancesConfig { instances: [("claude".to_string(), fake::claude(&root, "claude", scenario))].into_iter().collect(), ..Default::default() };
         Home { root, instances }
     }
 
@@ -82,11 +72,7 @@ impl Home {
     fn mcp_json_of(&self, names: &[&str], tools: usize) {
         let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp/fake-mcp");
         let servers: serde_json::Map<String, Value> = names.iter().map(|n| (n.to_string(), json!({"command": "bash", "args": [fake], "env": {"FAKE_TOOLS": tools.to_string(), "FAKE_LOG": self.log_of(n), "FAKE_PID": self.root.join(format!("{n}.pid"))}}))).collect();
-        std::fs::write(
-            self.repo().join(".mcp.json"),
-            json!({"mcpServers": servers}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(self.repo().join(".mcp.json"), json!({"mcpServers": servers}).to_string()).unwrap();
     }
 
     /// Where the stand-in server named `name` logs what it reads.
@@ -101,11 +87,7 @@ impl Home {
         self.host_by(Arc::new(move |_: &std::path::Path| trusted), user)
     }
 
-    fn host_by(
-        &self,
-        trusted: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
-        user: Value,
-    ) -> Host {
+    fn host_by(&self, trusted: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>, user: Value) -> Host {
         Host::new(HostConfig {
             sessions_dir: log::sessions_dir(&self.env()).unwrap(),
             cwd: self.repo(),
@@ -133,22 +115,8 @@ impl Home {
     /// the session has servers, the two MCP meta-tools.
     fn listed(&self) -> Vec<String> {
         let log = fake::log(&self.root, "claude");
-        let tools = log
-            .lines()
-            .filter_map(|l| l.strip_prefix("answer "))
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|v| {
-                v.pointer("/response/response/mcp_response/result/tools")
-                    .cloned()
-            })
-            .next_back()
-            .expect("the bridge listed its tools");
-        tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect()
+        let tools = log.lines().filter_map(|l| l.strip_prefix("answer ")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.pointer("/response/response/mcp_response/result/tools").cloned()).next_back().expect("the bridge listed its tools");
+        tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 }
 
@@ -162,8 +130,7 @@ fn prompt(mode: PermissionMode) -> Command {
     Command::Prompt {
         rollover: None,
         session_id: None,
-        text: "echo hi through MCP".into(),
-        images: Vec::new(),
+        text: "echo hi through MCP".into(), images: Vec::new(),
         model: Some(ModelRef {
             instance: "claude".into(),
             model: "sonnet".into(),
@@ -171,10 +138,7 @@ fn prompt(mode: PermissionMode) -> Command {
         permission_mode: mode,
         toolset: None,
         effort: None,
-        budget: None,
-        attendance: None,
-        fenced: false,
-        origin: None,
+        budget: None, attendance: None, fenced: false, origin: None,
     }
 }
 
@@ -187,20 +151,12 @@ fn bridged(id: &str, tool: &str, input: Value, runs: bool) -> String {
     let call = json!({"type": "assistant", "message": {"id": format!("msg_{id}"), "model": "{{MODEL}}", "role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"});
     let ask = json!({"subtype": "can_use_tool", "tool_name": name, "mcp_server": {"name": "gruntas", "source": "sdk"}, "input": input, "tool_use_id": id});
     let run = json!({"subtype": "mcp_message", "server_name": "gruntas", "message": {"method": "tools/call", "params": {"name": tool, "arguments": input, "_meta": {"claudecode/toolUseId": id}}, "jsonrpc": "2.0", "id": 2}});
-    if runs {
-        format!("{call}\n@ask {ask}\n@ask {run}\n@tool_result {id}")
-    } else {
-        format!("{call}\n@ask {ask}\n@tool_result {id}")
-    }
+    if runs { format!("{call}\n@ask {ask}\n@ask {run}\n@tool_result {id}") } else { format!("{call}\n@ask {ask}\n@tool_result {id}") }
 }
 
 /// A model that calls each tool in turn, then answers "Done.".
 fn script(calls: Vec<(&str, Value)>) -> String {
-    let mut s: Vec<String> = calls
-        .into_iter()
-        .enumerate()
-        .map(|(i, (tool, input))| bridged(&format!("toolu_{i}"), tool, input, true))
-        .collect();
+    let mut s: Vec<String> = calls.into_iter().enumerate().map(|(i, (tool, input))| bridged(&format!("toolu_{i}"), tool, input, true)).collect();
     s.push(fake::answer("Done."));
     s.join("\n")
 }
@@ -208,10 +164,7 @@ fn script(calls: Vec<(&str, Value)>) -> String {
 /// A model that answers each prompt with one `mcp_search`, which starts
 /// every server, then "Done.": a turn that touches all the servers.
 fn search_each_turn() -> String {
-    format!(
-        "@when echo hi\n{}",
-        script(vec![("mcp_search", json!({"query": "echo"}))])
-    )
+    format!("@when echo hi\n{}", script(vec![("mcp_search", json!({"query": "echo"}))]))
 }
 
 /// Runs a prompt to its end, then shuts the host down: its result, and
@@ -240,34 +193,21 @@ async fn execute(host: &Host, cmd: Command) -> (Vec<StreamLine>, RunResult) {
 
 /// Every tool result of a turn, in order: what Claude Code handed the model.
 fn results(lines: &[StreamLine]) -> Vec<String> {
-    lines
-        .iter()
-        .filter_map(|l| match l {
-            StreamLine::Log(LogEvent {
-                body:
-                    LogBody::ItemCompleted {
-                        item: Item::ToolResult { output, .. },
-                        ..
-                    },
-                ..
-            }) => Some(output.clone()),
-            _ => None,
-        })
-        .collect()
+    lines.iter().filter_map(|l| match l {
+        StreamLine::Log(LogEvent { body: LogBody::ItemCompleted { item: Item::ToolResult { output, .. }, .. }, .. }) => Some(output.clone()),
+        _ => None,
+    }).collect()
 }
 
 #[test]
 fn r_tool_3_a_trusted_projects_mcp_server_is_found_by_search_and_called() {
-    let h = Home::new(
-        "found",
-        Some(&script(vec![
-            ("mcp_search", json!({"query": "echo text"})),
-            (
-                "mcp_call",
-                json!({"tool": "fake:echo", "input": {"text": "hi"}}),
-            ),
-        ])),
-    );
+    let h = Home::new("found", Some(&script(vec![
+        ("mcp_search", json!({"query": "echo text"})),
+        (
+            "mcp_call",
+            json!({"tool": "fake:echo", "input": {"text": "hi"}}),
+        ),
+    ])));
     h.mcp_json(1);
     // The person allows this one MCP tool; default mode would ask otherwise.
     let host = h.host(true, json!({"permissions": {"allow": ["Mcp(fake:echo)"]}}));
@@ -297,15 +237,8 @@ fn r_tool_3_a_trusted_projects_mcp_server_is_found_by_search_and_called() {
         "{log}"
     );
     // Claude Code loads no server itself: only gruntas's bridge is passed.
-    let argv = fake::log(&h.root, "claude")
-        .lines()
-        .find(|l| l.starts_with("argv -p "))
-        .unwrap()
-        .to_string();
-    assert!(
-        argv.contains("--strict-mcp-config") && !argv.contains("fake-mcp"),
-        "{argv}"
-    );
+    let argv = fake::log(&h.root, "claude").lines().find(|l| l.starts_with("argv -p ")).unwrap().to_string();
+    assert!(argv.contains("--strict-mcp-config") && !argv.contains("fake-mcp"), "{argv}");
 }
 
 #[test]
@@ -334,38 +267,18 @@ fn r_tool_3_an_untrusted_repositorys_mcp_json_starts_nothing() {
 
 #[test]
 fn r_tool_3_plan_mode_and_a_whole_server_deny_start_no_server() {
-    for (mode, user) in [
-        (PermissionMode::Plan, json!({})),
-        (
-            PermissionMode::BypassPermissions,
-            json!({"permissions": {"deny": ["Mcp(fake)"]}}),
-        ),
-    ] {
-        let h = Home::new(
-            "nostart",
-            Some(&script(vec![("mcp_search", json!({"query": "echo"}))])),
-        );
+    for (mode, user) in [(PermissionMode::Plan, json!({})), (PermissionMode::BypassPermissions, json!({"permissions": {"deny": ["Mcp(fake)"]}}))] {
+        let h = Home::new("nostart", Some(&script(vec![("mcp_search", json!({"query": "echo"}))])));
         h.mcp_json(1);
         let host = h.host(true, user.clone());
         let (r, sent) = run(&host, prompt(mode));
         assert_eq!(r.result, "Done.");
-        assert!(
-            !h.fake_log().exists(),
-            "{mode:?} {user}: the server was started"
-        );
+        assert!(!h.fake_log().exists(), "{mode:?} {user}: the server was started");
         assert!(!sent[0].contains("fake:echo"), "{mode:?}: {}", sent[0]);
         if mode == PermissionMode::Plan {
-            assert!(
-                sent[0].contains("plan mode runs no commands"),
-                "the bridge refuses the search that would start it: {}",
-                sent[0]
-            );
+            assert!(sent[0].contains("plan mode runs no commands"), "the bridge refuses the search that would start it: {}", sent[0]);
         } else {
-            assert!(
-                !h.listed().iter().any(|t| t.starts_with("mcp_")),
-                "a server denied whole is not offered: {:?}",
-                h.listed()
-            );
+            assert!(!h.listed().iter().any(|t| t.starts_with("mcp_")), "a server denied whole is not offered: {:?}", h.listed());
         }
     }
 }
@@ -373,17 +286,7 @@ fn r_tool_3_plan_mode_and_a_whole_server_deny_start_no_server() {
 #[test]
 fn r_tool_3_a_deny_rule_on_mcp_server_tool_blocks_the_call() {
     // Claude Code is told no at `can_use_tool`, and calls nothing.
-    let scenario = [
-        bridged("toolu_0", "mcp_search", json!({"query": "echo"}), true),
-        bridged(
-            "toolu_1",
-            "mcp_call",
-            json!({"tool": "fake:echo", "input": {"text": "hi"}}),
-            false,
-        ),
-        fake::answer("Done."),
-    ]
-    .join("\n");
+    let scenario = [bridged("toolu_0", "mcp_search", json!({"query": "echo"}), true), bridged("toolu_1", "mcp_call", json!({"tool": "fake:echo", "input": {"text": "hi"}}), false), fake::answer("Done.")].join("\n");
     let h = Home::new("deny", Some(&scenario));
     h.mcp_json(1);
     let host = h.host(true, json!({"permissions": {"deny": ["Mcp(fake:echo)"]}}));
@@ -434,13 +337,10 @@ fn r_tool_3_a_streamable_http_server_from_the_persons_own_config_is_called() {
             _ => Reply::status(202, ""),
         }
     });
-    let h = Home::new(
-        "http",
-        Some(&script(vec![(
-            "mcp_call",
-            json!({"tool": "web:echo", "input": {"text": "over http"}}),
-        )])),
-    );
+    let h = Home::new("http", Some(&script(vec![(
+        "mcp_call",
+        json!({"tool": "web:echo", "input": {"text": "over http"}}),
+    )])));
     // gruntas's own config.json, which needs no trust: it is the person's.
     let host = h.host(
         false,
@@ -454,53 +354,22 @@ fn r_tool_3_a_streamable_http_server_from_the_persons_own_config_is_called() {
 /// One turn of a session, on a runtime that outlives it: the host is not
 /// shut down, so the session's MCP connections stay.
 fn turn(rt: &tokio::runtime::Runtime, host: &Host, session: Option<&str>) -> RunResult {
-    let Command::Prompt {
-        text,
-        model,
-        permission_mode,
-        ..
-    } = prompt(PermissionMode::BypassPermissions)
-    else {
-        unreachable!()
-    };
-    let cmd = Command::Prompt {
-        session_id: session.map(String::from),
-        text,
-        images: Vec::new(),
-        model,
-        permission_mode,
-        toolset: None,
-        effort: None,
-        rollover: None,
-        budget: None,
-        attendance: None,
-        fenced: false,
-        origin: None,
-    };
+    let Command::Prompt { text, model, permission_mode, .. } = prompt(PermissionMode::BypassPermissions) else { unreachable!() };
+    let cmd = Command::Prompt { session_id: session.map(String::from), text, images: Vec::new(), model, permission_mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
     rt.block_on(execute(host, cmd)).1
 }
 
 fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 fn count(log: &std::path::Path, method: &str) -> usize {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .matches(&format!("\"method\":\"{method}\""))
-        .count()
+    std::fs::read_to_string(log).unwrap_or_default().matches(&format!("\"method\":\"{method}\"")).count()
 }
 
 /// The process ids a stand-in server logged, oldest first.
 fn pids(h: &Home, name: &str) -> Vec<i32> {
-    std::fs::read_to_string(h.root.join(format!("{name}.pid")))
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.parse().unwrap())
-        .collect()
+    std::fs::read_to_string(h.root.join(format!("{name}.pid"))).unwrap_or_default().lines().map(|l| l.parse().unwrap()).collect()
 }
 
 fn alive(pid: i32) -> bool {
@@ -508,19 +377,11 @@ fn alive(pid: i32) -> bool {
     // macOS has no /proc, so there `ps` says the state.
     if cfg!(target_os = "linux") {
         return match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(st) => {
-                st.rsplit(')')
-                    .next()
-                    .and_then(|r| r.split_whitespace().next())
-                    != Some("Z")
-            }
+            Ok(st) => st.rsplit(')').next().and_then(|r| r.split_whitespace().next()) != Some("Z"),
             Err(_) => false,
         };
     }
-    match std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-    {
+    match std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output() {
         Ok(o) => {
             let st = String::from_utf8_lossy(&o.stdout);
             let st = st.trim();
@@ -542,30 +403,15 @@ fn http_server() -> mock::Mock {
     mock::serve_seen(|seen, _| {
         let id = seen.body["id"].clone();
         match seen.body["method"].as_str() {
-            Some("initialize") => Reply {
-                headers: vec![("mcp-session-id".into(), "s-1".into())],
-                ..Reply::json(
-                    200,
-                    &json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {}}}),
-                )
-            },
-            Some("tools/list") => Reply::json(
-                200,
-                &json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echo a text back.", "inputSchema": {"type": "object"}}]}}),
-            ),
+            Some("initialize") => Reply { headers: vec![("mcp-session-id".into(), "s-1".into())], ..Reply::json(200, &json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {}}})) },
+            Some("tools/list") => Reply::json(200, &json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echo a text back.", "inputSchema": {"type": "object"}}]}})),
             _ => Reply::status(202, ""),
         }
     })
 }
 
 fn http_count(server: &mock::Mock, method: &str) -> usize {
-    server
-        .seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|s| s.method == method || s.body["method"] == method)
-        .count()
+    server.seen.lock().unwrap().iter().filter(|s| s.method == method || s.body["method"] == method).count()
 }
 
 /// D5, R-MCP-1: two turns of one session start each server once — one
@@ -576,35 +422,16 @@ fn r_mcp_1_two_turns_of_a_session_start_each_server_once() {
     let web = http_server();
     let h = Home::new("reuse", Some(&search_each_turn()));
     h.mcp_json(1);
-    let host = h.host(
-        true,
-        json!({"mcpServers": {"web": {"type": "http", "url": web.url}}}),
-    );
+    let host = h.host(true, json!({"mcpServers": {"web": {"type": "http", "url": web.url}}}));
     let rt = runtime();
     let first = turn(&rt, &host, None);
     let second = turn(&rt, &host, Some(&first.session_id));
     assert_eq!(second.result, "Done.");
-    assert_eq!(
-        fake::prompts(&h.root, "claude").len(),
-        2,
-        "both turns reached Claude Code"
-    );
-    assert_eq!(
-        count(&h.fake_log(), "initialize"),
-        1,
-        "the stdio server was initialized once"
-    );
+    assert_eq!(fake::prompts(&h.root, "claude").len(), 2, "both turns reached Claude Code");
+    assert_eq!(count(&h.fake_log(), "initialize"), 1, "the stdio server was initialized once");
     assert_eq!(pids(&h, "fake").len(), 1, "and spawned once");
-    assert_eq!(
-        http_count(&web, "initialize"),
-        1,
-        "the HTTP server was initialized once"
-    );
-    assert_eq!(
-        count(&h.fake_log(), "tools/list"),
-        1,
-        "its tools are not listed again either"
-    );
+    assert_eq!(http_count(&web, "initialize"), 1, "the HTTP server was initialized once");
+    assert_eq!(count(&h.fake_log(), "tools/list"), 1, "its tools are not listed again either");
     rt.block_on(host.shutdown());
 }
 
@@ -617,27 +444,15 @@ fn r_mcp_2_a_changed_server_restarts_alone_and_a_removed_or_untrusted_one_is_clo
     h.mcp_json_of(&["a", "b", "c"], 1);
     let trusted = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let t = trusted.clone();
-    let host = h.host_by(
-        Arc::new(move |_: &std::path::Path| t.load(std::sync::atomic::Ordering::SeqCst)),
-        json!({}),
-    );
+    let host = h.host_by(Arc::new(move |_: &std::path::Path| t.load(std::sync::atomic::Ordering::SeqCst)), json!({}));
     let rt = runtime();
     let id = turn(&rt, &host, None).session_id;
     // b's configuration changes: only b starts again.
-    let mut v: Value =
-        serde_json::from_str(&std::fs::read_to_string(h.repo().join(".mcp.json")).unwrap())
-            .unwrap();
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(h.repo().join(".mcp.json")).unwrap()).unwrap();
     v["mcpServers"]["b"]["env"]["FAKE_TOOLS"] = json!("2");
     std::fs::write(h.repo().join(".mcp.json"), v.to_string()).unwrap();
     turn(&rt, &host, Some(&id));
-    assert_eq!(
-        (
-            count(&h.log_of("a"), "initialize"),
-            count(&h.log_of("b"), "initialize"),
-            count(&h.log_of("c"), "initialize")
-        ),
-        (1, 2, 1)
-    );
+    assert_eq!((count(&h.log_of("a"), "initialize"), count(&h.log_of("b"), "initialize"), count(&h.log_of("c"), "initialize")), (1, 2, 1));
     assert!(gone(pids(&h, "b")[0]), "b's old process was stopped");
     // c is removed: its process is gone.
     v["mcpServers"].as_object_mut().unwrap().remove("c");
@@ -649,10 +464,7 @@ fn r_mcp_2_a_changed_server_restarts_alone_and_a_removed_or_untrusted_one_is_clo
     // Claude Code is offered no MCP tool.
     trusted.store(false, std::sync::atomic::Ordering::SeqCst);
     turn(&rt, &host, Some(&id));
-    assert!(
-        gone(pids(&h, "a")[0]),
-        "a was closed once its repository was untrusted"
-    );
+    assert!(gone(pids(&h, "a")[0]), "a was closed once its repository was untrusted");
     let last = h.listed();
     assert!(!last.iter().any(|t| t.starts_with("mcp_")), "{last:?}");
     rt.block_on(host.shutdown());
@@ -665,31 +477,16 @@ fn r_mcp_5_the_idle_sweep_and_shutdown_close_a_sessions_servers() {
     let web = http_server();
     let h = Home::new("close", Some(&search_each_turn()));
     h.mcp_json(1);
-    let host = h
-        .host(
-            true,
-            json!({"mcpServers": {"web": {"type": "http", "url": web.url}}}),
-        )
-        .with_backend_idle(std::time::Duration::ZERO);
+    let host = h.host(true, json!({"mcpServers": {"web": {"type": "http", "url": web.url}}})).with_backend_idle(std::time::Duration::ZERO);
     let rt = runtime();
     turn(&rt, &host, None);
-    assert_eq!(
-        http_count(&web, "DELETE"),
-        0,
-        "a session's connections stay between its turns"
-    );
+    assert_eq!(http_count(&web, "DELETE"), 0, "a session's connections stay between its turns");
     // Another session's prompt sweeps the idle one.
     turn(&rt, &host, None);
     let first = pids(&h, "fake")[0];
     assert!(gone(first), "the idle session's process was stopped");
     assert_eq!(http_count(&web, "DELETE"), 1, "its HTTP session was ended");
-    assert!(
-        web.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s.method == "DELETE" && s.header("mcp-session-id") == Some("s-1"))
-    );
+    assert!(web.seen.lock().unwrap().iter().any(|s| s.method == "DELETE" && s.header("mcp-session-id") == Some("s-1")));
     let second = pids(&h, "fake")[1];
     assert!(alive(second));
     rt.block_on(host.shutdown());
@@ -719,11 +516,7 @@ fn r_mcp_21_the_host_reports_the_sessions_servers_and_reconnects_one() {
             panic!("never connected: {:?}", host.mcp_servers(&r.session_id));
         };
         let s = connected(&host).await;
-        assert_eq!(
-            (s[0].name.as_str(), s[0].source.as_str(), s[0].tools.len()),
-            ("fake", ".mcp.json", 2),
-            "{s:?}"
-        );
+        assert_eq!((s[0].name.as_str(), s[0].source.as_str(), s[0].tools.len()), ("fake", ".mcp.json", 2), "{s:?}");
         assert_eq!(s[0].tools[0].name, "echo");
         assert!(host.mcp_reconnect(&r.session_id, "fake").await);
         assert!(!host.mcp_reconnect(&r.session_id, "nope").await);

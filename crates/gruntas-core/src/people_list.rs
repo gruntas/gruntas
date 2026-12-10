@@ -41,8 +41,11 @@
 //!                      the signing admin's device list root, the seq of
 //!                      that list the device signs at, and the device
 //!
-//! person     root [32] ‖ epoch u64 ‖ user u16+utf8 ‖ name u16+utf8
-//!                      root and chain epoch of the person's device list;
+//! person     root [32] ‖ epoch u64 ‖ device seq u64 ‖ user u16+utf8 ‖
+//!            name u16+utf8
+//!                      root and chain epoch of the person's device list,
+//!                      and its head seq as the signer verified it (the
+//!                      lowest seq that person may ever sign at);
 //!                      the registry's user id (1–64 ASCII graphic bytes);
 //!                      a name to show (1–64 bytes, the device list's rules)
 //! cluster    u16+utf8  a named cluster: 1–32 bytes of a–z, 0–9 and `-`,
@@ -64,11 +67,15 @@
 //!   names. The signer's device list is one the reader has verified, and
 //!   the device was a machine on it at the device seq the entry names
 //!   (`Chain::signer_at`); that seq is at most the device list's head and
-//!   never lower than one an earlier entry named for the same admin, so
+//!   never lower than one an earlier entry named for the same person (as
+//!   signer, or as the device seq their own add entry carries), so
 //!   once an admin signs after removing a device, that device can sign
 //!   nothing more (`Code::UnknownSigner`, `Code::BadSignature`).
-//! - Making or unmaking an admin is signed by the owner. The owner is never
-//!   removed or unmade, so the list always has an admin.
+//! - Making, unmaking or removing an admin is signed by the owner. The
+//!   owner is never removed or unmade, so the list always has an admin.
+//! - Its time is never before the entry it follows; a head dated more than
+//!   `CLOCK_SKEW` ahead of a reader's clock is not fresh.
+//! - A person's registry user id is on the list once.
 //! - Its change makes sense: a person added once (re-added after removal),
 //!   a removal, admin change or cluster change about someone on the list,
 //!   a cluster created once (`Code::Invalid`).
@@ -93,6 +100,9 @@ pub const DEFAULT_CLUSTER: &str = "default";
 /// A list whose head is older than this takes no teammate's work (D8,
 /// R-CLU-4): 7 days, in seconds.
 pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;
+/// How far ahead of a reader's clock a head may be dated and still count
+/// as fresh: a day, in seconds.
+pub const CLOCK_SKEW: u64 = 24 * 60 * 60;
 /// How often an admin's device re-signs the head while it runs (R-CLU-4):
 /// 3 days, in seconds.
 pub const REFRESH_EVERY: u64 = 3 * 24 * 60 * 60;
@@ -180,6 +190,10 @@ pub struct Person {
     pub root: [u8; 32],
     /// Their device list's chain epoch, as the registry numbers it.
     pub epoch: u64,
+    /// Their device list's head seq as the entry's signer verified it: the
+    /// lowest device seq they may sign at once an admin, so a device removed
+    /// before they joined never signs for them.
+    pub device_seq: u64,
     /// The registry's user id for them: what its membership answers name.
     pub user: String,
     /// What to call them.
@@ -417,6 +431,7 @@ fn put_text(
 fn put_person(b: &mut Vec<u8>, seq: u64, p: &Person) -> Result<(), Refusal> {
     b.extend_from_slice(&p.root);
     b.extend_from_slice(&p.epoch.to_be_bytes());
+    b.extend_from_slice(&p.device_seq.to_be_bytes());
     put_text(b, seq, "user", &p.user, check_id)?;
     put_text(b, seq, "name", &p.name, check_name)
 }
@@ -455,6 +470,7 @@ impl Reader<'_> {
         Ok(Person {
             root: self.array()?,
             epoch: u64::from_be_bytes(self.array()?),
+            device_seq: u64::from_be_bytes(self.array()?),
             user: self.text()?,
             name: self.text()?,
         })
@@ -486,11 +502,16 @@ pub struct PeopleList {
 impl PeopleList {
     /// Verifies a whole list from seq 0 against the signers' verified device
     /// lists (`chains`, found by root). With a pin it must reach the pin's
-    /// seq and hold the pinned hash there.
+    /// seq and hold the pinned hash there. It must be `workspace`'s, the
+    /// one the reader asked for, so another workspace's genuine list is
+    /// refused. Without a pin, entry 0 is trusted on first use (D7): only
+    /// the device that starts a list reads one unpinned; every other reader
+    /// is handed a pin by an admin's device or its own person's (R-CLU-2).
     pub fn verify(
         entries: &[SignedEntry],
         pin: Option<Head>,
         chains: &[Chain],
+        workspace: &str,
     ) -> Result<PeopleList, Refusal> {
         let (first, rest) = entries.split_first().ok_or_else(|| Refusal {
             code: Code::Malformed,
@@ -509,6 +530,16 @@ impl PeopleList {
             });
         }
         let mut list = PeopleList::genesis(first, chains)?;
+        if list.workspace != workspace {
+            return Err(refuse(
+                Code::Unchained,
+                0,
+                format!(
+                    "it is workspace {:?}'s list, not {workspace:?}'s",
+                    list.workspace
+                ),
+            ));
+        }
         list.check_pin(pin)?;
         for e in rest {
             list = list.extend(e, chains)?;
@@ -568,6 +599,7 @@ impl PeopleList {
             clusters: Vec::new(),
             signed_at: Vec::new(),
         };
+        list.floor(person);
         list.check_signature(&e, entry, chains)?;
         list.people.push(person.clone());
         list.admins.push(person.root);
@@ -611,13 +643,21 @@ impl PeopleList {
                 "its signer is not an admin on the list",
             ));
         }
-        if matches!(e.change, Change::AdminOn(_) | Change::AdminOff(_))
+        let about_an_admin = matches!(&e.change, Change::Remove(r) if self.is_admin(r));
+        if (about_an_admin || matches!(e.change, Change::AdminOn(_) | Change::AdminOff(_)))
             && e.signer.root != self.owner
         {
             return Err(refuse(
                 Code::NotAdmin,
                 e.seq,
-                "only the owner makes or unmakes an admin",
+                "only the owner makes, unmakes or removes an admin",
+            ));
+        }
+        if e.time < self.time {
+            return Err(refuse(
+                Code::Invalid,
+                e.seq,
+                "its time is before the entry it follows",
             ));
         }
         let mut next = self.clone();
@@ -674,6 +714,10 @@ impl PeopleList {
                 if self.person(&p.root).is_some() {
                     return Err(bad("it adds a person already on the list"));
                 }
+                if self.people.iter().any(|x| x.user == p.user) {
+                    return Err(bad("it adds a registry user already on the list"));
+                }
+                self.floor(p);
                 self.people.push(p.clone());
             }
             Change::Remove(r) => {
@@ -743,6 +787,14 @@ impl PeopleList {
         Ok(())
     }
 
+    /// Raises `p`'s device seq floor to the one their entry names.
+    fn floor(&mut self, p: &Person) {
+        match self.signed_at.iter_mut().find(|(r, _)| *r == p.root) {
+            Some(at) => at.1 = at.1.max(p.device_seq),
+            None => self.signed_at.push((p.root, p.device_seq)),
+        }
+    }
+
     fn on_list(&self, root: &[u8; 32]) -> Result<&Person, ()> {
         self.person(root).ok_or(())
     }
@@ -802,9 +854,11 @@ impl PeopleList {
     }
 
     /// Whether the head is more than `STALE_AFTER` old at `now` (Unix
-    /// seconds): a machine then takes no teammate's work (R-CLU-4).
+    /// seconds), or dated more than `CLOCK_SKEW` ahead of it, so a head
+    /// signed far into the future never stays fresh: a machine then takes
+    /// no teammate's work (R-CLU-4).
     pub fn stale(&self, now: u64) -> bool {
-        now.saturating_sub(self.time) > STALE_AFTER
+        now.saturating_sub(self.time) > STALE_AFTER || self.time > now.saturating_add(CLOCK_SKEW)
     }
 
     /// Entry 0's person.

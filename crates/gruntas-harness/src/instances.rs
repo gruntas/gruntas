@@ -138,17 +138,13 @@ impl SubagentsConfig {
 
     /// Subagents at once: the config's, at least one.
     pub fn max_parallel(&self) -> usize {
-        self.max_parallel
-            .unwrap_or(crate::children::MAX_PARALLEL)
-            .max(1)
+        self.max_parallel.unwrap_or(crate::children::MAX_PARALLEL).max(1)
     }
 
     /// Agents at once on the machine: the config's, else
     /// `crate::children::max_host`'s for this one.
     pub fn max_host(&self) -> usize {
-        self.max_host
-            .unwrap_or_else(crate::children::max_host)
-            .max(1)
+        self.max_host.unwrap_or_else(crate::children::max_host).max(1)
     }
 }
 
@@ -183,10 +179,7 @@ pub struct WorktreesConfig {
 
 impl WorktreesConfig {
     pub fn is_empty(&self) -> bool {
-        self.seed.is_none()
-            && self.setup.is_none()
-            && self.setup_timeout.is_none()
-            && self.default.is_none()
+        self.seed.is_none() && self.setup.is_none() && self.setup_timeout.is_none() && self.default.is_none()
     }
 
     /// The setup command, when there is one that is not blank.
@@ -196,26 +189,15 @@ impl WorktreesConfig {
 
     /// How long `setup` may take: the config's, else 600 s.
     pub fn setup_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(
-            self.setup_timeout
-                .unwrap_or(crate::worktree::setup::DEFAULT_TIMEOUT),
-        )
+        std::time::Duration::from_secs(self.setup_timeout.unwrap_or(crate::worktree::setup::DEFAULT_TIMEOUT))
     }
 
     /// The config read from `v`, a config file's `worktrees`, checked:
     /// what is wrong is said with `"worktrees": ` in front.
     pub fn parse(v: &serde_json::Value) -> Result<WorktreesConfig, String> {
-        let cfg: WorktreesConfig =
-            serde_json::from_value(v.clone()).map_err(|e| format!("\"worktrees\": {e}"))?;
-        if let Some(bad) = cfg
-            .seed
-            .iter()
-            .flatten()
-            .find(|n| !crate::worktree::seed::top_level_name(n))
-        {
-            return Err(format!(
-                "\"worktrees\": seed names directories at the repository's top, and {bad:?} is not one"
-            ));
+        let cfg: WorktreesConfig = serde_json::from_value(v.clone()).map_err(|e| format!("\"worktrees\": {e}"))?;
+        if let Some(bad) = cfg.seed.iter().flatten().find(|n| !crate::worktree::seed::top_level_name(n)) {
+            return Err(format!("\"worktrees\": seed names directories at the repository's top, and {bad:?} is not one"));
         }
         if cfg.setup_timeout == Some(0) {
             return Err("\"worktrees\": setupTimeout must be at least 1 (seconds)".into());
@@ -225,12 +207,7 @@ impl WorktreesConfig {
 
     /// The directories seeded: the config's, else `DEFAULT_SEED`.
     pub fn seed(&self) -> Vec<String> {
-        self.seed.clone().unwrap_or_else(|| {
-            crate::worktree::seed::DEFAULT_SEED
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        })
+        self.seed.clone().unwrap_or_else(|| crate::worktree::seed::DEFAULT_SEED.iter().map(|s| s.to_string()).collect())
     }
 }
 
@@ -439,10 +416,7 @@ pub fn kind_label(kind: &str) -> &'static str {
 /// Codex account on a server of its own, says so rather than "subscription".
 pub fn account_label(inst: &Resolved) -> &'static str {
     let keyed = !inst.api_key_env.is_empty();
-    let server = inst
-        .backend
-        .as_ref()
-        .is_some_and(|b| b.args.iter().any(|a| a.starts_with("model_provider=")));
+    let server = inst.backend.as_ref().is_some_and(|b| b.args.iter().any(|a| a.starts_with("model_provider=")));
     match inst.kind {
         "claude-code" if keyed => "Claude Code, API key",
         "codex-app-server" if keyed => "Codex, API key",
@@ -506,11 +480,7 @@ pub enum Auth {
     /// Nothing: a local server that wants no key.
     Keyless,
     /// Tokens from the OAuth login, refreshed as they expire.
-    OAuth {
-        issuer: String,
-        client_id: Option<String>,
-        scope: String,
-    },
+    OAuth { issuer: String, client_id: Option<String>, scope: String },
     /// The vendor binary's own login, in its config directory. gruntas asks
     /// the binary whether there is one (`claude auth status`, `codex login
     /// status`) and never reads it (R-BACK-2, R-BACK-3, R-INST-2).
@@ -550,13 +520,7 @@ impl std::fmt::Debug for Backend {
             .field("config_dir", &self.config_dir)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("args", &self.args)
-            .field(
-                "key",
-                &self
-                    .key
-                    .as_ref()
-                    .map(|(to, v)| (to, if v.is_empty() { "<unset>" } else { "<set>" })),
-            )
+            .field("key", &self.key.as_ref().map(|(to, v)| (to, if v.is_empty() { "<unset>" } else { "<set>" })))
             .finish()
     }
 }
@@ -602,14 +566,7 @@ impl std::fmt::Debug for Resolved {
             .field("name", &self.name)
             .field("kind", &self.kind)
             .field("base_url", &self.base_url)
-            .field(
-                "api_key",
-                &if self.api_key.is_empty() {
-                    "<unset>"
-                } else {
-                    "<set>"
-                },
-            )
+            .field("api_key", &if self.api_key.is_empty() { "<unset>" } else { "<set>" })
             .field("stored", &self.stored.source())
             .finish()
     }
@@ -633,73 +590,13 @@ impl Resolved {
 /// default home. A config entry of the same name replaces one.
 pub fn implicit() -> Vec<(&'static str, InstanceKind)> {
     vec![
-        (
-            "anthropic",
-            InstanceKind::AnthropicApi {
-                api_key_env: None,
-                base_url: None,
-                thinking: None,
-                max_tokens: None,
-                effort: None,
-            },
-        ),
-        (
-            "openai",
-            InstanceKind::OpenaiApi {
-                api_key_env: None,
-                base_url: None,
-                wire_api: None,
-                effort: None,
-            },
-        ),
-        (
-            "xai",
-            InstanceKind::XaiApi {
-                api_key_env: None,
-                base_url: None,
-                effort: None,
-            },
-        ),
-        (
-            "openrouter",
-            InstanceKind::OpenrouterApi {
-                api_key_env: None,
-                base_url: None,
-                effort: None,
-            },
-        ),
-        (
-            "supergrok",
-            InstanceKind::XaiOauth {
-                base_url: None,
-                issuer: None,
-                client_id: None,
-                scope: None,
-                effort: None,
-            },
-        ),
-        (
-            "claude",
-            InstanceKind::ClaudeCode {
-                binary: None,
-                config_dir: None,
-                env: BTreeMap::new(),
-                args: Vec::new(),
-                api_key_env: None,
-                effort: None,
-            },
-        ),
-        (
-            "codex",
-            InstanceKind::CodexAppServer {
-                binary: None,
-                codex_home: None,
-                env: BTreeMap::new(),
-                args: Vec::new(),
-                api_key_env: None,
-                effort: None,
-            },
-        ),
+        ("anthropic", InstanceKind::AnthropicApi { api_key_env: None, base_url: None, thinking: None, max_tokens: None, effort: None }),
+        ("openai", InstanceKind::OpenaiApi { api_key_env: None, base_url: None, wire_api: None, effort: None }),
+        ("xai", InstanceKind::XaiApi { api_key_env: None, base_url: None, effort: None }),
+        ("openrouter", InstanceKind::OpenrouterApi { api_key_env: None, base_url: None, effort: None }),
+        ("supergrok", InstanceKind::XaiOauth { base_url: None, issuer: None, client_id: None, scope: None, effort: None }),
+        ("claude", InstanceKind::ClaudeCode { binary: None, config_dir: None, env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None }),
+        ("codex", InstanceKind::CodexAppServer { binary: None, codex_home: None, env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None }),
     ]
 }
 
@@ -752,11 +649,7 @@ impl Registry {
             subagents: cfg.subagents.clone(),
             worktrees: cfg.worktrees.clone(),
             builds: crate::builds::Builds::resolve(&cfg.builds, env),
-            agents: Some(crate::slots::Pool::new(
-                crate::slots::runtime_dir(env),
-                crate::children::AGENT_SLOTS,
-                cfg.subagents.max_host(),
-            )),
+            agents: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), crate::children::AGENT_SLOTS, cfg.subagents.max_host())),
             rollover: cfg.rollover.unwrap_or_default(),
             rollover_order: cfg.rollover_order.clone(),
             ladder: cfg.ladder.clone(),
@@ -786,10 +679,7 @@ impl Registry {
     /// `m` on the instance its name is now (`current`): what a session
     /// logged before a rename runs on after it.
     pub fn current_model(&self, m: &ModelRef) -> ModelRef {
-        ModelRef {
-            instance: self.current(&m.instance),
-            model: m.model.clone(),
-        }
+        ModelRef { instance: self.current(&m.instance), model: m.model.clone() }
     }
 
     /// Whether `rolloverOrder` says something gruntas can do, checked when
@@ -805,8 +695,7 @@ impl Registry {
                 Some((i, _)) if self.instances.contains_key(i) => i,
                 _ => e,
             };
-            self.get(name)
-                .map_err(|why| format!("config rolloverOrder entry {e:?}: {why}"))?;
+            self.get(name).map_err(|why| format!("config rolloverOrder entry {e:?}: {why}"))?;
         }
         Ok(())
     }
@@ -823,9 +712,7 @@ impl Registry {
                 Some((i, m)) if self.instances.contains_key(i) => (i, Some(m)),
                 _ => (e, None),
             };
-            let Some(i) = self.instances.get(name) else {
-                continue;
-            };
+            let Some(i) = self.instances.get(name) else { continue };
             if model.is_some() {
                 out.push(format!("rolloverOrder entry {e:?}: the model after the / is ignored, rollover keeps the session's model"));
             }
@@ -846,12 +733,7 @@ impl Registry {
     /// ties. One whose saved model list (`data`) lacks `from`'s model is
     /// left out; one with no list stays. Which is best, and whether each can
     /// run, is the host's to say.
-    pub fn rollover_candidates(
-        &self,
-        from: &ModelRef,
-        tried: &[String],
-        data: &crate::usage::Data,
-    ) -> Vec<ModelRef> {
+    pub fn rollover_candidates(&self, from: &ModelRef, tried: &[String], data: &crate::usage::Data) -> Vec<ModelRef> {
         let kind = self.instances.get(&from.instance).map(|i| i.kind);
         let names: Vec<&str> = if self.rollover_order.is_empty() {
             self.instances.keys().map(String::as_str).collect()
@@ -873,14 +755,8 @@ impl Registry {
             .into_iter()
             .filter(|n| self.instances.get(*n).map(|i| i.kind) == kind)
             .filter(|n| *n != from.instance && !tried.iter().any(|t| t == n))
-            .filter(|n| {
-                data.instance(n)
-                    .is_none_or(|r| r.models.is_empty() || r.models.contains(&from.model))
-            })
-            .map(|n| ModelRef {
-                instance: n.into(),
-                model: from.model.clone(),
-            })
+            .filter(|n| data.instance(n).is_none_or(|r| r.models.is_empty() || r.models.contains(&from.model)))
+            .map(|n| ModelRef { instance: n.into(), model: from.model.clone() })
             .collect()
     }
 
@@ -899,14 +775,9 @@ impl Registry {
             && self.instances.contains_key(&instance)
         {
             if model.is_empty() {
-                return Err(format!(
-                    "{s:?} names the instance {instance:?} but no model — e.g. {instance}/{DEFAULT_MODEL}"
-                ));
+                return Err(format!("{s:?} names the instance {instance:?} but no model — e.g. {instance}/{DEFAULT_MODEL}"));
             }
-            return Ok(Asked::Exact(ModelRef {
-                instance,
-                model: model.into(),
-            }));
+            return Ok(Asked::Exact(ModelRef { instance, model: model.into() }));
         }
         Ok(Asked::Bare(s.into()))
     }
@@ -924,10 +795,7 @@ impl Registry {
                     Line::Openai => "openai",
                     Line::Grok => "xai",
                 };
-                Ok(ModelRef {
-                    instance: api.into(),
-                    model: s,
-                })
+                Ok(ModelRef { instance: api.into(), model: s })
             }
         }
     }
@@ -942,13 +810,7 @@ impl Registry {
     /// guess between an API key and a subscription.
     pub fn candidates(&self, model: Option<&str>) -> Vec<&Resolved> {
         let line = model.map(line_of);
-        self.instances
-            .values()
-            .filter(|i| {
-                i.backend.is_some()
-                    && line_of_kind(i.kind).is_some_and(|l| line.is_none_or(|m| m == l))
-            })
-            .collect()
+        self.instances.values().filter(|i| i.backend.is_some() && line_of_kind(i.kind).is_some_and(|l| line.is_none_or(|m| m == l))).collect()
     }
 
     /// A bare id as `inst` takes it: Claude Code takes its aliases
@@ -957,21 +819,9 @@ impl Registry {
     /// family the catalog lists (`listed`, by provider). With no id, the
     /// instance's default model (`default_model_of`). An error says why
     /// this instance cannot take it.
-    pub fn model_on(
-        &self,
-        inst: &Resolved,
-        model: Option<&str>,
-        listed: &dyn Fn(&str) -> Vec<crate::catalog::Listed>,
-    ) -> Result<String, String> {
+    pub fn model_on(&self, inst: &Resolved, model: Option<&str>, listed: &dyn Fn(&str) -> Vec<crate::catalog::Listed>) -> Result<String, String> {
         let Some(m) = model else {
-            return default_model_of(inst.kind)
-                .map(String::from)
-                .ok_or_else(|| {
-                    format!(
-                        "{} has no default model — name one as {}/<model>",
-                        inst.name, inst.name
-                    )
-                });
+            return default_model_of(inst.kind).map(String::from).ok_or_else(|| format!("{} has no default model — name one as {}/<model>", inst.name, inst.name));
         };
         let alias = m.to_ascii_lowercase();
         if !ALIASES.contains(&alias.as_str()) {
@@ -988,10 +838,7 @@ impl Registry {
     pub fn get(&self, name: &str) -> Result<&Resolved, String> {
         self.instances.get(name).ok_or_else(|| {
             let known: Vec<&str> = self.instances.keys().map(String::as_str).collect();
-            format!(
-                "no instance named {name:?} — this host has {}; connect one with `gruntas connect`",
-                known.join(", ")
-            )
+            format!("no instance named {name:?} — this host has {}; connect one with `gruntas connect`", known.join(", "))
         })
     }
 }
@@ -1067,13 +914,7 @@ pub fn serving(model: Option<&str>) -> (&'static str, Vec<&'static str>) {
             let (api, sub) = line_of(m).implicit();
             (words(line_of(m)), vec![api, sub])
         }
-        None => (
-            "any model",
-            [Line::Claude, Line::Openai, Line::Grok]
-                .into_iter()
-                .flat_map(|l| <[&str; 2]>::from(l.implicit()))
-                .collect(),
-        ),
+        None => ("any model", [Line::Claude, Line::Openai, Line::Grok].into_iter().flat_map(|l| <[&str; 2]>::from(l.implicit())).collect()),
     }
 }
 
@@ -1096,8 +937,7 @@ pub fn find_binary(binary: &str, path: &str) -> Option<PathBuf> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         }
         #[cfg(not(unix))]
         p.is_file()
@@ -1110,10 +950,7 @@ pub fn find_binary(binary: &str, path: &str) -> Option<PathBuf> {
         let p = PathBuf::from(binary);
         return runnable(&p).then(|| absolute(p));
     }
-    std::env::split_paths(path)
-        .map(|d| d.join(binary))
-        .find(|p| runnable(p))
-        .map(absolute)
+    std::env::split_paths(path).map(|d| d.join(binary)).find(|p| runnable(p)).map(absolute)
 }
 
 fn clean_url(u: &str) -> String {
@@ -1128,38 +965,16 @@ const CODEX_APP_SERVER: &[WireApi] = &[WireApi::CodexAppServer];
 fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) -> Resolved {
     // A base URL from config, else (for the instance reading the
     // conventional key only) the conventional variable, else the default.
-    let base = |configured: &Option<String>,
-                key_env: &str,
-                conventional: (&str, &str),
-                default: &str|
-     -> String {
-        let from_env = if key_env == conventional.0 && !conventional.1.is_empty() {
-            env(conventional.1)
-        } else {
-            String::new()
-        };
-        let url = configured
-            .clone()
-            .filter(|b| !b.trim().is_empty())
-            .unwrap_or(if from_env.trim().is_empty() {
-                default.to_string()
-            } else {
-                from_env
-            });
+    let base = |configured: &Option<String>, key_env: &str, conventional: (&str, &str), default: &str| -> String {
+        let from_env = if key_env == conventional.0 && !conventional.1.is_empty() { env(conventional.1) } else { String::new() };
+        let url = configured.clone().filter(|b| !b.trim().is_empty()).unwrap_or(if from_env.trim().is_empty() { default.to_string() } else { from_env });
         clean_url(&url)
     };
     let api = |key_env: &Option<String>, conventional: &str| -> (String, String) {
-        let key_env = key_env
-            .clone()
-            .filter(|k| !k.trim().is_empty())
-            .unwrap_or_else(|| conventional.into());
+        let key_env = key_env.clone().filter(|k| !k.trim().is_empty()).unwrap_or_else(|| conventional.into());
         (env(&key_env).trim().to_string(), key_env)
     };
-    let template = |provider: &str,
-                    vendor: &'static str,
-                    wire: WireApi,
-                    wires: &'static [WireApi],
-                    effort: Option<Effort>| Resolved {
+    let template = |provider: &str, vendor: &'static str, wire: WireApi, wires: &'static [WireApi], effort: Option<Effort>| Resolved {
         name: name.into(),
         kind: kind.tag(),
         provider: provider.into(),
@@ -1178,110 +993,45 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
         stored: crate::keys::Stored::No,
     };
     match kind {
-        InstanceKind::AnthropicApi {
-            api_key_env,
-            base_url,
-            thinking,
-            max_tokens,
-            effort,
-        } => {
+        InstanceKind::AnthropicApi { api_key_env, base_url, thinking, max_tokens, effort } => {
             let (api_key, key_env) = api(api_key_env, ANTHROPIC_KEY_ENV);
             Resolved {
-                base_url: base(
-                    base_url,
-                    &key_env,
-                    (ANTHROPIC_KEY_ENV, ANTHROPIC_BASE_URL_ENV),
-                    ANTHROPIC_API_URL,
-                ),
+                base_url: base(base_url, &key_env, (ANTHROPIC_KEY_ENV, ANTHROPIC_BASE_URL_ENV), ANTHROPIC_API_URL),
                 api_key,
                 api_key_env: key_env,
                 thinking: thinking.unwrap_or(Thinking::Adaptive),
                 max_tokens: max_tokens.unwrap_or(32_000),
-                ..template(
-                    "anthropic",
-                    "Anthropic",
-                    WireApi::AnthropicMessages,
-                    &[WireApi::AnthropicMessages],
-                    *effort,
-                )
+                ..template("anthropic", "Anthropic", WireApi::AnthropicMessages, &[WireApi::AnthropicMessages], *effort)
             }
         }
-        InstanceKind::OpenaiApi {
-            api_key_env,
-            base_url,
-            wire_api,
-            effort,
-        } => {
+        InstanceKind::OpenaiApi { api_key_env, base_url, wire_api, effort } => {
             let (api_key, key_env) = api(api_key_env, OPENAI_KEY_ENV);
             let wire = wire_api.filter(|w| RESPONSES_OR_CHAT.contains(w));
             Resolved {
-                base_url: base(
-                    base_url,
-                    &key_env,
-                    (OPENAI_KEY_ENV, OPENAI_BASE_URL_ENV),
-                    OPENAI_API_URL,
-                ),
+                base_url: base(base_url, &key_env, (OPENAI_KEY_ENV, OPENAI_BASE_URL_ENV), OPENAI_API_URL),
                 api_key,
                 api_key_env: key_env,
                 wire_pinned: wire.is_some(),
-                ..template(
-                    "openai",
-                    "OpenAI",
-                    wire.unwrap_or(WireApi::OpenaiResponses),
-                    RESPONSES_OR_CHAT,
-                    *effort,
-                )
+                ..template("openai", "OpenAI", wire.unwrap_or(WireApi::OpenaiResponses), RESPONSES_OR_CHAT, *effort)
             }
         }
-        InstanceKind::XaiApi {
-            api_key_env,
-            base_url,
-            effort,
-        } => {
+        InstanceKind::XaiApi { api_key_env, base_url, effort } => {
             let (api_key, key_env) = api(api_key_env, XAI_KEY_ENV);
-            Resolved {
-                base_url: base(base_url, &key_env, ("", ""), XAI_API_URL),
-                api_key,
-                api_key_env: key_env,
-                ..template("xai", "xAI", WireApi::ChatCompletions, CHAT, *effort)
-            }
+            Resolved { base_url: base(base_url, &key_env, ("", ""), XAI_API_URL), api_key, api_key_env: key_env, ..template("xai", "xAI", WireApi::ChatCompletions, CHAT, *effort) }
         }
-        InstanceKind::OpenrouterApi {
-            api_key_env,
-            base_url,
-            effort,
-        } => {
+        InstanceKind::OpenrouterApi { api_key_env, base_url, effort } => {
             let (api_key, key_env) = api(api_key_env, OPENROUTER_KEY_ENV);
             Resolved {
                 base_url: base(base_url, &key_env, ("", ""), OPENROUTER_API_URL),
                 api_key,
                 api_key_env: key_env,
-                ..template(
-                    "openrouter",
-                    "OpenRouter",
-                    WireApi::ChatCompletions,
-                    CHAT,
-                    *effort,
-                )
+                ..template("openrouter", "OpenRouter", WireApi::ChatCompletions, CHAT, *effort)
             }
         }
-        InstanceKind::OpenaiCompatible {
-            base_url,
-            api_key_env,
-            provider,
-            wire_api,
-            effort,
-        } => {
+        InstanceKind::OpenaiCompatible { base_url, api_key_env, provider, wire_api, effort } => {
             let keyed = api_key_env.as_ref().is_some_and(|k| !k.trim().is_empty());
-            let (api_key, key_env) = if keyed {
-                api(api_key_env, "")
-            } else {
-                (String::new(), String::new())
-            };
-            let provider = provider
-                .clone()
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| "openai-compatible".into());
+            let (api_key, key_env) = if keyed { api(api_key_env, "") } else { (String::new(), String::new()) };
+            let provider = provider.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "openai-compatible".into());
             let wire = wire_api.filter(|w| RESPONSES_OR_CHAT.contains(w));
             // A server gruntas knows nothing of speaks Chat Completions unless
             // its definition says otherwise: the catalog describes providers,
@@ -1292,83 +1042,36 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
                 api_key_env: key_env,
                 auth: if keyed { Auth::ApiKey } else { Auth::Keyless },
                 wire_pinned: true,
-                ..template(
-                    &provider,
-                    "the server",
-                    wire.unwrap_or(WireApi::ChatCompletions),
-                    RESPONSES_OR_CHAT,
-                    *effort,
-                )
+                ..template(&provider, "the server", wire.unwrap_or(WireApi::ChatCompletions), RESPONSES_OR_CHAT, *effort)
             }
         }
-        InstanceKind::XaiOauth {
-            base_url,
-            issuer,
-            client_id,
-            scope,
-            effort,
-        } => Resolved {
+        InstanceKind::XaiOauth { base_url, issuer, client_id, scope, effort } => Resolved {
             base_url: base(base_url, "", ("", ""), XAI_API_URL),
             auth: Auth::OAuth {
-                issuer: clean_url(
-                    issuer
-                        .as_deref()
-                        .filter(|i| !i.trim().is_empty())
-                        .unwrap_or(XAI_ISSUER),
-                ),
+                issuer: clean_url(issuer.as_deref().filter(|i| !i.trim().is_empty()).unwrap_or(XAI_ISSUER)),
                 client_id: client_id.clone().filter(|c| !c.trim().is_empty()),
-                scope: scope
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "openid offline_access".into()),
+                scope: scope.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "openid offline_access".into()),
             },
             ..template("xai", "xAI", WireApi::ChatCompletions, CHAT, *effort)
         },
         // Priced and described as Anthropic's models, which it runs; its
         // login is Claude Code's own.
-        InstanceKind::ClaudeCode {
-            binary,
-            config_dir: dir,
-            env: extra,
-            args,
-            api_key_env,
-            effort,
-        } => {
-            let config_dir = dir
-                .as_deref()
-                .filter(|d| !d.trim().is_empty())
-                .map(PathBuf::from);
+        InstanceKind::ClaudeCode { binary, config_dir: dir, env: extra, args, api_key_env, effort } => {
+            let config_dir = dir.as_deref().filter(|d| !d.trim().is_empty()).map(PathBuf::from);
             // Claude Code's own rule for its directory: CLAUDE_CONFIG_DIR —
             // the instance's `configDir`, else the environment's — else
             // ~/.claude.
-            let home = config_dir
-                .clone()
-                .or_else(|| {
-                    Some(env("CLAUDE_CONFIG_DIR"))
-                        .filter(|d| !d.trim().is_empty())
-                        .map(PathBuf::from)
-                })
-                .or_else(|| {
-                    let h = env("HOME");
-                    (!h.trim().is_empty()).then(|| PathBuf::from(h).join(".claude"))
-                });
-            let binary = binary
-                .clone()
-                .filter(|b| !b.trim().is_empty())
-                .unwrap_or_else(|| crate::claude::BINARY.into());
+            let home = config_dir.clone().or_else(|| Some(env("CLAUDE_CONFIG_DIR")).filter(|d| !d.trim().is_empty()).map(PathBuf::from)).or_else(|| {
+                let h = env("HOME");
+                (!h.trim().is_empty()).then(|| PathBuf::from(h).join(".claude"))
+            });
+            let binary = binary.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| crate::claude::BINARY.into());
             // A keyed instance — a router, a Console key — names the variable
             // its key is in; the key goes to the process under the name
             // Claude Code reads for that kind of server.
             let key_env = api_key_env.clone().filter(|k| !k.trim().is_empty());
-            let key = key_env
-                .as_ref()
-                .map(|k| env(k).trim().to_string())
-                .unwrap_or_default();
-            let to = if extra.contains_key("ANTHROPIC_BASE_URL") {
-                "ANTHROPIC_AUTH_TOKEN"
-            } else {
-                "ANTHROPIC_API_KEY"
-            };
+            let key = key_env.as_ref().map(|k| env(k).trim().to_string()).unwrap_or_default();
+            let to = if extra.contains_key("ANTHROPIC_BASE_URL") { "ANTHROPIC_AUTH_TOKEN" } else { "ANTHROPIC_API_KEY" };
             Resolved {
                 auth: Auth::Vendor,
                 api_key: key.clone(),
@@ -1383,54 +1086,29 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
                     key: key_env.map(|_| (to.to_string(), key)),
                     shared_home: None,
                 }),
-                ..template(
-                    "anthropic",
-                    "Claude Code",
-                    WireApi::ClaudeCode,
-                    CLAUDE_CODE,
-                    *effort,
-                )
+                ..template("anthropic", "Claude Code", WireApi::ClaudeCode, CLAUDE_CODE, *effort)
             }
         }
         // Priced and described as OpenAI's models, which it runs; its login
         // is Codex's own.
-        InstanceKind::CodexAppServer {
-            binary,
-            codex_home,
-            env: extra,
-            args,
-            api_key_env,
-            effort,
-        } => {
-            let config_dir = codex_home
-                .as_deref()
-                .filter(|d| !d.trim().is_empty())
-                .map(PathBuf::from);
+        InstanceKind::CodexAppServer { binary, codex_home, env: extra, args, api_key_env, effort } => {
+            let config_dir = codex_home.as_deref().filter(|d| !d.trim().is_empty()).map(PathBuf::from);
             // Codex's own rule for its home: CODEX_HOME — the instance's
             // `codexHome`, else the environment's — else ~/.codex.
-            let own = Some(env("CODEX_HOME"))
-                .filter(|d| !d.trim().is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    let h = env("HOME");
-                    (!h.trim().is_empty()).then(|| PathBuf::from(h).join(".codex"))
-                });
+            let own = Some(env("CODEX_HOME")).filter(|d| !d.trim().is_empty()).map(PathBuf::from).or_else(|| {
+                let h = env("HOME");
+                (!h.trim().is_empty()).then(|| PathBuf::from(h).join(".codex"))
+            });
             let home = config_dir.clone().or_else(|| own.clone());
             // The person's own home, which an account's links point into:
             // an edit there is an edit of every account.
             let shared_home = own.filter(|o| Some(o) != home.as_ref());
-            let binary = binary
-                .clone()
-                .filter(|b| !b.trim().is_empty())
-                .unwrap_or_else(|| crate::codex::BINARY.into());
+            let binary = binary.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| crate::codex::BINARY.into());
             // A keyed instance — a router — names the variable its key is
             // in; the key goes to the process under that same name, which
             // is the one the router's model provider reads.
             let key_env = api_key_env.clone().filter(|k| !k.trim().is_empty());
-            let key = key_env
-                .as_ref()
-                .map(|k| env(k).trim().to_string())
-                .unwrap_or_default();
+            let key = key_env.as_ref().map(|k| env(k).trim().to_string()).unwrap_or_default();
             Resolved {
                 auth: Auth::Vendor,
                 api_key: key.clone(),
@@ -1445,13 +1123,7 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
                     key: key_env.map(|k| (k, key)),
                     shared_home,
                 }),
-                ..template(
-                    "openai",
-                    "Codex",
-                    WireApi::CodexAppServer,
-                    CODEX_APP_SERVER,
-                    *effort,
-                )
+                ..template("openai", "Codex", WireApi::CodexAppServer, CODEX_APP_SERVER, *effort)
             }
         }
     }
@@ -1459,12 +1131,7 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
 
 /// A `rollover` setting, config's or a repository's.
 pub fn parse_rollover(v: &serde_json::Value) -> Result<Rollover, String> {
-    let name = v.as_str().ok_or_else(|| {
-        format!(
-            "\"rollover\" must be a string — one of {}",
-            Rollover::NAMES.join(", ")
-        )
-    })?;
+    let name = v.as_str().ok_or_else(|| format!("\"rollover\" must be a string — one of {}", Rollover::NAMES.join(", ")))?;
     Rollover::parse(name).map_err(|e| format!("\"rollover\": {e}"))
 }
 
@@ -1474,39 +1141,27 @@ pub fn parse_rollover(v: &serde_json::Value) -> Result<Rollover, String> {
 pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, String> {
     let mut cfg = InstancesConfig::default();
     if let Some(v) = raw.get("instances") {
-        cfg.instances =
-            serde_json::from_value(v.clone()).map_err(|e| format!("\"instances\": {e}"))?;
+        cfg.instances = serde_json::from_value(v.clone()).map_err(|e| format!("\"instances\": {e}"))?;
         for (name, kind) in &cfg.instances {
             if let InstanceKind::ClaudeCode { env, .. } = kind
                 && env.contains_key("CLAUDE_CONFIG_DIR")
             {
-                return Err(format!(
-                    "\"instances\": {name} sets CLAUDE_CONFIG_DIR in its env — name the directory with \"configDir\" instead, the one place gruntas reads it from"
-                ));
+                return Err(format!("\"instances\": {name} sets CLAUDE_CONFIG_DIR in its env — name the directory with \"configDir\" instead, the one place gruntas reads it from"));
             }
             if let InstanceKind::CodexAppServer { env, .. } = kind
                 && env.contains_key("CODEX_HOME")
             {
-                return Err(format!(
-                    "\"instances\": {name} sets CODEX_HOME in its env — name the directory with \"codexHome\" instead, the one place gruntas reads it from"
-                ));
+                return Err(format!("\"instances\": {name} sets CODEX_HOME in its env — name the directory with \"codexHome\" instead, the one place gruntas reads it from"));
             }
         }
     }
     if let Some(v) = raw.get("defaultModel") {
-        cfg.default_model = Some(
-            v.as_str()
-                .ok_or("\"defaultModel\" must be a string")?
-                .to_string(),
-        );
+        cfg.default_model = Some(v.as_str().ok_or("\"defaultModel\" must be a string")?.to_string());
     }
     if let Some(v) = raw.get("toolset") {
         let name = v.as_str().ok_or("\"toolset\" must be a string")?;
         if crate::toolset::by_name(name).is_none() {
-            return Err(format!(
-                "\"toolset\": {name:?} is not a toolset — one of {}",
-                crate::toolset::names().join(", ")
-            ));
+            return Err(format!("\"toolset\": {name:?} is not a toolset — one of {}", crate::toolset::names().join(", ")));
         }
         cfg.toolset = Some(name.to_string());
     }
@@ -1514,8 +1169,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
         cfg.rollover = Some(parse_rollover(v)?);
     }
     if let Some(v) = raw.get("rolloverOrder") {
-        cfg.rollover_order = serde_json::from_value(v.clone())
-            .map_err(|e| format!("\"rolloverOrder\": {e} — a list of instance names"))?;
+        cfg.rollover_order = serde_json::from_value(v.clone()).map_err(|e| format!("\"rolloverOrder\": {e} — a list of instance names"))?;
     }
     if let Some(v) = raw.get("ladder") {
         cfg.ladder = serde_json::from_value(v.clone()).map_err(|e| format!("\"ladder\": {e}"))?;
@@ -1524,8 +1178,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
         }
     }
     if let Some(v) = raw.get("subagents") {
-        cfg.subagents =
-            serde_json::from_value(v.clone()).map_err(|e| format!("\"subagents\": {e}"))?;
+        cfg.subagents = serde_json::from_value(v.clone()).map_err(|e| format!("\"subagents\": {e}"))?;
         if cfg.subagents.max_parallel == Some(0) {
             return Err("\"subagents\": maxParallel must be at least 1".into());
         }
@@ -1543,9 +1196,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
         }
     }
     if let Some(v) = raw.get("renamed") {
-        cfg.renamed = serde_json::from_value(v.clone()).map_err(|e| {
-            format!("\"renamed\": {e} — an object of old instance names and the names they became")
-        })?;
+        cfg.renamed = serde_json::from_value(v.clone()).map_err(|e| format!("\"renamed\": {e} — an object of old instance names and the names they became"))?;
     }
     Ok(cfg)
 }
@@ -1574,57 +1225,19 @@ mod tests {
         .unwrap();
         let reg = Registry::resolve(&cfg, &env);
         let a = reg.get("anthropic").unwrap();
-        assert_eq!(
-            (a.api_key.as_str(), a.base_url.as_str()),
-            ("sk-test", "http://127.0.0.1:9")
-        );
+        assert_eq!((a.api_key.as_str(), a.base_url.as_str()), ("sk-test", "http://127.0.0.1:9"));
         let w = reg.get("anthropic:work").unwrap();
-        assert_eq!(
-            (w.api_key.as_str(), w.base_url.as_str()),
-            ("sk-work", ANTHROPIC_API_URL),
-            "the conventional base URL is the default instance's"
-        );
+        assert_eq!((w.api_key.as_str(), w.base_url.as_str()), ("sk-work", ANTHROPIC_API_URL), "the conventional base URL is the default instance's");
         assert!(!format!("{w:?}").contains("sk-work"), "a key never prints");
-        assert_eq!(
-            reg.parse_model("anthropic:work/claude-x").unwrap(),
-            ModelRef {
-                instance: "anthropic:work".into(),
-                model: "claude-x".into()
-            }
-        );
+        assert_eq!(reg.parse_model("anthropic:work/claude-x").unwrap(), ModelRef { instance: "anthropic:work".into(), model: "claude-x".into() });
         assert_eq!(reg.parse_model("claude-x").unwrap().instance, "anthropic");
-        assert_eq!(
-            reg.parse_model("router/some/model").unwrap(),
-            ModelRef {
-                instance: "anthropic".into(),
-                model: "router/some/model".into()
-            }
-        );
+        assert_eq!(reg.parse_model("router/some/model").unwrap(), ModelRef { instance: "anthropic".into(), model: "router/some/model".into() });
         assert!(reg.parse_model("anthropic/").is_err());
-        assert!(
-            reg.get("nope")
-                .unwrap_err()
-                .contains("anthropic, anthropic:work, claude, codex, openai")
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"instances": {"x": {"kind": "martian"}}}))
-                .is_err()
-        );
+        assert!(reg.get("nope").unwrap_err().contains("anthropic, anthropic:work, claude, codex, openai"));
+        assert!(from_config_json(&serde_json::json!({"instances": {"x": {"kind": "martian"}}})).is_err());
         // R-TOOL-2: config can pin a toolset, and only one that exists.
-        assert_eq!(
-            Registry::resolve(
-                &from_config_json(&serde_json::json!({"toolset": "grok"})).unwrap(),
-                &env
-            )
-            .toolset
-            .as_deref(),
-            Some("grok")
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"toolset": "vim"}))
-                .unwrap_err()
-                .contains("claude, gpt, grok")
-        );
+        assert_eq!(Registry::resolve(&from_config_json(&serde_json::json!({"toolset": "grok"})).unwrap(), &env).toolset.as_deref(), Some("grok"));
+        assert!(from_config_json(&serde_json::json!({"toolset": "vim"})).unwrap_err().contains("claude, gpt, grok"));
     }
 
     #[test]
@@ -1635,33 +1248,11 @@ mod tests {
         }))
         .unwrap();
         let reg = Registry::resolve(&cfg, &env);
-        assert_eq!(
-            reg.current("claude:a"),
-            "claude:job",
-            "followed through a later rename"
-        );
-        assert_eq!(
-            reg.current("claude:work"),
-            "claude:work",
-            "a name an instance has is never an old one"
-        );
-        assert_eq!(
-            (reg.current("nope"), reg.current("loop:x")),
-            ("nope".into(), "loop:x".into()),
-            "nothing to follow, or a loop, is the name as it was"
-        );
-        assert_eq!(
-            reg.read_model("claude:a/opus").unwrap(),
-            Asked::Exact(ModelRef {
-                instance: "claude:job".into(),
-                model: "opus".into()
-            })
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"renamed": ["claude:a"]}))
-                .unwrap_err()
-                .contains("\"renamed\"")
-        );
+        assert_eq!(reg.current("claude:a"), "claude:job", "followed through a later rename");
+        assert_eq!(reg.current("claude:work"), "claude:work", "a name an instance has is never an old one");
+        assert_eq!((reg.current("nope"), reg.current("loop:x")), ("nope".into(), "loop:x".into()), "nothing to follow, or a loop, is the name as it was");
+        assert_eq!(reg.read_model("claude:a/opus").unwrap(), Asked::Exact(ModelRef { instance: "claude:job".into(), model: "opus".into() }));
+        assert!(from_config_json(&serde_json::json!({"renamed": ["claude:a"]})).unwrap_err().contains("\"renamed\""));
     }
 
     #[test]
@@ -1676,132 +1267,40 @@ mod tests {
         .unwrap();
         let reg = Registry::resolve(&cfg, &env);
         let o = reg.get("openai").unwrap();
-        assert_eq!(
-            (
-                o.provider.as_str(),
-                o.api_key.as_str(),
-                o.base_url.as_str(),
-                o.wire_api
-            ),
-            (
-                "openai",
-                "sk-openai",
-                "http://127.0.0.1:8/v1",
-                WireApi::OpenaiResponses
-            )
-        );
+        assert_eq!((o.provider.as_str(), o.api_key.as_str(), o.base_url.as_str(), o.wire_api), ("openai", "sk-openai", "http://127.0.0.1:8/v1", WireApi::OpenaiResponses));
         let w = reg.get("openai:work").unwrap();
-        assert_eq!(
-            (w.api_key.as_str(), w.base_url.as_str(), w.effort),
-            ("sk-work", "https://gw.example/v1", Some(Effort::High)),
-            "OPENAI_BASE_URL is the default instance's only"
-        );
+        assert_eq!((w.api_key.as_str(), w.base_url.as_str(), w.effort), ("sk-work", "https://gw.example/v1", Some(Effort::High)), "OPENAI_BASE_URL is the default instance's only");
         let x = reg.get("xai").unwrap();
-        assert_eq!(
-            (
-                x.provider.as_str(),
-                x.api_key_env.as_str(),
-                x.base_url.as_str(),
-                x.wire_api
-            ),
-            ("xai", "XAI_API_KEY", XAI_API_URL, WireApi::ChatCompletions)
-        );
+        assert_eq!((x.provider.as_str(), x.api_key_env.as_str(), x.base_url.as_str(), x.wire_api), ("xai", "XAI_API_KEY", XAI_API_URL, WireApi::ChatCompletions));
         assert!(x.missing_key().unwrap().contains("set XAI_API_KEY"));
         assert_eq!(reg.get("openrouter").unwrap().base_url, OPENROUTER_API_URL);
         let l = reg.get("local").unwrap();
-        assert_eq!(
-            (l.auth.clone(), l.provider.as_str(), l.missing_key()),
-            (Auth::Keyless, "openai-compatible", None)
-        );
+        assert_eq!((l.auth.clone(), l.provider.as_str(), l.missing_key()), (Auth::Keyless, "openai-compatible", None));
         assert_eq!(reg.get("vivgrid").unwrap().provider, "vivgrid");
         let g = reg.get("grok:team").unwrap();
-        assert_eq!(
-            g.auth,
-            Auth::OAuth {
-                issuer: "http://127.0.0.1:7".into(),
-                client_id: Some("gruntas-test".into()),
-                scope: "openid offline_access".into()
-            }
-        );
-        assert_eq!(
-            g.missing_key(),
-            None,
-            "an OAuth instance's credential is the login's to check"
-        );
-        assert_eq!(
-            reg.get("supergrok").unwrap().auth,
-            Auth::OAuth {
-                issuer: XAI_ISSUER.into(),
-                client_id: None,
-                scope: "openid offline_access".into()
-            }
-        );
+        assert_eq!(g.auth, Auth::OAuth { issuer: "http://127.0.0.1:7".into(), client_id: Some("gruntas-test".into()), scope: "openid offline_access".into() });
+        assert_eq!(g.missing_key(), None, "an OAuth instance's credential is the login's to check");
+        assert_eq!(reg.get("supergrok").unwrap().auth, Auth::OAuth { issuer: XAI_ISSUER.into(), client_id: None, scope: "openid offline_access".into() });
         // The catalog picks the wire API among the ones the instance speaks,
         // unless the definition pins one.
-        assert_eq!(
-            o.wire_for(Some(WireApi::ChatCompletions)),
-            WireApi::ChatCompletions
-        );
-        assert_eq!(
-            o.wire_for(Some(WireApi::AnthropicMessages)),
-            WireApi::OpenaiResponses
-        );
+        assert_eq!(o.wire_for(Some(WireApi::ChatCompletions)), WireApi::ChatCompletions);
+        assert_eq!(o.wire_for(Some(WireApi::AnthropicMessages)), WireApi::OpenaiResponses);
         assert_eq!(o.wire_for(None), WireApi::OpenaiResponses);
-        assert_eq!(
-            x.wire_for(Some(WireApi::OpenaiResponses)),
-            WireApi::ChatCompletions
-        );
-        assert_eq!(
-            reg.get("pinned")
-                .unwrap()
-                .wire_for(Some(WireApi::OpenaiResponses)),
-            WireApi::ChatCompletions
-        );
+        assert_eq!(x.wire_for(Some(WireApi::OpenaiResponses)), WireApi::ChatCompletions);
+        assert_eq!(reg.get("pinned").unwrap().wire_for(Some(WireApi::OpenaiResponses)), WireApi::ChatCompletions);
         // A compatible server is Chat Completions whatever a catalog entry
         // says, unless its definition names the Responses API.
-        assert_eq!(
-            reg.get("vivgrid")
-                .unwrap()
-                .wire_for(Some(WireApi::OpenaiResponses)),
-            WireApi::ChatCompletions
-        );
+        assert_eq!(reg.get("vivgrid").unwrap().wire_for(Some(WireApi::OpenaiResponses)), WireApi::ChatCompletions);
         let responses = Registry::resolve(&from_config_json(&serde_json::json!({"instances": {"r": {"kind": "openai-compatible", "baseUrl": "http://x/v1", "wireApi": "openai-responses"}}})).unwrap(), &env);
-        assert_eq!(
-            responses
-                .get("r")
-                .unwrap()
-                .wire_for(Some(WireApi::ChatCompletions)),
-            WireApi::OpenaiResponses
-        );
+        assert_eq!(responses.get("r").unwrap().wire_for(Some(WireApi::ChatCompletions)), WireApi::OpenaiResponses);
         // Models: an instance by name, a bare id by its family.
-        assert_eq!(
-            reg.parse_model("openai/gpt-5.4").unwrap(),
-            ModelRef {
-                instance: "openai".into(),
-                model: "gpt-5.4".into()
-            }
-        );
-        assert_eq!(
-            reg.parse_model("openrouter/x-ai/grok-4").unwrap(),
-            ModelRef {
-                instance: "openrouter".into(),
-                model: "x-ai/grok-4".into()
-            }
-        );
+        assert_eq!(reg.parse_model("openai/gpt-5.4").unwrap(), ModelRef { instance: "openai".into(), model: "gpt-5.4".into() });
+        assert_eq!(reg.parse_model("openrouter/x-ai/grok-4").unwrap(), ModelRef { instance: "openrouter".into(), model: "x-ai/grok-4".into() });
         assert_eq!(reg.parse_model("gpt-5.4").unwrap().instance, "openai");
         assert_eq!(reg.parse_model("o3").unwrap().instance, "openai");
         assert_eq!(reg.parse_model("grok-4.7").unwrap().instance, "xai");
-        assert_eq!(
-            reg.parse_model("supergrok/grok-4.7").unwrap().instance,
-            "supergrok"
-        );
-        assert!(
-            from_config_json(
-                &serde_json::json!({"instances": {"x": {"kind": "openai-compatible"}}})
-            )
-            .is_err(),
-            "a compatible server needs its base URL"
-        );
+        assert_eq!(reg.parse_model("supergrok/grok-4.7").unwrap().instance, "supergrok");
+        assert!(from_config_json(&serde_json::json!({"instances": {"x": {"kind": "openai-compatible"}}})).is_err(), "a compatible server needs its base URL");
     }
 
     #[test]
@@ -1819,63 +1318,16 @@ mod tests {
         let reg = Registry::resolve(&cfg, &env);
         let d = reg.get("claude").unwrap();
         let b = d.backend.as_ref().unwrap();
-        assert_eq!(
-            (d.kind, d.provider.as_str(), d.wire_api, d.auth.clone()),
-            (
-                "claude-code",
-                "anthropic",
-                WireApi::ClaudeCode,
-                Auth::Vendor
-            )
-        );
-        assert_eq!(
-            (
-                b.binary.as_str(),
-                b.config_dir.as_deref(),
-                b.home.as_deref()
-            ),
-            (
-                "claude",
-                None,
-                Some(std::path::Path::new("/home/p/.claude"))
-            ),
-            "the default account is Claude Code's own"
-        );
+        assert_eq!((d.kind, d.provider.as_str(), d.wire_api, d.auth.clone()), ("claude-code", "anthropic", WireApi::ClaudeCode, Auth::Vendor));
+        assert_eq!((b.binary.as_str(), b.config_dir.as_deref(), b.home.as_deref()), ("claude", None, Some(std::path::Path::new("/home/p/.claude"))), "the default account is Claude Code's own");
         assert_eq!(b.path, None, "not on this PATH");
         assert_eq!(d.missing_key(), None, "its login is Claude Code's to check");
         let w = reg.get("claude:work").unwrap().backend.clone().unwrap();
-        assert_eq!(
-            (w.config_dir.as_deref(), w.home.as_deref()),
-            (
-                Some(std::path::Path::new("/cfg/work")),
-                Some(std::path::Path::new("/cfg/work"))
-            )
-        );
-        assert_eq!(
-            (w.env["ANTHROPIC_BASE_URL"].as_str(), w.args.clone()),
-            (
-                "https://router.example",
-                vec!["--add-dir".to_string(), "/x".to_string()]
-            ),
-            "a router is the same mechanism"
-        );
-        assert_eq!(
-            reg.get("claude:mine")
-                .unwrap()
-                .backend
-                .as_ref()
-                .unwrap()
-                .binary,
-            "/opt/claude/bin/claude"
-        );
+        assert_eq!((w.config_dir.as_deref(), w.home.as_deref()), (Some(std::path::Path::new("/cfg/work")), Some(std::path::Path::new("/cfg/work"))));
+        assert_eq!((w.env["ANTHROPIC_BASE_URL"].as_str(), w.args.clone()), ("https://router.example", vec!["--add-dir".to_string(), "/x".to_string()]), "a router is the same mechanism");
+        assert_eq!(reg.get("claude:mine").unwrap().backend.as_ref().unwrap().binary, "/opt/claude/bin/claude");
         // A router: its base URL in env, its key named, never written.
-        let env2 = |k: &str| {
-            if k == "ROUTER_KEY" {
-                "sk-or-test".to_string()
-            } else {
-                env(k)
-            }
-        };
+        let env2 = |k: &str| if k == "ROUTER_KEY" { "sk-or-test".to_string() } else { env(k) };
         let r = Registry::resolve(
             &from_config_json(&serde_json::json!({"instances": {
                 "claude:router": {"kind": "claude-code", "env": {"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}, "apiKeyEnv": "ROUTER_KEY"},
@@ -1886,60 +1338,20 @@ mod tests {
             &env2,
         );
         let router = r.get("claude:router").unwrap();
-        assert_eq!(
-            router.backend.as_ref().unwrap().key,
-            Some(("ANTHROPIC_AUTH_TOKEN".to_string(), "sk-or-test".to_string())),
-            "a router's bearer token"
-        );
-        assert_eq!(
-            r.get("claude:console")
-                .unwrap()
-                .backend
-                .as_ref()
-                .unwrap()
-                .key
-                .as_ref()
-                .unwrap()
-                .0,
-            "ANTHROPIC_API_KEY"
-        );
-        assert!(
-            !format!("{router:?} {:?}", router.backend).contains("sk-or-test"),
-            "a key never prints"
-        );
-        assert!(
-            r.get("claude:unset")
-                .unwrap()
-                .missing_key()
-                .unwrap()
-                .contains("set NOT_SET")
-        );
-        assert_eq!(
-            r.get("claude").unwrap().missing_key(),
-            None,
-            "Claude Code's own login needs no key"
-        );
+        assert_eq!(router.backend.as_ref().unwrap().key, Some(("ANTHROPIC_AUTH_TOKEN".to_string(), "sk-or-test".to_string())), "a router's bearer token");
+        assert_eq!(r.get("claude:console").unwrap().backend.as_ref().unwrap().key.as_ref().unwrap().0, "ANTHROPIC_API_KEY");
+        assert!(!format!("{router:?} {:?}", router.backend).contains("sk-or-test"), "a key never prints");
+        assert!(r.get("claude:unset").unwrap().missing_key().unwrap().contains("set NOT_SET"));
+        assert_eq!(r.get("claude").unwrap().missing_key(), None, "Claude Code's own login needs no key");
         let e = from_config_json(&serde_json::json!({"instances": {"claude:x": {"kind": "claude-code", "env": {"CLAUDE_CONFIG_DIR": "/elsewhere"}}}})).unwrap_err();
         assert!(e.contains("configDir"), "{e}");
-        assert_eq!(
-            reg.parse_model("claude:work/sonnet").unwrap(),
-            ModelRef {
-                instance: "claude:work".into(),
-                model: "sonnet".into()
-            }
-        );
+        assert_eq!(reg.parse_model("claude:work/sonnet").unwrap(), ModelRef { instance: "claude:work".into(), model: "sonnet".into() });
         assert_eq!(reg.parse_model("claude/haiku").unwrap().instance, "claude");
-        assert_eq!(
-            reg.parse_model("claude-sonnet-4-6").unwrap().instance,
-            "anthropic",
-            "a bare Claude id is still the API's"
-        );
+        assert_eq!(reg.parse_model("claude-sonnet-4-6").unwrap().instance, "anthropic", "a bare Claude id is still the API's");
         let sh = find_binary("sh", &std::env::var("PATH").unwrap_or_default());
-        assert!(
-            sh.is_some_and(|p| p.is_absolute()),
-            "a name is found on PATH"
-        );
+        assert!(sh.is_some_and(|p| p.is_absolute()), "a name is found on PATH");
     }
+
 
     #[test]
     fn r_inst_1_a_codex_instance_is_a_binary_a_home_an_environment_and_arguments() {
@@ -1957,98 +1369,29 @@ mod tests {
         let reg = Registry::resolve(&cfg, &env);
         let d = reg.get("codex").unwrap();
         let b = d.backend.as_ref().unwrap();
-        assert_eq!(
-            (d.kind, d.provider.as_str(), d.wire_api, d.auth.clone()),
-            (
-                "codex-app-server",
-                "openai",
-                WireApi::CodexAppServer,
-                Auth::Vendor
-            )
-        );
-        assert_eq!(
-            (
-                b.binary.as_str(),
-                b.config_dir.as_deref(),
-                b.home.as_deref()
-            ),
-            ("codex", None, Some(std::path::Path::new("/home/p/.codex"))),
-            "the default account is Codex's own"
-        );
+        assert_eq!((d.kind, d.provider.as_str(), d.wire_api, d.auth.clone()), ("codex-app-server", "openai", WireApi::CodexAppServer, Auth::Vendor));
+        assert_eq!((b.binary.as_str(), b.config_dir.as_deref(), b.home.as_deref()), ("codex", None, Some(std::path::Path::new("/home/p/.codex"))), "the default account is Codex's own");
         assert_eq!(b.path, None, "not on this PATH");
         assert_eq!(d.missing_key(), None, "its login is Codex's to check");
-        let (t, p) = (
-            reg.get("codex:team").unwrap().backend.clone().unwrap(),
-            reg.get("codex:personal").unwrap().backend.clone().unwrap(),
-        );
-        assert_eq!(
-            (t.config_dir.as_deref(), t.home.as_deref()),
-            (
-                Some(std::path::Path::new("/data/codex-team")),
-                Some(std::path::Path::new("/data/codex-team"))
-            )
-        );
+        let (t, p) = (reg.get("codex:team").unwrap().backend.clone().unwrap(), reg.get("codex:personal").unwrap().backend.clone().unwrap());
+        assert_eq!((t.config_dir.as_deref(), t.home.as_deref()), (Some(std::path::Path::new("/data/codex-team")), Some(std::path::Path::new("/data/codex-team"))));
         assert_ne!(t.home, p.home, "two accounts, two homes");
-        assert_eq!(
-            t.shared_home.as_deref(),
-            Some(std::path::Path::new("/home/p/.codex")),
-            "the person's own home is the account's to protect too"
-        );
-        assert_eq!(
-            b.shared_home, None,
-            "the default instance's home is the person's own"
-        );
+        assert_eq!(t.shared_home.as_deref(), Some(std::path::Path::new("/home/p/.codex")), "the person's own home is the account's to protect too");
+        assert_eq!(b.shared_home, None, "the default instance's home is the person's own");
         assert_eq!(p.binary, "/opt/codex/bin/codex");
         let r = reg.get("codex:router").unwrap().backend.clone().unwrap();
-        assert_eq!(
-            (r.args.join(" "), r.env["RUST_LOG"].as_str()),
-            ("-c model_provider=openrouter".to_string(), "warn"),
-            "a router is the same mechanism"
-        );
-        assert_eq!(
-            r.key,
-            Some(("OPENROUTER_API_KEY".to_string(), String::new())),
-            "its key, under the name its provider reads"
-        );
+        assert_eq!((r.args.join(" "), r.env["RUST_LOG"].as_str()), ("-c model_provider=openrouter".to_string(), "warn"), "a router is the same mechanism");
+        assert_eq!(r.key, Some(("OPENROUTER_API_KEY".to_string(), String::new())), "its key, under the name its provider reads");
         // CODEX_HOME from the environment is the default instance's home.
-        let with_home = |k: &str| {
-            if k == "CODEX_HOME" {
-                "/elsewhere/codex".to_string()
-            } else {
-                env(k)
-            }
-        };
-        assert_eq!(
-            Registry::resolve(&InstancesConfig::default(), &with_home)
-                .get("codex")
-                .unwrap()
-                .backend
-                .as_ref()
-                .unwrap()
-                .home
-                .as_deref(),
-            Some(std::path::Path::new("/elsewhere/codex"))
-        );
+        let with_home = |k: &str| if k == "CODEX_HOME" { "/elsewhere/codex".to_string() } else { env(k) };
+        assert_eq!(Registry::resolve(&InstancesConfig::default(), &with_home).get("codex").unwrap().backend.as_ref().unwrap().home.as_deref(), Some(std::path::Path::new("/elsewhere/codex")));
         let e = from_config_json(&serde_json::json!({"instances": {"codex:x": {"kind": "codex-app-server", "env": {"CODEX_HOME": "/elsewhere"}}}})).unwrap_err();
         assert!(e.contains("codexHome"), "{e}");
-        assert_eq!(
-            reg.parse_model("codex:team/gpt-5.5").unwrap(),
-            ModelRef {
-                instance: "codex:team".into(),
-                model: "gpt-5.5".into()
-            }
-        );
+        assert_eq!(reg.parse_model("codex:team/gpt-5.5").unwrap(), ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() });
         assert_eq!(reg.parse_model("codex/gpt-5.5").unwrap().instance, "codex");
-        assert_eq!(
-            reg.parse_model("gpt-5.5").unwrap().instance,
-            "openai",
-            "a bare GPT id is still the API's"
-        );
+        assert_eq!(reg.parse_model("gpt-5.5").unwrap().instance, "openai", "a bare GPT id is still the API's");
         let sh = find_binary("sh", &std::env::var("PATH").unwrap_or_default());
-        assert!(
-            sh.is_some_and(|p| p.is_absolute()),
-            "a name is found on PATH"
-        );
+        assert!(sh.is_some_and(|p| p.is_absolute()), "a name is found on PATH");
     }
 
     #[test]
@@ -2064,85 +1407,24 @@ mod tests {
             .unwrap(),
             &env,
         );
-        let names = |m: Option<&str>| {
-            reg.candidates(m)
-                .iter()
-                .map(|i| i.name.clone())
-                .collect::<Vec<_>>()
-        };
+        let names = |m: Option<&str>| reg.candidates(m).iter().map(|i| i.name.clone()).collect::<Vec<_>>();
         // Only Claude Code and Codex accounts run a turn (D4): an instance
         // gruntas would run itself is never a candidate.
         let claude = ["claude", "claude:work"];
         assert_eq!(names(Some("sonnet")), claude);
         assert_eq!(names(Some("claude-sonnet-4-6")), claude);
-        assert_eq!(
-            names(Some("router/some/model")),
-            claude,
-            "an id with a / of its own is Claude's line, as it always was"
-        );
+        assert_eq!(names(Some("router/some/model")), claude, "an id with a / of its own is Claude's line, as it always was");
         assert_eq!(names(Some("gpt-5.5")), ["codex", "codex:team"]);
         assert_eq!(names(Some("o3")), ["codex", "codex:team"]);
-        assert!(
-            names(Some("grok-4.7")).is_empty(),
-            "a Grok runs on the Codex account that names it"
-        );
+        assert!(names(Some("grok-4.7")).is_empty(), "a Grok runs on the Codex account that names it");
         // With no id, every account with a default model.
-        assert_eq!(
-            names(None),
-            ["claude", "claude:work", "codex", "codex:team"]
-        );
+        assert_eq!(names(None), ["claude", "claude:work", "codex", "codex:team"]);
         // What each is, in a person's words.
-        let labels: Vec<&str> = [
-            "anthropic",
-            "claude",
-            "openai",
-            "codex",
-            "xai",
-            "supergrok",
-            "openrouter",
-            "router",
-        ]
-        .iter()
-        .map(|n| kind_label(reg.get(n).unwrap().kind))
-        .collect();
-        assert_eq!(
-            labels,
-            [
-                "Anthropic API key",
-                "Claude subscription",
-                "OpenAI API key",
-                "ChatGPT subscription",
-                "xAI API key",
-                "SuperGrok",
-                "OpenRouter",
-                "OpenAI-compatible"
-            ]
-        );
-        assert_eq!(
-            InstanceKind::XaiOauth {
-                base_url: None,
-                issuer: None,
-                client_id: None,
-                scope: None,
-                effort: None
-            }
-            .label(),
-            "SuperGrok"
-        );
+        let labels: Vec<&str> = ["anthropic", "claude", "openai", "codex", "xai", "supergrok", "openrouter", "router"].iter().map(|n| kind_label(reg.get(n).unwrap().kind)).collect();
+        assert_eq!(labels, ["Anthropic API key", "Claude subscription", "OpenAI API key", "ChatGPT subscription", "xAI API key", "SuperGrok", "OpenRouter", "OpenAI-compatible"]);
+        assert_eq!(InstanceKind::XaiOauth { base_url: None, issuer: None, client_id: None, scope: None, effort: None }.label(), "SuperGrok");
         // How each is connected: the vendor, the method, and a named one's suffix.
-        let connect: Vec<Option<String>> = [
-            "anthropic",
-            "claude",
-            "claude:work",
-            "codex:team",
-            "openai",
-            "grok:team",
-            "xai",
-            "router",
-        ]
-        .iter()
-        .map(|n| Some(crate::connect::connect_command(n, reg.get(n).unwrap().kind)))
-        .collect();
+        let connect: Vec<Option<String>> = ["anthropic", "claude", "claude:work", "codex:team", "openai", "grok:team", "xai", "router"].iter().map(|n| Some(crate::connect::connect_command(n, reg.get(n).unwrap().kind))).collect();
         assert_eq!(
             connect,
             [
@@ -2161,344 +1443,99 @@ mod tests {
         // Claude Code takes an alias as it is; the API takes the newest of
         // its family the catalog lists.
         let listed = |p: &str| -> Vec<crate::catalog::Listed> {
-            let m = |id: &str, released: &str| crate::catalog::Listed {
-                id: id.into(),
-                family: "claude-sonnet".into(),
-                released: released.into(),
-                output_price: None,
-                agentic: true,
-            };
-            if p == "anthropic" {
-                vec![
-                    m("claude-sonnet-4-6", "2026-02-17"),
-                    m("claude-sonnet-5", "2026-08-01"),
-                ]
-            } else {
-                Vec::new()
-            }
+            let m = |id: &str, released: &str| crate::catalog::Listed { id: id.into(), family: "claude-sonnet".into(), released: released.into(), output_price: None, agentic: true };
+            if p == "anthropic" { vec![m("claude-sonnet-4-6", "2026-02-17"), m("claude-sonnet-5", "2026-08-01")] } else { Vec::new() }
         };
-        let (api, cc, gpt) = (
-            reg.get("anthropic").unwrap(),
-            reg.get("claude").unwrap(),
-            reg.get("codex").unwrap(),
-        );
+        let (api, cc, gpt) = (reg.get("anthropic").unwrap(), reg.get("claude").unwrap(), reg.get("codex").unwrap());
         assert_eq!(reg.model_on(cc, Some("Sonnet"), &listed).unwrap(), "sonnet");
-        assert_eq!(
-            reg.model_on(api, Some("Sonnet"), &listed).unwrap(),
-            "claude-sonnet-5"
-        );
-        assert!(
-            reg.model_on(api, Some("sonnet"), &|_| Vec::new())
-                .unwrap_err()
-                .contains("gruntas pricing refresh")
-        );
-        assert_eq!(
-            reg.model_on(api, Some("claude-sonnet-4-6"), &listed)
-                .unwrap(),
-            "claude-sonnet-4-6"
-        );
-        assert_eq!(
-            (
-                reg.model_on(api, None, &listed).unwrap(),
-                reg.model_on(cc, None, &listed).unwrap(),
-                reg.model_on(gpt, None, &listed).unwrap()
-            ),
-            (
-                DEFAULT_MODEL.to_string(),
-                DEFAULT_MODEL.to_string(),
-                "gpt-5.5".to_string()
-            )
-        );
+        assert_eq!(reg.model_on(api, Some("Sonnet"), &listed).unwrap(), "claude-sonnet-5");
+        assert!(reg.model_on(api, Some("sonnet"), &|_| Vec::new()).unwrap_err().contains("gruntas pricing refresh"));
+        assert_eq!(reg.model_on(api, Some("claude-sonnet-4-6"), &listed).unwrap(), "claude-sonnet-4-6");
+        assert_eq!((reg.model_on(api, None, &listed).unwrap(), reg.model_on(cc, None, &listed).unwrap(), reg.model_on(gpt, None, &listed).unwrap()), (DEFAULT_MODEL.to_string(), DEFAULT_MODEL.to_string(), "gpt-5.5".to_string()));
         // An explicit instance is read as it is, never offered elsewhere.
-        assert_eq!(
-            reg.read_model("anthropic/claude-opus-5-5").unwrap(),
-            Asked::Exact(ModelRef {
-                instance: "anthropic".into(),
-                model: "claude-opus-5-5".into()
-            })
-        );
-        assert_eq!(
-            reg.read_model(" sonnet ").unwrap(),
-            Asked::Bare("sonnet".into())
-        );
+        assert_eq!(reg.read_model("anthropic/claude-opus-5-5").unwrap(), Asked::Exact(ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() }));
+        assert_eq!(reg.read_model(" sonnet ").unwrap(), Asked::Bare("sonnet".into()));
     }
 
     #[test]
     fn r_sub_2_subagents_config_is_read_and_a_zero_fan_out_refused() {
-        let cfg = from_config_json(
-            &serde_json::json!({"subagents": {"maxParallel": 2, "model": "inherit"}}),
-        )
-        .unwrap();
-        assert_eq!(
-            (cfg.subagents.max_parallel(), cfg.subagents.model.as_deref()),
-            (2, Some("inherit"))
-        );
-        assert_eq!(
-            from_config_json(&serde_json::json!({}))
-                .unwrap()
-                .subagents
-                .max_parallel(),
-            crate::children::MAX_PARALLEL
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"subagents": {"maxParallel": 0}}))
-                .unwrap_err()
-                .contains("at least 1")
-        );
-        assert_eq!(
-            from_config_json(&serde_json::json!({"subagents": {"maxHost": 2}}))
-                .unwrap()
-                .subagents
-                .max_host(),
-            2
-        );
-        let default = from_config_json(&serde_json::json!({}))
-            .unwrap()
-            .subagents
-            .max_host();
+        let cfg = from_config_json(&serde_json::json!({"subagents": {"maxParallel": 2, "model": "inherit"}})).unwrap();
+        assert_eq!((cfg.subagents.max_parallel(), cfg.subagents.model.as_deref()), (2, Some("inherit")));
+        assert_eq!(from_config_json(&serde_json::json!({})).unwrap().subagents.max_parallel(), crate::children::MAX_PARALLEL);
+        assert!(from_config_json(&serde_json::json!({"subagents": {"maxParallel": 0}})).unwrap_err().contains("at least 1"));
+        assert_eq!(from_config_json(&serde_json::json!({"subagents": {"maxHost": 2}})).unwrap().subagents.max_host(), 2);
+        let default = from_config_json(&serde_json::json!({})).unwrap().subagents.max_host();
         assert!((4..=64).contains(&default), "{default}");
         let err = from_config_json(&serde_json::json!({"subagents": {"maxHost": 0}})).unwrap_err();
-        assert!(
-            err.contains("maxHost") && err.contains("at least 1"),
-            "{err}"
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"subagents": {"maxParalel": 2}}))
-                .unwrap_err()
-                .contains("subagents"),
-            "a typo is named"
-        );
+        assert!(err.contains("maxHost") && err.contains("at least 1"), "{err}");
+        assert!(from_config_json(&serde_json::json!({"subagents": {"maxParalel": 2}})).unwrap_err().contains("subagents"), "a typo is named");
     }
 
     #[test]
     fn wt5_worktrees_seed_is_read_and_checked() {
-        assert_eq!(
-            from_config_json(&serde_json::json!({}))
-                .unwrap()
-                .worktrees
-                .seed(),
-            ["target", "node_modules"]
-        );
-        let cfg =
-            from_config_json(&serde_json::json!({"worktrees": {"seed": ["target", ".venv"]}}))
-                .unwrap();
-        assert_eq!(
-            Registry::resolve(&cfg, &env).worktrees.seed(),
-            ["target", ".venv"]
-        );
-        assert_eq!(
-            from_config_json(&serde_json::json!({"worktrees": {"seed": []}}))
-                .unwrap()
-                .worktrees
-                .seed(),
-            Vec::<String>::new()
-        );
-        let typo =
-            from_config_json(&serde_json::json!({"worktrees": {"sead": ["target"]}})).unwrap_err();
-        assert!(
-            typo.contains("\"worktrees\"") && typo.contains("sead"),
-            "a typo is named: {typo}"
-        );
+        assert_eq!(from_config_json(&serde_json::json!({})).unwrap().worktrees.seed(), ["target", "node_modules"]);
+        let cfg = from_config_json(&serde_json::json!({"worktrees": {"seed": ["target", ".venv"]}})).unwrap();
+        assert_eq!(Registry::resolve(&cfg, &env).worktrees.seed(), ["target", ".venv"]);
+        assert_eq!(from_config_json(&serde_json::json!({"worktrees": {"seed": []}})).unwrap().worktrees.seed(), Vec::<String>::new());
+        let typo = from_config_json(&serde_json::json!({"worktrees": {"sead": ["target"]}})).unwrap_err();
+        assert!(typo.contains("\"worktrees\"") && typo.contains("sead"), "a typo is named: {typo}");
         for bad in ["", ".", "..", ".git", "a/b", "../x", "/abs", "a\\b"] {
-            let e =
-                from_config_json(&serde_json::json!({"worktrees": {"seed": [bad]}})).unwrap_err();
-            assert!(
-                e.contains("\"worktrees\"") && e.contains(&format!("{bad:?}")),
-                "{bad:?}: {e}"
-            );
+            let e = from_config_json(&serde_json::json!({"worktrees": {"seed": [bad]}})).unwrap_err();
+            assert!(e.contains("\"worktrees\"") && e.contains(&format!("{bad:?}")), "{bad:?}: {e}");
         }
     }
 
     #[test]
     fn wt8_worktrees_setup_is_read_and_its_timeout_checked() {
-        let cfg = from_config_json(
-            &serde_json::json!({"worktrees": {"setup": "npm ci", "setupTimeout": 30}}),
-        )
-        .unwrap();
-        assert_eq!(
-            (cfg.worktrees.setup(), cfg.worktrees.setup_timeout()),
-            (Some("npm ci"), std::time::Duration::from_secs(30))
-        );
+        let cfg = from_config_json(&serde_json::json!({"worktrees": {"setup": "npm ci", "setupTimeout": 30}})).unwrap();
+        assert_eq!((cfg.worktrees.setup(), cfg.worktrees.setup_timeout()), (Some("npm ci"), std::time::Duration::from_secs(30)));
         let none = from_config_json(&serde_json::json!({"worktrees": {"setup": "  "}})).unwrap();
-        assert_eq!(
-            (none.worktrees.setup(), none.worktrees.setup_timeout()),
-            (None, std::time::Duration::from_secs(600)),
-            "blank is none, and 600 s by default"
-        );
-        let zero =
-            from_config_json(&serde_json::json!({"worktrees": {"setup": "x", "setupTimeout": 0}}))
-                .unwrap_err();
-        assert!(
-            zero.contains("\"worktrees\"") && zero.contains("setupTimeout must be at least 1"),
-            "{zero}"
-        );
-        let typo =
-            from_config_json(&serde_json::json!({"worktrees": {"setupTimout": 5}})).unwrap_err();
-        assert!(
-            typo.contains("\"worktrees\"") && typo.contains("setupTimout"),
-            "{typo}"
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"worktrees": {"setup": 3}}))
-                .unwrap_err()
-                .contains("\"worktrees\"")
-        );
-        assert_eq!(
-            from_config_json(&serde_json::json!({"worktrees": {"default": true}}))
-                .unwrap()
-                .worktrees
-                .default,
-            Some(true)
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"worktrees": {"default": "yes"}}))
-                .unwrap_err()
-                .contains("\"worktrees\"")
-        );
+        assert_eq!((none.worktrees.setup(), none.worktrees.setup_timeout()), (None, std::time::Duration::from_secs(600)), "blank is none, and 600 s by default");
+        let zero = from_config_json(&serde_json::json!({"worktrees": {"setup": "x", "setupTimeout": 0}})).unwrap_err();
+        assert!(zero.contains("\"worktrees\"") && zero.contains("setupTimeout must be at least 1"), "{zero}");
+        let typo = from_config_json(&serde_json::json!({"worktrees": {"setupTimout": 5}})).unwrap_err();
+        assert!(typo.contains("\"worktrees\"") && typo.contains("setupTimout"), "{typo}");
+        assert!(from_config_json(&serde_json::json!({"worktrees": {"setup": 3}})).unwrap_err().contains("\"worktrees\""));
+        assert_eq!(from_config_json(&serde_json::json!({"worktrees": {"default": true}})).unwrap().worktrees.default, Some(true));
+        assert!(from_config_json(&serde_json::json!({"worktrees": {"default": "yes"}})).unwrap_err().contains("\"worktrees\""));
     }
 
     #[test]
     fn build_slots_are_read_and_zero_or_a_typo_refused() {
         let cfg = from_config_json(&serde_json::json!({"builds": {"slots": 3}})).unwrap();
         assert_eq!(cfg.builds.slots, Some(3));
-        assert_eq!(
-            from_config_json(&serde_json::json!({}))
-                .unwrap()
-                .builds
-                .slots,
-            None
-        );
+        assert_eq!(from_config_json(&serde_json::json!({})).unwrap().builds.slots, None);
         let zero = from_config_json(&serde_json::json!({"builds": {"slots": 0}})).unwrap_err();
-        assert!(
-            zero.contains("builds") && zero.contains("slots must be at least 1"),
-            "{zero}"
-        );
+        assert!(zero.contains("builds") && zero.contains("slots must be at least 1"), "{zero}");
         let typo = from_config_json(&serde_json::json!({"builds": {"slot": 2}})).unwrap_err();
-        assert!(
-            typo.contains("builds") && typo.contains("unknown field `slot`"),
-            "{typo}"
-        );
-        assert!(
-            from_config_json(&serde_json::json!({"builds": {"slots": -1}}))
-                .unwrap_err()
-                .contains("builds")
-        );
+        assert!(typo.contains("builds") && typo.contains("unknown field `slot`"), "{typo}");
+        assert!(from_config_json(&serde_json::json!({"builds": {"slots": -1}})).unwrap_err().contains("builds"));
     }
 
     #[test]
     fn r_inst_8_rollover_config_is_checked_when_it_is_read() {
         let env = |_: &str| String::new();
-        let reg = |rollover: Option<Rollover>, order: &[&str]| {
-            Registry::resolve(
-                &InstancesConfig {
-                    rollover,
-                    rollover_order: order.iter().map(|s| s.to_string()).collect(),
-                    ..Default::default()
-                },
-                &env,
-            )
-        };
-        assert!(
-            reg(None, &[]).check_rollover().is_ok(),
-            "an offer needs no order"
-        );
-        assert!(
-            reg(Some(Rollover::Auto), &[]).check_rollover().is_ok(),
-            "auto needs no order (D4)"
-        );
-        assert!(
-            reg(Some(Rollover::Auto), &["claude", "nowhere"])
-                .check_rollover()
-                .unwrap_err()
-                .contains("\"nowhere\"")
-        );
-        let r = reg(
-            Some(Rollover::Auto),
-            &[
-                "claude",
-                "anthropic/claude-opus-5-5",
-                "codex/gpt-5.5",
-                "anthropic",
-            ],
-        );
-        assert!(
-            r.check_rollover().is_ok(),
-            "an ignored entry is no failure (D5)"
-        );
+        let reg = |rollover: Option<Rollover>, order: &[&str]| Registry::resolve(&InstancesConfig { rollover, rollover_order: order.iter().map(|s| s.to_string()).collect(), ..Default::default() }, &env);
+        assert!(reg(None, &[]).check_rollover().is_ok(), "an offer needs no order");
+        assert!(reg(Some(Rollover::Auto), &[]).check_rollover().is_ok(), "auto needs no order (D4)");
+        assert!(reg(Some(Rollover::Auto), &["claude", "nowhere"]).check_rollover().unwrap_err().contains("\"nowhere\""));
+        let r = reg(Some(Rollover::Auto), &["claude", "anthropic/claude-opus-5-5", "codex/gpt-5.5", "anthropic"]);
+        assert!(r.check_rollover().is_ok(), "an ignored entry is no failure (D5)");
         let ignored = r.ignored_rollover_entries().join("\n");
-        assert!(
-            ignored.contains("\"anthropic/claude-opus-5-5\": the model")
-                && ignored.contains("\"anthropic\": a ")
-                && ignored.contains("codex/gpt-5.5"),
-            "{ignored}"
-        );
+        assert!(ignored.contains("\"anthropic/claude-opus-5-5\": the model") && ignored.contains("\"anthropic\": a ") && ignored.contains("codex/gpt-5.5"), "{ignored}");
         let data = crate::usage::Data::default();
-        let from = ModelRef {
-            instance: "claude".into(),
-            model: "sonnet".into(),
-        };
-        let names = |r: &Registry, from: &ModelRef, tried: &[String], data: &crate::usage::Data| {
-            r.rollover_candidates(from, tried, data)
-                .into_iter()
-                .map(|m| m.instance)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(&r, &from, &[], &data),
-            Vec::<String>::new(),
-            "only the first's kind, minus the session's own"
-        );
+        let from = ModelRef { instance: "claude".into(), model: "sonnet".into() };
+        let names = |r: &Registry, from: &ModelRef, tried: &[String], data: &crate::usage::Data| r.rollover_candidates(from, tried, data).into_iter().map(|m| m.instance).collect::<Vec<_>>();
+        assert_eq!(names(&r, &from, &[], &data), Vec::<String>::new(), "only the first's kind, minus the session's own");
         // A listed instance of the same kind, before or after the current one, is a candidate.
-        let cfg = InstancesConfig {
-            rollover_order: vec!["claude:b".into(), "claude".into(), "claude:a".into()],
-            instances: [
-                (
-                    "claude:a".to_string(),
-                    InstanceKind::ClaudeCode {
-                        binary: None,
-                        config_dir: None,
-                        env: BTreeMap::new(),
-                        args: Vec::new(),
-                        api_key_env: None,
-                        effort: None,
-                    },
-                ),
-                (
-                    "claude:b".to_string(),
-                    InstanceKind::ClaudeCode {
-                        binary: None,
-                        config_dir: None,
-                        env: BTreeMap::new(),
-                        args: Vec::new(),
-                        api_key_env: None,
-                        effort: None,
-                    },
-                ),
-            ]
-            .into(),
-            ..Default::default()
-        };
+        let cfg = InstancesConfig { rollover_order: vec!["claude:b".into(), "claude".into(), "claude:a".into()], instances: [("claude:a".to_string(), InstanceKind::ClaudeCode { binary: None, config_dir: None, env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None }), ("claude:b".to_string(), InstanceKind::ClaudeCode { binary: None, config_dir: None, env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None })].into(), ..Default::default() };
         let r = Registry::resolve(&cfg, &env);
         assert_eq!(names(&r, &from, &[], &data), ["claude:b", "claude:a"]);
         assert_eq!(names(&r, &from, &["claude:b".into()], &data), ["claude:a"]);
         // No order: every instance of the kind, by name; one whose saved list lacks the model is skipped.
-        let r = Registry::resolve(
-            &InstancesConfig {
-                instances: cfg.instances.clone(),
-                ..Default::default()
-            },
-            &env,
-        );
+        let r = Registry::resolve(&InstancesConfig { instances: cfg.instances.clone(), ..Default::default() }, &env);
         let mut data = crate::usage::Data::default();
-        data.instances.insert(
-            "claude:a".into(),
-            crate::usage::InstanceRecord {
-                login: "a".into(),
-                models: vec!["opus".into()],
-                seen_at_ms: 1,
-                config_home: None,
-            },
-        );
+        data.instances.insert("claude:a".into(), crate::usage::InstanceRecord { login: "a".into(), models: vec!["opus".into()], seen_at_ms: 1, config_home: None });
         assert_eq!(names(&r, &from, &[], &data), ["claude:b"]);
     }
 }

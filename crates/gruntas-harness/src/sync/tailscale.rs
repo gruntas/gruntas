@@ -70,19 +70,13 @@ pub fn socket(env: &dyn Fn(&str) -> String) -> LocalApi {
     }
     let api = env("GRUNTAS_TAILSCALE_LOCALAPI");
     if !api.is_empty() {
-        return localapi_override(&api, &env("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN"))
-            .unwrap_or_else(LocalApi::NotFound);
+        return localapi_override(&api, &env("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN")).unwrap_or_else(LocalApi::NotFound);
     }
     #[cfg(target_os = "macos")]
     {
         let home = env("HOME");
-        let containers =
-            (!home.is_empty()).then(|| Path::new(&home).join("Library/Group Containers"));
-        discover(
-            &MACOS_SOCKETS.map(PathBuf::from),
-            containers.as_deref(),
-            Path::new("/Library/Tailscale"),
-        )
+        let containers = (!home.is_empty()).then(|| Path::new(&home).join("Library/Group Containers"));
+        discover(&MACOS_SOCKETS.map(PathBuf::from), containers.as_deref(), Path::new("/Library/Tailscale"))
     }
     #[cfg(not(target_os = "macos"))]
     LocalApi::Unix(PathBuf::from(SOCKET))
@@ -97,13 +91,8 @@ fn localapi_override(v: &str, token: &str) -> Result<LocalApi, String> {
         return proof_file(Path::new(v));
     };
     // The value is not echoed: a URL can carry the token in its userinfo.
-    let bad = || {
-        "GRUNTAS_TAILSCALE_LOCALAPI must be http://127.0.0.1:<port> or the path of a sameuserproof file".to_string()
-    };
-    let (host, port) = rest
-        .trim_end_matches('/')
-        .rsplit_once(':')
-        .ok_or_else(bad)?;
+    let bad = || "GRUNTAS_TAILSCALE_LOCALAPI must be http://127.0.0.1:<port> or the path of a sameuserproof file".to_string();
+    let (host, port) = rest.trim_end_matches('/').rsplit_once(':').ok_or_else(bad)?;
     let port: u16 = port.parse().ok().filter(|p| *p != 0).ok_or_else(bad)?;
     if scheme != "http" || !matches!(host, "127.0.0.1" | "localhost") {
         return Err(bad());
@@ -111,10 +100,7 @@ fn localapi_override(v: &str, token: &str) -> Result<LocalApi, String> {
     if !valid_token(token) {
         return Err("GRUNTAS_TAILSCALE_LOCALAPI names a port, so GRUNTAS_TAILSCALE_LOCALAPI_TOKEN must hold the app's token".into());
     }
-    Ok(LocalApi::Tcp {
-        port,
-        token: token.into(),
-    })
+    Ok(LocalApi::Tcp { port, token: token.into() })
 }
 
 /// The app's token is hex; anything else would break the request line.
@@ -142,31 +128,19 @@ fn proof_file(path: &Path) -> Result<LocalApi, String> {
     let dir = path.parent().unwrap_or(Path::new("")).display();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match parse_proof_name(name) {
-        Some((port, Some(token))) => Ok(LocalApi::Tcp {
-            port,
-            token: token.into(),
-        }),
+        Some((port, Some(token))) => Ok(LocalApi::Tcp { port, token: token.into() }),
         Some((port, None)) => {
             let raw = std::fs::read_to_string(path).map_err(|e| match e.kind() {
-                std::io::ErrorKind::PermissionDenied => format!(
-                    "the Tailscale app's token in {dir} is readable by the admin group only: {e}"
-                ),
+                std::io::ErrorKind::PermissionDenied => format!("the Tailscale app's token in {dir} is readable by the admin group only: {e}"),
                 _ => format!("the Tailscale app's token in {dir} could not be read: {e}"),
             })?;
             let token = raw.trim();
             if !valid_token(token) {
-                return Err(format!(
-                    "the Tailscale app's sameuserproof file in {dir} holds no token"
-                ));
+                return Err(format!("the Tailscale app's sameuserproof file in {dir} holds no token"));
             }
-            Ok(LocalApi::Tcp {
-                port,
-                token: token.into(),
-            })
+            Ok(LocalApi::Tcp { port, token: token.into() })
         }
-        None => Err(format!(
-            "GRUNTAS_TAILSCALE_LOCALAPI names a file in {dir} that is not a sameuserproof file (sameuserproof-<port>-<token>, or sameuserproof-<port> holding the token)"
-        )),
+        None => Err(format!("GRUNTAS_TAILSCALE_LOCALAPI names a file in {dir} that is not a sameuserproof file (sameuserproof-<port>-<token>, or sameuserproof-<port> holding the token)")),
     }
 }
 
@@ -188,15 +162,10 @@ fn proof_file(path: &Path) -> Result<LocalApi, String> {
 fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> LocalApi {
     // A socket file outlives a stopped daemon; a refused connect says so
     // at once, so a stale one does not hide a running app.
-    if let Some(s) = sockets
-        .iter()
-        .find(|s| std::os::unix::net::UnixStream::connect(s).is_ok())
-    {
+    if let Some(s) = sockets.iter().find(|s| std::os::unix::net::UnixStream::connect(s).is_ok()) {
         return LocalApi::Unix(s.clone());
     }
-    let containers_shown = containers
-        .map(|c| c.display().to_string())
-        .unwrap_or_else(|| "~/Library/Group Containers".into());
+    let containers_shown = containers.map(|c| c.display().to_string()).unwrap_or_else(|| "~/Library/Group Containers".into());
     let mut found = Vec::new();
     let mut notes = Vec::new();
     match containers.map(app_store) {
@@ -225,22 +194,11 @@ fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> Lo
             dead.push(port.to_string());
         }
     }
-    let sockets_shown = sockets
-        .iter()
-        .map(|s| s.display().to_string())
-        .collect::<Vec<_>>()
-        .join(" or ");
+    let sockets_shown = sockets.iter().map(|s| s.display().to_string()).collect::<Vec<_>>().join(" or ");
     let mut why = if dead.is_empty() {
-        format!(
-            "no tailscaled answers at {sockets_shown}, and no Tailscale app's LocalAPI is in {containers_shown} or {}",
-            macsys.display()
-        )
+        format!("no tailscaled answers at {sockets_shown}, and no Tailscale app's LocalAPI is in {containers_shown} or {}", macsys.display())
     } else {
-        format!(
-            "no tailscaled answers at {sockets_shown}, and nothing answers on 127.0.0.1:{}, the port the Tailscale app's files in {containers_shown} or {} name: is the app running?",
-            dead.join(" or "),
-            macsys.display()
-        )
+        format!("no tailscaled answers at {sockets_shown}, and nothing answers on 127.0.0.1:{}, the port the Tailscale app's files in {containers_shown} or {} name: is the app running?", dead.join(" or "), macsys.display())
     };
     for n in notes {
         why = format!("{why} ({n})");
@@ -251,11 +209,7 @@ fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> Lo
 /// Whether anything listens on 127.0.0.1 at `port`: refused at once when
 /// nothing does.
 fn answers(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(500),
-    )
-    .is_ok()
+    std::net::TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
 }
 
 /// The App Store app's ports and tokens, from the sameuserproof files in
@@ -269,54 +223,33 @@ fn app_store(containers: &Path) -> Result<Vec<LocalApi>, String> {
         Err(e) => return Err(format!("{} could not be read: {e}", containers.display())),
     };
     for c in entries.flatten() {
-        if !c
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.ends_with("io.tailscale.ipn.macos"))
-        {
+        if !c.file_name().to_str().is_some_and(|n| n.ends_with("io.tailscale.ipn.macos")) {
             continue;
         }
-        let files = std::fs::read_dir(c.path()).map_err(|e| {
-            format!(
-                "the Tailscale app's group container in {} could not be read: {e}",
-                containers.display()
-            )
-        })?;
+        let files = std::fs::read_dir(c.path()).map_err(|e| format!("the Tailscale app's group container in {} could not be read: {e}", containers.display()))?;
         for f in files.flatten() {
-            let Some(name) = f.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
+            let Some(name) = f.file_name().to_str().map(str::to_string) else { continue };
             if let Some((port, Some(token))) = parse_proof_name(&name) {
-                let at = f
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
+                let at = f.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 found.push((at, port, token.to_string()));
             }
         }
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
-    Ok(found
-        .into_iter()
-        .map(|(_, port, token)| LocalApi::Tcp { port, token })
-        .collect())
+    Ok(found.into_iter().map(|(_, port, token)| LocalApi::Tcp { port, token }).collect())
 }
 
 /// An address tailscale hands a node — `100.64.0.0/10` or
 /// `fd7a:115c:a1e0::/48` — or loopback, which reaches no one else.
 pub fn is_tailnet(ip: &IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
-        }
+        IpAddr::V4(v4) => v4.is_loopback() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
         IpAddr::V6(v6) => v6.is_loopback() || v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
     }
 }
 
 /// tailscaled writes `null` for a list it has nothing in.
-fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
-    d: D,
-) -> Result<T, D::Error> {
+fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -369,14 +302,7 @@ impl Status {
     /// This node's own LAN addresses: the private ones tailscaled reaches
     /// it at, the endpoints on the public internet left out.
     pub fn lan(&self) -> Vec<IpAddr> {
-        let mut out: Vec<IpAddr> = self
-            .me
-            .addrs
-            .iter()
-            .filter_map(|a| a.parse::<SocketAddr>().ok())
-            .map(|a| a.ip())
-            .filter(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()))
-            .collect();
+        let mut out: Vec<IpAddr> = self.me.addrs.iter().filter_map(|a| a.parse::<SocketAddr>().ok()).map(|a| a.ip()).filter(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private())).collect();
         out.dedup();
         out
     }
@@ -384,18 +310,8 @@ impl Status {
     /// This node, as a host keeps it in a session's sealed index: none
     /// unless Tailscale is up and gives it a tailnet address.
     pub fn tailnet(&self) -> Option<Tailnet> {
-        let ips: Vec<IpAddr> = self
-            .me
-            .tailscale_ips
-            .iter()
-            .copied()
-            .filter(is_tailnet)
-            .collect();
-        (self.running() && !ips.is_empty()).then(|| Tailnet {
-            name: self.me.host_name.clone(),
-            dns_name: self.magic_dns().unwrap_or_default(),
-            ips,
-        })
+        let ips: Vec<IpAddr> = self.me.tailscale_ips.iter().copied().filter(is_tailnet).collect();
+        (self.running() && !ips.is_empty()).then(|| Tailnet { name: self.me.host_name.clone(), dns_name: self.magic_dns().unwrap_or_default(), ips })
     }
 
     /// The peer `node` names: by its MagicDNS name, which names its tailnet
@@ -405,11 +321,7 @@ impl Status {
     /// side, by address alone.
     pub fn peer_for(&self, node: &Tailnet) -> Option<&Node> {
         let dns = |p: &Node| p.dns_name.trim_end_matches('.').to_ascii_lowercase();
-        let domain = |name: &str| {
-            name.split_once('.')
-                .map(|(_, d)| d.to_ascii_lowercase())
-                .unwrap_or_default()
-        };
+        let domain = |name: &str| name.split_once('.').map(|(_, d)| d.to_ascii_lowercase()).unwrap_or_default();
         let at = |p: &&Node| p.tailscale_ips.iter().any(|ip| node.ips.contains(ip));
         let mut peers = self.peer.iter().flatten().map(|(_, n)| n);
         if node.dns_name.is_empty() {
@@ -455,12 +367,7 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
     let head = format!("GET {path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n");
     match api {
         LocalApi::Unix(socket) => {
-            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| {
-                format!(
-                    "tailscaled is not answering at {}: {e} — {OPTIONS}",
-                    socket.display()
-                )
-            })?;
+            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("tailscaled is not answering at {}: {e} — {OPTIONS}", socket.display()))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             exchange(s, path, &format!("{head}\r\n"))
@@ -469,19 +376,12 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
             use base64::Engine;
             // Loopback and nowhere else, whatever named the port.
             let at = SocketAddr::from(([127, 0, 0, 1], *port));
-            let s =
-                std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| {
-                    format!("the Tailscale app is not answering at {at}: {e} — {OPTIONS}")
-                })?;
+            let s = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| format!("the Tailscale app is not answering at {at}: {e} — {OPTIONS}"))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             // Padded, as Go's SetBasicAuth writes it and its BasicAuth reads.
             let auth = base64::engine::general_purpose::STANDARD.encode(format!(":{token}"));
-            exchange(
-                s,
-                path,
-                &format!("{head}Authorization: Basic {auth}\r\nSec-Tailscale: localapi\r\n\r\n"),
-            )
+            exchange(s, path, &format!("{head}Authorization: Basic {auth}\r\nSec-Tailscale: localapi\r\n\r\n"))
         }
         LocalApi::NotFound(why) => Err(format!("{why} — {OPTIONS}")),
     }
@@ -492,34 +392,24 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
 fn exchange(mut s: impl Read + Write, path: &str, request: &str) -> Result<Vec<u8>, String> {
     s.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
-    s.take(8 << 20)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("tailscaled's answer could not be read: {e}"))?;
-    let at = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("tailscaled answered with no HTTP header")?;
+    s.take(8 << 20).read_to_end(&mut raw).map_err(|e| format!("tailscaled's answer could not be read: {e}"))?;
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("tailscaled answered with no HTTP header")?;
     let head = String::from_utf8_lossy(&raw[..at]);
     let code = head.split_whitespace().nth(1).unwrap_or("");
     if code != "200" {
-        return Err(format!(
-            "tailscaled answered {path} with {code}: {}",
-            String::from_utf8_lossy(&raw[at + 4..]).trim()
-        ));
+        return Err(format!("tailscaled answered {path} with {code}: {}", String::from_utf8_lossy(&raw[at + 4..]).trim()));
     }
     Ok(raw[at + 4..].to_vec())
 }
 
 /// This node, its addresses and its peers.
 pub fn status(api: &LocalApi) -> Result<Status, String> {
-    serde_json::from_slice(&get(api, "/localapi/v0/status")?)
-        .map_err(|e| format!("tailscaled's status is not what gruntas reads: {e}"))
+    serde_json::from_slice(&get(api, "/localapi/v0/status")?).map_err(|e| format!("tailscaled's status is not what gruntas reads: {e}"))
 }
 
 /// Who holds the tailnet node at `peer`.
 pub fn whois(api: &LocalApi, peer: SocketAddr) -> Result<WhoIs, String> {
-    serde_json::from_slice(&get(api, &format!("/localapi/v0/whois?addr={peer}"))?)
-        .map_err(|e| format!("tailscaled's whois is not what gruntas reads: {e}"))
+    serde_json::from_slice(&get(api, &format!("/localapi/v0/whois?addr={peer}"))?).map_err(|e| format!("tailscaled's whois is not what gruntas reads: {e}"))
 }
 
 /// The optional hardening (R-NET-3): a direct connection is let in only
@@ -533,8 +423,7 @@ pub struct SameUser {
 
 impl SameUser {
     pub fn admits(&self, peer: SocketAddr) -> bool {
-        whois(&self.socket, peer)
-            .is_ok_and(|w| w.user_profile.id != 0 && w.user_profile.id == self.user)
+        whois(&self.socket, peer).is_ok_and(|w| w.user_profile.id != 0 && w.user_profile.id == self.user)
     }
 }
 
@@ -553,53 +442,20 @@ mod tests {
     fn r_net_1_status_reads_the_addresses_and_r_net_4_finds_a_kept_node_among_the_peers() {
         let s: Status = serde_json::from_str(STATUS).unwrap();
         assert!(s.running());
-        assert_eq!(
-            s.me.tailscale_ips[0],
-            "100.64.0.1".parse::<IpAddr>().unwrap()
-        );
+        assert_eq!(s.me.tailscale_ips[0], "100.64.0.1".parse::<IpAddr>().unwrap());
         assert_eq!(s.magic_dns().as_deref(), Some("a.tail1.ts.net"));
         assert_eq!(s.lan(), vec!["192.168.1.147".parse::<IpAddr>().unwrap()]);
         let me = s.tailnet().unwrap();
-        assert_eq!(
-            (me.name.as_str(), me.dns_name.as_str()),
-            ("a", "a.tail1.ts.net")
-        );
-        assert_eq!(
-            me.ips,
-            ["100.64.0.1".parse::<IpAddr>().unwrap()],
-            "fd7a::1 is no tailnet address"
-        );
+        assert_eq!((me.name.as_str(), me.dns_name.as_str()), ("a", "a.tail1.ts.net"));
+        assert_eq!(me.ips, ["100.64.0.1".parse::<IpAddr>().unwrap()], "fd7a::1 is no tailnet address");
 
-        let b = |dns: &str, ip: &str| Tailnet {
-            name: "b".into(),
-            dns_name: dns.into(),
-            ips: vec![ip.parse().unwrap()],
-        };
-        assert_eq!(
-            s.peer_for(&b("B.tail1.ts.net", "100.64.9.9"))
-                .map(|p| p.host_name.as_str()),
-            Some("b"),
-            "by MagicDNS name, which outlives an address"
-        );
-        assert!(
-            s.peer_for(&b("b.tail2.ts.net", "100.64.0.2")).is_none(),
-            "the same address on another tailnet is another machine"
-        );
-        assert_eq!(
-            s.peer_for(&b("old-name.tail1.ts.net", "100.64.0.2"))
-                .map(|p| p.host_name.as_str()),
-            Some("b"),
-            "renamed since, at the same address on the same tailnet"
-        );
-        assert!(
-            s.peer_for(&b("", "100.64.0.2")).is_none(),
-            "a peer with a MagicDNS name is not matched by address alone"
-        );
+        let b = |dns: &str, ip: &str| Tailnet { name: "b".into(), dns_name: dns.into(), ips: vec![ip.parse().unwrap()] };
+        assert_eq!(s.peer_for(&b("B.tail1.ts.net", "100.64.9.9")).map(|p| p.host_name.as_str()), Some("b"), "by MagicDNS name, which outlives an address");
+        assert!(s.peer_for(&b("b.tail2.ts.net", "100.64.0.2")).is_none(), "the same address on another tailnet is another machine");
+        assert_eq!(s.peer_for(&b("old-name.tail1.ts.net", "100.64.0.2")).map(|p| p.host_name.as_str()), Some("b"), "renamed since, at the same address on the same tailnet");
+        assert!(s.peer_for(&b("", "100.64.0.2")).is_none(), "a peer with a MagicDNS name is not matched by address alone");
         let down: Status = serde_json::from_str(&STATUS.replace("Running", "Stopped")).unwrap();
-        assert!(
-            down.tailnet().is_none(),
-            "nothing kept while Tailscale is down"
-        );
+        assert!(down.tailnet().is_none(), "nothing kept while Tailscale is down");
     }
 
     /// A stand-in for the macOS app's LocalAPI: 127.0.0.1 on a port, and
@@ -620,19 +476,12 @@ mod tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw).to_string();
-                let auth = req
-                    .lines()
-                    .find_map(|l| l.strip_prefix("Authorization: Basic "))
-                    .map(str::trim);
+                let auth = req.lines().find_map(|l| l.strip_prefix("Authorization: Basic ")).map(str::trim);
                 let want = base64::engine::general_purpose::STANDARD.encode(format!(":{token}"));
                 let answer = match auth {
                     None => "HTTP/1.0 401 Unauthorized\r\n\r\nauth required".to_string(),
-                    Some(a) if a != want => {
-                        "HTTP/1.0 403 Forbidden\r\n\r\nbad password".to_string()
-                    }
-                    Some(_) if !req.contains("\r\nHost: local-tailscaled.sock\r\n") => {
-                        "HTTP/1.0 403 Forbidden\r\n\r\ninvalid localapi request".to_string()
-                    }
+                    Some(a) if a != want => "HTTP/1.0 403 Forbidden\r\n\r\nbad password".to_string(),
+                    Some(_) if !req.contains("\r\nHost: local-tailscaled.sock\r\n") => "HTTP/1.0 403 Forbidden\r\n\r\ninvalid localapi request".to_string(),
                     Some(_) => format!("HTTP/1.0 200 OK\r\n\r\n{STATUS}"),
                 };
                 let _ = c.write_all(answer.as_bytes());
@@ -642,12 +491,7 @@ mod tests {
     }
 
     fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a {
-        move |k| {
-            vars.iter()
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| v.to_string())
-                .unwrap_or_default()
-        }
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_default()
     }
 
     /// R-NET-1: the macOS app's LocalAPI is read over TCP with its token as
@@ -655,17 +499,9 @@ mod tests {
     #[test]
     fn r_net_1_the_macos_app_answers_over_tcp_with_its_token_and_refuses_another() {
         let port = fake_app("2ae2ec9e0aa2005784f1");
-        let s = status(&LocalApi::Tcp {
-            port,
-            token: "2ae2ec9e0aa2005784f1".into(),
-        })
-        .unwrap();
+        let s = status(&LocalApi::Tcp { port, token: "2ae2ec9e0aa2005784f1".into() }).unwrap();
         assert_eq!(s.magic_dns().as_deref(), Some("a.tail1.ts.net"));
-        let e = status(&LocalApi::Tcp {
-            port,
-            token: "0000000000".into(),
-        })
-        .unwrap_err();
+        let e = status(&LocalApi::Tcp { port, token: "0000000000".into() }).unwrap_err();
         assert!(e.contains("403"), "{e}");
     }
 
@@ -674,23 +510,10 @@ mod tests {
     /// listener to every network.
     #[test]
     fn only_tailnet_and_loopback_addresses_are_listened_on() {
-        for ok in [
-            "100.64.0.1",
-            "100.127.255.254",
-            "fd7a:115c:a1e0::1",
-            "127.0.0.1",
-            "::1",
-        ] {
+        for ok in ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1", "127.0.0.1", "::1"] {
             assert!(is_tailnet(&ok.parse().unwrap()), "{ok}");
         }
-        for bad in [
-            "0.0.0.0",
-            "::",
-            "100.63.255.255",
-            "100.128.0.1",
-            "192.168.1.2",
-            "fd7a:115c:a1e1::1",
-        ] {
+        for bad in ["0.0.0.0", "::", "100.63.255.255", "100.128.0.1", "192.168.1.2", "fd7a:115c:a1e1::1"] {
             assert!(!is_tailnet(&bad.parse().unwrap()), "{bad}");
         }
     }
@@ -698,16 +521,7 @@ mod tests {
     /// The token is a password: debug output leaves it out.
     #[test]
     fn the_token_stays_out_of_debug_output() {
-        assert_eq!(
-            format!(
-                "{:?}",
-                LocalApi::Tcp {
-                    port: 5,
-                    token: "secret".into()
-                }
-            ),
-            "Tcp(127.0.0.1:5)"
-        );
+        assert_eq!(format!("{:?}", LocalApi::Tcp { port: 5, token: "secret".into() }), "Tcp(127.0.0.1:5)");
     }
 
     /// sameuserproof names as tailscale's safesocket writes them: the App
@@ -715,19 +529,9 @@ mod tests {
     /// port alone.
     #[test]
     fn sameuserproof_names_parse_to_a_port_and_a_token() {
-        assert_eq!(
-            parse_proof_name("sameuserproof-61577-2ae2ec9e0aa2005784f1"),
-            Some((61577, Some("2ae2ec9e0aa2005784f1")))
-        );
+        assert_eq!(parse_proof_name("sameuserproof-61577-2ae2ec9e0aa2005784f1"), Some((61577, Some("2ae2ec9e0aa2005784f1"))));
         assert_eq!(parse_proof_name("sameuserproof-61577"), Some((61577, None)));
-        for bad in [
-            "sameuserproof-abc",
-            "sameuserproof-0-aa",
-            "sameuserproof-61577-",
-            "sameuserproof-61577-a b",
-            "ipnport",
-            "sameuserproof-99999-aa",
-        ] {
+        for bad in ["sameuserproof-abc", "sameuserproof-0-aa", "sameuserproof-61577-", "sameuserproof-61577-a b", "ipnport", "sameuserproof-99999-aa"] {
             assert_eq!(parse_proof_name(bad), None, "{bad}");
         }
     }
@@ -736,54 +540,14 @@ mod tests {
     /// before discovery, and a LocalAPI anywhere but loopback refused.
     #[test]
     fn overrides_take_precedence_and_only_loopback_is_taken() {
-        let both = [
-            ("GRUNTAS_TAILSCALE_SOCKET", "/s.sock"),
-            ("GRUNTAS_TAILSCALE_LOCALAPI", "http://127.0.0.1:41112"),
-            ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", "abc"),
-        ];
+        let both = [("GRUNTAS_TAILSCALE_SOCKET", "/s.sock"), ("GRUNTAS_TAILSCALE_LOCALAPI", "http://127.0.0.1:41112"), ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", "abc")];
         assert_eq!(socket(&env(&both)), LocalApi::Unix("/s.sock".into()));
-        assert_eq!(
-            socket(&env(&both[1..])),
-            LocalApi::Tcp {
-                port: 41112,
-                token: "abc".into()
-            }
-        );
-        assert_eq!(
-            socket(&env(&[
-                ("GRUNTAS_TAILSCALE_LOCALAPI", "http://localhost:41112/"),
-                ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", "abc")
-            ])),
-            LocalApi::Tcp {
-                port: 41112,
-                token: "abc".into()
-            }
-        );
-        assert_eq!(
-            socket(&env(&[(
-                "GRUNTAS_TAILSCALE_LOCALAPI",
-                "/x/Group Containers/W.io.tailscale.ipn.macos/sameuserproof-41112-abc"
-            )])),
-            LocalApi::Tcp {
-                port: 41112,
-                token: "abc".into()
-            }
-        );
-        for (url, token) in [
-            ("http://10.0.0.1:41112", "abc"),
-            ("https://127.0.0.1:41112", "abc"),
-            ("http://127.0.0.1", "abc"),
-            ("http://127.0.0.1:41112", ""),
-            ("http://127.0.0.1:41112", "a\r\nb"),
-        ] {
-            let api = socket(&env(&[
-                ("GRUNTAS_TAILSCALE_LOCALAPI", url),
-                ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", token),
-            ]));
-            assert!(
-                matches!(api, LocalApi::NotFound(_)),
-                "{url} {token:?}: {api:?}"
-            );
+        assert_eq!(socket(&env(&both[1..])), LocalApi::Tcp { port: 41112, token: "abc".into() });
+        assert_eq!(socket(&env(&[("GRUNTAS_TAILSCALE_LOCALAPI", "http://localhost:41112/"), ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", "abc")])), LocalApi::Tcp { port: 41112, token: "abc".into() });
+        assert_eq!(socket(&env(&[("GRUNTAS_TAILSCALE_LOCALAPI", "/x/Group Containers/W.io.tailscale.ipn.macos/sameuserproof-41112-abc")])), LocalApi::Tcp { port: 41112, token: "abc".into() });
+        for (url, token) in [("http://10.0.0.1:41112", "abc"), ("https://127.0.0.1:41112", "abc"), ("http://127.0.0.1", "abc"), ("http://127.0.0.1:41112", ""), ("http://127.0.0.1:41112", "a\r\nb")] {
+            let api = socket(&env(&[("GRUNTAS_TAILSCALE_LOCALAPI", url), ("GRUNTAS_TAILSCALE_LOCALAPI_TOKEN", token)]));
+            assert!(matches!(api, LocalApi::NotFound(_)), "{url} {token:?}: {api:?}");
             assert!(!status(&api).unwrap_err().contains("a\r\nb"));
         }
         #[cfg(not(target_os = "macos"))]
@@ -797,31 +561,17 @@ mod tests {
     fn macos_discovery_finds_the_daemon_then_the_app_store_app_then_the_standalone_app() {
         let root = std::env::temp_dir().join(format!("gruntas-ts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (containers, macsys) = (
-            root.join("home/Library/Group Containers"),
-            root.join("Library/Tailscale"),
-        );
+        let (containers, macsys) = (root.join("home/Library/Group Containers"), root.join("Library/Tailscale"));
         std::fs::create_dir_all(&macsys).unwrap();
         let stale = root.join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
         let sockets = [root.join("none.sock"), stale.clone()];
 
         let nothing = discover(&sockets, Some(&containers), &macsys);
-        let LocalApi::NotFound(why) = &nothing else {
-            panic!("{nothing:?}")
-        };
-        assert!(
-            why.contains("none.sock")
-                && why.contains("Group Containers")
-                && why.contains("Library/Tailscale"),
-            "{why}"
-        );
+        let LocalApi::NotFound(why) = &nothing else { panic!("{nothing:?}") };
+        assert!(why.contains("none.sock") && why.contains("Group Containers") && why.contains("Library/Tailscale"), "{why}");
         let e = status(&nothing).unwrap_err();
-        for option in [
-            "start Tailscale",
-            "GRUNTAS_TAILSCALE_SOCKET",
-            "GRUNTAS_TAILSCALE_LOCALAPI",
-        ] {
+        for option in ["start Tailscale", "GRUNTAS_TAILSCALE_SOCKET", "GRUNTAS_TAILSCALE_LOCALAPI"] {
             assert!(e.contains(option), "{option}: {e}");
         }
 
@@ -836,18 +586,8 @@ mod tests {
         };
 
         std::os::unix::fs::symlink(port(&standalone).to_string(), macsys.join("ipnport")).unwrap();
-        std::fs::write(
-            macsys.join(format!("sameuserproof-{}", port(&standalone))),
-            "feedface\n",
-        )
-        .unwrap();
-        assert_eq!(
-            discover(&sockets, Some(&containers), &macsys),
-            LocalApi::Tcp {
-                port: port(&standalone),
-                token: "feedface".into()
-            }
-        );
+        std::fs::write(macsys.join(format!("sameuserproof-{}", port(&standalone))), "feedface\n").unwrap();
+        assert_eq!(discover(&sockets, Some(&containers), &macsys), LocalApi::Tcp { port: port(&standalone), token: "feedface".into() });
 
         // The App Store app's leftover file, from before it quit, does not
         // hide the standalone app running.
@@ -856,53 +596,24 @@ mod tests {
         std::fs::create_dir_all(containers.join("other.app")).unwrap();
         std::fs::write(containers.join("other.app/sameuserproof-1-dead"), "").unwrap();
         std::fs::write(app.join(format!("sameuserproof-{gone}-0ld")), "").unwrap();
-        assert_eq!(
-            discover(&sockets, Some(&containers), &macsys),
-            LocalApi::Tcp {
-                port: port(&standalone),
-                token: "feedface".into()
-            }
-        );
+        assert_eq!(discover(&sockets, Some(&containers), &macsys), LocalApi::Tcp { port: port(&standalone), token: "feedface".into() });
 
         // The App Store app running wins, by its newest file.
         // Timestamps set, not slept for: a filesystem with one-second ones
         // would tie them.
         let at = |secs| std::time::UNIX_EPOCH + Duration::from_secs(secs);
-        std::fs::File::create(app.join(format!("sameuserproof-{}-0lder", port(&older))))
-            .unwrap()
-            .set_modified(at(1_000))
-            .unwrap();
-        std::fs::File::create(app.join(format!(
-            "sameuserproof-{}-2ae2ec9e0aa2005784f1",
-            port(&store)
-        )))
-        .unwrap()
-        .set_modified(at(2_000))
-        .unwrap();
-        assert_eq!(
-            discover(&sockets, Some(&containers), &macsys),
-            LocalApi::Tcp {
-                port: port(&store),
-                token: "2ae2ec9e0aa2005784f1".into()
-            }
-        );
+        std::fs::File::create(app.join(format!("sameuserproof-{}-0lder", port(&older)))).unwrap().set_modified(at(1_000)).unwrap();
+        std::fs::File::create(app.join(format!("sameuserproof-{}-2ae2ec9e0aa2005784f1", port(&store)))).unwrap().set_modified(at(2_000)).unwrap();
+        assert_eq!(discover(&sockets, Some(&containers), &macsys), LocalApi::Tcp { port: port(&store), token: "2ae2ec9e0aa2005784f1".into() });
 
         // Every app quit: the error says which port went unanswered.
         drop((standalone, store, older));
-        let LocalApi::NotFound(why) = discover(&sockets, Some(&containers), &macsys) else {
-            panic!("an app's port answered with every app quit")
-        };
-        assert!(
-            why.contains(&gone.to_string()) && why.contains("is the app running?"),
-            "{why}"
-        );
+        let LocalApi::NotFound(why) = discover(&sockets, Some(&containers), &macsys) else { panic!("an app's port answered with every app quit") };
+        assert!(why.contains(&gone.to_string()) && why.contains("is the app running?"), "{why}");
 
         let live = root.join("live.sock");
         let _l = std::os::unix::net::UnixListener::bind(&live).unwrap();
-        assert_eq!(
-            discover(&[stale, live.clone()], Some(&containers), &macsys),
-            LocalApi::Unix(live)
-        );
+        assert_eq!(discover(&[stale, live.clone()], Some(&containers), &macsys), LocalApi::Unix(live));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

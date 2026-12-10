@@ -15,13 +15,13 @@
 //! to what that document may claim.
 
 // Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
-use gruntas_core::e2e::{HpkeAead, Kdf, Kem};
-use hpke::rand_core::{TryCryptoRng, TryRng};
-use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
-use serde_json::Value;
-use std::convert::Infallible;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
+use hpke::rand_core::{TryCryptoRng, TryRng};
+use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
+use gruntas_core::e2e::{HpkeAead, Kdf, Kem};
+use serde_json::Value;
+use std::convert::Infallible;
 
 fn vector() -> Value {
     serde_json::from_str(include_str!("data/rfc9180-a2-base.json")).unwrap()
@@ -54,15 +54,7 @@ impl TryCryptoRng for Fixed {}
 #[test]
 fn r_e2e_2_the_suite_is_the_one_the_vector_names() {
     let v = vector();
-    assert_eq!(
-        (
-            v["mode"].as_u64(),
-            v["kem_id"].as_u64(),
-            v["kdf_id"].as_u64(),
-            v["aead_id"].as_u64()
-        ),
-        (Some(0), Some(0x20), Some(1), Some(3))
-    );
+    assert_eq!((v["mode"].as_u64(), v["kem_id"].as_u64(), v["kdf_id"].as_u64(), v["aead_id"].as_u64()), (Some(0), Some(0x20), Some(1), Some(3)));
 }
 
 #[test]
@@ -80,20 +72,10 @@ fn r_e2e_2_rfc_9180_vectors_derive_the_recipient_key() {
 fn r_e2e_2_rfc_9180_vectors_seal() {
     let v = vector();
     let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(&bytes(&v, "pkRm")).unwrap();
-    let (enc, mut ctx) = hpke::setup_sender_with_rng::<HpkeAead, Kdf, Kem>(
-        &OpModeS::Base,
-        &pk,
-        &bytes(&v, "info"),
-        &mut Fixed(bytes(&v, "ikmE")),
-    )
-    .unwrap();
+    let (enc, mut ctx) = hpke::setup_sender_with_rng::<HpkeAead, Kdf, Kem>(&OpModeS::Base, &pk, &bytes(&v, "info"), &mut Fixed(bytes(&v, "ikmE"))).unwrap();
     assert_eq!(enc.to_bytes().as_slice(), bytes(&v, "enc"));
     for (i, e) in v["encryptions"].as_array().unwrap().iter().enumerate() {
-        assert_eq!(
-            ctx.seal(&bytes(e, "pt"), &bytes(e, "aad")).unwrap(),
-            bytes(e, "ct"),
-            "encryption {i}"
-        );
+        assert_eq!(ctx.seal(&bytes(e, "pt"), &bytes(e, "aad")).unwrap(), bytes(e, "ct"), "encryption {i}");
     }
 }
 
@@ -102,17 +84,11 @@ fn r_e2e_2_rfc_9180_vectors_open_and_export() {
     let v = vector();
     let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(&bytes(&v, "skRm")).unwrap();
     let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&bytes(&v, "enc")).unwrap();
-    let mut ctx =
-        hpke::setup_receiver::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &sk, &enc, &bytes(&v, "info"))
-            .unwrap();
+    let mut ctx = hpke::setup_receiver::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &sk, &enc, &bytes(&v, "info")).unwrap();
     let encryptions = v["encryptions"].as_array().unwrap();
     assert_eq!(encryptions.len(), 8);
     for (i, e) in encryptions.iter().enumerate() {
-        assert_eq!(
-            ctx.open(&bytes(e, "ct"), &bytes(e, "aad")).unwrap(),
-            bytes(e, "pt"),
-            "encryption {i}"
-        );
+        assert_eq!(ctx.open(&bytes(e, "ct"), &bytes(e, "aad")).unwrap(), bytes(e, "pt"), "encryption {i}");
     }
     let exports = v["exports"].as_array().unwrap();
     assert_eq!(exports.len(), 3);
@@ -129,9 +105,7 @@ fn r_e2e_2_rfc_9180_a_changed_ciphertext_does_not_open() {
     let v = vector();
     let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(&bytes(&v, "skRm")).unwrap();
     let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&bytes(&v, "enc")).unwrap();
-    let mut ctx =
-        hpke::setup_receiver::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &sk, &enc, &bytes(&v, "info"))
-            .unwrap();
+    let mut ctx = hpke::setup_receiver::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &sk, &enc, &bytes(&v, "info")).unwrap();
     let e = &v["encryptions"][0];
     let mut ct = bytes(e, "ct");
     ct[0] ^= 1;

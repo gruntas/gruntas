@@ -8,11 +8,7 @@ use std::path::{Path, PathBuf};
 /// `path` against `cwd`, unless it is absolute.
 pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        cwd.join(p)
-    }
+    if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
 }
 
 /// Files a deny rule keeps from being read, which a search skips rather
@@ -31,11 +27,7 @@ impl Hidden {
 
 impl std::fmt::Debug for Hidden {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
-            "Hidden(rules)"
-        } else {
-            "Hidden(none)"
-        })
+        f.write_str(if self.0.is_some() { "Hidden(rules)" } else { "Hidden(none)" })
     }
 }
 
@@ -102,29 +94,14 @@ const FENCED: [&str; 4] = [".git", ".claude", ".codex", ".gruntas"];
 /// drops (`.git.` is `.git`) — on every OS, since a checkout travels
 /// between them.
 pub fn fenced_dir(path: &Path) -> Option<&'static str> {
-    let fold = |c: &std::ffi::OsStr| {
-        c.to_string_lossy()
-            .trim_end_matches(['.', ' '])
-            .to_ascii_lowercase()
-    };
-    path.components()
-        .find_map(|c| FENCED.into_iter().find(|d| fold(c.as_os_str()) == *d))
+    let fold = |c: &std::ffi::OsStr| c.to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    path.components().find_map(|c| FENCED.into_iter().find(|d| fold(c.as_os_str()) == *d))
 }
 
 impl Scope {
     /// Only the working directory, nothing opened.
     pub fn within(cwd: &Path) -> Scope {
-        Scope {
-            cwd: cwd.to_path_buf(),
-            roots: Vec::new(),
-            read_roots: Vec::new(),
-            outside: false,
-            open: false,
-            protected: Vec::new(),
-            secrets: Vec::new(),
-            hidden: Hidden::default(),
-            sandbox: None,
-        }
+        Scope { cwd: cwd.to_path_buf(), roots: Vec::new(), read_roots: Vec::new(), outside: false, open: false, protected: Vec::new(), secrets: Vec::new(), hidden: Hidden::default(), sandbox: None }
     }
 
     /// Where `p` (absolute) leads against the tools' reach, for a read or an
@@ -143,10 +120,7 @@ impl Scope {
         }
         let inside = roots.iter().any(|r| real.starts_with(r));
         if self.secret(p) {
-            return Reach::Fenced(format!(
-                "{} is inside gruntas's home, which holds its keys, logins and sessions: the tools read, search or change it only with a person's say",
-                p.display()
-            ));
+            return Reach::Fenced(format!("{} is inside gruntas's home, which holds its keys, logins and sessions: the tools read, search or change it only with a person's say", p.display()));
         }
         if edit && let Some(why) = self.fence(p, &real, &root) {
             return Reach::Fenced(why);
@@ -154,16 +128,8 @@ impl Scope {
         if inside {
             return Reach::Inside;
         }
-        let leads = if real == p {
-            String::new()
-        } else {
-            format!(" (it leads to {})", real.display())
-        };
-        Reach::Outside(format!(
-            "{}{leads} is outside the working directory {}",
-            p.display(),
-            root.display()
-        ))
+        let leads = if real == p { String::new() } else { format!(" (it leads to {})", real.display()) };
+        Reach::Outside(format!("{}{leads} is outside the working directory {}", p.display(), root.display()))
     }
 
     /// The reason `p` may not be changed without a person's say, if it may
@@ -180,24 +146,16 @@ impl Scope {
         let rel = |q: &Path| {
             let mut bases: Vec<PathBuf> = vec![self.cwd.clone(), root.to_path_buf()];
             bases.extend(self.roots.iter().cloned());
-            bases
-                .iter()
-                .find_map(|b| q.strip_prefix(b).ok().map(Path::to_path_buf))
-                .unwrap_or_else(|| q.to_path_buf())
+            bases.iter().find_map(|b| q.strip_prefix(b).ok().map(Path::to_path_buf)).unwrap_or_else(|| q.to_path_buf())
         };
         if let Some(dir) = inside(&rel(p)).or_else(|| inside(&rel(real))) {
             let runs = match dir {
                 ".git" => "git runs what its config and hooks name, so it is left to git itself",
                 ".claude" => "Claude Code runs what its settings, hooks and agents name",
                 ".codex" => "Codex runs what its project config, rules and hooks name",
-                _ => {
-                    "gruntas runs what its project config's hooks name, and its rules decide what else runs"
-                }
+                _ => "gruntas runs what its project config's hooks name, and its rules decide what else runs",
             };
-            return Some(format!(
-                "{} is inside a {dir} directory, which the file tools change only with a person's say: {runs}",
-                p.display()
-            ));
+            return Some(format!("{} is inside a {dir} directory, which the file tools change only with a person's say: {runs}", p.display()));
         }
         // Judged as spelled and as it leads, against the directory as named
         // and as it leads: a home reached through a symlink, or a link inside
@@ -205,8 +163,7 @@ impl Scope {
         let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
         let within = |q: &Path, d: &Path| {
             let q = lower(q);
-            q.starts_with(lower(d))
-                || q.starts_with(lower(&d.canonicalize().unwrap_or_else(|_| d.to_path_buf())))
+            q.starts_with(lower(d)) || q.starts_with(lower(&d.canonicalize().unwrap_or_else(|_| d.to_path_buf())))
         };
         self.protected.iter().find(|d| within(real, d) || within(p, d)).map(|d| {
             format!("{} is inside {}, a directory whose settings decide what runs (gruntas's, or a backend's own), which the file tools change only with a person's say", p.display(), d.display())
@@ -222,11 +179,7 @@ impl Scope {
             return false;
         }
         let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        let seen: Vec<PathBuf> = [Some(gruntas_api::home::lexical(p)), real_path(p, 0).ok()]
-            .into_iter()
-            .flatten()
-            .map(|q| lower(&q))
-            .collect();
+        let seen: Vec<PathBuf> = [Some(gruntas_api::home::lexical(p)), real_path(p, 0).ok()].into_iter().flatten().map(|q| lower(&q)).collect();
         // The secrets as named and as they lead: `Policy::load` lists both,
         // so a search resolves only the path it is at, once.
         self.secrets.iter().any(|s| {
@@ -247,22 +200,15 @@ impl Scope {
     pub fn path(&self, path: &str) -> Result<PathBuf, String> {
         let p = resolve(&self.cwd, path);
         if let Some(plan) = &self.sandbox {
-            let real =
-                real_path(&p, 0).map_err(|e| format!("{} cannot be resolved: {e}", p.display()))?;
+            let real = real_path(&p, 0).map_err(|e| format!("{} cannot be resolved: {e}", p.display()))?;
             if plan.hides(&real) {
-                return Err(format!(
-                    "{} is hidden by the {} sandbox, which keeps credentials, the home outside the workspace and gruntas's home out of reach: nothing opens it while gruntas runs sandboxed",
-                    p.display(),
-                    plan.profile.name()
-                ));
+                return Err(format!("{} is hidden by the {} sandbox, which keeps credentials, the home outside the workspace and gruntas's home out of reach: nothing opens it while gruntas runs sandboxed", p.display(), plan.profile.name()));
             }
             return match self.outside {
                 true => Ok(real),
                 false => match self.reach(&real, false) {
                     Reach::Inside | Reach::Fenced(_) => Ok(real),
-                    Reach::Outside(why) => Err(format!(
-                        "{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`"
-                    )),
+                    Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
                 },
             };
         }
@@ -271,9 +217,7 @@ impl Scope {
         }
         match self.reach(&p, false) {
             Reach::Inside | Reach::Fenced(_) => Ok(p),
-            Reach::Outside(why) => Err(format!(
-                "{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`"
-            )),
+            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
         }
     }
 
@@ -291,34 +235,21 @@ impl Scope {
             if let Some(why) = &plan.refused {
                 return Err(format!("{} was not changed: {why}", p.display()));
             }
-            let real =
-                real_path(&p, 0).map_err(|e| format!("{} cannot be resolved: {e}", p.display()))?;
+            let real = real_path(&p, 0).map_err(|e| format!("{} cannot be resolved: {e}", p.display()))?;
             let why = match self.reach(&real, true) {
-                _ if !plan.profile.writes() => {
-                    format!("the {} sandbox writes nothing", plan.profile.name())
-                }
-                Reach::Inside if plan.fences(&real) => format!(
-                    "{} is inside a git directory or a hooks directory a repository names, which the sandbox keeps read-only",
-                    p.display()
-                ),
+                _ if !plan.profile.writes() => format!("the {} sandbox writes nothing", plan.profile.name()),
+                Reach::Inside if plan.fences(&real) => format!("{} is inside a git directory or a hooks directory a repository names, which the sandbox keeps read-only", p.display()),
                 Reach::Inside => return Ok(real),
                 Reach::Fenced(why) | Reach::Outside(why) => why,
             };
-            return Err(format!(
-                "{why} — gruntas runs in the {} sandbox, which no rule, person or mode opens (R-PERM-3)",
-                plan.profile.name()
-            ));
+            return Err(format!("{why} — gruntas runs in the {} sandbox, which no rule, person or mode opens (R-PERM-3)", plan.profile.name()));
         }
         match self.reach(&p, true) {
             Reach::Inside => Ok(p),
             Reach::Fenced(_) if self.open => Ok(p),
             Reach::Outside(_) if self.outside => Ok(p),
-            Reach::Fenced(why) => Err(format!(
-                "{why} — ask the person, or rerun with `--permission-mode bypassPermissions`"
-            )),
-            Reach::Outside(why) => Err(format!(
-                "{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`"
-            )),
+            Reach::Fenced(why) => Err(format!("{why} — ask the person, or rerun with `--permission-mode bypassPermissions`")),
+            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
         }
     }
 }
@@ -339,11 +270,7 @@ pub(crate) fn real_path(p: &Path, links: usize) -> Result<PathBuf, String> {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_symlink() => {
             let target = std::fs::read_link(p).map_err(|e| e.to_string())?;
-            let target = if target.is_absolute() {
-                target
-            } else {
-                p.parent().unwrap_or(Path::new("/")).join(target)
-            };
+            let target = if target.is_absolute() { target } else { p.parent().unwrap_or(Path::new("/")).join(target) };
             real_path(&target, links + 1)
         }
         Ok(_) => Err("it exists but cannot be resolved".into()),
@@ -351,9 +278,7 @@ pub(crate) fn real_path(p: &Path, links: usize) -> Result<PathBuf, String> {
             let parent = p.parent().ok_or("no parent directory")?;
             let base = real_path(parent, links)?;
             match p.components().next_back() {
-                Some(Component::ParentDir) => {
-                    Ok(base.parent().map(Path::to_path_buf).unwrap_or(base))
-                }
+                Some(Component::ParentDir) => Ok(base.parent().map(Path::to_path_buf).unwrap_or(base)),
                 Some(Component::CurDir) | None => Ok(base),
                 Some(c) => Ok(base.join(c.as_os_str())),
             }

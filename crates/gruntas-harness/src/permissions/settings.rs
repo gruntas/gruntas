@@ -81,22 +81,14 @@ pub struct Config {
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Config")
-            .field("user_path", &self.user_path)
-            .field("home", &self.home)
-            .field("claude_dir", &self.claude_dir)
-            .field("gruntas_dir", &self.gruntas_dir)
-            .field("approvals", &self.approvals)
-            .finish()
+        f.debug_struct("Config").field("user_path", &self.user_path).field("home", &self.home).field("claude_dir", &self.claude_dir).field("gruntas_dir", &self.gruntas_dir).field("approvals", &self.approvals).finish()
     }
 }
 
 impl Config {
     /// Claude Code's user directory: the one named, else `~/.claude`.
     pub fn claude_home(&self) -> Option<PathBuf> {
-        self.claude_dir
-            .clone()
-            .or_else(|| self.home.as_ref().map(|h| h.join(".claude")))
+        self.claude_dir.clone().or_else(|| self.home.as_ref().map(|h| h.join(".claude")))
     }
 
     /// The remembered-grants file.
@@ -157,20 +149,12 @@ impl File {
     /// run. `auto` sets nothing, and is spoken of only if no file sets a
     /// mode (`load` decides); anything else is `default`, said at once.
     fn mode(&self, home: Option<&Path>, config: &str) -> (Option<PermissionMode>, Option<String>) {
-        let Some((m, narrows)) = &self.unknown_mode else {
-            return (self.default_mode, None);
-        };
+        let Some((m, narrows)) = &self.unknown_mode else { return (self.default_mode, None) };
         if m == "\"unhinged\"" {
-            let why = format!(
-                "{} sets defaultMode \"unhinged\", which is gruntas's own — Claude Code skips a settings file naming it, deny rules and hooks included — so gruntas asks before edits and commands · set permissions.defaultMode in {config} to choose unhinged",
-                tilde(&self.source, home)
-            );
+            let why = format!("{} sets defaultMode \"unhinged\", which is gruntas's own — Claude Code skips a settings file naming it, deny rules and hooks included — so gruntas asks before edits and commands · set permissions.defaultMode in {config} to choose unhinged", tilde(&self.source, home));
             return (Some(PermissionMode::Default), Some(why));
         }
-        let why = format!(
-            "{} sets defaultMode {m}, which gruntas doesn't have, so it asks before edits and commands · set permissions.defaultMode in {config} to choose",
-            tilde(&self.source, home)
-        );
+        let why = format!("{} sets defaultMode {m}, which gruntas doesn't have, so it asks before edits and commands · set permissions.defaultMode in {config} to choose", tilde(&self.source, home));
         (narrows.then_some(PermissionMode::Default), Some(why))
     }
 }
@@ -184,39 +168,16 @@ fn tilde(path: &str, home: Option<&Path>) -> String {
 }
 
 /// Reads one settings object.
-fn read_object(
-    v: &Value,
-    source: &str,
-    root: &Path,
-    base: &Path,
-    home: Option<&Path>,
-) -> Result<File, String> {
-    let mut f = File {
-        source: source.to_string(),
-        ..File::default()
-    };
+fn read_object(v: &Value, source: &str, root: &Path, base: &Path, home: Option<&Path>) -> Result<File, String> {
+    let mut f = File { source: source.to_string(), ..File::default() };
     if let Some(p) = v.get("permissions") {
-        let p = p
-            .as_object()
-            .ok_or_else(|| format!("{source}: \"permissions\" must be an object"))?;
-        for (key, kind) in [
-            ("allow", Kind::Allow),
-            ("ask", Kind::Ask),
-            ("deny", Kind::Deny),
-        ] {
+        let p = p.as_object().ok_or_else(|| format!("{source}: \"permissions\" must be an object"))?;
+        for (key, kind) in [("allow", Kind::Allow), ("ask", Kind::Ask), ("deny", Kind::Deny)] {
             let Some(list) = p.get(key) else { continue };
-            let list = list.as_array().ok_or_else(|| {
-                format!("{source}: \"permissions.{key}\" must be a list of rules")
-            })?;
+            let list = list.as_array().ok_or_else(|| format!("{source}: \"permissions.{key}\" must be a list of rules"))?;
             for r in list {
-                let text = r.as_str().ok_or_else(|| {
-                    format!("{source}: every rule in \"permissions.{key}\" must be a string")
-                })?;
-                f.rules.push((
-                    kind,
-                    rules::parse(text, source, root)
-                        .map_err(|e| format!("{source}: permissions.{key}: {e}"))?,
-                ));
+                let text = r.as_str().ok_or_else(|| format!("{source}: every rule in \"permissions.{key}\" must be a string"))?;
+                f.rules.push((kind, rules::parse(text, source, root).map_err(|e| format!("{source}: permissions.{key}: {e}"))?));
             }
         }
         // Claude Code's `auto` — looser than default, a classifier deciding
@@ -234,9 +195,7 @@ fn read_object(
             Some(other) => f.unknown_mode = Some((other.to_string(), true)),
         }
         if let Some(dirs) = p.get("additionalDirectories") {
-            let dirs = dirs.as_array().ok_or_else(|| {
-                format!("{source}: \"permissions.additionalDirectories\" must be a list of paths")
-            })?;
+            let dirs = dirs.as_array().ok_or_else(|| format!("{source}: \"permissions.additionalDirectories\" must be a list of paths"))?;
             for d in dirs {
                 let d = d.as_str().ok_or_else(|| format!("{source}: every entry of \"permissions.additionalDirectories\" must be a path"))?;
                 f.dirs.push(resolve_dir(d, base, home));
@@ -254,16 +213,10 @@ fn read_object(
 fn resolve_dir(d: &str, base: &Path, home: Option<&Path>) -> PathBuf {
     let p = match (d.strip_prefix("~/"), home) {
         (Some(rest), Some(h)) => h.join(rest),
-        _ if d == "~" => home
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(d)),
+        _ if d == "~" => home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(d)),
         _ => {
             let p = Path::new(d);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                base.join(p)
-            }
+            if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
         }
     };
     p.canonicalize().unwrap_or(p)
@@ -271,15 +224,8 @@ fn resolve_dir(d: &str, base: &Path, home: Option<&Path>) -> PathBuf {
 
 /// Reads a settings file, if there is one. A file that is there and cannot
 /// be read or parsed is an error, never an empty file.
-fn read_file(
-    path: &Path,
-    root: &Path,
-    base: &Path,
-    home: Option<&Path>,
-) -> Result<Option<File>, String> {
-    let Some(v) = read_json(path)? else {
-        return Ok(None);
-    };
+fn read_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>) -> Result<Option<File>, String> {
+    let Some(v) = read_json(path)? else { return Ok(None) };
     read_object(&v, &path.display().to_string(), root, base, home).map(Some)
 }
 
@@ -298,32 +244,18 @@ pub(crate) fn read_plain(path: &Path, max: u64, follow: bool) -> std::io::Result
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut o,
-        libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW },
-    );
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW });
     // Off unix there is no O_NOFOLLOW: the link is refused before the open.
     #[cfg(not(unix))]
     if !follow && std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "it is a symbolic link",
-        ));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is a symbolic link"));
     }
     let f = o.open(path)?;
     let meta = f.metadata()?;
     if !meta.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "it is not a plain file",
-        ));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a plain file"));
     }
-    let too_big = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("it is over {} MiB", max >> 20),
-        )
-    };
+    let too_big = || std::io::Error::new(std::io::ErrorKind::InvalidData, format!("it is over {} MiB", max >> 20));
     if meta.len() > max {
         return Err(too_big());
     }
@@ -345,20 +277,14 @@ fn read_json(path: &Path) -> Result<Option<Value>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(None),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    serde_json::from_slice(&raw)
-        .map(Some)
-        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
+    serde_json::from_slice(&raw).map(Some).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
 }
 
 /// The directories from the repository's root down to the working
 /// directory, root first.
 pub fn chain(root: &Path, cwd: &Path) -> Vec<PathBuf> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let mut dirs: Vec<PathBuf> = cwd
-        .ancestors()
-        .take_while(|d| d.starts_with(root))
-        .map(Path::to_path_buf)
-        .collect();
+    let mut dirs: Vec<PathBuf> = cwd.ancestors().take_while(|d| d.starts_with(root)).map(Path::to_path_buf).collect();
     if dirs.is_empty() {
         dirs.push(cwd);
     }
@@ -374,31 +300,19 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     let mut user: Vec<File> = Vec::new();
     let fresh = match (&cfg.user_path, cfg.reread) {
         (Some(p), true) => match std::fs::read(p) {
-            Ok(raw) => Some(
-                serde_json::from_slice::<Value>(&raw)
-                    .map_err(|e| format!("{} is not valid JSON: {e}", p.display()))?,
-            ),
+            Ok(raw) => Some(serde_json::from_slice::<Value>(&raw).map_err(|e| format!("{} is not valid JSON: {e}", p.display()))?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("{} cannot be read: {e}", p.display())),
         },
         _ => cfg.user.clone(),
     };
     if let Some(v) = &fresh {
-        let source = cfg
-            .user_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "gruntas's config.json".into());
+        let source = cfg.user_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "gruntas's config.json".into());
         let base = cfg.home.clone().unwrap_or_else(|| cwd.to_path_buf());
         user.push(read_object(v, &source, &root, &base, home)?);
     }
     if let Some(dir) = cfg.claude_home()
-        && let Some(mut f) = read_file(
-            &dir.join("settings.json"),
-            &root,
-            cfg.home.as_deref().unwrap_or(&dir),
-            home,
-        )?
+        && let Some(mut f) = read_file(&dir.join("settings.json"), &root, cfg.home.as_deref().unwrap_or(&dir), home)?
     {
         // unhinged is gruntas's own, and Claude Code skips a whole settings
         // file naming a mode it does not know — its deny rules and hooks
@@ -420,15 +334,11 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     if let Some(v) = read_json(&own)? {
         let source = own.display().to_string();
         if let Some(w) = v.get("worktrees") {
-            worktrees = Some(
-                crate::instances::WorktreesConfig::parse(w)
-                    .map_err(|e| format!("{source}: {e}"))?,
-            );
+            worktrees = Some(crate::instances::WorktreesConfig::parse(w).map_err(|e| format!("{source}: {e}"))?);
         }
         // Read trusted or not, so a mistake is named; believed only when trusted.
         if let Some(r) = v.get("rollover") {
-            rollover =
-                Some(crate::instances::parse_rollover(r).map_err(|e| format!("{source}: {e}"))?);
+            rollover = Some(crate::instances::parse_rollover(r).map_err(|e| format!("{source}: {e}"))?);
         }
         project.push(read_object(&v, &source, &root, &root, home)?);
     }
@@ -447,19 +357,8 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     }
     // A setup command widens as a hook does: it is a command the
     // repository names.
-    let mut out = Loaded {
-        root: root.clone(),
-        trusted,
-        widens: worktrees.as_ref().is_some_and(|w| w.setup().is_some()),
-        worktrees,
-        rollover: rollover.filter(|_| trusted),
-        ..Loaded::default()
-    };
-    let config = cfg
-        .user_path
-        .as_ref()
-        .map(|p| tilde(&p.display().to_string(), home))
-        .unwrap_or_else(|| "gruntas's config.json".into());
+    let mut out = Loaded { root: root.clone(), trusted, widens: worktrees.as_ref().is_some_and(|w| w.setup().is_some()), worktrees, rollover: rollover.filter(|_| trusted), ..Loaded::default() };
+    let config = cfg.user_path.as_ref().map(|p| tilde(&p.display().to_string(), home)).unwrap_or_else(|| "gruntas's config.json".into());
     // `auto`'s notices, said only if nothing sets a mode.
     let mut unknown: Vec<String> = Vec::new();
     // A mode gruntas does not run, read as default, is said only while it is
@@ -480,10 +379,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
         out.hooks.extend(f.hooks);
     }
     for f in project {
-        let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow)
-            || !f.dirs.is_empty()
-            || f.default_mode.is_some()
-            || !f.hooks.is_empty();
+        let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow) || !f.dirs.is_empty() || f.default_mode.is_some() || !f.hooks.is_empty();
         out.widens |= widens;
         if trusted {
             // A repository never puts the person in bypassPermissions, nor
@@ -513,17 +409,10 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
 /// Whether a repository has settings that only trust would apply: the
 /// trust question's reason.
 pub fn widens(cfg: &Config, cwd: &Path) -> bool {
-    let cfg = Config {
-        trusted: None,
-        user: None,
-        claude_dir: None,
-        gruntas_dir: None,
-        ..cfg.clone()
-    };
+    let cfg = Config { trusted: None, user: None, claude_dir: None, gruntas_dir: None, ..cfg.clone() };
     // A `.mcp.json` names commands gruntas's bridge would start: trust turns
     // them on, so it is asked about too (R-TOOL-3).
-    load(&cfg, cwd).map(|l| l.widens).unwrap_or(false)
-        || crate::mcp::project_has_servers(&crate::trust::root(cwd))
+    load(&cfg, cwd).map(|l| l.widens).unwrap_or(false) || crate::mcp::project_has_servers(&crate::trust::root(cwd))
 }
 
 /// The grants remembered for the project at `root`.
@@ -533,22 +422,10 @@ fn remembered(path: &Path, root: &Path) -> Result<Vec<File>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let v: Value = serde_json::from_slice(&raw)
-        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
-    let Some(p) = v
-        .pointer("/projects")
-        .and_then(|p| p.get(root.display().to_string()))
-    else {
-        return Ok(Vec::new());
-    };
+    let v: Value = serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let Some(p) = v.pointer("/projects").and_then(|p| p.get(root.display().to_string())) else { return Ok(Vec::new()) };
     let source = format!("{} (remembered for {})", path.display(), root.display());
-    Ok(vec![read_object(
-        &serde_json::json!({ "permissions": p }),
-        &source,
-        root,
-        root,
-        None,
-    )?])
+    Ok(vec![read_object(&serde_json::json!({ "permissions": p }), &source, root, root, None)?])
 }
 
 /// Holds the grants file's lock while it is read, changed and replaced:
@@ -556,29 +433,21 @@ fn remembered(path: &Path, root: &Path) -> Result<Vec<File>, String> {
 struct GrantsLock(#[allow(dead_code)] std::fs::File);
 
 fn lock_grants(path: &Path) -> Result<GrantsLock, String> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("{} has no directory", path.display()))?;
+    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
     crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let lock = path.with_extension("json.lock");
     let mut o = std::fs::OpenOptions::new();
     o.create(true).truncate(false).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let f = o
-        .open(&lock)
-        .map_err(|e| format!("open {}: {e}", lock.display()))?;
+    let f = o.open(&lock).map_err(|e| format!("open {}: {e}", lock.display()))?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         // SAFETY: flock on a descriptor this function owns; released when
         // the returned guard closes it.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!(
-                "lock {}: {}",
-                lock.display(),
-                std::io::Error::last_os_error()
-            ));
+            return Err(format!("lock {}: {}", lock.display(), std::io::Error::last_os_error()));
         }
     }
     Ok(GrantsLock(f))
@@ -590,13 +459,11 @@ pub fn remember(path: &Path, root: &Path, allow: &[String]) -> Result<(), String
     // A rule that would not load is never written: the next session would
     // refuse the whole file.
     for r in allow {
-        rules::parse(r, &path.display().to_string(), root)
-            .map_err(|e| format!("{} was not remembered: {e}", r))?;
+        rules::parse(r, &path.display().to_string(), root).map_err(|e| format!("{} was not remembered: {e}", r))?;
     }
     let _held = lock_grants(path)?;
     let mut v: Value = match std::fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw)
-            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
@@ -616,9 +483,7 @@ pub fn remember(path: &Path, root: &Path, allow: &[String]) -> Result<(), String
         .ok_or_else(|| format!("{}: a project's entry must be an object", path.display()))?
         .entry("allow")
         .or_insert_with(|| serde_json::json!([]));
-    let arr = list
-        .as_array_mut()
-        .ok_or_else(|| format!("{}: \"allow\" must be a list", path.display()))?;
+    let arr = list.as_array_mut().ok_or_else(|| format!("{}: \"allow\" must be a list", path.display()))?;
     for r in allow {
         if !arr.iter().any(|x| x.as_str() == Some(r)) {
             arr.push(Value::String(r.clone()));
@@ -626,22 +491,12 @@ pub fn remember(path: &Path, root: &Path, allow: &[String]) -> Result<(), String
     }
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "json.{}-{}.tmp",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
+    let tmp = path.with_extension(format!("json.{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let body = serde_json::to_vec_pretty(&v).expect("the grants serialize");
-    std::io::Write::write_all(
-        &mut o
-            .open(&tmp)
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?,
-        &body,
-    )
-    .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::io::Write::write_all(&mut o.open(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
 }

@@ -22,7 +22,7 @@
 //! agents, is under `XDG_DATA_HOME` (`worktrees_root`).
 
 use crate::creds::Env;
-use crate::error::{Error, fail};
+use crate::error::{fail, Error};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -46,10 +46,7 @@ pub fn process_env(k: &str) -> String {
 }
 
 fn no_home() -> Error {
-    fail(
-        "no_home",
-        "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
-    )
+    fail("no_home", "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path")
 }
 
 /// Where the home is, by the environment alone: `$GRUNTAS_HOME` when set,
@@ -72,12 +69,7 @@ fn resolve_on(env: Env, windows: bool) -> Result<PathBuf, Error> {
         // regardless of case, as macOS and Windows open them.
         let is_user = user.as_ref().is_some_and(|u| holds(u, &p) && holds(&p, u));
         if !Path::new(&own).is_absolute() || p.parent().is_none() || is_user {
-            return Err(fail(
-                "bad_home",
-                format!(
-                    "GRUNTAS_HOME is {own:?}, which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas"
-                ),
-            ));
+            return Err(fail("bad_home", format!("GRUNTAS_HOME is {own:?}, which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas")));
         }
         return Ok(p);
     }
@@ -91,9 +83,7 @@ fn user_home(env: Env, windows: bool) -> Option<PathBuf> {
     if user.is_empty() && windows {
         user = env("USERPROFILE");
     }
-    Some(PathBuf::from(user))
-        .filter(|p| p.is_absolute())
-        .map(|p| lexical(&p))
+    Some(PathBuf::from(user)).filter(|p| p.is_absolute()).map(|p| lexical(&p))
 }
 
 /// Everything the file tools and `gruntas_push` keep away from: the home in
@@ -105,11 +95,7 @@ pub fn fenced(env: Env) -> Vec<PathBuf> {
     let default = user_home(env, cfg!(windows)).map(|u| u.join(".gruntas"));
     let krowk = default.as_deref().map(crate::migrate::krowk_home);
     let homes = [resolve(env).ok(), default, krowk];
-    homes
-        .into_iter()
-        .flatten()
-        .flat_map(|h| siblings(&h))
-        .collect()
+    homes.into_iter().flatten().flat_map(|h| siblings(&h)).collect()
 }
 
 /// Where gruntas makes the git worktrees its agents work in (worktrees WT3):
@@ -131,11 +117,7 @@ pub fn worktrees_root(env: Env) -> Option<PathBuf> {
 
 /// A home, its staging directory and its migration lock.
 pub fn siblings(home: &Path) -> [PathBuf; 3] {
-    [
-        home.to_path_buf(),
-        crate::migrate::staging(home),
-        crate::migrate::lock_path(home),
-    ]
+    [home.to_path_buf(), crate::migrate::staging(home), crate::migrate::lock_path(home)]
 }
 
 /// Homes this process has already checked (and made, or moved into).
@@ -176,9 +158,7 @@ fn prepare(home: &Path, env: Env) -> Result<(), Error> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if inherits
-                && !crate::migrate::copy_krowk(home).map_err(|m| fail("migration_failed", m))?
-            {
+            if inherits && !crate::migrate::copy_krowk(home).map_err(|m| fail("migration_failed", m))? {
                 crate::migrate::run(home, env).map_err(|m| fail("migration_failed", m))?;
             }
             if let Some(parent) = home.parent() {
@@ -199,10 +179,7 @@ fn prepare(home: &Path, env: Env) -> Result<(), Error> {
                 }
             }
         }
-        Err(e) => Err(fail(
-            "bad_home",
-            format!("{} cannot be read: {e}", home.display()),
-        )),
+        Err(e) => Err(fail("bad_home", format!("{} cannot be read: {e}", home.display()))),
     }
 }
 
@@ -215,9 +192,7 @@ fn exists(p: &Path) -> bool {
 pub fn make(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) => return own(dir, &m),
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("{} cannot be read: {e}", dir.display()));
-        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} cannot be read: {e}", dir.display())),
         Err(_) => {}
     }
     let mut b = std::fs::DirBuilder::new();
@@ -235,30 +210,20 @@ pub fn make(dir: &Path) -> Result<(), String> {
 /// to this user, and `0700` (made so when it is looser).
 pub fn own(dir: &Path, m: &std::fs::Metadata) -> Result<(), String> {
     if m.file_type().is_symlink() {
-        return Err(format!(
-            "{} is a symlink — gruntas keeps its keys there and follows no link to them; move it aside",
-            dir.display()
-        ));
+        return Err(format!("{} is a symlink — gruntas keeps its keys there and follows no link to them; move it aside", dir.display()));
     }
     if !m.is_dir() {
-        return Err(format!(
-            "{} is not a directory — move it aside",
-            dir.display()
-        ));
+        return Err(format!("{} is not a directory — move it aside", dir.display()));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         // SAFETY: getuid has no preconditions and cannot fail.
         if m.uid() != unsafe { libc::getuid() } {
-            return Err(format!(
-                "{} belongs to another user — move it aside",
-                dir.display()
-            ));
+            return Err(format!("{} belongs to another user — move it aside", dir.display()));
         }
         if m.mode() & 0o077 != 0 {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("{} cannot be made private: {e}", dir.display()))?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{} cannot be made private: {e}", dir.display()))?;
         }
     }
     Ok(())
@@ -270,9 +235,7 @@ pub fn own(dir: &Path, m: &std::fs::Metadata) -> Result<(), String> {
 pub fn holds(home: &Path, p: &Path) -> bool {
     let lower = |q: &Path| PathBuf::from(q.to_string_lossy().to_lowercase());
     let homes = [lower(home), lower(&leads(home))];
-    [lower(&lexical(p)), lower(&leads(p))]
-        .iter()
-        .any(|q| homes.iter().any(|h| q.starts_with(h)))
+    [lower(&lexical(p)), lower(&leads(p))].iter().any(|q| homes.iter().any(|h| q.starts_with(h)))
 }
 
 /// `.` and `..` taken out by the path's words alone.
@@ -312,64 +275,27 @@ mod tests {
     use super::*;
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> String {
-        move |k| {
-            pairs
-                .iter()
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| v.to_string())
-                .unwrap_or_default()
-        }
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_default()
     }
 
     #[test]
     #[cfg(unix)]
     fn the_home_is_gruntas_home_or_dot_gruntas_and_never_relative() {
-        assert_eq!(
-            resolve(&env(&[("HOME", "/h")])).unwrap(),
-            PathBuf::from("/h/.gruntas")
-        );
-        assert_eq!(
-            resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k")])).unwrap(),
-            PathBuf::from("/k")
-        );
-        assert_eq!(
-            resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "rel/k")]))
-                .unwrap_err()
-                .code(),
-            "bad_home"
-        );
-        assert_eq!(
-            resolve(&env(&[("GRUNTAS_HOME", "/")])).unwrap_err().code(),
-            "bad_home"
-        );
-        assert_eq!(
-            resolve(&env(&[("HOME", "relative")])).unwrap_err().code(),
-            "no_home"
-        );
+        assert_eq!(resolve(&env(&[("HOME", "/h")])).unwrap(), PathBuf::from("/h/.gruntas"));
+        assert_eq!(resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k")])).unwrap(), PathBuf::from("/k"));
+        assert_eq!(resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "rel/k")])).unwrap_err().code(), "bad_home");
+        assert_eq!(resolve(&env(&[("GRUNTAS_HOME", "/")])).unwrap_err().code(), "bad_home");
+        assert_eq!(resolve(&env(&[("HOME", "relative")])).unwrap_err().code(), "no_home");
         assert_eq!(resolve(&env(&[])).unwrap_err().code(), "no_home");
-        let xdg = env(&[
-            ("HOME", "/h"),
-            ("XDG_CONFIG_HOME", "/x"),
-            ("XDG_DATA_HOME", "/y"),
-        ]);
-        assert_eq!(
-            resolve(&xdg).unwrap(),
-            PathBuf::from("/h/.gruntas"),
-            "XDG is not read"
-        );
+        let xdg = env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x"), ("XDG_DATA_HOME", "/y")]);
+        assert_eq!(resolve(&xdg).unwrap(), PathBuf::from("/h/.gruntas"), "XDG is not read");
     }
 
     #[test]
     #[cfg(unix)]
     fn dot_dot_is_taken_out_before_the_home_is_judged() {
-        assert_eq!(
-            resolve(&env(&[("HOME", "/x/gone/../h")])).unwrap(),
-            PathBuf::from("/x/h/.gruntas")
-        );
-        assert_eq!(
-            resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k/sub/..")])).unwrap(),
-            PathBuf::from("/k")
-        );
+        assert_eq!(resolve(&env(&[("HOME", "/x/gone/../h")])).unwrap(), PathBuf::from("/x/h/.gruntas"));
+        assert_eq!(resolve(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k/sub/..")])).unwrap(), PathBuf::from("/k"));
         // The person's own home, however spelled, and the root are refused.
         for own in ["/h/x/..", "/h", "/h/./", "/k/.."] {
             let e = move |k: &str| match k {
@@ -380,15 +306,7 @@ mod tests {
             assert_eq!(resolve(&e).unwrap_err().code(), "bad_home", "{own}");
         }
         let fenced = fenced(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k")]));
-        for p in [
-            "/k",
-            "/k.migrating",
-            "/k.migrate.lock",
-            "/h/.gruntas",
-            "/h/.gruntas.migrating",
-            "/h/.gruntas.migrate.lock",
-            "/h/.krowk",
-        ] {
+        for p in ["/k", "/k.migrating", "/k.migrate.lock", "/h/.gruntas", "/h/.gruntas.migrating", "/h/.gruntas.migrate.lock", "/h/.krowk"] {
             assert!(fenced.contains(&PathBuf::from(p)), "{p} in {fenced:?}");
         }
     }
@@ -396,24 +314,10 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn worktrees_live_under_the_data_dir_outside_the_home() {
-        assert_eq!(
-            worktrees_root(&env(&[("HOME", "/h")])),
-            Some(PathBuf::from("/h/.local/share/gruntas/worktrees"))
-        );
-        assert_eq!(
-            worktrees_root(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d/x/..")])),
-            Some(PathBuf::from("/d/gruntas/worktrees"))
-        );
-        assert_eq!(
-            worktrees_root(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])),
-            Some(PathBuf::from("/h/.local/share/gruntas/worktrees")),
-            "a relative XDG_DATA_HOME is ignored"
-        );
-        assert_eq!(
-            worktrees_root(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k")])),
-            Some(PathBuf::from("/h/.local/share/gruntas/worktrees")),
-            "not under GRUNTAS_HOME"
-        );
+        assert_eq!(worktrees_root(&env(&[("HOME", "/h")])), Some(PathBuf::from("/h/.local/share/gruntas/worktrees")));
+        assert_eq!(worktrees_root(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d/x/..")])), Some(PathBuf::from("/d/gruntas/worktrees")));
+        assert_eq!(worktrees_root(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])), Some(PathBuf::from("/h/.local/share/gruntas/worktrees")), "a relative XDG_DATA_HOME is ignored");
+        assert_eq!(worktrees_root(&env(&[("HOME", "/h"), ("GRUNTAS_HOME", "/k")])), Some(PathBuf::from("/h/.local/share/gruntas/worktrees")), "not under GRUNTAS_HOME");
         assert_eq!(worktrees_root(&env(&[])), None);
     }
 
@@ -422,15 +326,9 @@ mod tests {
     #[cfg(unix)]
     fn on_windows_the_home_is_under_userprofile_when_home_is_unset() {
         let up = env(&[("USERPROFILE", "/Users/ada")]);
-        assert_eq!(
-            resolve_on(&up, true).unwrap(),
-            PathBuf::from("/Users/ada/.gruntas")
-        );
+        assert_eq!(resolve_on(&up, true).unwrap(), PathBuf::from("/Users/ada/.gruntas"));
         assert_eq!(resolve_on(&up, false).unwrap_err().code(), "no_home");
-        assert_eq!(
-            resolve_on(&env(&[("HOME", "/h"), ("USERPROFILE", "/u")]), true).unwrap(),
-            PathBuf::from("/h/.gruntas")
-        );
+        assert_eq!(resolve_on(&env(&[("HOME", "/h"), ("USERPROFILE", "/u")]), true).unwrap(), PathBuf::from("/h/.gruntas"));
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -447,42 +345,19 @@ mod tests {
         let d = scratch("own");
         let home = d.join("h");
         let s = home.display().to_string();
-        let env = move |k: &str| {
-            if k == "GRUNTAS_HOME" {
-                s.clone()
-            } else {
-                String::new()
-            }
-        };
+        let env = move |k: &str| if k == "GRUNTAS_HOME" { s.clone() } else { String::new() };
         assert_eq!(dir(&env).unwrap(), home);
-        assert_eq!(
-            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
         // Loosened by hand: closed again the next time a process looks.
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
         prepare(&home, &env).unwrap();
-        assert_eq!(
-            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
         // A symlink in its place leads somewhere else: refused, not followed.
         let link = d.join("link");
         std::os::unix::fs::symlink(&home, &link).unwrap();
         let l = link.display().to_string();
-        let e = dir(&move |k: &str| {
-            if k == "GRUNTAS_HOME" {
-                l.clone()
-            } else {
-                String::new()
-            }
-        })
-        .unwrap_err();
-        assert!(
-            e.code() == "bad_home" && e.fix().contains("is a symlink"),
-            "{}",
-            e.fix()
-        );
+        let e = dir(&move |k: &str| if k == "GRUNTAS_HOME" { l.clone() } else { String::new() }).unwrap_err();
+        assert!(e.code() == "bad_home" && e.fix().contains("is a symlink"), "{}", e.fix());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -491,12 +366,7 @@ mod tests {
         let d = scratch("holds");
         let home = d.join(".gruntas");
         std::fs::create_dir_all(home.join("sessions")).unwrap();
-        for inside in [
-            home.join("credentials.json"),
-            home.join("sessions/../credentials.json"),
-            d.join(".GRUNTAS/config.json"),
-            home.clone(),
-        ] {
+        for inside in [home.join("credentials.json"), home.join("sessions/../credentials.json"), d.join(".GRUNTAS/config.json"), home.clone()] {
             assert!(holds(&home, &inside), "{}", inside.display());
         }
         #[cfg(unix)]

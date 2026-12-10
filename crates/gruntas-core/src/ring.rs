@@ -22,9 +22,7 @@ pub const UNKNOWN_RING: &str = "unknown_ring";
 pub const MAX_MACHINE_NAME: usize = 32;
 
 /// What a ring is about: the fixed list the ring relay takes (D3).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     /// A decision opened that no rule answered.
@@ -50,18 +48,7 @@ pub enum Class {
 }
 
 impl Class {
-    pub const ALL: [Class; 10] = [
-        Class::Decision,
-        Class::RuleAnswer,
-        Class::ListFinished,
-        Class::ListFailed,
-        Class::HolderGone,
-        Class::Stalled,
-        Class::Permission,
-        Class::Brief,
-        Class::Wrap,
-        Class::PlanFailed,
-    ];
+    pub const ALL: [Class; 10] = [Class::Decision, Class::RuleAnswer, Class::ListFinished, Class::ListFailed, Class::HolderGone, Class::Stalled, Class::Permission, Class::Brief, Class::Wrap, Class::PlanFailed];
 
     /// Its name on the wire.
     pub fn as_str(self) -> &'static str {
@@ -82,18 +69,10 @@ impl Class {
 
 /// What a ring was for, as the ringing machine keeps it beside the nonce.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "what",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Item {
     /// One of this machine's decisions, on its list.
-    Decision {
-        decision: String,
-        project: String,
-        list: String,
-    },
+    Decision { decision: String, project: String, list: String },
     /// One of this machine's lists.
     List { project: String, list: String },
     /// One of this machine's sessions.
@@ -159,9 +138,7 @@ pub fn nonce() -> String {
 
 /// Whether `s` is shaped as a nonce: 32 lower-case hex digits.
 pub fn nonce_shaped(s: &str) -> bool {
-    s.len() == 32
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The deduplication digest of the machine's own id for an event:
@@ -181,22 +158,8 @@ pub fn digest(key: &[u8], event: &str) -> String {
 /// and `-`, each other character a `-`, at most `MAX_MACHINE_NAME`; `machine`
 /// for a name with none of them.
 pub fn machine_name(name: &str) -> String {
-    let n: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(MAX_MACHINE_NAME)
-        .collect();
-    if n.chars().all(|c| c == '-') {
-        "machine".into()
-    } else {
-        n
-    }
+    let n: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).take(MAX_MACHINE_NAME).collect();
+    if n.chars().all(|c| c == '-') { "machine".into() } else { n }
 }
 
 /// The person's ring preferences (D8): not security, so the registry keeps
@@ -233,24 +196,8 @@ impl Preferences {
     /// D8's defaults: every class on but a rule answer and a finished list,
     /// quiet from 22:00 to 08:00, 6 loud rings an hour.
     pub fn defaults(time_zone: &str) -> Preferences {
-        let classes = Class::ALL
-            .iter()
-            .map(|c| {
-                (
-                    c.as_str().to_string(),
-                    !matches!(c, Class::RuleAnswer | Class::ListFinished),
-                )
-            })
-            .collect();
-        Preferences {
-            classes,
-            quiet: Some(Quiet {
-                from: "22:00".into(),
-                to: "08:00".into(),
-            }),
-            budget: Some(6),
-            time_zone: time_zone.into(),
-        }
+        let classes = Class::ALL.iter().map(|c| (c.as_str().to_string(), !matches!(c, Class::RuleAnswer | Class::ListFinished))).collect();
+        Preferences { classes, quiet: Some(Quiet { from: "22:00".into(), to: "08:00".into() }), budget: Some(6), time_zone: time_zone.into() }
     }
 
     /// The body the registry takes, `{"preferences": …}`, read and checked:
@@ -261,8 +208,7 @@ impl Preferences {
         struct Body {
             preferences: Preferences,
         }
-        let b: Body = serde_json::from_slice(body)
-            .map_err(|e| format!("the preferences do not read: {e}"))?;
+        let b: Body = serde_json::from_slice(body).map_err(|e| format!("the preferences do not read: {e}"))?;
         b.preferences.check()?;
         Ok(b.preferences)
     }
@@ -275,39 +221,17 @@ impl Preferences {
     /// Whether the registry takes them: classes of the fixed list, times of
     /// day, a budget of 1 to `MAX_BUDGET`, and a zone shaped as an IANA name.
     pub fn check(&self) -> Result<(), String> {
-        if let Some(c) = self
-            .classes
-            .keys()
-            .find(|c| !Class::ALL.iter().any(|k| k.as_str() == c.as_str()))
-        {
-            return Err(format!(
-                "{:?} is not a ring class",
-                c.escape_debug().to_string()
-            ));
+        if let Some(c) = self.classes.keys().find(|c| !Class::ALL.iter().any(|k| k.as_str() == c.as_str())) {
+            return Err(format!("{:?} is not a ring class", c.escape_debug().to_string()));
         }
-        if let Some(t) = self
-            .quiet
-            .iter()
-            .flat_map(|q| [&q.from, &q.to])
-            .find(|t| crate::assistant::designation::brief_time(t).is_err())
-        {
-            return Err(format!(
-                "{:?} is not a time of day: give it as HH:MM, 24-hour",
-                t.escape_debug().to_string()
-            ));
+        if let Some(t) = self.quiet.iter().flat_map(|q| [&q.from, &q.to]).find(|t| crate::assistant::designation::brief_time(t).is_err()) {
+            return Err(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", t.escape_debug().to_string()));
         }
         if self.budget.is_some_and(|b| !(1..=MAX_BUDGET).contains(&b)) {
-            return Err(format!(
-                "the budget is 1 to {MAX_BUDGET} loud rings an hour, or none"
-            ));
+            return Err(format!("the budget is 1 to {MAX_BUDGET} loud rings an hour, or none"));
         }
         let zone = &self.time_zone;
-        if zone.is_empty()
-            || zone.len() > 64
-            || !zone
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
-        {
+        if zone.is_empty() || zone.len() > 64 || !zone.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+')) {
             return Err("the time zone is not an IANA name".into());
         }
         Ok(())
@@ -345,10 +269,7 @@ mod tests {
     #[test]
     fn every_class_names_itself_on_the_wire() {
         for c in Class::ALL {
-            assert_eq!(
-                serde_json::to_value(c).unwrap(),
-                serde_json::json!(c.as_str())
-            );
+            assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(c.as_str()));
         }
     }
 
@@ -369,10 +290,7 @@ mod tests {
         assert!(bad(&|q| {
             q.classes.insert("title".into(), true);
         }));
-        assert!(bad(&|q| q.quiet = Some(Quiet {
-            from: "25:00".into(),
-            to: "08:00".into()
-        })));
+        assert!(bad(&|q| q.quiet = Some(Quiet { from: "25:00".into(), to: "08:00".into() })));
         assert!(bad(&|q| q.budget = Some(0)));
         assert!(bad(&|q| q.time_zone = "<b>".into()));
     }

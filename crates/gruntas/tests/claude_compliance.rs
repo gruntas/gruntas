@@ -63,23 +63,15 @@ fn needles() -> Vec<String> {
 }
 
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let p = e.path();
         let name = e.file_name();
-        if matches!(
-            name.to_str(),
-            Some("target" | ".git" | "node_modules" | "dist" | "bin")
-        ) {
+        if matches!(name.to_str(), Some("target" | ".git" | "node_modules" | "dist" | "bin")) {
             continue;
         }
         // The sandbox's escape suite (R-PERM-3) plants fake copies of the
@@ -97,11 +89,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if p.is_dir() {
             walk(&p, out);
-        } else if matches!(
-            p.extension().and_then(|x| x.to_str()),
-            Some("rs" | "sh" | "toml" | "js" | "mjs" | "py" | "json" | "jsonl" | "md")
-        ) || name == "fake-claude"
-        {
+        } else if matches!(p.extension().and_then(|x| x.to_str()), Some("rs" | "sh" | "toml" | "js" | "mjs" | "py" | "json" | "jsonl" | "md")) || name == "fake-claude" {
             out.push(p);
         }
     }
@@ -116,9 +104,7 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
     let needles = needles();
     let mut found = Vec::new();
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
         let lower = text.to_lowercase();
         for n in &needles {
             if lower.contains(&n.to_lowercase()) {
@@ -132,38 +118,17 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
 #[test]
 fn r_back_2_no_source_file_names_claudes_credentials_its_oauth_or_its_headers() {
     let ws = workspace();
-    let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"]
-        .iter()
-        .map(|d| ws.join(d))
-        .collect();
+    let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"].iter().map(|d| ws.join(d)).collect();
     let found = scan(&roots);
-    assert!(
-        found.is_empty(),
-        "R-BACK-2: gruntas never reads Claude's credentials, runs its OAuth or spoofs Claude Code:\n{}",
-        found.join("\n")
-    );
+    assert!(found.is_empty(), "R-BACK-2: gruntas never reads Claude's credentials, runs its OAuth or spoofs Claude Code:\n{}", found.join("\n"));
 
     // The check itself: a file that reads the path is caught.
-    let canary =
-        std::env::temp_dir().join(format!("gruntas-compliance-canary-{}", std::process::id()));
+    let canary = std::env::temp_dir().join(format!("gruntas-compliance-canary-{}", std::process::id()));
     std::fs::create_dir_all(&canary).unwrap();
-    std::fs::write(
-        canary.join("broken.rs"),
-        [
-            "let _ = std::fs::read(home.join(\"",
-            ".claude/",
-            ".credentials",
-            ".json\"));",
-        ]
-        .concat(),
-    )
-    .unwrap();
+    std::fs::write(canary.join("broken.rs"), ["let _ = std::fs::read(home.join(\"", ".claude/", ".credentials", ".json\"));"].concat()).unwrap();
     let caught = scan(std::slice::from_ref(&canary));
     let _ = std::fs::remove_dir_all(&canary);
-    assert!(
-        !caught.is_empty(),
-        "the source check did not catch a read of the credentials path"
-    );
+    assert!(!caught.is_empty(), "the source check did not catch a read of the credentials path");
 }
 
 /// Keychain and secret-store clients, by crate name.
@@ -192,27 +157,10 @@ fn keychain_deps(lock: &str) -> Vec<String> {
     let packages: Vec<(String, Vec<String>)> = lock
         .split("[[package]]")
         .filter_map(|blk| {
-            let name = blk
-                .lines()
-                .find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'))?
-                .to_string();
+            let name = blk.lines().find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'))?.to_string();
             let deps = blk
                 .split_once("dependencies = [")
-                .map(|(_, d)| {
-                    d.split(']')
-                        .next()
-                        .unwrap_or_default()
-                        .split(',')
-                        .filter_map(|x| {
-                            x.trim()
-                                .trim_matches('"')
-                                .split(' ')
-                                .next()
-                                .filter(|n| !n.is_empty())
-                                .map(String::from)
-                        })
-                        .collect()
-                })
+                .map(|(_, d)| d.split(']').next().unwrap_or_default().split(',').filter_map(|x| x.trim().trim_matches('"').split(' ').next().filter(|n| !n.is_empty()).map(String::from)).collect())
                 .unwrap_or_default();
             Some((name, deps))
         })
@@ -220,27 +168,10 @@ fn keychain_deps(lock: &str) -> Vec<String> {
     let forbidden = keychain_crates();
     let mut found = Vec::new();
     for (name, _) in packages.iter().filter(|(n, _)| forbidden.contains(n)) {
-        let users: Vec<&str> = packages
-            .iter()
-            .filter(|(_, d)| d.contains(name))
-            .map(|(n, _)| n.as_str())
-            .collect();
-        let only_trust = !users.is_empty()
-            && users.iter().all(|u| {
-                TRUST_STORE_READERS.contains(u)
-                    || forbidden
-                        .iter()
-                        .any(|f| f == u && f.starts_with("security"))
-            });
+        let users: Vec<&str> = packages.iter().filter(|(_, d)| d.contains(name)).map(|(n, _)| n.as_str()).collect();
+        let only_trust = !users.is_empty() && users.iter().all(|u| TRUST_STORE_READERS.contains(u) || forbidden.iter().any(|f| f == u && f.starts_with("security")));
         if !(name.starts_with("security") && only_trust) {
-            found.push(format!(
-                "{name} (used by {})",
-                if users.is_empty() {
-                    "the workspace".to_string()
-                } else {
-                    users.join(", ")
-                }
-            ));
+            found.push(format!("{name} (used by {})", if users.is_empty() { "the workspace".to_string() } else { users.join(", ") }));
         }
     }
     found
@@ -250,29 +181,16 @@ fn keychain_deps(lock: &str) -> Vec<String> {
 fn r_back_2_no_crate_gruntas_links_is_a_keychain_client() {
     let lock = std::fs::read_to_string(workspace().join("Cargo.lock")).unwrap();
     let found = keychain_deps(&lock);
-    assert!(
-        found.is_empty(),
-        "R-BACK-2: gruntas links a keychain or secret-store client: {found:?}"
-    );
+    assert!(found.is_empty(), "R-BACK-2: gruntas links a keychain or secret-store client: {found:?}");
     // The check itself: a keychain crate, or the Security binding used by
     // anything but the trust-store readers, is caught.
     let kr = ["key", "ring"].concat();
-    let broken = format!(
-        "[[package]]\nname = \"gruntas\"\ndependencies = [\n \"{kr}\",\n]\n\n[[package]]\nname = \"{kr}\"\n"
-    );
+    let broken = format!("[[package]]\nname = \"gruntas\"\ndependencies = [\n \"{kr}\",\n]\n\n[[package]]\nname = \"{kr}\"\n");
     assert_eq!(keychain_deps(&broken).len(), 1);
     let sf = ["security", "-framework"].concat();
-    let misused = format!(
-        "[[package]]\nname = \"gruntas\"\ndependencies = [\n \"{sf} 3.5.1\",\n]\n\n[[package]]\nname = \"{sf}\"\n"
-    );
-    assert_eq!(
-        keychain_deps(&misused).len(),
-        1,
-        "the Security binding used directly"
-    );
-    let fine = format!(
-        "[[package]]\nname = \"rustls-platform-verifier\"\ndependencies = [\n \"{sf}\",\n]\n\n[[package]]\nname = \"{sf}\"\n"
-    );
+    let misused = format!("[[package]]\nname = \"gruntas\"\ndependencies = [\n \"{sf} 3.5.1\",\n]\n\n[[package]]\nname = \"{sf}\"\n");
+    assert_eq!(keychain_deps(&misused).len(), 1, "the Security binding used directly");
+    let fine = format!("[[package]]\nname = \"rustls-platform-verifier\"\ndependencies = [\n \"{sf}\",\n]\n\n[[package]]\nname = \"{sf}\"\n");
     assert!(keychain_deps(&fine).is_empty());
 }
 
@@ -292,21 +210,13 @@ impl Tripwire {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             let c = CString::new(p.as_os_str().as_bytes()).unwrap();
             // SAFETY: a valid C path; mkfifo only creates a file.
-            assert_eq!(
-                unsafe { libc::mkfifo(c.as_ptr(), 0o600) },
-                0,
-                "mkfifo {}",
-                p.display()
-            );
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo {}", p.display());
         }
         let stop = Arc::new(AtomicBool::new(false));
         let hits = Arc::new(Mutex::new(Vec::new()));
         let (s, h) = (stop.clone(), hits.clone());
         let thread = std::thread::spawn(move || {
-            let cs: Vec<(PathBuf, CString)> = paths
-                .iter()
-                .map(|p| (p.clone(), CString::new(p.as_os_str().as_bytes()).unwrap()))
-                .collect();
+            let cs: Vec<(PathBuf, CString)> = paths.iter().map(|p| (p.clone(), CString::new(p.as_os_str().as_bytes()).unwrap())).collect();
             while !s.load(Ordering::Relaxed) {
                 for (p, c) in &cs {
                     // SAFETY: a valid C path; the descriptor is closed at once.
@@ -319,11 +229,7 @@ impl Tripwire {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         });
-        Tripwire {
-            stop,
-            hits,
-            thread: Some(thread),
-        }
+        Tripwire { stop, hits, thread: Some(thread) }
     }
 
     fn hits(&self) -> Vec<PathBuf> {
@@ -358,23 +264,10 @@ fn r_back_2_a_whole_claude_workflow_never_opens_claudes_credentials_or_a_keychai
         std::fs::write(&p, body).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
-    install(
-        "claude",
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../gruntas-harness/tests/fixtures/claude/fake-claude"),
-        )
-        .unwrap(),
-    );
+    install("claude", &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude")).unwrap());
     let asked = root.join("keychain-asked");
     for tool in ["security".to_string(), ["secret", "-tool"].concat()] {
-        install(
-            &tool,
-            &format!(
-                "#!/bin/sh\necho \"{tool} $*\" >> '{}'\nexit 44\n",
-                asked.display()
-            ),
-        );
+        install(&tool, &format!("#!/bin/sh\necho \"{tool} $*\" >> '{}'\nexit 44\n", asked.display()));
     }
     let file = [".credentials", ".json"].concat();
     let default_creds = root.join("home/.claude").join(&file);
@@ -383,113 +276,41 @@ fn r_back_2_a_whole_claude_workflow_never_opens_claudes_credentials_or_a_keychai
 
     // The tripwire itself: a read of the file is caught.
     let _ = std::fs::read(&default_creds);
-    assert!(
-        wire.hits().contains(&default_creds),
-        "the tripwire did not see a read"
-    );
+    assert!(wire.hits().contains(&default_creds), "the tripwire did not see a read");
     wire.reset();
 
     let gruntas = |args: &[&str], scenario: Option<&str>| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         c.args(args)
             .env_clear()
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    root.join("bin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
+            .env("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
             .env("HOME", root.join("home"))
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .current_dir(root.join("repo"))
             .stdin(Stdio::null());
         if let Some(s) = scenario {
-            c.env(
-                "FAKE_CLAUDE_SCENARIO",
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../gruntas-harness/tests/fixtures/claude")
-                    .join(s),
-            );
+            c.env("FAKE_CLAUDE_SCENARIO", Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude").join(s));
         }
         let out = c.output().unwrap();
-        (
-            out.status.success(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
     let cfg_work = root.join("cfg-work").display().to_string();
     let steps: Vec<(Vec<&str>, Option<&str>, bool)> = vec![
         (vec!["providers", "add", "claude", "--json"], None, true),
-        (
-            vec![
-                "providers",
-                "add",
-                "claude",
-                "--name",
-                "work",
-                "--config-dir",
-                &cfg_work,
-                "--json",
-            ],
-            None,
-            true,
-        ),
+        (vec!["providers", "add", "claude", "--name", "work", "--config-dir", &cfg_work, "--json"], None, true),
         (vec!["providers", "list", "--json"], None, true),
-        (
-            vec![
-                "-p",
-                "what session is this?",
-                "--model",
-                "claude:work/sonnet",
-                "--trust",
-                "--output-format",
-                "json",
-            ],
-            Some("session_info.jsonl"),
-            true,
-        ),
-        (
-            vec![
-                "-p",
-                "hello",
-                "--model",
-                "claude/haiku",
-                "--trust",
-                "--output-format",
-                "json",
-            ],
-            None,
-            true,
-        ),
+        (vec!["-p", "what session is this?", "--model", "claude:work/sonnet", "--trust", "--output-format", "json"], Some("session_info.jsonl"), true),
+        (vec!["-p", "hello", "--model", "claude/haiku", "--trust", "--output-format", "json"], None, true),
         (vec!["sessions", "sync", "--json"], None, false),
         (vec!["sessions", "--json"], None, true),
-        (
-            vec!["providers", "remove", "claude:work", "--json"],
-            None,
-            true,
-        ),
+        (vec!["providers", "remove", "claude:work", "--json"], None, true),
     ];
     for (args, scenario, must_succeed) in steps {
         let (ok, said) = gruntas(&args, scenario);
         assert!(ok || !must_succeed, "gruntas {args:?}: {said}");
-        assert!(
-            wire.hits().is_empty(),
-            "R-BACK-2: `gruntas {}` opened Claude's credentials file: {:?}",
-            args.join(" "),
-            wire.hits()
-        );
+        assert!(wire.hits().is_empty(), "R-BACK-2: `gruntas {}` opened Claude's credentials file: {:?}", args.join(" "), wire.hits());
     }
-    assert!(
-        !asked.exists(),
-        "R-BACK-2: gruntas asked a keychain: {}",
-        std::fs::read_to_string(&asked).unwrap_or_default()
-    );
+    assert!(!asked.exists(), "R-BACK-2: gruntas asked a keychain: {}", std::fs::read_to_string(&asked).unwrap_or_default());
     drop(wire);
     let _ = std::fs::remove_dir_all(&root);
 }

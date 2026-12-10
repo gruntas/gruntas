@@ -4,7 +4,7 @@
 //! rules with whatever it sleeps and reads with (R-CLIENT-1).
 
 use crate::client::retry_after_for;
-use crate::{AUTHORIZATION_APPROVED, AUTHORIZATION_DENIED, CliAuthorization, Error, fail};
+use crate::{fail, CliAuthorization, Error, AUTHORIZATION_APPROVED, AUTHORIZATION_DENIED};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -87,10 +87,7 @@ impl LoginPoll {
     }
 
     /// The read's result; returns the outcome once it is an answer.
-    pub fn answer(
-        &mut self,
-        read: Result<CliAuthorization, Error>,
-    ) -> Option<Result<CliAuthorization, Error>> {
+    pub fn answer(&mut self, read: Result<CliAuthorization, Error>) -> Option<Result<CliAuthorization, Error>> {
         self.wait = Some(self.interval);
         match read {
             Err(e) if worth_another_poll(&e) => {
@@ -110,10 +107,9 @@ impl LoginPoll {
                 }
                 Some(Ok(granted))
             }
-            Ok(granted) if granted.state == AUTHORIZATION_DENIED => Some(Err(fail(
-                "authorization_denied",
-                "this login was denied in the browser — run `gruntas login` to ask again",
-            ))),
+            Ok(granted) if granted.state == AUTHORIZATION_DENIED => {
+                Some(Err(fail("authorization_denied", "this login was denied in the browser — run `gruntas login` to ask again")))
+            }
             // Pending, or a state this build has no word for: still inside the window.
             Ok(_) => {
                 self.unanswered = None;
@@ -125,10 +121,7 @@ impl LoginPoll {
 
 fn window_closed(unanswered: Option<Error>) -> Error {
     unanswered.unwrap_or_else(|| {
-        fail(
-            "authorization_expired",
-            "nobody approved this login before it lapsed — run `gruntas login` to ask again",
-        )
+        fail("authorization_expired", "nobody approved this login before it lapsed — run `gruntas login` to ask again")
     })
 }
 
@@ -140,15 +133,9 @@ fn worth_another_poll(e: &Error) -> bool {
 /// nonsense to someone trying to log in.
 fn login_fix(mut e: Error) -> Error {
     let fix = match (e.code().as_str(), e.status) {
-        ("expired", _) => {
-            "this login lapsed before it was approved — run `gruntas login` to ask again"
-        }
-        ("spent", _) => {
-            "this login's key was already collected, and the registry keeps no second copy — run `gruntas login` for a new one"
-        }
-        (_, 404) => {
-            "the registry does not know this login — it may have lapsed and been swept; run `gruntas login` to ask again"
-        }
+        ("expired", _) => "this login lapsed before it was approved — run `gruntas login` to ask again",
+        ("spent", _) => "this login's key was already collected, and the registry keeps no second copy — run `gruntas login` for a new one",
+        (_, 404) => "the registry does not know this login — it may have lapsed and been swept; run `gruntas login` to ask again",
         _ => return e,
     };
     e.body.insert("fix".into(), json!(fix));
@@ -182,15 +169,11 @@ pub fn browsable_url(raw: &str, api_insecure: bool) -> Result<String, Error> {
     let malformed = |what: &str| {
         fail(
             "malformed_response",
-            format!(
-                "the registry {what} — check GRUNTAS_API_URL points at the API host, not the website"
-            ),
+            format!("the registry {what} — check GRUNTAS_API_URL points at the API host, not the website"),
         )
     };
     if raw.is_empty() {
-        return Err(malformed(
-            "opened a browser login without naming a page to approve it on",
-        ));
+        return Err(malformed("opened a browser login without naming a page to approve it on"));
     }
     let Some((scheme, rest)) = raw.split_once("://").or_else(|| raw.split_once(':')) else {
         return Err(malformed("named a page for this login with no scheme"));
@@ -202,27 +185,17 @@ pub fn browsable_url(raw: &str, api_insecure: bool) -> Result<String, Error> {
             return Err(fail(
                 "refused_verification_url",
                 "the registry named an http page for this login while the API itself is https — gruntas will not open it; check GRUNTAS_API_URL",
-            ));
+            ))
         }
         "" => return Err(malformed("named a page for this login with no scheme")),
         other => {
             return Err(fail(
                 "refused_verification_url",
-                format!(
-                    "the registry named a {other}: page for this login, and gruntas only opens http and https"
-                ),
-            ));
+                format!("the registry named a {other}: page for this login, and gruntas only opens http and https"),
+            ))
         }
     }
-    if rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
-        .rsplit('@')
-        .next()
-        .unwrap_or_default()
-        .is_empty()
-    {
+    if rest.split(['/', '?', '#']).next().unwrap_or_default().rsplit('@').next().unwrap_or_default().is_empty() {
         return Err(malformed("named a page for this login with no host"));
     }
     Ok(raw.to_string())
@@ -231,7 +204,7 @@ pub fn browsable_url(raw: &str, api_insecure: bool) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AUTHORIZATION_PENDING, Client};
+    use crate::{Client, AUTHORIZATION_PENDING};
 
     const SEC: Duration = Duration::from_secs(1);
 
@@ -252,17 +225,11 @@ mod tests {
     }
 
     fn state(s: &str) -> CliAuthorization {
-        CliAuthorization {
-            state: s.into(),
-            ..opened()
-        }
+        CliAuthorization { state: s.into(), ..opened() }
     }
 
     fn refusal(status: u16, code: &str, retry_after: Option<&str>) -> Error {
-        let mut e = Error {
-            status,
-            body: Default::default(),
-        };
+        let mut e = Error { status, body: Default::default() };
         e.body.insert("error".into(), json!(code));
         if let Some(r) = retry_after {
             e.body.insert("retry_after".into(), json!(r));
@@ -298,17 +265,11 @@ mod tests {
         let t0 = Instant::now();
         let mut poll = LoginPoll::new(&opened(), t0, wall());
         let now = until_read(&mut poll, t0);
-        assert_eq!(
-            poll.answer(Err(refusal(429, "rate_limited", Some("20")))),
-            None
-        );
+        assert_eq!(poll.answer(Err(refusal(429, "rate_limited", Some("20")))), None);
         assert_eq!(poll.next(now), Next::Sleep(20 * SEC));
         // A retry_after shorter than the pace does not quicken it.
         let now = until_read(&mut poll, now);
-        assert_eq!(
-            poll.answer(Err(refusal(429, "rate_limited", Some("2")))),
-            None
-        );
+        assert_eq!(poll.answer(Err(refusal(429, "rate_limited", Some("2")))), None);
         assert_eq!(poll.next(now), Next::Sleep(5 * SEC));
     }
 
@@ -319,10 +280,7 @@ mod tests {
         let now = until_read(&mut poll, t0);
         assert_eq!(poll.answer(Err(refusal(503, "http_503", None))), None);
         until_read(&mut poll, now);
-        let granted = CliAuthorization {
-            token: "krowk_sk_x".into(),
-            ..state(AUTHORIZATION_APPROVED)
-        };
+        let granted = CliAuthorization { token: "krowk_sk_x".into(), ..state(AUTHORIZATION_APPROVED) };
         assert_eq!(poll.answer(Ok(granted.clone())), Some(Ok(granted)));
     }
 
@@ -334,10 +292,7 @@ mod tests {
         loop {
             match poll.next(now) {
                 Next::Sleep(d) => now += d,
-                Next::Read => assert_eq!(
-                    poll.answer(Err(refusal(0, "network_unreachable", None))),
-                    None
-                ),
+                Next::Read => assert_eq!(poll.answer(Err(refusal(0, "network_unreachable", None))), None),
                 Next::Done(r) => {
                     assert_eq!(r.unwrap_err().code(), "network_unreachable");
                     break;
@@ -345,9 +300,7 @@ mod tests {
             }
         }
         // Asked again, it says the same.
-        let Next::Done(again) = poll.next(now) else {
-            panic!("the window reopened")
-        };
+        let Next::Done(again) = poll.next(now) else { panic!("the window reopened") };
         assert_eq!(again.unwrap_err().code(), "network_unreachable");
         // The last sleep stopped at the deadline, not past it.
         assert_eq!(now, t0 + 15 * 60 * SEC);
@@ -387,16 +340,10 @@ mod tests {
     #[test]
     fn r_client_1_a_410_spent_carries_the_spent_fix_line() {
         let mut poll = LoginPoll::new(&opened(), Instant::now(), wall());
-        let e = poll
-            .answer(Err(refusal(410, "spent", None)))
-            .unwrap()
-            .unwrap_err();
+        let e = poll.answer(Err(refusal(410, "spent", None))).unwrap().unwrap_err();
         assert_eq!(e.code(), "spent");
         assert!(e.fix().contains("already collected"), "{}", e.fix());
-        let e = poll
-            .answer(Err(refusal(404, "not_found", None)))
-            .unwrap()
-            .unwrap_err();
+        let e = poll.answer(Err(refusal(404, "not_found", None))).unwrap().unwrap_err();
         assert!(e.fix().contains("does not know this login"), "{}", e.fix());
     }
 
@@ -412,14 +359,7 @@ mod tests {
         assert_eq!(window("2026-10-19T12:10:00Z", wall()), 10 * 60 * SEC);
         // The poll keeps to them: an absurd pace is read as the ceiling.
         let t0 = Instant::now();
-        let mut poll = LoginPoll::new(
-            &CliAuthorization {
-                interval: 1_000_000,
-                ..opened()
-            },
-            t0,
-            wall(),
-        );
+        let mut poll = LoginPoll::new(&CliAuthorization { interval: 1_000_000, ..opened() }, t0, wall());
         assert_eq!(poll.next(t0), Next::Sleep(MAX_POLL));
     }
 
@@ -428,26 +368,10 @@ mod tests {
         let prod = Client::new("https://api.gruntas.com/v1", "").insecure();
         let local = Client::new("http://127.0.0.1:8787/v1", "").insecure();
         assert!(browsable_url("https://app.gruntas.com/cli/ABCD", prod).is_ok());
-        assert_eq!(
-            browsable_url("http://app.gruntas.com/x", prod)
-                .unwrap_err()
-                .code(),
-            "refused_verification_url"
-        );
+        assert_eq!(browsable_url("http://app.gruntas.com/x", prod).unwrap_err().code(), "refused_verification_url");
         assert!(browsable_url("http://127.0.0.1:8787/x", local).is_ok());
-        assert_eq!(
-            browsable_url("file:///etc/passwd", prod)
-                .unwrap_err()
-                .code(),
-            "refused_verification_url"
-        );
-        assert_eq!(
-            browsable_url("https:///nohost", prod).unwrap_err().code(),
-            "malformed_response"
-        );
-        assert_eq!(
-            browsable_url("", prod).unwrap_err().code(),
-            "malformed_response"
-        );
+        assert_eq!(browsable_url("file:///etc/passwd", prod).unwrap_err().code(), "refused_verification_url");
+        assert_eq!(browsable_url("https:///nohost", prod).unwrap_err().code(), "malformed_response");
+        assert_eq!(browsable_url("", prod).unwrap_err().code(), "malformed_response");
     }
 }

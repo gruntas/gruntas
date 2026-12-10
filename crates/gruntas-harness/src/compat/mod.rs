@@ -29,9 +29,6 @@ impl Compat {
         // only on gruntas's own turns.
         let (servers, _) = crate::mcp::discover(cfg, cwd);
         let mcp = std::sync::Arc::new(crate::mcp::Mcp::new(servers));
-        Compat {
-            skills: skills::discover(cfg, cwd),
-            mcp,
-        }
+        Compat { skills: skills::discover(cfg, cwd), mcp }
     }
 }

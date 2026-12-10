@@ -7,78 +7,39 @@
 #![cfg(unix)]
 
 use futures_util::{SinkExt, StreamExt};
-use gruntas_client::e2e::{self, RELAY_ROLE_HOST, SigningKey};
+use gruntas_client::e2e::{self, SigningKey, RELAY_ROLE_HOST};
 use gruntas_client::relay_ticket::{self, Ticket};
-use gruntas_harness::daemon::ws::{ENC_NONE, Envelope, KIND_RELAY};
-use serde_json::{Value, json};
+use gruntas_harness::daemon::ws::{Envelope, ENC_NONE, KIND_RELAY};
+use serde_json::{json, Value};
 use std::time::Duration;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
 
 const FIXTURE: &str = include_str!("fixtures/relay/roster.json");
 
 fn control(v: &Value) -> Vec<u8> {
-    Envelope {
-        kind: KIND_RELAY,
-        flags: 0,
-        enc: ENC_NONE,
-        session: [0; 16],
-        seq: 0,
-        payload: serde_json::to_vec(v).unwrap(),
-    }
-    .encode()
+    Envelope { kind: KIND_RELAY, flags: 0, enc: ENC_NONE, session: [0; 16], seq: 0, payload: serde_json::to_vec(v).unwrap() }.encode()
 }
 
 /// A host join with `ticket`: the first answer after the challenge, or the
 /// refusal at the upgrade. The socket is kept open for a joined host.
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn host_join(url: &str, f: &Value, ticket: &str, fence: u64) -> (Value, Ws) {
     join(url, f, "idle", "idle-host", RELAY_ROLE_HOST, ticket, fence).await
 }
 
-async fn join(
-    url: &str,
-    f: &Value,
-    session: &str,
-    device: &str,
-    role: u8,
-    ticket: &str,
-    fence: u64,
-) -> (Value, Ws) {
+async fn join(url: &str, f: &Value, session: &str, device: &str, role: u8, ticket: &str, fence: u64) -> (Value, Ws) {
     join_after(url, f, session, device, role, ticket, fence, Duration::ZERO).await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn join_after(
-    url: &str,
-    f: &Value,
-    session: &str,
-    device: &str,
-    role: u8,
-    ticket: &str,
-    fence: u64,
-    delay: Duration,
-) -> (Value, Ws) {
-    let s = &f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == session)
-        .unwrap();
-    let d = f["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["name"] == device)
-        .unwrap();
+async fn join_after(url: &str, f: &Value, session: &str, device: &str, role: u8, ticket: &str, fence: u64, delay: Duration) -> (Value, Ws) {
+    let s = &f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == session).unwrap();
+    let d = f["devices"].as_array().unwrap().iter().find(|d| d["name"] == device).unwrap();
     let sid = s["id"].as_str().unwrap();
-    let mut req = format!("{url}/v1/relay/{sid}")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("x-krowk-ticket", ticket.parse().unwrap());
+    let mut req = format!("{url}/v1/relay/{sid}").into_client_request().unwrap();
+    req.headers_mut().insert("x-krowk-ticket", ticket.parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let next = async |ws: &mut Ws| loop {
         if let Some(Ok(Message::Binary(b))) = ws.next().await {
@@ -93,24 +54,17 @@ async fn join_after(
         return (first, ws);
     }
     tokio::time::sleep(delay).await;
-    let nonce: [u8; 32] = e2e::unhex(first["nonce"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let nonce: [u8; 32] = e2e::unhex(first["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
     let key = SigningKey::from_secret(&e2e::unhex(d["seed"].as_str().unwrap()).unwrap()).unwrap();
     let device = e2e::DeviceId::parse(d["id"].as_str().unwrap()).unwrap();
     let session = gruntas_harness::daemon::ws::uuid(sid);
-    let sig = key
-        .sign_relay_join(role, &session, &nonce, &device, url)
-        .unwrap();
+    let sig = key.sign_relay_join(role, &session, &nonce, &device, url).unwrap();
     let join = if role == RELAY_ROLE_HOST {
         json!({"type": "join", "role": "host", "device": device.to_string(), "signature": e2e::hex(&sig), "fence": fence, "stream": "11".repeat(16)})
     } else {
         json!({"type": "join", "role": "viewer", "device": device.to_string(), "signature": e2e::hex(&sig)})
     };
-    ws.send(Message::Binary(control(&join).into()))
-        .await
-        .unwrap();
+    ws.send(Message::Binary(control(&join).into())).await.unwrap();
     (next(&mut ws).await, ws)
 }
 
@@ -123,51 +77,17 @@ async fn r_relay_1_a_channel_forgets_its_fence_only_after_every_older_ticket_exp
     let f: Value = serde_json::from_str(FIXTURE).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    let limits = gruntas_harness::relay::Limits {
-        ticket_lifetime: 2,
-        ticket_skew: 1,
-        idle_margin: 1,
-        ..Default::default()
-    };
+    let limits = gruntas_harness::relay::Limits { ticket_lifetime: 2, ticket_skew: 1, idle_margin: 1, ..Default::default() };
     assert_eq!(limits.idle(), Duration::from_secs(4));
     let roster = gruntas_harness::relay::Roster::parse(FIXTURE).unwrap();
-    std::thread::spawn(move || {
-        gruntas_harness::relay::run(
-            listener,
-            gruntas_harness::relay::Config {
-                roster,
-                origin: None,
-                limits,
-                state: None,
-                origins: Vec::new(),
-                whois: None,
-                pin: None,
-            },
-        )
-    });
+    std::thread::spawn(move || gruntas_harness::relay::run(listener, gruntas_harness::relay::Config { roster, origin: None, limits, state: None, origins: Vec::new(), whois: None, pin: None }));
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let s = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "idle")
-        .unwrap();
-    let d = f["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["name"] == "idle-host")
-        .unwrap();
+    let s = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == "idle").unwrap();
+    let d = f["devices"].as_array().unwrap().iter().find(|d| d["name"] == "idle-host").unwrap();
     let fence = s["fence"].as_u64().unwrap();
-    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
     let now = relay_ticket::now();
     let ticket_at = |now: u64, fence: u64| {
         Ticket {
@@ -175,14 +95,8 @@ async fn r_relay_1_a_channel_forgets_its_fence_only_after_every_older_ticket_exp
             role: RELAY_ROLE_HOST,
             env: relay_ticket::ENV_PRODUCTION,
             session: gruntas_harness::daemon::ws::uuid(s["id"].as_str().unwrap()),
-            device: e2e::unhex(d["id"].as_str().unwrap())
-                .unwrap()
-                .try_into()
-                .unwrap(),
-            signing_key: e2e::unhex(d["signingKey"].as_str().unwrap())
-                .unwrap()
-                .try_into()
-                .unwrap(),
+            device: e2e::unhex(d["id"].as_str().unwrap()).unwrap().try_into().unwrap(),
+            signing_key: e2e::unhex(d["signingKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
             fence,
             iat: now,
             exp: now + 2,
@@ -205,10 +119,7 @@ async fn r_relay_1_a_channel_forgets_its_fence_only_after_every_older_ticket_exp
     tokio::time::sleep(Duration::from_secs(3)).await;
     let fresh = ticket_at(relay_ticket::now(), fence - 1);
     let (held, _) = host_join(&url, &f, &fresh, fence - 1).await;
-    assert_eq!(
-        held["code"], "not_lease_holder",
-        "a second before the idle time: {held}"
-    );
+    assert_eq!(held["code"], "not_lease_holder", "a second before the idle time: {held}");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (late, _) = host_join(&url, &f, &stale, fence - 1).await;
     assert_eq!(late["code"], "ticket_expired", "{late}");
@@ -218,59 +129,24 @@ fn start(limits: gruntas_harness::relay::Limits, state: Option<std::path::PathBu
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let roster = gruntas_harness::relay::Roster::parse(FIXTURE).unwrap();
-    std::thread::spawn(move || {
-        gruntas_harness::relay::run(
-            listener,
-            gruntas_harness::relay::Config {
-                roster,
-                origin: None,
-                limits,
-                state,
-                origins: Vec::new(),
-                whois: None,
-                pin: None,
-            },
-        )
-    });
+    std::thread::spawn(move || gruntas_harness::relay::run(listener, gruntas_harness::relay::Config { roster, origin: None, limits, state, origins: Vec::new(), whois: None, pin: None }));
     url
 }
 
 /// The fixture's host ticket for session `idle` at `fence`, issued at `iat`
 /// on the registry's clock, living `life` seconds.
 fn host_ticket(f: &Value, iat: u64, life: u64, fence: u64) -> String {
-    let s = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "idle")
-        .unwrap();
-    let d = f["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["name"] == "idle-host")
-        .unwrap();
-    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let s = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == "idle").unwrap();
+    let d = f["devices"].as_array().unwrap().iter().find(|d| d["name"] == "idle-host").unwrap();
+    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
     Ticket {
         kid,
         role: RELAY_ROLE_HOST,
         env: relay_ticket::ENV_PRODUCTION,
         session: gruntas_harness::daemon::ws::uuid(s["id"].as_str().unwrap()),
-        device: e2e::unhex(d["id"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
+        device: e2e::unhex(d["id"].as_str().unwrap()).unwrap().try_into().unwrap(),
+        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
         fence,
         iat,
         exp: iat + life,
@@ -289,24 +165,9 @@ fn host_ticket(f: &Value, iat: u64, life: u64, fence: u64) -> String {
 #[tokio::test]
 async fn r_relay_1_the_fence_is_kept_whatever_the_registrys_clock_reads() {
     let f: Value = serde_json::from_str(FIXTURE).unwrap();
-    let url = start(
-        gruntas_harness::relay::Limits {
-            ticket_lifetime: 2,
-            ticket_skew: 1,
-            idle_margin: 1,
-            ..Default::default()
-        },
-        None,
-    );
+    let url = start(gruntas_harness::relay::Limits { ticket_lifetime: 2, ticket_skew: 1, idle_margin: 1, ..Default::default() }, None);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let fence = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "idle")
-        .unwrap()["fence"]
-        .as_u64()
-        .unwrap();
+    let fence = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == "idle").unwrap()["fence"].as_u64().unwrap();
     let registry_now = relay_ticket::now() + 4;
     let stale = host_ticket(&f, registry_now, 2, fence - 1);
     let current = host_ticket(&f, registry_now, 2, fence);
@@ -319,61 +180,27 @@ async fn r_relay_1_the_fence_is_kept_whatever_the_registrys_clock_reads() {
     for _ in 0..16 {
         // A join elsewhere is when this relay sweeps its idle channels, so
         // each poll gives it the chance to forget this one.
-        let (_, _other) = join(
-            &url,
-            &f,
-            "auth",
-            "auth-viewer",
-            e2e::RELAY_ROLE_VIEWER,
-            &viewer_ticket(&f, "auth", "auth-viewer"),
-            0,
-        )
-        .await;
+        let (_, _other) = join(&url, &f, "auth", "auth-viewer", e2e::RELAY_ROLE_VIEWER, &viewer_ticket(&f, "auth", "auth-viewer"), 0).await;
         let (answer, _) = host_join(&url, &f, &stale, fence - 1).await;
-        assert_ne!(
-            answer["type"], "joined",
-            "a ticket from before the lease moved was admitted: {answer}"
-        );
+        assert_ne!(answer["type"], "joined", "a ticket from before the lease moved was admitted: {answer}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
 /// A viewer ticket for `device` on `session`, at the relay's clock.
 fn viewer_ticket(f: &Value, session: &str, device: &str) -> String {
-    let s = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == session)
-        .unwrap();
-    let d = f["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["name"] == device)
-        .unwrap();
-    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let s = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == session).unwrap();
+    let d = f["devices"].as_array().unwrap().iter().find(|d| d["name"] == device).unwrap();
+    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
     let now = relay_ticket::now();
     Ticket {
         kid,
         role: e2e::RELAY_ROLE_VIEWER,
         env: relay_ticket::ENV_PRODUCTION,
         session: gruntas_harness::daemon::ws::uuid(s["id"].as_str().unwrap()),
-        device: e2e::unhex(d["id"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
+        device: e2e::unhex(d["id"].as_str().unwrap()).unwrap().try_into().unwrap(),
+        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
         fence: 0,
         iat: now,
         exp: now + 3,
@@ -390,14 +217,7 @@ async fn r_relay_1_a_restart_with_state_keeps_the_fence() {
     let dir = std::env::temp_dir().join(format!("gruntas-relay-state-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let fence = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "idle")
-        .unwrap()["fence"]
-        .as_u64()
-        .unwrap();
+    let fence = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == "idle").unwrap()["fence"].as_u64().unwrap();
     let now = relay_ticket::now();
     let first = start(Default::default(), Some(dir.clone()));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -408,24 +228,11 @@ async fn r_relay_1_a_restart_with_state_keeps_the_fence() {
     let restarted = dir.with_extension("restarted");
     let _ = std::fs::remove_dir_all(&restarted);
     std::fs::create_dir_all(&restarted).unwrap();
-    std::fs::copy(
-        dir.join("relay-channels.jsonl"),
-        restarted.join("relay-channels.jsonl"),
-    )
-    .unwrap();
+    std::fs::copy(dir.join("relay-channels.jsonl"), restarted.join("relay-channels.jsonl")).unwrap();
     let second = start(Default::default(), Some(restarted.clone()));
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let (answer, _) = host_join(
-        &second,
-        &f,
-        &host_ticket(&f, now, 300, fence - 1),
-        fence - 1,
-    )
-    .await;
-    assert_eq!(
-        answer["code"], "not_lease_holder",
-        "after the restart: {answer}"
-    );
+    let (answer, _) = host_join(&second, &f, &host_ticket(&f, now, 300, fence - 1), fence - 1).await;
+    assert_eq!(answer["code"], "not_lease_holder", "after the restart: {answer}");
     // And without state, the same restart would have forgotten it.
     let bare = start(Default::default(), None);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -442,18 +249,7 @@ fn refused_to_start(dir: &std::path::Path) -> Option<String> {
     let dir = dir.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let r = gruntas_harness::relay::run(
-            listener,
-            gruntas_harness::relay::Config {
-                roster,
-                origin: None,
-                limits: Default::default(),
-                state: Some(dir),
-                origins: Vec::new(),
-                whois: None,
-                pin: None,
-            },
-        );
+        let r = gruntas_harness::relay::run(listener, gruntas_harness::relay::Config { roster, origin: None, limits: Default::default(), state: Some(dir), origins: Vec::new(), whois: None, pin: None });
         let _ = tx.send(r.err());
     });
     rx.recv_timeout(Duration::from_millis(500)).ok().flatten()
@@ -462,16 +258,10 @@ fn refused_to_start(dir: &std::path::Path) -> Option<String> {
 /// A state directory holding one good record, the fence a displaced holder
 /// must meet, and `damage` done to it.
 fn damaged(name: &str, damage: impl FnOnce(&std::path::Path)) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gruntas-relay-damaged-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("gruntas-relay-damaged-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let good = format!(
-        "{}\n",
-        json!({"env": "production", "session": "00".repeat(16), "workspace": "ws_a", "fence": 241, "fenceExp": relay_ticket::now() + 300, "fenceDevice": "11".repeat(16)})
-    );
+    let good = format!("{}\n", json!({"env": "production", "session": "00".repeat(16), "workspace": "ws_a", "fence": 241, "fenceExp": relay_ticket::now() + 300, "fenceDevice": "11".repeat(16)}));
     std::fs::write(dir.join("relay-channels.jsonl"), &good).unwrap();
     damage(&dir.join("relay-channels.jsonl"));
     dir
@@ -486,16 +276,7 @@ fn damaged(name: &str, damage: impl FnOnce(&std::path::Path)) -> std::path::Path
 fn r_relay_1_a_relay_refuses_to_start_on_state_it_cannot_trust() {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
-    let append = |bytes: Vec<u8>| {
-        move |p: &std::path::Path| {
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(p)
-                .unwrap()
-                .write_all(&bytes)
-                .unwrap()
-        }
-    };
+    let append = |bytes: Vec<u8>| move |p: &std::path::Path| std::fs::OpenOptions::new().append(true).open(p).unwrap().write_all(&bytes).unwrap();
     type Damage = Box<dyn FnOnce(&std::path::Path)>;
     let cases: Vec<(&str, Damage)> = vec![
         ("truncated", Box::new(|p: &std::path::Path| {
@@ -515,16 +296,9 @@ fn r_relay_1_a_relay_refuses_to_start_on_state_it_cannot_trust() {
         if name == "unreadable" && root {
             continue;
         }
-        let why =
-            refused_to_start(&dir).unwrap_or_else(|| panic!("a relay started on {name} state"));
-        assert!(
-            why.starts_with("--state") && why.contains(" — "),
-            "{name}: {why}"
-        );
-        let _ = std::fs::set_permissions(
-            dir.join("relay-channels.jsonl"),
-            std::fs::Permissions::from_mode(0o600),
-        );
+        let why = refused_to_start(&dir).unwrap_or_else(|| panic!("a relay started on {name} state"));
+        assert!(why.starts_with("--state") && why.contains(" — "), "{name}: {why}");
+        let _ = std::fs::set_permissions(dir.join("relay-channels.jsonl"), std::fs::Permissions::from_mode(0o600));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -539,77 +313,34 @@ async fn r_relay_1_a_relays_state_is_private_to_it_and_pruned() {
     let dir = damaged("private", |p: &std::path::Path| {
         use std::io::Write as _;
         let old = json!({"env": "production", "session": "22".repeat(16), "workspace": "ws_a", "fence": 3, "fenceExp": 1000, "fenceDevice": null});
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(p)
-            .unwrap()
-            .write_all(format!("{old}\n").as_bytes())
-            .unwrap();
+        std::fs::OpenOptions::new().append(true).open(p).unwrap().write_all(format!("{old}\n").as_bytes()).unwrap();
     });
     let _url = start(Default::default(), Some(dir.clone()));
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        std::fs::metadata(dir.join("relay-channels.jsonl"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(dir.join("relay-channels.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
     let kept = std::fs::read_to_string(dir.join("relay-channels.jsonl")).unwrap();
-    assert!(
-        kept.contains(&"00".repeat(16)) && !kept.contains(&"22".repeat(16)),
-        "the expired record is pruned, the live one kept: {kept}"
-    );
+    assert!(kept.contains(&"00".repeat(16)) && !kept.contains(&"22".repeat(16)), "the expired record is pruned, the live one kept: {kept}");
     let why = refused_to_start(&dir).expect("a second relay on held state");
     assert!(why.contains("another relay holds it"), "{why}");
 }
 
+
 /// A ticket for a fixture device on a fixture session, in `role`.
 fn fixture_ticket(f: &Value, session: &str, device: &str, role: u8) -> (String, u64) {
-    let s = f["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == session)
-        .unwrap();
-    let d = f["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["name"] == device)
-        .unwrap();
-    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let fence = if role == RELAY_ROLE_HOST {
-        s["fence"].as_u64().unwrap()
-    } else {
-        0
-    };
+    let s = f["sessions"].as_array().unwrap().iter().find(|s| s["name"] == session).unwrap();
+    let d = f["devices"].as_array().unwrap().iter().find(|d| d["name"] == device).unwrap();
+    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
+    let fence = if role == RELAY_ROLE_HOST { s["fence"].as_u64().unwrap() } else { 0 };
     let now = relay_ticket::now();
     let t = Ticket {
         kid,
         role,
         env: relay_ticket::ENV_PRODUCTION,
         session: gruntas_harness::daemon::ws::uuid(s["id"].as_str().unwrap()),
-        device: e2e::unhex(d["id"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
+        device: e2e::unhex(d["id"].as_str().unwrap()).unwrap().try_into().unwrap(),
+        signing_key: e2e::unhex(d["signingKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
         fence,
         iat: now,
         exp: now + 300,
@@ -628,23 +359,10 @@ fn fixture_ticket(f: &Value, session: &str, device: &str, role: u8) -> (String, 
 #[tokio::test]
 async fn r_relay_1_a_workspace_spread_over_its_own_sessions_evicts_only_itself() {
     let f: Value = serde_json::from_str(FIXTURE).unwrap();
-    let url = start(
-        gruntas_harness::relay::Limits {
-            unjoined_ticketed: 128,
-            unjoined_per_workspace: 16,
-            ..Default::default()
-        },
-        None,
-    );
+    let url = start(gruntas_harness::relay::Limits { unjoined_ticketed: 128, unjoined_per_workspace: 16, ..Default::default() }, None);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
     let spreader = SigningKey::generate();
     let now = relay_ticket::now();
     let tenant = |i: u32| {
@@ -664,35 +382,18 @@ async fn r_relay_1_a_workspace_spread_over_its_own_sessions_evicts_only_itself()
         (session, t.sign(&seed))
     };
     let flood = |tickets: Vec<(String, String)>, url: String| {
-        futures_util::future::join_all(tickets.into_iter().enumerate().map(
-            move |(n, (session, ticket))| {
-                let url = url.clone();
-                tokio::spawn(async move {
-                    let mut req = format!("{url}/v1/relay/{session}")
-                        .into_client_request()
-                        .unwrap();
-                    req.headers_mut()
-                        .insert("x-krowk-ticket", ticket.parse().unwrap());
-                    let target: std::net::SocketAddr =
-                        url.trim_start_matches("ws://").parse().ok()?;
-                    let sock = tokio::net::TcpSocket::new_v4().ok()?;
-                    sock.bind(
-                        format!("127.{}.{}.1:0", 60 + n % 20, n / 20 + 1)
-                            .parse()
-                            .unwrap(),
-                    )
-                    .ok()?;
-                    let stream = sock.connect(target).await.ok()?;
-                    tokio_tungstenite::client_async(
-                        req,
-                        tokio_tungstenite::MaybeTlsStream::Plain(stream),
-                    )
-                    .await
-                    .ok()
-                    .map(|(ws, _)| ws)
-                })
-            },
-        ))
+        futures_util::future::join_all(tickets.into_iter().enumerate().map(move |(n, (session, ticket))| {
+            let url = url.clone();
+            tokio::spawn(async move {
+                let mut req = format!("{url}/v1/relay/{session}").into_client_request().unwrap();
+                req.headers_mut().insert("x-krowk-ticket", ticket.parse().unwrap());
+                let target: std::net::SocketAddr = url.trim_start_matches("ws://").parse().ok()?;
+                let sock = tokio::net::TcpSocket::new_v4().ok()?;
+                sock.bind(format!("127.{}.{}.1:0", 60 + n % 20, n / 20 + 1).parse().unwrap()).ok()?;
+                let stream = sock.connect(target).await.ok()?;
+                tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await.ok().map(|(ws, _)| ws)
+            })
+        }))
     };
     let mut held = flood((0..128).map(tenant).collect(), url.clone()).await;
     for round in 0..3u32 {
@@ -707,36 +408,9 @@ async fn r_relay_1_a_workspace_spread_over_its_own_sessions_evicts_only_itself()
         let (tv1, _) = fixture_ticket(&f, "pool3", "pool3-viewer", e2e::RELAY_ROLE_VIEWER);
         let (tv2, _) = fixture_ticket(&f, "pool3", "pool3-viewer2", e2e::RELAY_ROLE_VIEWER);
         let ((h, _hw), (v1, _w1), (v2, _w2)) = tokio::join!(
-            join_after(
-                &url,
-                &f,
-                "pool3",
-                "pool3-host",
-                RELAY_ROLE_HOST,
-                &th,
-                fh,
-                wait
-            ),
-            join_after(
-                &url,
-                &f,
-                "pool3",
-                "pool3-viewer",
-                e2e::RELAY_ROLE_VIEWER,
-                &tv1,
-                0,
-                wait
-            ),
-            join_after(
-                &url,
-                &f,
-                "pool3",
-                "pool3-viewer2",
-                e2e::RELAY_ROLE_VIEWER,
-                &tv2,
-                0,
-                wait
-            ),
+            join_after(&url, &f, "pool3", "pool3-host", RELAY_ROLE_HOST, &th, fh, wait),
+            join_after(&url, &f, "pool3", "pool3-viewer", e2e::RELAY_ROLE_VIEWER, &tv1, 0, wait),
+            join_after(&url, &f, "pool3", "pool3-viewer2", e2e::RELAY_ROLE_VIEWER, &tv2, 0, wait),
         );
         for (who, answer) in [("host", h), ("viewer", v1), ("viewer2", v2)] {
             assert_eq!(answer["type"], "joined", "round {round}: {who}: {answer}");
@@ -759,34 +433,15 @@ struct StormHost {
 
 impl StormHost {
     fn new(f: &Value, n: u8) -> StormHost {
-        let sessions: Vec<String> = (0..50)
-            .map(|i| format!("{:08x}-0000-7000-8000-{i:012x}", 0x5707_0000 + u32::from(n)))
-            .collect();
-        let mut h = StormHost {
-            device: [0x50 + n; 16],
-            key: SigningKey::generate(),
-            from: std::net::Ipv4Addr::new(
-                127,
-                0,
-                0,
-                if cfg!(target_os = "linux") { 1 + n } else { 1 },
-            ),
-            sessions,
-            tickets: Vec::new(),
-        };
+        let sessions: Vec<String> = (0..50).map(|i| format!("{:08x}-0000-7000-8000-{i:012x}", 0x5707_0000 + u32::from(n))).collect();
+        let mut h = StormHost { device: [0x50 + n; 16], key: SigningKey::generate(), from: std::net::Ipv4Addr::new(127, 0, 0, if cfg!(target_os = "linux") { 1 + n } else { 1 }), sessions, tickets: Vec::new() };
         h.tickets = h.sessions.iter().map(|s| h.ticket(f, s)).collect();
         h
     }
 
     fn ticket(&self, f: &Value, session: &str) -> String {
-        let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let seed: [u8; 32] = e2e::unhex(f["ticketSeed"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let kid: [u8; 8] = e2e::unhex(f["ticketKeys"].as_object().unwrap().keys().next().unwrap()).unwrap().try_into().unwrap();
         let now = relay_ticket::now();
         Ticket {
             kid,
@@ -809,21 +464,12 @@ impl StormHost {
     /// gives one it evicts (`join_timeout`) or without.
     async fn join(&self, url: &str, i: usize, delay: Duration) -> Option<(Value, Ws)> {
         let session = &self.sessions[i];
-        let mut req = format!("{url}/v1/relay/{session}")
-            .into_client_request()
-            .unwrap();
-        req.headers_mut()
-            .insert("x-krowk-ticket", self.tickets[i].parse().unwrap());
+        let mut req = format!("{url}/v1/relay/{session}").into_client_request().unwrap();
+        req.headers_mut().insert("x-krowk-ticket", self.tickets[i].parse().unwrap());
         let sock = tokio::net::TcpSocket::new_v4().unwrap();
         sock.bind((self.from, 0).into()).unwrap();
-        let stream = sock
-            .connect(url.trim_start_matches("ws://").parse().unwrap())
-            .await
-            .ok()?;
-        let (mut ws, _) =
-            tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(stream))
-                .await
-                .ok()?;
+        let stream = sock.connect(url.trim_start_matches("ws://").parse().unwrap()).await.ok()?;
+        let (mut ws, _) = tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await.ok()?;
         async fn next(ws: &mut Ws) -> Option<Value> {
             loop {
                 match ws.next().await? {
@@ -841,21 +487,9 @@ impl StormHost {
         let first = next(&mut ws).await?;
         assert_eq!(first["type"], "challenge", "{first}");
         tokio::time::sleep(delay).await;
-        let nonce: [u8; 32] = e2e::unhex(first["nonce"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let nonce: [u8; 32] = e2e::unhex(first["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
         let device = e2e::DeviceId(self.device);
-        let sig = self
-            .key
-            .sign_relay_join(
-                RELAY_ROLE_HOST,
-                &gruntas_harness::daemon::ws::uuid(session),
-                &nonce,
-                &device,
-                url,
-            )
-            .unwrap();
+        let sig = self.key.sign_relay_join(RELAY_ROLE_HOST, &gruntas_harness::daemon::ws::uuid(session), &nonce, &device, url).unwrap();
         let join = json!({"type": "join", "role": "host", "device": device.to_string(), "signature": e2e::hex(&sig), "fence": 1, "stream": "11".repeat(16)});
         ws.send(Message::Binary(control(&join).into())).await.ok()?;
         let answer = next(&mut ws).await?;
@@ -864,11 +498,7 @@ impl StormHost {
 
     /// Every one of its sessions joined at once, spread over 50 ms, each
     /// answering its challenge after `delay`.
-    async fn storm(
-        self: &std::sync::Arc<Self>,
-        url: &str,
-        delay: Duration,
-    ) -> Vec<Option<(Value, Ws)>> {
+    async fn storm(self: &std::sync::Arc<Self>, url: &str, delay: Duration) -> Vec<Option<(Value, Ws)>> {
         futures_util::future::join_all((0..self.sessions.len()).map(|i| {
             let (h, url) = (self.clone(), url.to_string());
             async move {
@@ -904,11 +534,7 @@ async fn r_relay_1_a_fifty_session_host_coming_back_at_once_all_joins() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let host = std::sync::Arc::new(StormHost::new(&f, 0));
     let all = host.storm(&url, Duration::from_millis(100)).await;
-    let _held: Vec<_> = all
-        .into_iter()
-        .enumerate()
-        .map(|(i, a)| joined(a, &format!("session {i}")))
-        .collect();
+    let _held: Vec<_> = all.into_iter().enumerate().map(|(i, a)| joined(a, &format!("session {i}"))).collect();
 }
 
 /// Two fifty-session hosts of one workspace, each with a batch on the
@@ -921,25 +547,13 @@ async fn r_relay_1_two_fifty_session_hosts_coming_back_at_once_lose_nothing() {
     let f: Value = serde_json::from_str(FIXTURE).unwrap();
     let url = start(Default::default(), None);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let hosts = [
-        std::sync::Arc::new(StormHost::new(&f, 1)),
-        std::sync::Arc::new(StormHost::new(&f, 2)),
-    ];
+    let hosts = [std::sync::Arc::new(StormHost::new(&f, 1)), std::sync::Arc::new(StormHost::new(&f, 2))];
     for h in &hosts {
         for (i, a) in h.storm(&url, Duration::ZERO).await.into_iter().enumerate() {
             let (v, mut ws) = joined(a, &format!("first join {i}"));
             assert_eq!(v["seq"], 0, "{v}");
-            let batch = Envelope {
-                kind: gruntas_harness::daemon::ws::KIND_BATCH,
-                flags: 0,
-                enc: gruntas_harness::daemon::ws::ENC_XCHACHA20_POLY1305,
-                session: gruntas_harness::daemon::ws::uuid(&h.sessions[i]),
-                seq: 1,
-                payload: vec![7; 64],
-            };
-            ws.send(Message::Binary(batch.encode().into()))
-                .await
-                .unwrap();
+            let batch = Envelope { kind: gruntas_harness::daemon::ws::KIND_BATCH, flags: 0, enc: gruntas_harness::daemon::ws::ENC_XCHACHA20_POLY1305, session: gruntas_harness::daemon::ws::uuid(&h.sessions[i]), seq: 1, payload: vec![7; 64] };
+            ws.send(Message::Binary(batch.encode().into())).await.unwrap();
             ws.close(None).await.unwrap();
         }
     }
@@ -961,10 +575,7 @@ async fn r_relay_1_two_fifty_session_hosts_coming_back_at_once_lose_nothing() {
     // The bridge's next try, a second or two later.
     tokio::time::sleep(Duration::from_secs(1)).await;
     for (h, i) in evicted {
-        held.push(joined(
-            hosts[h].join(&url, i, Duration::ZERO).await,
-            &format!("host {h} session {i} again"),
-        ));
+        held.push(joined(hosts[h].join(&url, i, Duration::ZERO).await, &format!("host {h} session {i} again")));
     }
     assert_eq!(held.len(), 100);
     for (v, _) in &held {
@@ -994,19 +605,10 @@ async fn r_relay_1_stalled_upgrades_from_one_address_let_the_oldest_go() {
     let mut closed = Vec::new();
     for (i, s) in stalled.iter_mut().enumerate() {
         let mut b = [0u8; 1];
-        if let Ok(Ok(0) | Err(_)) =
-            tokio::time::timeout(Duration::from_millis(20), s.read(&mut b)).await
-        {
+        if let Ok(Ok(0) | Err(_)) = tokio::time::timeout(Duration::from_millis(20), s.read(&mut b)).await {
             closed.push(i);
         }
     }
-    assert_eq!(
-        closed,
-        (0..18).collect::<Vec<_>>(),
-        "the 18 oldest are let go, the rest held"
-    );
-    let (_v, _ws) = joined(
-        host.join(&url, 0, Duration::ZERO).await,
-        "the honest upgrade",
-    );
+    assert_eq!(closed, (0..18).collect::<Vec<_>>(), "the 18 oldest are let go, the rest held");
+    let (_v, _ws) = joined(host.join(&url, 0, Duration::ZERO).await, "the honest upgrade");
 }

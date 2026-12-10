@@ -79,50 +79,24 @@ fn epoch_of(people: &HashMap<String, crate::devices::Person>, person: &str) -> u
 /// and record both differ from the stored ones, and the new record names
 /// the writer. The lease is checked where the write happens. Anything short
 /// of that is the "cannot change" it always was.
-fn resealable(
-    people: &HashMap<String, crate::devices::Person>,
-    x: &Session,
-    wrapped: &str,
-    record: (&str, &str),
-    signer: &str,
-) -> bool {
-    x.sealed_epoch < epoch_of(people, &x.owner)
-        && !x.signer.is_empty()
-        && x.wrapped_key != wrapped
-        && !record.0.is_empty()
-        && record.0 != x.record_signature
-        && record.1 == signer
+fn resealable(people: &HashMap<String, crate::devices::Person>, x: &Session, wrapped: &str, record: (&str, &str), signer: &str) -> bool {
+    x.sealed_epoch < epoch_of(people, &x.owner) && !x.signer.is_empty() && x.wrapped_key != wrapped && !record.0.is_empty() && record.0 != x.record_signature && record.1 == signer
 }
 
 /// A wrapped session key: 74 bytes, or a rotated ring 32 bytes longer per
 /// key epoch after the first.
 fn wrapped_key(value: &str) -> Result<Vec<u8>, Resp> {
     let raw = blob("wrapped_key", value, None, None)?;
-    let epochs = raw
-        .len()
-        .checked_sub(WRAPPED_SESSION_KEY_BYTES - 32)
-        .filter(|n| n % 32 == 0)
-        .map_or(0, |n| n / 32);
+    let epochs = raw.len().checked_sub(WRAPPED_SESSION_KEY_BYTES - 32).filter(|n| n % 32 == 0).map_or(0, |n| n / 32);
     if !(1..=MAX_SESSION_KEY_EPOCHS).contains(&epochs) {
-        return Err(invalid(
-            "wrapped_key",
-            &format!(
-                "must be {WRAPPED_SESSION_KEY_BYTES} bytes, or 32 more for each of up to {} key rotations",
-                MAX_SESSION_KEY_EPOCHS - 1
-            ),
-        ));
+        return Err(invalid("wrapped_key", &format!("must be {WRAPPED_SESSION_KEY_BYTES} bytes, or 32 more for each of up to {} key rotations", MAX_SESSION_KEY_EPOCHS - 1)));
     }
     Ok(raw)
 }
 
 /// The user key generation a stored wrapped key names (bytes 2..6).
 fn generation(wrapped_hex: &str) -> u32 {
-    unhex(wrapped_hex)
-        .and_then(|b| {
-            b.get(2..6)
-                .map(|g| u32::from_be_bytes(g.try_into().expect("four bytes")))
-        })
-        .unwrap_or(0)
+    unhex(wrapped_hex).and_then(|b| b.get(2..6).map(|g| u32::from_be_bytes(g.try_into().expect("four bytes")))).unwrap_or(0)
 }
 
 /// A key rotation (the registry's `SessionsController#rotatable?`): the
@@ -131,12 +105,7 @@ fn generation(wrapped_hex: &str) -> u32 {
 /// more, and the new record differs and names the writer. The lease is
 /// checked where the write happens.
 fn rotatable(x: &Session, wrapped: &str, record: (&str, &str), signer: &str) -> bool {
-    !x.signer.is_empty()
-        && generation(wrapped) > generation(&x.wrapped_key)
-        && wrapped.len() == x.wrapped_key.len() + 64
-        && !record.0.is_empty()
-        && record.0 != x.record_signature
-        && record.1 == signer
+    !x.signer.is_empty() && generation(wrapped) > generation(&x.wrapped_key) && wrapped.len() == x.wrapped_key.len() + 64 && !record.0.is_empty() && record.0 != x.record_signature && record.1 == signer
 }
 
 /// One chunk of a session's log: an upload like an artifact's, under a key
@@ -190,21 +159,14 @@ const FREE_HISTORY: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// starts at a later index, which the listing declares with the digest
 /// the first chunk left binds (`first_chunk_index`, `first_chunk_previous`).
 fn expire_chunks(s: &mut SyncStore, workspace: &str, id: &str, now: Timestamp) {
-    let mut held: Vec<(u64, Timestamp, String)> = s
-        .chunks
-        .iter()
-        .filter(|((w, sid, _), c)| w == workspace && sid == id && c.ready)
-        .map(|(_, c)| (c.index, c.created_at, c.checksum.clone()))
-        .collect();
+    let mut held: Vec<(u64, Timestamp, String)> = s.chunks.iter().filter(|((w, sid, _), c)| w == workspace && sid == id && c.ready).map(|(_, c)| (c.index, c.created_at, c.checksum.clone())).collect();
     held.sort_by_key(|c| c.0);
     for (index, created, checksum) in held {
         if now.duration_since(created) < FREE_HISTORY {
             return;
         }
-        s.chunks
-            .remove(&(workspace.to_owned(), id.to_owned(), index));
-        s.expired
-            .insert((workspace.to_owned(), id.to_owned()), (index + 1, checksum));
+        s.chunks.remove(&(workspace.to_owned(), id.to_owned(), index));
+        s.expired.insert((workspace.to_owned(), id.to_owned()), (index + 1, checksum));
     }
 }
 
@@ -336,18 +298,13 @@ const SIGNATURE_SKEW_MS: i64 = 5 * 60 * 1000;
 /// the timestamp within five minutes, the signature by that list's key for
 /// the device named, and not seen before.
 pub fn signed(app: &App, req: &mut Req, act: impl FnOnce(&App, &mut Req, &str) -> Resp) -> Resp {
-    let bytes = match active(app, req).and_then(|_| {
-        req.read_body(4 << 20)
-            .map_err(|_| error(400, "bad_request", "the body could not be read", None))
-    }) {
+    let bytes = match active(app, req).and_then(|_| req.read_body(4 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))) {
         Ok(b) => b,
         Err(r) => return r,
     };
     let signer = {
         let mut s = app.lock();
-        match crate::devices::caller_of(&s.sync, req)
-            .and_then(|who| crate::devices::signed_device(&mut s.sync, req, &who, &bytes))
-        {
+        match crate::devices::caller_of(&s.sync, req).and_then(|who| crate::devices::signed_device(&mut s.sync, req, &who, &bytes)) {
             Ok(d) => d,
             Err(r) => return r,
         }
@@ -384,10 +341,7 @@ pub fn active_in(s: &SyncStore, req: &Req) -> Result<String, Resp> {
     // browser test reach the ones it needs.
     if !s.bindings.contains_key(&who.key)
         && let Some(device) = req.header("X-Krowk-Device").map(str::to_ascii_lowercase)
-        && s.people
-            .get(&who.person)
-            .and_then(|p| p.device(&device))
-            .is_some_and(|d| d.kind == "browser" && d.active())
+        && s.people.get(&who.person).and_then(|p| p.device(&device)).is_some_and(|d| d.kind == "browser" && d.active())
     {
         return Ok(device);
     }
@@ -398,27 +352,13 @@ pub fn active_in(s: &SyncStore, req: &Req) -> Result<String, Resp> {
 /// A client from before devices belonged to a person calls an endpoint that
 /// is gone: 410, with the fix in the message (Api::V1::SyncResetsController).
 pub fn sync_reset() -> Resp {
-    error(
-        410,
-        "sync_reset",
-        "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas auth login` and run `gruntas sync init`",
-        None,
-    )
+    error(410, "sync_reset", "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas auth login` and run `gruntas sync init`", None)
 }
 
 pub fn signature_headers(req: &Req) -> Result<(String, String, String), Resp> {
-    match (
-        req.header("X-Krowk-Device"),
-        req.header("X-Krowk-Timestamp"),
-        req.header("X-Krowk-Signature"),
-    ) {
+    match (req.header("X-Krowk-Device"), req.header("X-Krowk-Timestamp"), req.header("X-Krowk-Signature")) {
         (Some(d), Some(t), Some(s)) => Ok((d.to_ascii_lowercase(), t.to_owned(), s.to_owned())),
-        _ => Err(error(
-            401,
-            "signature_required",
-            "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)",
-            None,
-        )),
+        _ => Err(error(401, "signature_required", "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)", None)),
     }
 }
 
@@ -427,76 +367,32 @@ pub fn signature_headers(req: &Req) -> Result<(String, String, String), Resp> {
 /// signed call checks, whichever list the key came from. The lines are v2's,
 /// the only version: a request without `X-Krowk-Signature-Version: 2` is
 /// refused, as one signing the retired v1 lines.
-pub fn check_signature(
-    s: &mut SyncStore,
-    req: &Req,
-    device: &str,
-    at: &str,
-    signature: &str,
-    key: &[u8],
-    body: &[u8],
-) -> Result<(), Resp> {
+pub fn check_signature(s: &mut SyncStore, req: &Req, device: &str, at: &str, signature: &str, key: &[u8], body: &[u8]) -> Result<(), Resp> {
     let refused = |code: &str, message: &str| error(401, code, message, None);
-    let millis: i64 = at.parse().map_err(|_| {
-        refused(
-            "signature_invalid",
-            "X-Krowk-Timestamp is not Unix milliseconds",
-        )
-    })?;
+    let millis: i64 = at.parse().map_err(|_| refused("signature_invalid", "X-Krowk-Timestamp is not Unix milliseconds"))?;
     if req.header("X-Krowk-Signature-Version") != Some("2") {
-        return Err(refused(
-            "signature_invalid",
-            "X-Krowk-Signature-Version must be 2 — a gruntas that signs without it uses the retired v1 lines: run `gruntas upgrade`",
-        ));
+        return Err(refused("signature_invalid", "X-Krowk-Signature-Version must be 2 — a gruntas that signs without it uses the retired v1 lines: run `gruntas upgrade`"));
     }
     if (Timestamp::now().as_millisecond() - millis).abs() > SIGNATURE_SKEW_MS {
-        return Err(refused(
-            "signature_stale",
-            "the request was signed more than 5 minutes from the registry's clock — check this machine's clock",
-        ));
+        return Err(refused("signature_stale", "the request was signed more than 5 minutes from the registry's clock — check this machine's clock"));
     }
-    let signature = unhex(signature)
-        .ok_or_else(|| refused("signature_invalid", "X-Krowk-Signature is not hex"))?;
-    let target = if req.query.is_empty() {
-        req.path.clone()
-    } else {
-        format!("{}?{}", req.path, req.query)
-    };
+    let signature = unhex(signature).ok_or_else(|| refused("signature_invalid", "X-Krowk-Signature is not hex"))?;
+    let target = if req.query.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, req.query) };
     // The origin the client addressed: the stand-in serves plain HTTP on
     // the host it was called by; behind a TLS-terminating proxy (a browser
     // device signs for `https://api.…`), `X-Forwarded-Proto: https` says so.
     // `--site` rebrands links only, so not it.
-    let scheme = if req.header("X-Forwarded-Proto") == Some("https") {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme = if req.header("X-Forwarded-Proto") == Some("https") { "https" } else { "http" };
     let origin = format!("{scheme}://{}", req.host).to_ascii_lowercase();
-    let message = format!(
-        "krowk/registry/v2\n{}\n{target}\n{at}\n{}\n{device}\n{origin}",
-        req.method,
-        hex(&Sha256::digest(body))
-    );
+    let message = format!("krowk/registry/v2\n{}\n{target}\n{at}\n{}\n{device}\n{origin}", req.method, hex(&Sha256::digest(body)));
     if !gruntas_client::e2e::verify_registry_request(key, &signature, message.as_bytes()) {
-        return Err(refused(
-            "signature_invalid",
-            &format!("the signature is not device {device}'s over this request for {origin}"),
-        ));
+        return Err(refused("signature_invalid", &format!("the signature is not device {device}'s over this request for {origin}")));
     }
     let now = Timestamp::now();
     s.signed.retain(|_, until| *until > now);
     let digest: [u8; 32] = Sha256::digest(format!("{device}\n{message}")).into();
-    if s.signed
-        .insert(
-            digest,
-            now + SignedDuration::from_millis(2 * SIGNATURE_SKEW_MS),
-        )
-        .is_some()
-    {
-        return Err(refused(
-            "signature_replayed",
-            "this signed request was already accepted once — sign it again to send it again",
-        ));
+    if s.signed.insert(digest, now + SignedDuration::from_millis(2 * SIGNATURE_SKEW_MS)).is_some() {
+        return Err(refused("signature_replayed", "this signed request was already accepted once — sign it again to send it again"));
     }
     Ok(())
 }
@@ -507,12 +403,7 @@ fn signed_as(device: &str, signer: &str) -> Result<(), Resp> {
     if device == signer {
         Ok(())
     } else {
-        Err(error(
-            403,
-            "device_mismatch",
-            &format!("the request names device {device} but is signed by device {signer}"),
-            None,
-        ))
+        Err(error(403, "device_mismatch", &format!("the request names device {device} but is signed by device {signer}"), None))
     }
 }
 
@@ -520,20 +411,12 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// A hex field of a fixed size (or at most `max`), refused as the registry's
 /// Sync::Malformed is: `invalid`, naming the field.
-pub fn blob(
-    field: &str,
-    value: &str,
-    bytes: Option<usize>,
-    max: Option<usize>,
-) -> Result<Vec<u8>, Resp> {
+pub fn blob(field: &str, value: &str, bytes: Option<usize>, max: Option<usize>) -> Result<Vec<u8>, Resp> {
     let raw = unhex(value).ok_or_else(|| invalid(field, "must be hex"))?;
     if let Some(n) = bytes
         && raw.len() != n
@@ -550,11 +433,7 @@ pub fn blob(
 
 fn id_field(field: &str, value: &str) -> Result<String, Resp> {
     let id = value.to_ascii_lowercase();
-    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Ok(id)
-    } else {
-        Err(invalid(field, "must be 32 hex characters"))
-    }
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(invalid(field, "must be 32 hex characters")) }
 }
 
 /// The gate every sync endpoint runs after the key: a person's key on any
@@ -585,28 +464,14 @@ pub fn burst(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp) -
     burst_under(s, key, name, now, KEYED_BURST)
 }
 
-fn burst_under(
-    s: &mut SyncStore,
-    key: &str,
-    name: &'static str,
-    now: Timestamp,
-    ceiling: usize,
-) -> Result<(), Resp> {
+fn burst_under(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp, ceiling: usize) -> Result<(), Resp> {
     let window = s.bursts.entry((key.to_owned(), name)).or_insert((now, 0));
     if now.duration_since(window.0) >= SignedDuration::from_mins(1) {
         *window = (now, 0);
     }
     window.1 += 1;
     if window.1 > ceiling {
-        let mut r = error(
-            429,
-            "too_many_requests",
-            &format!(
-                "Too many {} too quickly. Retry in 60 seconds.",
-                name.replace('_', " ")
-            ),
-            None,
-        );
+        let mut r = error(429, "too_many_requests", &format!("Too many {} too quickly. Retry in 60 seconds.", name.replace('_', " ")), None);
         r.headers.push(("Retry-After", "60".to_owned()));
         return Err(r);
     }
@@ -621,15 +486,8 @@ fn person(req: &Req) -> String {
 /// A device a call names, as the registry finds it
 /// (`sync_user.devices.named!`): one the person's list has named, removed
 /// or not, else no such device.
-fn named<'a>(
-    s: &'a SyncStore,
-    person: &str,
-    device: &str,
-) -> Result<&'a crate::devices::Listed, Resp> {
-    s.people
-        .get(person)
-        .and_then(|p| p.device(device))
-        .ok_or_else(not_found)
+fn named<'a>(s: &'a SyncStore, person: &str, device: &str) -> Result<&'a crate::devices::Listed, Resp> {
+    s.people.get(person).and_then(|p| p.device(device)).ok_or_else(not_found)
 }
 
 /// The body's `resource` object, and a 400 for a missing one.
@@ -645,11 +503,7 @@ pub fn body(req: &mut Req, resource: &str) -> Result<Value, Resp> {
 
 fn required(f: &mut Fields, name: &str) -> Result<String, Resp> {
     let v = f.string(name);
-    if v.is_empty() {
-        Err(parameter_missing(name))
-    } else {
-        Ok(v)
-    }
+    if v.is_empty() { Err(parameter_missing(name)) } else { Ok(v) }
 }
 
 fn leased(s: &Session, now: Timestamp) -> bool {
@@ -664,44 +518,26 @@ pub const TICKET_KID: [u8; 8] = *b"standin1";
 const TICKET_TTL: i64 = 300;
 
 pub fn ticket_public_key() -> [u8; 32] {
-    gruntas_client::e2e::SigningKey::from_secret(&TICKET_SEED)
-        .expect("a 32-byte seed")
-        .public()
-        .0
+    gruntas_client::e2e::SigningKey::from_secret(&TICKET_SEED).expect("a 32-byte seed").public().0
 }
 
 /// A relay ticket, in the registry's layout (relay.md → Tickets), with its
 /// expiry.
-fn relay_ticket(
-    role: u8,
-    env: u8,
-    session: &str,
-    device: &crate::devices::Listed,
-    workspace: &str,
-    fence: u64,
-    now: Timestamp,
-) -> (String, Timestamp) {
+fn relay_ticket(role: u8, env: u8, session: &str, device: &crate::devices::Listed, workspace: &str, fence: u64, now: Timestamp) -> (String, Timestamp) {
     let iat = now.as_second() as u64;
     let t = gruntas_client::relay_ticket::Ticket {
         kid: TICKET_KID,
         role,
         env,
-        session: unhex(&session.replace('-', ""))
-            .and_then(|b| b.try_into().ok())
-            .unwrap_or_default(),
-        device: unhex(&device.id)
-            .and_then(|b| b.try_into().ok())
-            .unwrap_or_default(),
+        session: unhex(&session.replace('-', "")).and_then(|b| b.try_into().ok()).unwrap_or_default(),
+        device: unhex(&device.id).and_then(|b| b.try_into().ok()).unwrap_or_default(),
         signing_key: device.signing_key,
         fence,
         iat,
         exp: iat + TICKET_TTL as u64,
         workspace: workspace.to_string(),
     };
-    (
-        t.sign(&TICKET_SEED),
-        now + SignedDuration::from_secs(TICKET_TTL),
-    )
+    (t.sign(&TICKET_SEED), now + SignedDuration::from_secs(TICKET_TTL))
 }
 
 /// `env` as a lease or ticket call names it: production when absent.
@@ -716,18 +552,11 @@ fn env_field(f: &Fields) -> Result<u8, Resp> {
 
 /// A lease call's answer, with the holder's host ticket when it has a
 /// signing key. `token` only from the call that minted it.
-fn serialize_lease_with(
-    s: &Session,
-    token: Option<&str>,
-    ticket: Option<(String, Timestamp)>,
-) -> Json {
+fn serialize_lease_with(s: &Session, token: Option<&str>, ticket: Option<(String, Timestamp)>) -> Json {
     let mut pairs = lease_pairs(s, token);
     if let Some((t, exp)) = ticket {
         pairs.push(("relay_ticket".to_owned(), Json::str(&t)));
-        pairs.push((
-            "relay_ticket_expires_at".to_owned(),
-            Json::str(rfc3339_nano(exp)),
-        ));
+        pairs.push(("relay_ticket_expires_at".to_owned(), Json::str(rfc3339_nano(exp))));
     }
     Json::map_of(pairs)
 }
@@ -741,78 +570,38 @@ fn lease_pairs(s: &Session, token: Option<&str>) -> Vec<(String, Json)> {
     if let Some(t) = token {
         pairs.push(("token".to_owned(), Json::str(t)));
     }
-    pairs.push((
-        "expires_at".to_owned(),
-        s.lease_expires_at
-            .map_or(Json::Null, |e| Json::str(rfc3339_nano(e))),
-    ));
+    pairs.push(("expires_at".to_owned(), s.lease_expires_at.map_or(Json::Null, |e| Json::str(rfc3339_nano(e)))));
     pairs
 }
 
 fn nullable(s: &str) -> Json {
-    if s.is_empty() {
-        Json::Null
-    } else {
-        Json::str(s)
-    }
+    if s.is_empty() { Json::Null } else { Json::str(s) }
 }
 
 /// A session: never the fence or the token, and in a listing not the
 /// sealed index either.
 fn serialize_session(s: &Session, now: Timestamp, listing: bool) -> Json {
     let lease = if leased(s, now) {
-        Json::map([
-            ("device", Json::str(&s.holder)),
-            (
-                "expires_at",
-                s.lease_expires_at
-                    .map_or(Json::Null, |e| Json::str(rfc3339_nano(e))),
-            ),
-        ])
+        Json::map([("device", Json::str(&s.holder)), ("expires_at", s.lease_expires_at.map_or(Json::Null, |e| Json::str(rfc3339_nano(e))))])
     } else {
         Json::Null
     };
     // Every session here is private, sealed under its owner's user key, as
     // the registry's `seal` says (engineering/devices.md → Keys). The
     // stand-in has no people, so it names no owner.
-    let mut pairs = vec![
-        ("id".to_owned(), Json::str(&s.id)),
-        ("wrapped_key".to_owned(), Json::str(&s.wrapped_key)),
-        ("seal".to_owned(), Json::str("user")),
-        ("record_signature".to_owned(), nullable(&s.record_signature)),
-        ("signer".to_owned(), nullable(&s.signer)),
-    ];
+    let mut pairs = vec![("id".to_owned(), Json::str(&s.id)), ("wrapped_key".to_owned(), Json::str(&s.wrapped_key)), ("seal".to_owned(), Json::str("user")), ("record_signature".to_owned(), nullable(&s.record_signature)), ("signer".to_owned(), nullable(&s.signer))];
     if !listing {
-        pairs.push((
-            "sealed_index".to_owned(),
-            if s.sealed_index.is_empty() {
-                Json::Null
-            } else {
-                Json::str(&s.sealed_index)
-            },
-        ));
+        pairs.push(("sealed_index".to_owned(), if s.sealed_index.is_empty() { Json::Null } else { Json::str(&s.sealed_index) }));
     }
     pairs.extend([
         ("owner_user_id".to_owned(), Json::str(&s.owner)),
         // `user` until shared sessions are sealed to a workspace key.
         ("seal".to_owned(), Json::str("user")),
-        (
-            "sealed_index_size".to_owned(),
-            Json::Int((s.sealed_index.len() / 2) as i64),
-        ),
+        ("sealed_index_size".to_owned(), Json::Int((s.sealed_index.len() / 2) as i64)),
         ("lease".to_owned(), lease),
-        (
-            "created_at".to_owned(),
-            Json::str(rfc3339_nano(s.created_at)),
-        ),
-        (
-            "updated_at".to_owned(),
-            Json::str(rfc3339_nano(s.updated_at)),
-        ),
-        (
-            "last_written_at".to_owned(),
-            Json::str(rfc3339_nano(s.last_written_at)),
-        ),
+        ("created_at".to_owned(), Json::str(rfc3339_nano(s.created_at))),
+        ("updated_at".to_owned(), Json::str(rfc3339_nano(s.updated_at))),
+        ("last_written_at".to_owned(), Json::str(rfc3339_nano(s.last_written_at))),
     ]);
     Json::map_of(pairs)
 }
@@ -820,14 +609,7 @@ fn serialize_session(s: &Session, now: Timestamp, listing: bool) -> Json {
 /// A session id as the registry routes it: a UUID, else no such session.
 fn session_id(id: &str) -> Option<String> {
     let id = id.to_ascii_lowercase();
-    let shape = id.len() == 36
-        && id.char_indices().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == '-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        });
+    let shape = id.len() == 36 && id.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
     shape.then_some(id)
 }
 
@@ -840,44 +622,16 @@ pub fn list_sessions(app: &App, req: &Req) -> Resp {
     let limit = crate::artifacts::page_limit(req);
     let s = app.lock();
     let now = s.now();
-    let mut mine: Vec<&Session> = s
-        .sync
-        .sessions
-        .iter()
-        .filter(|((w, _), _)| *w == workspace)
-        .map(|(_, x)| x)
-        .collect();
-    mine.sort_by_key(|x| {
-        (
-            std::cmp::Reverse(x.last_written_at),
-            std::cmp::Reverse(x.seq),
-        )
-    });
+    let mut mine: Vec<&Session> = s.sync.sessions.iter().filter(|((w, _), _)| *w == workspace).map(|(_, x)| x).collect();
+    mine.sort_by_key(|x| (std::cmp::Reverse(x.last_written_at), std::cmp::Reverse(x.seq)));
     let before = req.query_get("before");
     if !before.is_empty() {
-        let Some(cursor) =
-            session_id(&before).and_then(|id| s.sync.sessions.get(&(workspace.clone(), id)))
-        else {
-            return not_found();
-        };
+        let Some(cursor) = session_id(&before).and_then(|id| s.sync.sessions.get(&(workspace.clone(), id))) else { return not_found() };
         let at = (cursor.last_written_at, cursor.seq);
         mine.retain(|x| (x.last_written_at, x.seq) < at);
     }
     let (page, next) = crate::artifacts::paginate(mine, limit, |x| &x.id);
-    Resp::json(
-        200,
-        &Json::map([
-            (
-                "sessions",
-                Json::Arr(
-                    page.into_iter()
-                        .map(|x| serialize_session(x, now, true))
-                        .collect(),
-                ),
-            ),
-            ("next", next),
-        ]),
-    )
+    Resp::json(200, &Json::map([("sessions", Json::Arr(page.into_iter().map(|x| serialize_session(x, now, true)).collect())), ("next", next)]))
 }
 
 pub fn show_session(app: &App, req: &Req, id: &str) -> Resp {
@@ -887,25 +641,15 @@ pub fn show_session(app: &App, req: &Req, id: &str) -> Resp {
     };
     let s = app.lock();
     let now = s.now();
-    session_id(id)
-        .and_then(|id| s.sync.sessions.get(&(workspace, id)))
-        .map_or_else(not_found, |x| {
-            Resp::json(200, &serialize_session(x, now, false))
-        })
+    session_id(id).and_then(|id| s.sync.sessions.get(&(workspace, id))).map_or_else(not_found, |x| Resp::json(200, &serialize_session(x, now, false)))
 }
 
 fn lease_stale(s: &Session, now: Timestamp) -> Resp {
-    let held = if leased(s, now) {
-        ""
-    } else {
-        " (nobody holds it)"
-    };
+    let held = if leased(s, now) { "" } else { " (nobody holds it)" };
     error(
         409,
         "lease_stale",
-        &format!(
-            "this is not the token of the session's live lease{held} — another device took the lease, it lapsed, or it was never this caller's; acquire it again"
-        ),
+        &format!("this is not the token of the session's live lease{held} — another device took the lease, it lapsed, or it was never this caller's; acquire it again"),
         None,
     )
 }
@@ -916,15 +660,7 @@ fn lease_stale(s: &Session, now: Timestamp) -> Resp {
 /// to another device writes nothing.
 fn holder(s: &Session, token: &str, now: Timestamp, signer: &str) -> Result<(), Resp> {
     let presented = crate::store::sha256_hex(token.as_bytes());
-    if leased(s, now)
-        && !s.token_digest.is_empty()
-        && presented == s.token_digest
-        && s.holder == signer
-    {
-        Ok(())
-    } else {
-        Err(lease_stale(s, now))
-    }
+    if leased(s, now) && !s.token_digest.is_empty() && presented == s.token_digest && s.holder == signer { Ok(()) } else { Err(lease_stale(s, now)) }
 }
 
 /// A lease call of the holder's is signed by the holder, whatever token it
@@ -933,12 +669,7 @@ fn signed_by_holder(x: &Session, signer: &str) -> Result<(), Resp> {
     if x.holder.is_empty() || x.holder == signer {
         Ok(())
     } else {
-        Err(error(
-            409,
-            "lease_stale",
-            &format!("device {signer} does not hold this session's lease — only its holder writes"),
-            None,
-        ))
+        Err(error(409, "lease_stale", &format!("device {signer} does not hold this session's lease — only its holder writes"), None))
     }
 }
 
@@ -962,96 +693,29 @@ pub fn put_session(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         let wrapped = hex(&wrapped_key(&required(&mut f, "wrapped_key")?)?);
         let named = f.raw("sealed_index").is_some();
         let sealed = f.string("sealed_index");
-        let sealed = if sealed.is_empty() {
-            String::new()
-        } else {
-            hex(&blob(
-                "sealed_index",
-                &sealed,
-                None,
-                Some(MAX_SEALED_INDEX_BYTES),
-            )?)
-        };
+        let sealed = if sealed.is_empty() { String::new() } else { hex(&blob("sealed_index", &sealed, None, Some(MAX_SEALED_INDEX_BYTES))?) };
         let token = f.string("lease_token");
         let record_signature = f.string("record_signature");
-        let record_signature = if record_signature.is_empty() {
-            String::new()
-        } else {
-            hex(&blob(
-                "record_signature",
-                &record_signature,
-                Some(64),
-                None,
-            )?)
-        };
+        let record_signature = if record_signature.is_empty() { String::new() } else { hex(&blob("record_signature", &record_signature, Some(64), None)?) };
         let record_signer = f.string("signer");
         let mut s = app.lock();
         let now = s.now();
         burst(&mut s.sync, &caller(req), "session_writes", now)?;
         let seq = s.sync.seq + 1;
         let key = (workspace.clone(), id.clone());
-        let holder_revoked = s
-            .sync
-            .sessions
-            .get(&key)
-            .and_then(|x| revoked_holder(&s.sync, x));
-        let cap = if s.sync.max_sessions == 0 {
-            MAX_SESSIONS
-        } else {
-            s.sync.max_sessions
-        };
-        let held = s
-            .sync
-            .sessions
-            .keys()
-            .filter(|(w, _)| *w == workspace)
-            .count();
-        let reseal = s.sync.sessions.get(&key).is_some_and(|x| {
-            resealable(
-                &s.sync.people,
-                x,
-                &wrapped,
-                (&record_signature, &record_signer),
-                signer,
-            )
-        });
-        let rotate = !reseal
-            && s.sync.sessions.get(&key).is_some_and(|x| {
-                rotatable(x, &wrapped, (&record_signature, &record_signer), signer)
-            });
-        let current_epoch = s
-            .sync
-            .sessions
-            .get(&key)
-            .map_or(0, |x| epoch_of(&s.sync.people, &x.owner));
+        let holder_revoked = s.sync.sessions.get(&key).and_then(|x| revoked_holder(&s.sync, x));
+        let cap = if s.sync.max_sessions == 0 { MAX_SESSIONS } else { s.sync.max_sessions };
+        let held = s.sync.sessions.keys().filter(|(w, _)| *w == workspace).count();
+        let reseal = s.sync.sessions.get(&key).is_some_and(|x| resealable(&s.sync.people, x, &wrapped, (&record_signature, &record_signer), signer));
+        let rotate = !reseal && s.sync.sessions.get(&key).is_some_and(|x| rotatable(x, &wrapped, (&record_signature, &record_signer), signer));
+        let current_epoch = s.sync.sessions.get(&key).map_or(0, |x| epoch_of(&s.sync.people, &x.owner));
         let Some(x) = s.sync.sessions.get_mut(&key) else {
             if held >= cap {
-                return Err(error(
-                    422,
-                    "session_limit_reached",
-                    &format!("this workspace holds {cap} synced sessions, the most one may"),
-                    None,
-                ));
+                return Err(error(422, "session_limit_reached", &format!("this workspace holds {cap} synced sessions, the most one may"), None));
             }
             let owner = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
             let sealed_epoch = epoch_of(&s.sync.people, &owner);
-            let x = Session {
-                id,
-                wrapped_key: wrapped,
-                record_signature,
-                signer: record_signer,
-                sealed_index: sealed,
-                fence: 0,
-                token_digest: String::new(),
-                holder: String::new(),
-                lease_expires_at: None,
-                created_at: now,
-                updated_at: now,
-                last_written_at: now,
-                seq,
-                owner,
-                sealed_epoch,
-            };
+            let x = Session { id, wrapped_key: wrapped, record_signature, signer: record_signer, sealed_index: sealed, fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: now, updated_at: now, last_written_at: now, seq, owner, sealed_epoch };
             let resp = Resp::json(201, &serialize_session(&x, now, false));
             s.sync.sessions.insert(key, x);
             s.sync.seq = seq;
@@ -1065,12 +729,7 @@ pub fn put_session(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
             if let Some(refused) = &holder_revoked {
                 return Err(crate::devices::revoked(refused));
             }
-            (x.wrapped_key, x.record_signature, x.signer, x.sealed_epoch) = (
-                wrapped.clone(),
-                record_signature.clone(),
-                record_signer.clone(),
-                current_epoch,
-            );
+            (x.wrapped_key, x.record_signature, x.signer, x.sealed_epoch) = (wrapped.clone(), record_signature.clone(), record_signer.clone(), current_epoch);
             x.updated_at = now;
         }
         if rotate {
@@ -1081,18 +740,11 @@ pub fn put_session(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
             if let Some(refused) = &holder_revoked {
                 return Err(crate::devices::revoked(refused));
             }
-            (x.wrapped_key, x.record_signature, x.signer) = (
-                wrapped.clone(),
-                record_signature.clone(),
-                record_signer.clone(),
-            );
+            (x.wrapped_key, x.record_signature, x.signer) = (wrapped.clone(), record_signature.clone(), record_signer.clone());
             x.updated_at = now;
         }
         if x.wrapped_key != wrapped {
-            return Err(invalid(
-                "wrapped_key",
-                "is set when the session is created and cannot change",
-            ));
+            return Err(invalid("wrapped_key", "is set when the session is created and cannot change"));
         }
         if named && x.sealed_index != sealed {
             if token.is_empty() {
@@ -1120,11 +772,7 @@ fn ttl(f: &Fields) -> Result<SignedDuration, Resp> {
 
 /// A ttl in seconds, as the registry's `lease_ttl` reads one for a lease or
 /// a presence: `default` when absent, refused outside `window`.
-pub fn ttl_within(
-    f: &Fields,
-    default: i64,
-    window: std::ops::RangeInclusive<i64>,
-) -> Result<SignedDuration, Resp> {
+pub fn ttl_within(f: &Fields, default: i64, window: std::ops::RangeInclusive<i64>) -> Result<SignedDuration, Resp> {
     let secs = match f.get_value("ttl") {
         None => Some(default),
         Some(Value::Num(n)) => n.parse().ok(),
@@ -1134,44 +782,23 @@ pub fn ttl_within(
     if let Some(secs) = secs.filter(|s| window.contains(s)) {
         Ok(SignedDuration::from_secs(secs))
     } else {
-        Err(invalid(
-            "ttl",
-            &format!(
-                "must be a whole number of seconds from {} to {}",
-                window.start(),
-                window.end()
-            ),
-        ))
+        Err(invalid("ttl", &format!("must be a whole number of seconds from {} to {}", window.start(), window.end())))
     }
 }
 
 /// A lease call, once its session and device are known to be the
 /// workspace's: the store still locked, the session's key, the device and
 /// the body's `lease`.
-type LeaseCall<'a> = (
-    std::sync::MutexGuard<'a, crate::store::Store>,
-    (String, String),
-    String,
-    Value,
-);
+type LeaseCall<'a> = (std::sync::MutexGuard<'a, crate::store::Store>, (String, String), String, Value);
 
 /// The session a lease call is for, the workspace's, and the device it
 /// names, which each call looks up in its own turn.
-fn lease_call<'a>(
-    app: &'a App,
-    req: &mut Req,
-    id: &str,
-    needs_device: bool,
-) -> Result<LeaseCall<'a>, Resp> {
+fn lease_call<'a>(app: &'a App, req: &mut Req, id: &str, needs_device: bool) -> Result<LeaseCall<'a>, Resp> {
     let workspace = gate(req)?;
     let id = session_id(id).ok_or_else(not_found)?;
     let v = body(req, "lease")?;
     let mut f = v.fields();
-    let device = if needs_device {
-        id_field("device", &required(&mut f, "device")?)?
-    } else {
-        String::new()
-    };
+    let device = if needs_device { id_field("device", &required(&mut f, "device")?)? } else { String::new() };
     let s = app.lock();
     let key = (workspace.clone(), id);
     if !s.sync.sessions.contains_key(&key) {
@@ -1200,14 +827,8 @@ pub fn acquire_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
             return Err(error(
                 409,
                 "lease_held",
-                &format!(
-                    "device {} holds this session's lease until {until} — send it commands instead, or wait for the lease to lapse",
-                    x.holder
-                ),
-                Some(Json::map([
-                    ("device", Json::str(&x.holder)),
-                    ("expires_at", Json::str(until)),
-                ])),
+                &format!("device {} holds this session's lease until {until} — send it commands instead, or wait for the lease to lapse", x.holder),
+                Some(Json::map([("device", Json::str(&x.holder)), ("expires_at", Json::str(until))])),
             ));
         }
         x.fence += 1;
@@ -1216,12 +837,7 @@ pub fn acquire_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         x.updated_at = now;
         let token = mint(x);
         let x = x.clone();
-        let ticket = s
-            .sync
-            .people
-            .get(&x.owner)
-            .and_then(|p| p.device(&device))
-            .map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
+        let ticket = s.sync.people.get(&x.owner).and_then(|p| p.device(&device)).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
         let resp = Resp::json(201, &serialize_lease_with(&x, Some(&token), ticket));
         touch(&mut s.sync, &x.owner, &device, now);
         Ok(resp)
@@ -1264,12 +880,7 @@ pub fn renew_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         x.lease_expires_at = Some(now + ttl);
         x.updated_at = now;
         let x = x.clone();
-        let ticket = s
-            .sync
-            .people
-            .get(&x.owner)
-            .and_then(|p| p.device(&device))
-            .map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
+        let ticket = s.sync.people.get(&x.owner).and_then(|p| p.device(&device)).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
         let resp = Resp::json(200, &serialize_lease_with(&x, minted.as_deref(), ticket));
         touch(&mut s.sync, &x.owner, &device, now);
         Ok(resp)
@@ -1292,11 +903,7 @@ pub fn viewer_ticket(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         };
         let s = app.lock();
         let now = s.now();
-        if !s
-            .sync
-            .sessions
-            .contains_key(&(workspace.clone(), id.clone()))
-        {
+        if !s.sync.sessions.contains_key(&(workspace.clone(), id.clone())) {
             return Err(not_found());
         }
         // Every device a list names has a signing key: the entry adding it
@@ -1304,13 +911,7 @@ pub fn viewer_ticket(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         let d = named(&s.sync, &person(req), &device)?;
         signed_as(&device, signer)?;
         let (t, exp) = relay_ticket(2, env, &id, d, &workspace, 0, now);
-        Ok(Resp::json(
-            200,
-            &Json::map([
-                ("relay_ticket", Json::str(&t)),
-                ("expires_at", Json::str(rfc3339_nano(exp))),
-            ]),
-        ))
+        Ok(Resp::json(200, &Json::map([("relay_ticket", Json::str(&t)), ("expires_at", Json::str(rfc3339_nano(exp)))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -1318,16 +919,7 @@ pub fn viewer_ticket(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
 /// `GET /v1/relay/ticket_keys`: the stand-in's ticket public key, keyless,
 /// as the registry publishes its own.
 pub fn ticket_keys() -> Resp {
-    Resp::json(
-        200,
-        &Json::map([(
-            "ticketKeys",
-            Json::map_of(vec![(
-                hex(&TICKET_KID),
-                Json::str(hex(&ticket_public_key())),
-            )]),
-        )]),
-    )
+    Resp::json(200, &Json::map([("ticketKeys", Json::map_of(vec![(hex(&TICKET_KID), Json::str(hex(&ticket_public_key())))]))]))
 }
 
 pub fn release_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
@@ -1361,33 +953,13 @@ const MACHINE_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// last lease call (`touch`) is that recent: removed ones never count,
 /// revoked ones do. Refused `sync_machine_limit`, naming the plan, the
 /// limit and the other machines, most recent first.
-fn within_limit(
-    s: &SyncStore,
-    req: &Req,
-    person: &str,
-    device: &str,
-    now: Timestamp,
-) -> Result<(), Resp> {
-    let Some((plan, limit)) = machine_limit(req) else {
-        return Ok(());
-    };
-    let mut counted: Vec<&crate::devices::Listed> =
-        s.people.get(person).map_or_else(Vec::new, |p| {
-            p.devices
-                .iter()
-                .filter(|d| {
-                    d.removed_seq.is_none()
-                        && d.last_seen_at
-                            .is_some_and(|t| now.duration_since(t) < MACHINE_WINDOW)
-                })
-                .collect()
-        });
+fn within_limit(s: &SyncStore, req: &Req, person: &str, device: &str, now: Timestamp) -> Result<(), Resp> {
+    let Some((plan, limit)) = machine_limit(req) else { return Ok(()) };
+    let mut counted: Vec<&crate::devices::Listed> = s.people.get(person).map_or_else(Vec::new, |p| {
+        p.devices.iter().filter(|d| d.removed_seq.is_none() && d.last_seen_at.is_some_and(|t| now.duration_since(t) < MACHINE_WINDOW)).collect()
+    });
     counted.sort_by_key(|d| std::cmp::Reverse(d.last_seen_at));
-    let others: Vec<&str> = counted
-        .iter()
-        .filter(|d| d.id != device)
-        .map(|d| d.name.as_str())
-        .collect();
+    let others: Vec<&str> = counted.iter().filter(|d| d.id != device).map(|d| d.name.as_str()).collect();
     if others.len() < limit || counted.iter().take(limit).any(|d| d.id == device) {
         return Ok(());
     }
@@ -1395,28 +967,18 @@ fn within_limit(
     Err(error(
         402,
         "sync_machine_limit",
-        &format!(
-            "This person runs sessions on {} machines already, the most the {plan} plan allows; this device would be machine {n}.",
-            others.len()
-        ),
+        &format!("This person runs sessions on {} machines already, the most the {plan} plan allows; this device would be machine {n}.", others.len()),
         Some(Json::map([
             ("plan", Json::str(plan)),
             ("limit", Json::Int(i64::try_from(limit).unwrap_or(i64::MAX))),
-            (
-                "machines",
-                Json::Arr(others.into_iter().map(Json::str).collect()),
-            ),
+            ("machines", Json::Arr(others.into_iter().map(Json::str).collect())),
         ])),
     ))
 }
 
 /// A lease call is the holder being seen, as the registry records it.
 fn touch(s: &mut SyncStore, person: &str, device: &str, now: Timestamp) {
-    if let Some(d) = s
-        .people
-        .get_mut(person)
-        .and_then(|p| p.devices.iter_mut().find(|d| d.id == device))
-    {
+    if let Some(d) = s.people.get_mut(person).and_then(|p| p.devices.iter_mut().find(|d| d.id == device)) {
         d.last_seen_at = Some(now);
     }
 }
@@ -1425,11 +987,7 @@ fn touch(s: &mut SyncStore, person: &str, device: &str, now: Timestamp) {
 /// removed, or the dashboard revoked: refused once its token is checked
 /// (SyncSession#refuse_unless_holder!), never on an acquire.
 fn revoked_holder(s: &SyncStore, x: &Session) -> Option<crate::devices::Listed> {
-    s.people
-        .get(&x.owner)
-        .and_then(|p| p.device(&x.holder))
-        .filter(|d| !d.active())
-        .cloned()
+    s.people.get(&x.owner).and_then(|p| p.device(&x.holder)).filter(|d| !d.active()).cloned()
 }
 
 /// The dashboard's Revoke, stood in for (Device#revoke!): the person's
@@ -1444,22 +1002,12 @@ pub fn revoke(app: &App, req: &Req, id: &str) -> Resp {
     let person = person(req);
     let mut s = app.lock();
     let now = s.now();
-    let Some(d) = s.sync.people.get_mut(&person).and_then(|p| {
-        p.devices.iter_mut().find(|d| {
-            d.id.eq_ignore_ascii_case(id) && d.kind == "device" && d.removed_seq.is_none()
-        })
-    }) else {
+    let Some(d) = s.sync.people.get_mut(&person).and_then(|p| p.devices.iter_mut().find(|d| d.id.eq_ignore_ascii_case(id) && d.kind == "device" && d.removed_seq.is_none())) else {
         return not_found();
     };
     d.revoked_at = d.revoked_at.or(Some(now));
     let device = d.id.clone();
-    let keys: Vec<String> = s
-        .sync
-        .bindings
-        .iter()
-        .filter(|(_, bound)| **bound == device)
-        .map(|(key, _)| key.clone())
-        .collect();
+    let keys: Vec<String> = s.sync.bindings.iter().filter(|(_, bound)| **bound == device).map(|(key, _)| key.clone()).collect();
     s.sync.revoked_keys.extend(keys);
     // Its presence goes with it (R-HOST-3) and its commands (R-HOST-4).
     s.sync.presences.remove(&device);
@@ -1475,26 +1023,15 @@ fn serialize_chunk(c: &Chunk) -> Vec<(String, Json)> {
     vec![
         ("index".to_owned(), Json::Int(c.index as i64)),
         ("slug".to_owned(), Json::str(&c.slug)),
-        (
-            "state".to_owned(),
-            Json::str(if c.ready { "ready" } else { "pending" }),
-        ),
+        ("state".to_owned(), Json::str(if c.ready { "ready" } else { "pending" })),
         ("byte_size".to_owned(), Json::Int(c.byte_size)),
         ("checksum".to_owned(), Json::str(&c.checksum)),
-        (
-            "created_at".to_owned(),
-            Json::str(rfc3339_nano(c.created_at)),
-        ),
+        ("created_at".to_owned(), Json::str(rfc3339_nano(c.created_at))),
     ]
 }
 
 fn lease_token_missing() -> Resp {
-    error(
-        409,
-        "lease_stale",
-        "no lease token was presented — a chunk is the lease holder's to write; acquire the lease first",
-        None,
-    )
+    error(409, "lease_stale", "no lease token was presented — a chunk is the lease holder's to write; acquire the lease first", None)
 }
 
 /// A whole-number field that was sent, as the registry's `Integer(…)` reads
@@ -1516,20 +1053,13 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
         let attempt = crate::artifacts::idempotency_key(req)?;
         let v = body(req, "chunk")?;
         let mut f = v.fields();
-        let index = whole(&f, "index")
-            .filter(|i| *i >= 0)
-            .ok_or_else(|| invalid("index", "must be a whole number from 0"))?
-            as u64;
-        let byte_size =
-            whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
+        let index = whole(&f, "index").filter(|i| *i >= 0).ok_or_else(|| invalid("index", "must be a whole number from 0"))? as u64;
+        let byte_size = whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
         if byte_size <= 0 {
             return Err(invalid("byte_size", "must be greater than 0"));
         }
         if byte_size > MAX_CHUNK_BYTES {
-            return Err(invalid(
-                "byte_size",
-                &format!("must be at most {MAX_CHUNK_BYTES} bytes"),
-            ));
+            return Err(invalid("byte_size", &format!("must be at most {MAX_CHUNK_BYTES} bytes")));
         }
         let checksum = f.string("checksum").to_ascii_lowercase();
         if checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1548,8 +1078,7 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             return Err(crate::devices::revoked(&refused));
         }
         burst(&mut s.sync, &caller(req), "chunk_declares", now)?;
-        let hash =
-            crate::store::sha256_hex(format!("{id}\n{index}\n{byte_size}\n{checksum}").as_bytes());
+        let hash = crate::store::sha256_hex(format!("{id}\n{index}\n{byte_size}\n{checksum}").as_bytes());
         let ck = (workspace.clone(), id.clone(), index);
         if let Some(attempt) = &attempt
             && let Some((found, matches)) = s.replay("chunk", &workspace, attempt, &hash)
@@ -1558,12 +1087,7 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             if !matches {
                 return Err(crate::errors::key_reused(&slug));
             }
-            let c = s
-                .sync
-                .chunks
-                .get_mut(&ck)
-                .filter(|c| c.slug == slug)
-                .ok_or_else(not_found)?;
+            let c = s.sync.chunks.get_mut(&ck).filter(|c| c.slug == slug).ok_or_else(not_found)?;
             if c.ready {
                 return Err(crate::errors::already_finalized(&c.slug));
             }
@@ -1576,29 +1100,13 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
         let fence = s.sync.sessions[&key].fence;
         if let Some(existing) = s.sync.chunks.get(&ck) {
             if existing.ready || existing.fence == fence {
-                return Err(error(
-                    409,
-                    "chunk_exists",
-                    &format!("this session already has chunk {index} — its log is append-only"),
-                    None,
-                ));
+                return Err(error(409, "chunk_exists", &format!("this session already has chunk {index} — its log is append-only"), None));
             }
             let displaced = s.sync.chunks.remove(&ck).unwrap();
             s.objects.remove(&displaced.storage_key);
         }
-        if s.sync
-            .chunks
-            .keys()
-            .filter(|(w, sid, _)| *w == workspace && *sid == id)
-            .count()
-            >= MAX_CHUNKS
-        {
-            return Err(error(
-                422,
-                "chunk_limit_reached",
-                &format!("this session's log holds {MAX_CHUNKS} chunks, the most one may"),
-                None,
-            ));
+        if s.sync.chunks.keys().filter(|(w, sid, _)| *w == workspace && *sid == id).count() >= MAX_CHUNKS {
+            return Err(error(422, "chunk_limit_reached", &format!("this session's log holds {MAX_CHUNKS} chunks, the most one may"), None));
         }
         let c = Chunk {
             slug: generate_slug("art"),
@@ -1606,11 +1114,7 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             fence,
             byte_size,
             checksum,
-            storage_key: format!(
-                "{}/{}/chunk-{index}.bin",
-                crate::store::ARTIFACT_REGION,
-                crate::store::random_base36()
-            ),
+            storage_key: format!("{}/{}/chunk-{index}.bin", crate::store::ARTIFACT_REGION, crate::store::random_base36()),
             upload_tok: crate::store::random_token(),
             upload_til: now + crate::store::UPLOAD_URL_LIFETIME,
             uploaded_sum: None,
@@ -1619,16 +1123,7 @@ pub fn declare_chunk(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
         };
         let resp = Resp::json(201, &declared_chunk(&c, site));
         if let Some(attempt) = &attempt {
-            s.remember(
-                "chunk",
-                &workspace,
-                attempt,
-                crate::store::Answered {
-                    request_hash: hash,
-                    artifact: c.slug.clone(),
-                    run: String::new(),
-                },
-            );
+            s.remember("chunk", &workspace, attempt, crate::store::Answered { request_hash: hash, artifact: c.slug.clone(), run: String::new() });
         }
         s.sync.chunks.insert(ck, c);
         Ok(resp)
@@ -1647,20 +1142,11 @@ fn upload_json(c: &Chunk, site: &str) -> Json {
     let headers = Json::map([
         ("Content-Type", Json::str(CHUNK_CONTENT_TYPE)),
         ("Content-Length", Json::str(c.byte_size.to_string())),
-        (
-            "x-amz-checksum-sha256",
-            Json::str(crate::store::base64_sum(&c.checksum)),
-        ),
+        ("x-amz-checksum-sha256", Json::str(crate::store::base64_sum(&c.checksum))),
     ]);
     Json::map([
         ("method", Json::str("PUT")),
-        (
-            "url",
-            Json::str(format!(
-                "{site}/_storage/{}?upload_token={}",
-                c.storage_key, c.upload_tok
-            )),
-        ),
+        ("url", Json::str(format!("{site}/_storage/{}?upload_token={}", c.storage_key, c.upload_tok))),
         ("headers", headers),
         ("expires_at", Json::str(rfc3339_nano(c.upload_til))),
     ])
@@ -1680,41 +1166,11 @@ enum Owner {
 pub fn put_chunk_object(app: &App, req: &mut Req, key: &str) -> Option<Resp> {
     let found = {
         let s = app.lock();
-        let at = |c: &Chunk| {
-            (
-                c.upload_tok.clone(),
-                c.checksum.clone(),
-                c.byte_size,
-                c.upload_til,
-                c.ready,
-            )
-        };
-        s.sync
-            .chunks
-            .iter()
-            .find(|(_, c)| c.storage_key == key)
-            .map(|(k, c)| (Owner::Chunk(k.clone()), at(c)))
-            .or_else(|| {
-                s.sync
-                    .vintages
-                    .iter()
-                    .find(|(_, (_, c))| c.storage_key == key)
-                    .map(|(k, (_, c))| (Owner::Vintage(k.clone()), at(c)))
-            })
-            .or_else(|| {
-                s.sync
-                    .images
-                    .iter()
-                    .find(|(_, c)| c.storage_key == key)
-                    .map(|(k, c)| (Owner::Image(k.clone()), at(c)))
-            })
-            .or_else(|| {
-                s.sync
-                    .transports
-                    .iter()
-                    .find(|(_, t)| t.chunk.storage_key == key)
-                    .map(|(k, t)| (Owner::Transport(k.clone()), at(&t.chunk)))
-            })
+        let at = |c: &Chunk| (c.upload_tok.clone(), c.checksum.clone(), c.byte_size, c.upload_til, c.ready);
+        s.sync.chunks.iter().find(|(_, c)| c.storage_key == key).map(|(k, c)| (Owner::Chunk(k.clone()), at(c)))
+            .or_else(|| s.sync.vintages.iter().find(|(_, (_, c))| c.storage_key == key).map(|(k, (_, c))| (Owner::Vintage(k.clone()), at(c))))
+            .or_else(|| s.sync.images.iter().find(|(_, c)| c.storage_key == key).map(|(k, c)| (Owner::Image(k.clone()), at(c))))
+            .or_else(|| s.sync.transports.iter().find(|(_, t)| t.chunk.storage_key == key).map(|(k, t)| (Owner::Transport(k.clone()), at(&t.chunk))))
     };
     let (ck, (token, sum, size, until, ready)) = found?;
     if ready || token.is_empty() || req.query_get("upload_token") != token {
@@ -1723,14 +1179,10 @@ pub fn put_chunk_object(app: &App, req: &mut Req, key: &str) -> Option<Resp> {
     if app.lock().now() > until {
         return Some(Resp::xml(403, "AccessDenied"));
     }
-    if req.header("Content-Type").unwrap_or("") != CHUNK_CONTENT_TYPE
-        || req.header("x-amz-checksum-sha256").unwrap_or("") != crate::store::base64_sum(&sum)
-    {
+    if req.header("Content-Type").unwrap_or("") != CHUNK_CONTENT_TYPE || req.header("x-amz-checksum-sha256").unwrap_or("") != crate::store::base64_sum(&sum) {
         return Some(Resp::xml(403, "SignatureDoesNotMatch"));
     }
-    let Ok(bytes) = req.read_body(size as u64 + 1) else {
-        return Some(Resp::xml(400, "IncompleteBody"));
-    };
+    let Ok(bytes) = req.read_body(size as u64 + 1) else { return Some(Resp::xml(400, "IncompleteBody")) };
     if bytes.len() as i64 != size {
         return Some(Resp::xml(400, "IncorrectContentLength"));
     }
@@ -1760,19 +1212,12 @@ pub fn finalize_chunk(app: &App, req: &mut Req, id: &str, index: &str, signer: &
         let id = session_id(id).ok_or_else(not_found)?;
         let index: u64 = index.parse().map_err(|_| not_found())?;
         let token = match decode(req, 1 << 16)? {
-            Decoded::Value(v) => v
-                .get("chunk")
-                .map(|m| m.value.fields().string("lease_token"))
-                .unwrap_or_default(),
+            Decoded::Value(v) => v.get("chunk").map(|m| m.value.fields().string("lease_token")).unwrap_or_default(),
             _ => String::new(),
         };
         let mut s = app.lock();
         let now = s.now();
-        let x = s
-            .sync
-            .sessions
-            .get(&(workspace.clone(), id.clone()))
-            .ok_or_else(not_found)?;
+        let x = s.sync.sessions.get(&(workspace.clone(), id.clone())).ok_or_else(not_found)?;
         if token.is_empty() {
             return Err(lease_token_missing());
         }
@@ -1781,40 +1226,19 @@ pub fn finalize_chunk(app: &App, req: &mut Req, id: &str, index: &str, signer: &
             return Err(crate::devices::revoked(&refused));
         }
         let fence = x.fence;
-        let c = s
-            .sync
-            .chunks
-            .get_mut(&(workspace.clone(), id.clone(), index))
-            .ok_or_else(not_found)?;
+        let c = s.sync.chunks.get_mut(&(workspace.clone(), id.clone(), index)).ok_or_else(not_found)?;
         if c.fence != fence {
             return Err(error(
                 409,
                 "lease_stale",
-                &format!(
-                    "chunk {index} was declared under fence {}, not this lease's {fence} — declare it again under this lease",
-                    c.fence
-                ),
+                &format!("chunk {index} was declared under fence {}, not this lease's {fence} — declare it again under this lease", c.fence),
                 None,
             ));
         }
         if !c.ready {
             match &c.uploaded_sum {
-                None => {
-                    return Err(error(
-                        409,
-                        "upload_missing",
-                        &format!("nothing uploaded for {} yet", c.slug),
-                        None,
-                    ));
-                }
-                Some(sum) if *sum != c.checksum => {
-                    return Err(error(
-                        422,
-                        "checksum_mismatch",
-                        "what was uploaded does not match the declared checksum",
-                        None,
-                    ));
-                }
+                None => return Err(error(409, "upload_missing", &format!("nothing uploaded for {} yet", c.slug), None)),
+                Some(sum) if *sum != c.checksum => return Err(error(422, "checksum_mismatch", "what was uploaded does not match the declared checksum", None)),
                 Some(_) => {}
             }
             c.ready = true;
@@ -1837,16 +1261,10 @@ pub fn list_chunks(app: &App, req: &Req, id: &str, site: &str) -> Resp {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let Some(id) = session_id(id) else {
-        return not_found();
-    };
+    let Some(id) = session_id(id) else { return not_found() };
     let limit = crate::artifacts::page_limit(req);
     let mut s = app.lock();
-    if !s
-        .sync
-        .sessions
-        .contains_key(&(workspace.clone(), id.clone()))
-    {
+    if !s.sync.sessions.contains_key(&(workspace.clone(), id.clone())) {
         return not_found();
     }
     // By the key's plan, which in the stand-in is the owner's: a person's
@@ -1856,61 +1274,25 @@ pub fn list_chunks(app: &App, req: &Req, id: &str, site: &str) -> Resp {
         expire_chunks(&mut s.sync, &workspace, &id, now);
     }
     let after: Option<u64> = req.query_get("after").parse().ok();
-    let mut ready: Vec<&Chunk> = s
-        .sync
-        .chunks
-        .iter()
-        .filter(|((w, sid, i), c)| {
-            *w == workspace && *sid == id && c.ready && after.is_none_or(|a| *i > a)
-        })
-        .map(|(_, c)| c)
-        .collect();
+    let mut ready: Vec<&Chunk> = s.sync.chunks.iter().filter(|((w, sid, i), c)| *w == workspace && *sid == id && c.ready && after.is_none_or(|a| *i > a)).map(|(_, c)| c).collect();
     ready.sort_by_key(|c| c.index);
     ready.truncate(limit);
-    let next = if ready.len() == limit {
-        ready
-            .last()
-            .map_or(Json::Null, |c| Json::Int(c.index as i64))
-    } else {
-        Json::Null
-    };
+    let next = if ready.len() == limit { ready.last().map_or(Json::Null, |c| Json::Int(c.index as i64)) } else { Json::Null };
     let page = ready
         .into_iter()
         .map(|c| {
             let mut j = serialize_chunk(c);
-            j.push((
-                "url".to_owned(),
-                Json::str(format!("{site}/_storage/{}", c.storage_key)),
-            ));
+            j.push(("url".to_owned(), Json::str(format!("{site}/_storage/{}", c.storage_key))));
             Json::map_of(j)
         })
         .collect();
     // As the registry gives it: the lowest index held, on every page, null
     // when none is; and, the stand-in's ahead of it, the checksum of the
     // last expired chunk, which the first held binds.
-    let first = s
-        .sync
-        .chunks
-        .iter()
-        .filter(|((w, sid, _), c)| *w == workspace && *sid == id && c.ready)
-        .map(|((_, _, i), _)| *i)
-        .min();
-    let previous = s
-        .sync
-        .expired
-        .get(&(workspace, id))
-        .filter(|(i, _)| first == Some(*i))
-        .map_or(Json::Null, |(_, p)| Json::str(p));
+    let first = s.sync.chunks.iter().filter(|((w, sid, _), c)| *w == workspace && *sid == id && c.ready).map(|((_, _, i), _)| *i).min();
+    let previous = s.sync.expired.get(&(workspace, id)).filter(|(i, _)| first == Some(*i)).map_or(Json::Null, |(_, p)| Json::str(p));
     let first = first.map_or(Json::Null, |i| Json::Int(i as i64));
-    Resp::json(
-        200,
-        &Json::map([
-            ("chunks", Json::Arr(page)),
-            ("next", next),
-            ("first_chunk_index", first),
-            ("first_chunk_previous", previous),
-        ]),
-    )
+    Resp::json(200, &Json::map([("chunks", Json::Arr(page)), ("next", next), ("first_chunk_index", first), ("first_chunk_previous", previous)]))
 }
 
 fn serialize_image(name: &str, c: &Chunk) -> Vec<(String, Json)> {
@@ -1923,10 +1305,7 @@ fn serialize_image(name: &str, c: &Chunk) -> Vec<(String, Json)> {
 /// A name the registry takes: url-safe, 16 to 128 characters (its
 /// `Artifact::IMAGE_NAME`).
 fn image_name(name: &str) -> bool {
-    (16..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    (16..=128).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The holder's declare of a sealed image object (the registry's
@@ -1942,17 +1321,12 @@ pub fn declare_image(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
         let v = body(req, "image")?;
         let mut f = v.fields();
         let name = f.string("name");
-        let byte_size =
-            whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
+        let byte_size = whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
         let checksum = f.string("checksum").to_ascii_lowercase();
         let token = f.string("lease_token");
         let mut s = app.lock();
         let now = s.now();
-        let x = s
-            .sync
-            .sessions
-            .get(&(workspace.clone(), id.clone()))
-            .ok_or_else(not_found)?;
+        let x = s.sync.sessions.get(&(workspace.clone(), id.clone())).ok_or_else(not_found)?;
         if token.is_empty() {
             return Err(lease_token_missing());
         }
@@ -1961,16 +1335,10 @@ pub fn declare_image(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             return Err(crate::devices::revoked(&refused));
         }
         if !image_name(&name) {
-            return Err(invalid(
-                "image_name",
-                "must be 16 to 128 url-safe characters",
-            ));
+            return Err(invalid("image_name", "must be 16 to 128 url-safe characters"));
         }
         if byte_size <= 0 || byte_size > MAX_IMAGE_OBJECT_BYTES {
-            return Err(invalid(
-                "byte_size",
-                &format!("must be between 1 and {MAX_IMAGE_OBJECT_BYTES} bytes"),
-            ));
+            return Err(invalid("byte_size", &format!("must be between 1 and {MAX_IMAGE_OBJECT_BYTES} bytes")));
         }
         if checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("checksum", "must be a lowercase hex SHA-256"));
@@ -1983,10 +1351,7 @@ pub fn declare_image(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             s.sync.image_expiry.remove(&ik);
         }
         if let Some(e) = expires.filter(|_| s.sync.images.contains_key(&ik)) {
-            s.sync
-                .image_expiry
-                .entry(ik.clone())
-                .and_modify(|x| *x = (*x).max(e));
+            s.sync.image_expiry.entry(ik.clone()).and_modify(|x| *x = (*x).max(e));
         }
         if let Some(c) = s.sync.images.get_mut(&ik) {
             if !c.ready {
@@ -2004,11 +1369,7 @@ pub fn declare_image(app: &App, req: &mut Req, id: &str, site: &str, signer: &st
             fence: 0,
             byte_size,
             checksum,
-            storage_key: format!(
-                "{}/{}/image.bin",
-                crate::store::ARTIFACT_REGION,
-                crate::store::random_base36()
-            ),
+            storage_key: format!("{}/{}/image.bin", crate::store::ARTIFACT_REGION, crate::store::random_base36()),
             upload_tok: crate::store::random_token(),
             upload_til: now + crate::store::UPLOAD_URL_LIFETIME,
             uploaded_sum: None,
@@ -2040,19 +1401,12 @@ pub fn finalize_image(app: &App, req: &mut Req, id: &str, name: &str, signer: &s
         let workspace = gate(req)?;
         let id = session_id(id).ok_or_else(not_found)?;
         let token = match decode(req, 1 << 16)? {
-            Decoded::Value(v) => v
-                .get("image")
-                .map(|m| m.value.fields().string("lease_token"))
-                .unwrap_or_default(),
+            Decoded::Value(v) => v.get("image").map(|m| m.value.fields().string("lease_token")).unwrap_or_default(),
             _ => String::new(),
         };
         let mut s = app.lock();
         let now = s.now();
-        let x = s
-            .sync
-            .sessions
-            .get(&(workspace.clone(), id.clone()))
-            .ok_or_else(not_found)?;
+        let x = s.sync.sessions.get(&(workspace.clone(), id.clone())).ok_or_else(not_found)?;
         if token.is_empty() {
             return Err(lease_token_missing());
         }
@@ -2060,29 +1414,11 @@ pub fn finalize_image(app: &App, req: &mut Req, id: &str, name: &str, signer: &s
         if let Some(refused) = revoked_holder(&s.sync, x) {
             return Err(crate::devices::revoked(&refused));
         }
-        let c = s
-            .sync
-            .images
-            .get_mut(&(workspace, id, name.to_owned()))
-            .ok_or_else(not_found)?;
+        let c = s.sync.images.get_mut(&(workspace, id, name.to_owned())).ok_or_else(not_found)?;
         if !c.ready {
             match &c.uploaded_sum {
-                None => {
-                    return Err(error(
-                        409,
-                        "upload_missing",
-                        &format!("nothing uploaded for {name} yet"),
-                        None,
-                    ));
-                }
-                Some(sum) if *sum != c.checksum => {
-                    return Err(error(
-                        422,
-                        "checksum_mismatch",
-                        "what was uploaded does not match the declared checksum",
-                        None,
-                    ));
-                }
+                None => return Err(error(409, "upload_missing", &format!("nothing uploaded for {name} yet"), None)),
+                Some(sum) if *sum != c.checksum => return Err(error(422, "checksum_mismatch", "what was uploaded does not match the declared checksum", None)),
                 Some(_) => {}
             }
             c.ready = true;
@@ -2100,23 +1436,16 @@ pub fn show_image(app: &App, req: &Req, id: &str, name: &str, site: &str) -> Res
         Ok(w) => w,
         Err(r) => return r,
     };
-    let Some(id) = session_id(id) else {
-        return not_found();
-    };
+    let Some(id) = session_id(id) else { return not_found() };
     let s = app.lock();
     let ik = (workspace, id, name.to_owned());
     // Past its expiry an image is not found, as it will be once swept.
     if s.sync.image_expiry.get(&ik).is_some_and(|e| s.now() > *e) {
         return not_found();
     }
-    let Some(c) = s.sync.images.get(&ik).filter(|c| c.ready) else {
-        return not_found();
-    };
+    let Some(c) = s.sync.images.get(&ik).filter(|c| c.ready) else { return not_found() };
     let mut j = serialize_image(name, c);
-    j.push((
-        "url".to_owned(),
-        Json::str(format!("{site}/_storage/{}", c.storage_key)),
-    ));
+    j.push(("url".to_owned(), Json::str(format!("{site}/_storage/{}", c.storage_key))));
     Resp::json(200, &Json::map_of(j))
 }
 
@@ -2129,21 +1458,11 @@ fn serialize_vintage(week: &str, c: &Chunk) -> Vec<(String, Json)> {
 
 /// The week's ready vintage in a workspace: its slug.
 fn current_vintage(s: &SyncStore, workspace: &str, week: &str) -> Option<String> {
-    s.vintages
-        .iter()
-        .find(|(k, (wk, c))| {
-            k.0 == workspace && wk == week && c.ready && !s.vintages_replaced.contains_key(*k)
-        })
-        .map(|((_, slug), _)| slug.clone())
+    s.vintages.iter().find(|(k, (wk, c))| k.0 == workspace && wk == week && c.ready && !s.vintages_replaced.contains_key(*k)).map(|((_, slug), _)| slug.clone())
 }
 
 fn vintage_conflict(week: &str) -> Resp {
-    error(
-        409,
-        "vintage_conflict",
-        &format!("the vintage for {week} was replaced since it was read — read it again and merge"),
-        None,
-    )
+    error(409, "vintage_conflict", &format!("the vintage for {week} was replaced since it was read — read it again and merge"), None)
 }
 
 /// A device's declare of a week's vintage (the registry's
@@ -2159,24 +1478,16 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
         let mut f = v.fields();
         let week = f.string("week");
         let b = week.as_bytes();
-        let valid = b.len() == 8
-            && b[..4].iter().all(u8::is_ascii_digit)
-            && &b[4..6] == b"-W"
-            && b[6..].iter().all(u8::is_ascii_digit)
-            && (1..=53).contains(&week[6..].parse::<u32>().unwrap_or(0));
+        let valid = b.len() == 8 && b[..4].iter().all(u8::is_ascii_digit) && &b[4..6] == b"-W" && b[6..].iter().all(u8::is_ascii_digit) && (1..=53).contains(&week[6..].parse::<u32>().unwrap_or(0));
         if !valid {
             return Err(invalid("week", "must be an ISO week, like 2026-W38"));
         }
-        let byte_size =
-            whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
+        let byte_size = whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
         if byte_size <= 0 {
             return Err(invalid("byte_size", "must be greater than 0"));
         }
         if byte_size > MAX_VINTAGE_BYTES {
-            return Err(invalid(
-                "byte_size",
-                &format!("must be at most {MAX_VINTAGE_BYTES} bytes"),
-            ));
+            return Err(invalid("byte_size", &format!("must be at most {MAX_VINTAGE_BYTES} bytes")));
         }
         let checksum = f.string("checksum").to_ascii_lowercase();
         if checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -2187,9 +1498,7 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
         let now = s.now();
         named(&s.sync, &person(req), signer)?;
         burst(&mut s.sync, &caller(req), "vintage_declares", now)?;
-        let hash = crate::store::sha256_hex(
-            format!("{week}\n{byte_size}\n{checksum}\n{replaces}").as_bytes(),
-        );
+        let hash = crate::store::sha256_hex(format!("{week}\n{byte_size}\n{checksum}\n{replaces}").as_bytes());
         if let Some(attempt) = &attempt
             && let Some((found, matches)) = s.replay("vintage", &workspace, attempt, &hash)
         {
@@ -2197,11 +1506,7 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
             if !matches {
                 return Err(crate::errors::key_reused(&slug));
             }
-            let (wk, c) = s
-                .sync
-                .vintages
-                .get_mut(&(workspace.clone(), slug))
-                .ok_or_else(not_found)?;
+            let (wk, c) = s.sync.vintages.get_mut(&(workspace.clone(), slug)).ok_or_else(not_found)?;
             if c.ready {
                 return Err(crate::errors::already_finalized(&c.slug));
             }
@@ -2218,11 +1523,7 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
             fence: 0,
             byte_size,
             checksum,
-            storage_key: format!(
-                "{}/{}/vintage-{week}.bin",
-                crate::store::ARTIFACT_REGION,
-                crate::store::random_base36()
-            ),
+            storage_key: format!("{}/{}/vintage-{week}.bin", crate::store::ARTIFACT_REGION, crate::store::random_base36()),
             upload_tok: crate::store::random_token(),
             upload_til: now + crate::store::UPLOAD_URL_LIFETIME,
             uploaded_sum: None,
@@ -2231,23 +1532,10 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
         };
         let resp = Resp::json(201, &declared_vintage(&week, &c, site));
         if let Some(attempt) = &attempt {
-            s.remember(
-                "vintage",
-                &workspace,
-                attempt,
-                crate::store::Answered {
-                    request_hash: hash,
-                    artifact: c.slug.clone(),
-                    run: String::new(),
-                },
-            );
+            s.remember("vintage", &workspace, attempt, crate::store::Answered { request_hash: hash, artifact: c.slug.clone(), run: String::new() });
         }
-        s.sync
-            .vintage_replaces
-            .insert((workspace.clone(), c.slug.clone()), replaces);
-        s.sync
-            .vintages
-            .insert((workspace, c.slug.clone()), (week, c));
+        s.sync.vintage_replaces.insert((workspace.clone(), c.slug.clone()), replaces);
+        s.sync.vintages.insert((workspace, c.slug.clone()), (week, c));
         Ok(resp)
     };
     run().unwrap_or_else(|r| r)
@@ -2255,9 +1543,7 @@ pub fn declare_vintage(app: &App, req: &mut Req, site: &str, signer: &str) -> Re
 
 fn declared_vintage(week: &str, c: &Chunk, site: &str) -> Json {
     let mut out = serialize_vintage(week, c);
-    let Json::Obj(upload) = declared_chunk(c, site) else {
-        unreachable!("a declare is an object")
-    };
+    let Json::Obj(upload) = declared_chunk(c, site) else { unreachable!("a declare is an object") };
     out.extend(upload.into_iter().filter(|(k, _)| k == "upload"));
     Json::map_of(out)
 }
@@ -2270,56 +1556,27 @@ pub fn finalize_vintage(app: &App, req: &mut Req, slug: &str, signer: &str) -> R
         let workspace = gate(req)?;
         let mut s = app.lock();
         named(&s.sync, &person(req), signer)?;
-        let (week, c) = s
-            .sync
-            .vintages
-            .get(&(workspace.clone(), slug.to_owned()))
-            .ok_or_else(not_found)?;
+        let (week, c) = s.sync.vintages.get(&(workspace.clone(), slug.to_owned())).ok_or_else(not_found)?;
         let week = week.clone();
         if c.ready {
             return Ok(Resp::json(200, &Json::map_of(serialize_vintage(&week, c))));
         }
         match &c.uploaded_sum {
-            None => {
-                return Err(error(
-                    409,
-                    "upload_missing",
-                    &format!("nothing uploaded for {} yet", c.slug),
-                    None,
-                ));
-            }
-            Some(sum) if *sum != c.checksum => {
-                return Err(error(
-                    422,
-                    "checksum_mismatch",
-                    "what was uploaded does not match the declared checksum",
-                    None,
-                ));
-            }
+            None => return Err(error(409, "upload_missing", &format!("nothing uploaded for {} yet", c.slug), None)),
+            Some(sum) if *sum != c.checksum => return Err(error(422, "checksum_mismatch", "what was uploaded does not match the declared checksum", None)),
             Some(_) => {}
         }
         // The compare-and-swap again, as the registry runs it under its
         // lock: another machine may have replaced the week since the declare.
-        let replaces = s
-            .sync
-            .vintage_replaces
-            .get(&(workspace.clone(), slug.to_owned()))
-            .cloned()
-            .unwrap_or_default();
+        let replaces = s.sync.vintage_replaces.get(&(workspace.clone(), slug.to_owned())).cloned().unwrap_or_default();
         if current_vintage(&s.sync, &workspace, &week).unwrap_or_default() != replaces {
             return Err(vintage_conflict(&week));
         }
         if let Some(old) = current_vintage(&s.sync, &workspace, &week) {
             let now = s.now();
-            s.sync
-                .vintages_replaced
-                .insert((workspace.clone(), old), now);
+            s.sync.vintages_replaced.insert((workspace.clone(), old), now);
         }
-        let (_, c) = s
-            .sync
-            .vintages
-            .get_mut(&(workspace, slug.to_owned()))
-            .ok_or_else(not_found)?;
+        let (_, c) = s.sync.vintages.get_mut(&(workspace, slug.to_owned())).ok_or_else(not_found)?;
         c.ready = true;
         c.upload_tok.clear();
         Ok(Resp::json(200, &Json::map_of(serialize_vintage(&week, c))))
@@ -2337,11 +1594,7 @@ pub fn list_vintages(app: &App, req: &Req, site: &str) -> Resp {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (week, after, replaced) = (
-        req.query_get("week"),
-        req.query_get("after"),
-        !req.query_get("replaced").is_empty(),
-    );
+    let (week, after, replaced) = (req.query_get("week"), req.query_get("after"), !req.query_get("replaced").is_empty());
     if replaced && week.is_empty() {
         return parameter_missing("week");
     }
@@ -2350,13 +1603,7 @@ pub fn list_vintages(app: &App, req: &Req, site: &str) -> Resp {
         .sync
         .vintages
         .iter()
-        .filter(|(k, (wk, c))| {
-            k.0 == workspace
-                && c.ready
-                && s.sync.vintages_replaced.contains_key(*k) == replaced
-                && (week.is_empty() || *wk == week)
-                && (after.is_empty() || *wk > after)
-        })
+        .filter(|(k, (wk, c))| k.0 == workspace && c.ready && s.sync.vintages_replaced.contains_key(*k) == replaced && (week.is_empty() || *wk == week) && (after.is_empty() || *wk > after))
         .map(|(k, (wk, c))| (wk, c, s.sync.vintages_replaced.get(k).copied()))
         .collect();
     ready.sort_by(|a, b| a.0.cmp(b.0).then(b.2.cmp(&a.2)));
@@ -2367,10 +1614,7 @@ pub fn list_vintages(app: &App, req: &Req, site: &str) -> Resp {
             if let Some(at) = replaced_at {
                 j.push(("replaced_at".to_owned(), Json::str(rfc3339_nano(at))));
             }
-            j.push((
-                "url".to_owned(),
-                Json::str(format!("{site}/_storage/{}", c.storage_key)),
-            ));
+            j.push(("url".to_owned(), Json::str(format!("{site}/_storage/{}", c.storage_key))));
             Json::map_of(j)
         })
         .collect();
@@ -2392,8 +1636,7 @@ pub fn restore_vintage(app: &App, req: &mut Req, slug: &str, signer: &str) -> Re
         let (week, c) = s.sync.vintages.get(&key).ok_or_else(not_found)?;
         let week = week.clone();
         if let Some(attempt) = &attempt
-            && let Some((found, matches)) =
-                s.replay("vintage_restoration", &workspace, attempt, slug)
+            && let Some((found, matches)) = s.replay("vintage_restoration", &workspace, attempt, slug)
         {
             if !matches {
                 return Err(crate::errors::key_reused(&found.artifact));
@@ -2401,33 +1644,15 @@ pub fn restore_vintage(app: &App, req: &mut Req, slug: &str, signer: &str) -> Re
             return Ok(Resp::json(200, &Json::map_of(serialize_vintage(&week, c))));
         }
         if !c.ready || !s.sync.vintages_replaced.contains_key(&key) {
-            return Err(error(
-                409,
-                "vintage_conflict",
-                &format!(
-                    "{slug} is not a replaced vintage — only one a newer vintage took the place of can be restored"
-                ),
-                None,
-            ));
+            return Err(error(409, "vintage_conflict", &format!("{slug} is not a replaced vintage — only one a newer vintage took the place of can be restored"), None));
         }
         let now = s.now();
         if let Some(current) = current_vintage(&s.sync, &workspace, &week) {
-            s.sync
-                .vintages_replaced
-                .insert((workspace.clone(), current), now);
+            s.sync.vintages_replaced.insert((workspace.clone(), current), now);
         }
         s.sync.vintages_replaced.remove(&key);
         if let Some(attempt) = &attempt {
-            s.remember(
-                "vintage_restoration",
-                &workspace,
-                attempt,
-                crate::store::Answered {
-                    request_hash: slug.to_owned(),
-                    artifact: slug.to_owned(),
-                    run: String::new(),
-                },
-            );
+            s.remember("vintage_restoration", &workspace, attempt, crate::store::Answered { request_hash: slug.to_owned(), artifact: slug.to_owned(), run: String::new() });
         }
         let (_, c) = s.sync.vintages.get(&key).ok_or_else(not_found)?;
         Ok(Resp::json(200, &Json::map_of(serialize_vintage(&week, c))))
@@ -2439,20 +1664,12 @@ fn serialize_transport(t: &Transport) -> Vec<(String, Json)> {
     let mut out = serialize_chunk(&t.chunk);
     out.retain(|(k, _)| k != "index");
     out.insert(1, ("session".to_owned(), Json::str(&t.session)));
-    out.push((
-        "expires_at".to_owned(),
-        Json::str(rfc3339_nano(t.expires_at)),
-    ));
+    out.push(("expires_at".to_owned(), Json::str(rfc3339_nano(t.expires_at))));
     out
 }
 
 fn transport_gone(slug: &str) -> Resp {
-    error(
-        410,
-        "transport_gone",
-        &format!("transport {slug} has lapsed — a handoff's bundle is read within a day"),
-        None,
-    )
+    error(410, "transport_gone", &format!("transport {slug} has lapsed — a handoff's bundle is read within a day"), None)
 }
 
 /// The lease holder's declare of a transport artifact for its session (the
@@ -2467,16 +1684,12 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
         let attempt = crate::artifacts::idempotency_key(req)?;
         let v = body(req, "transport")?;
         let mut f = v.fields();
-        let byte_size =
-            whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
+        let byte_size = whole(&f, "byte_size").ok_or_else(|| invalid("byte_size", "must be a whole number"))?;
         if byte_size <= 0 {
             return Err(invalid("byte_size", "must be greater than 0"));
         }
         if byte_size > MAX_TRANSPORT_BYTES {
-            return Err(invalid(
-                "byte_size",
-                &format!("must be at most {MAX_TRANSPORT_BYTES} bytes"),
-            ));
+            return Err(invalid("byte_size", &format!("must be at most {MAX_TRANSPORT_BYTES} bytes")));
         }
         let checksum = f.string("checksum").to_ascii_lowercase();
         if checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -2485,11 +1698,7 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
         let token = f.string("lease_token");
         let mut s = app.lock();
         let now = s.now();
-        let x = s
-            .sync
-            .sessions
-            .get(&(workspace.clone(), id.clone()))
-            .ok_or_else(not_found)?;
+        let x = s.sync.sessions.get(&(workspace.clone(), id.clone())).ok_or_else(not_found)?;
         if token.is_empty() {
             return Err(lease_token_missing());
         }
@@ -2497,13 +1706,7 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
         if let Some(refused) = revoked_holder(&s.sync, x) {
             return Err(crate::devices::revoked(&refused));
         }
-        burst_under(
-            &mut s.sync,
-            &caller(req),
-            "transport_declares",
-            now,
-            TRANSPORT_BURST,
-        )?;
+        burst_under(&mut s.sync, &caller(req), "transport_declares", now, TRANSPORT_BURST)?;
         let hash = crate::store::sha256_hex(format!("{id}\n{byte_size}\n{checksum}").as_bytes());
         if let Some(attempt) = &attempt
             && let Some((found, matches)) = s.replay("transport", &workspace, attempt, &hash)
@@ -2512,11 +1715,7 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
             if !matches {
                 return Err(crate::errors::key_reused(&slug));
             }
-            let t = s
-                .sync
-                .transports
-                .get_mut(&(workspace.clone(), slug))
-                .ok_or_else(not_found)?;
+            let t = s.sync.transports.get_mut(&(workspace.clone(), slug)).ok_or_else(not_found)?;
             if t.chunk.ready {
                 return Err(crate::errors::already_finalized(&t.chunk.slug));
             }
@@ -2532,11 +1731,7 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
                 fence: 0,
                 byte_size,
                 checksum,
-                storage_key: format!(
-                    "{}/{}/transport.bin",
-                    crate::store::ARTIFACT_REGION,
-                    crate::store::random_base36()
-                ),
+                storage_key: format!("{}/{}/transport.bin", crate::store::ARTIFACT_REGION, crate::store::random_base36()),
                 upload_tok: crate::store::random_token(),
                 upload_til: now + crate::store::UPLOAD_URL_LIFETIME,
                 uploaded_sum: None,
@@ -2547,20 +1742,9 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
         };
         let resp = Resp::json(201, &declared_transport(&t, site));
         if let Some(attempt) = &attempt {
-            s.remember(
-                "transport",
-                &workspace,
-                attempt,
-                crate::store::Answered {
-                    request_hash: hash,
-                    artifact: t.chunk.slug.clone(),
-                    run: String::new(),
-                },
-            );
+            s.remember("transport", &workspace, attempt, crate::store::Answered { request_hash: hash, artifact: t.chunk.slug.clone(), run: String::new() });
         }
-        s.sync
-            .transports
-            .insert((workspace, t.chunk.slug.clone()), t);
+        s.sync.transports.insert((workspace, t.chunk.slug.clone()), t);
         Ok(resp)
     };
     run().unwrap_or_else(|r| r)
@@ -2568,24 +1752,14 @@ pub fn declare_transport(app: &App, req: &mut Req, id: &str, site: &str, signer:
 
 fn declared_transport(t: &Transport, site: &str) -> Json {
     let mut out = serialize_transport(t);
-    let Json::Obj(upload) = declared_chunk(&t.chunk, site) else {
-        unreachable!("a declare is an object")
-    };
+    let Json::Obj(upload) = declared_chunk(&t.chunk, site) else { unreachable!("a declare is an object") };
     out.extend(upload.into_iter().filter(|(k, _)| k == "upload"));
     Json::map_of(out)
 }
 
 /// The transport, live: one in the workspace, neither spent nor lapsed.
-fn live_transport<'a>(
-    s: &'a mut SyncStore,
-    workspace: &str,
-    slug: &str,
-    now: Timestamp,
-) -> Result<&'a mut Transport, Resp> {
-    let t = s
-        .transports
-        .get_mut(&(workspace.to_owned(), slug.to_owned()))
-        .ok_or_else(not_found)?;
+fn live_transport<'a>(s: &'a mut SyncStore, workspace: &str, slug: &str, now: Timestamp) -> Result<&'a mut Transport, Resp> {
+    let t = s.transports.get_mut(&(workspace.to_owned(), slug.to_owned())).ok_or_else(not_found)?;
     if now >= t.expires_at {
         return Err(transport_gone(slug));
     }
@@ -2602,22 +1776,8 @@ pub fn finalize_transport(app: &App, req: &mut Req, slug: &str, signer: &str) ->
         let t = live_transport(&mut s.sync, &workspace, slug, now)?;
         if !t.chunk.ready {
             match &t.chunk.uploaded_sum {
-                None => {
-                    return Err(error(
-                        409,
-                        "upload_missing",
-                        &format!("nothing uploaded for {slug} yet"),
-                        None,
-                    ));
-                }
-                Some(sum) if *sum != t.chunk.checksum => {
-                    return Err(error(
-                        422,
-                        "checksum_mismatch",
-                        "what was uploaded does not match the declared checksum",
-                        None,
-                    ));
-                }
+                None => return Err(error(409, "upload_missing", &format!("nothing uploaded for {slug} yet"), None)),
+                Some(sum) if *sum != t.chunk.checksum => return Err(error(422, "checksum_mismatch", "what was uploaded does not match the declared checksum", None)),
                 Some(_) => {}
             }
             t.chunk.ready = true;
@@ -2641,10 +1801,7 @@ pub fn show_transport(app: &App, req: &mut Req, slug: &str, site: &str, signer: 
             return Err(not_found());
         }
         let mut j = serialize_transport(t);
-        j.push((
-            "url".to_owned(),
-            Json::str(format!("{site}/_storage/{}", t.chunk.storage_key)),
-        ));
+        j.push(("url".to_owned(), Json::str(format!("{site}/_storage/{}", t.chunk.storage_key))));
         Ok(Resp::json(200, &Json::map_of(j)))
     };
     run().unwrap_or_else(|r| r)
@@ -2672,23 +1829,7 @@ mod tests {
 
     fn session(sealed_epoch: u64) -> Session {
         let t = Timestamp::UNIX_EPOCH;
-        Session {
-            id: String::new(),
-            wrapped_key: "old".into(),
-            record_signature: "aa".into(),
-            signer: "me".into(),
-            sealed_index: String::new(),
-            fence: 0,
-            token_digest: String::new(),
-            holder: String::new(),
-            lease_expires_at: None,
-            created_at: t,
-            updated_at: t,
-            last_written_at: t,
-            seq: 0,
-            owner: "p".into(),
-            sealed_epoch,
-        }
+        Session { id: String::new(), wrapped_key: "old".into(), record_signature: "aa".into(), signer: "me".into(), sealed_index: String::new(), fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: t, updated_at: t, last_written_at: t, seq: 0, owner: "p".into(), sealed_epoch }
     }
 
     /// The re-seal after a start-over, as the registry has it: a session
@@ -2700,39 +1841,15 @@ mod tests {
     #[test]
     fn d6_a_session_sealed_under_an_older_epoch_is_resealable_by_its_holder() {
         let mut people = HashMap::new();
-        people.insert(
-            "p".to_string(),
-            Person {
-                epoch: 2,
-                ..Person::default()
-            },
-        );
-        assert!(
-            resealable(&people, &session(1), "new", ("bb", "me"), "me"),
-            "the same device's record, from the old list"
-        );
-        assert!(
-            !resealable(&people, &session(2), "new", ("bb", "me"), "me"),
-            "sealed under the current epoch"
-        );
+        people.insert("p".to_string(), Person { epoch: 2, ..Person::default() });
+        assert!(resealable(&people, &session(1), "new", ("bb", "me"), "me"), "the same device's record, from the old list");
+        assert!(!resealable(&people, &session(2), "new", ("bb", "me"), "me"), "sealed under the current epoch");
         let mut unsigned = session(1);
         unsigned.signer.clear();
-        assert!(
-            !resealable(&people, &unsigned, "new", ("bb", "me"), "me"),
-            "no record signer"
-        );
-        assert!(
-            !resealable(&people, &session(1), "old", ("bb", "me"), "me"),
-            "the key unchanged"
-        );
-        assert!(
-            !resealable(&people, &session(1), "new", ("aa", "me"), "me"),
-            "the record unchanged"
-        );
-        assert!(
-            !resealable(&people, &session(1), "new", ("bb", "someone-else"), "me"),
-            "the record names another device"
-        );
+        assert!(!resealable(&people, &unsigned, "new", ("bb", "me"), "me"), "no record signer");
+        assert!(!resealable(&people, &session(1), "old", ("bb", "me"), "me"), "the key unchanged");
+        assert!(!resealable(&people, &session(1), "new", ("aa", "me"), "me"), "the record unchanged");
+        assert!(!resealable(&people, &session(1), "new", ("bb", "someone-else"), "me"), "the record names another device");
     }
 
     /// As the registry has it: v2 is the only version, so a request without
@@ -2741,41 +1858,16 @@ mod tests {
     #[test]
     fn a_request_without_version_2_is_refused_and_told_to_upgrade() {
         let refusal = |version: Option<&str>| {
-            let headers = version
-                .map(|v| ("X-Krowk-Signature-Version".to_string(), v.to_string()))
-                .into_iter()
-                .collect();
+            let headers = version.map(|v| ("X-Krowk-Signature-Version".to_string(), v.to_string())).into_iter().collect();
             let mut body: &[u8] = b"";
-            let req = Req {
-                method: "GET".into(),
-                path: "/v1/x".into(),
-                query: String::new(),
-                headers,
-                host: "h".into(),
-                remote: String::new(),
-                body: &mut body,
-            };
+            let req = Req { method: "GET".into(), path: "/v1/x".into(), query: String::new(), headers, host: "h".into(), remote: String::new(), body: &mut body };
             let at = Timestamp::now().as_millisecond().to_string();
-            let resp = check_signature(
-                &mut SyncStore::default(),
-                &req,
-                "ab",
-                &at,
-                "00",
-                &[0; 32],
-                b"",
-            )
-            .unwrap_err();
+            let resp = check_signature(&mut SyncStore::default(), &req, "ab", &at, "00", &[0; 32], b"").unwrap_err();
             String::from_utf8_lossy(&resp.body).into_owned()
         };
         for version in [None, Some("1"), Some("")] {
             let said = refusal(version);
-            assert!(
-                said.contains("signature_invalid")
-                    && said.contains("X-Krowk-Signature-Version must be 2")
-                    && said.contains("run `gruntas upgrade`"),
-                "{version:?}: {said}"
-            );
+            assert!(said.contains("signature_invalid") && said.contains("X-Krowk-Signature-Version must be 2") && said.contains("run `gruntas upgrade`"), "{version:?}: {said}");
         }
         assert!(refusal(Some("2")).contains("the signature is not device ab's"));
     }

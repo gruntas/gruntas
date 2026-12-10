@@ -35,10 +35,10 @@
 //! reaches pi but the two variables above.
 
 use super::claude::{Proc, STDERR_TAIL};
-use super::{Adapter, Run, RunEnd, RunError, RunKind, Tools, serve};
+use super::{serve, Adapter, Run, RunEnd, RunError, RunKind, Tools};
 use crate::engine::BoxFuture;
 use gruntas_client::assistant;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -84,22 +84,14 @@ impl PiAdapter {
     /// On `account` (a Claude Code account's gruntas name), running `pi`,
     /// and `gruntas` for the carried extension.
     pub fn new(account: &str, pi: PathBuf, gruntas: PathBuf, cwd: PathBuf) -> PiAdapter {
-        PiAdapter {
-            account: account.to_string(),
-            pi,
-            gruntas,
-            cwd,
-        }
+        PiAdapter { account: account.to_string(), pi, gruntas, cwd }
     }
 }
 
 /// The assistant's tools as the pi extension the run loads: each name in
 /// the allow-list with what it is for.
 pub fn tools_extension() -> String {
-    let tools: Vec<Value> = assistant::TOOLS
-        .iter()
-        .map(|t| json!({"name": t, "description": super::description(t)}))
-        .collect();
+    let tools: Vec<Value> = assistant::TOOLS.iter().map(|t| json!({"name": t, "description": super::description(t)})).collect();
     TOOLS_JS.replacen(TOOLS_MARKER, &Value::from(tools).to_string(), 1)
 }
 
@@ -129,12 +121,7 @@ pub fn args(extension: &Path, tools: &Path, agent_dir: &Path, model: &str) -> Ve
     a.extend(["--agent-dir".into(), agent_dir.display().to_string()]);
     // Exactly the allow-list: no built-in tool, no `codemode` or `tool_search`.
     a.extend(["--tools".into(), assistant::TOOLS.join(",")]);
-    a.extend([
-        "-e".into(),
-        extension.display().to_string(),
-        "-e".into(),
-        tools.display().to_string(),
-    ]);
+    a.extend(["-e".into(), extension.display().to_string(), "-e".into(), tools.display().to_string()]);
     a.extend(["--model".into(), format!("gruntas/{model}")]);
     a
 }
@@ -145,12 +132,7 @@ pub fn args(extension: &Path, tools: &Path, agent_dir: &Path, model: &str) -> Ve
 pub fn declared(messages: &Value) -> Option<Vec<String>> {
     let mut tools: Vec<String> = Vec::new();
     let mut any = false;
-    for m in messages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["role"] == "system")
-    {
+    for m in messages.as_array().into_iter().flatten().filter(|m| m["role"] == "system") {
         any = true;
         for t in m["toolsAdded"].as_array().into_iter().flatten() {
             let name = t["name"].as_str().unwrap_or("(not a name)").to_string();
@@ -168,9 +150,7 @@ pub fn declared(messages: &Value) -> Option<Vec<String>> {
 
 /// The declared tools of `messages`, refused unless they are the allow-list.
 fn proved(messages: &Value) -> Result<Vec<String>, RunError> {
-    let tools = declared(messages).ok_or_else(|| {
-        RunError::Refused("pi declared no tools to the model before the run used them".into())
-    })?;
+    let tools = declared(messages).ok_or_else(|| RunError::Refused("pi declared no tools to the model before the run used them".into()))?;
     assistant::exactly_allowed(tools.iter().map(String::as_str)).map_err(RunError::Refused)?;
     Ok(tools)
 }
@@ -184,24 +164,14 @@ impl Adapter for PiAdapter {
         (kind == RunKind::Triage).then(|| TRIAGE_MODEL.to_string())
     }
 
-    fn run<'a>(
-        &'a self,
-        run: &'a Run,
-        tools: &'a dyn Tools,
-    ) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+    fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
         Box::pin(async move {
-            std::fs::create_dir_all(&self.cwd).map_err(|e| {
-                RunError::Failed(format!("{} could not be made: {e}", self.cwd.display()))
-            })?;
+            std::fs::create_dir_all(&self.cwd).map_err(|e| RunError::Failed(format!("{} could not be made: {e}", self.cwd.display())))?;
             let extension = self.carried().await?;
             let scratch = Scratch::new(&self.cwd)?;
-            let model = run
-                .model
-                .clone()
-                .unwrap_or_else(|| crate::instances::DEFAULT_MODEL.to_string());
+            let model = run.model.clone().unwrap_or_else(|| crate::instances::DEFAULT_MODEL.to_string());
             let mut cmd = tokio::process::Command::new(&self.pi);
-            cmd.args(args(&extension, &scratch.tools, &scratch.agent, &model))
-                .current_dir(&self.cwd);
+            cmd.args(args(&extension, &scratch.tools, &scratch.agent, &model)).current_dir(&self.cwd);
             // Nothing of gruntas's own reaches pi but the entry, the account
             // and the gruntas home the account is found in.
             for (k, _) in std::env::vars_os() {
@@ -209,9 +179,7 @@ impl Adapter for PiAdapter {
                     cmd.env_remove(k);
                 }
             }
-            cmd.env_remove("PI_CODING_AGENT_DIR")
-                .env(PROVIDER_ONLY, "1")
-                .env(crate::launch::PI_ACCOUNT, &self.account);
+            cmd.env_remove("PI_CODING_AGENT_DIR").env(PROVIDER_ONLY, "1").env(crate::launch::PI_ACCOUNT, &self.account);
             let mut proc = Proc::start(cmd, "pi")?;
             let ended = drive(&mut proc.child, run, tools).await;
             let ended = proc.end(ended).await;
@@ -226,23 +194,11 @@ impl PiAdapter {
     /// it and says.
     async fn carried(&self) -> Result<PathBuf, RunError> {
         let mut cmd = tokio::process::Command::new(&self.gruntas);
-        cmd.args(["pi", "extension", "--json"])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
+        cmd.args(["pi", "extension", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
         let out = tokio::time::timeout(CARRIED_TIMEOUT, cmd.output())
             .await
-            .map_err(|_| {
-                RunError::Failed(format!(
-                    "`gruntas pi extension` took longer than {} s",
-                    CARRIED_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|e| {
-                RunError::Failed(format!(
-                    "{} could not be started to write pi's gruntas extension: {e}",
-                    self.gruntas.display()
-                ))
-            })?;
+            .map_err(|_| RunError::Failed(format!("`gruntas pi extension` took longer than {} s", CARRIED_TIMEOUT.as_secs())))?
+            .map_err(|e| RunError::Failed(format!("{} could not be started to write pi's gruntas extension: {e}", self.gruntas.display())))?;
         let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         match said.pointer("/data/extension").and_then(Value::as_str) {
             Some(p) if out.status.success() => {
@@ -259,10 +215,7 @@ impl PiAdapter {
             }
             _ => {
                 let err = String::from_utf8_lossy(&out.stderr);
-                Err(RunError::Failed(gruntas_client::lists::clean(&format!(
-                    "pi's gruntas extension could not be written (`gruntas pi extension`): {}",
-                    err.trim().chars().take(STDERR_TAIL).collect::<String>()
-                ))))
+                Err(RunError::Failed(gruntas_client::lists::clean(&format!("pi's gruntas extension could not be written (`gruntas pi extension`): {}", err.trim().chars().take(STDERR_TAIL).collect::<String>()))))
             }
         }
     }
@@ -289,9 +242,7 @@ impl Scratch {
             }
         }
         let dir = cwd.join(format!("{own}{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let made = |e: std::io::Error| {
-            RunError::Failed(format!("{} could not be made: {e}", dir.display()))
-        };
+        let made = |e: std::io::Error| RunError::Failed(format!("{} could not be made: {e}", dir.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let agent = dir.join("agent");
         std::fs::create_dir_all(&agent).map_err(made)?;
@@ -308,29 +259,11 @@ impl Drop for Scratch {
 }
 
 /// The run, from its prompt to pi settled.
-async fn drive(
-    child: &mut tokio::process::Child,
-    run: &Run,
-    tools: &dyn Tools,
-) -> Result<RunEnd, RunError> {
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| RunError::Failed("no stdin".into()))?;
-    let mut lines = BufReader::new(
-        child
-            .stdout
-            .take()
-            .ok_or_else(|| RunError::Failed("no stdout".into()))?,
-    )
-    .lines();
+async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) -> Result<RunEnd, RunError> {
+    let mut stdin = child.stdin.take().ok_or_else(|| RunError::Failed("no stdin".into()))?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or_else(|| RunError::Failed("no stdout".into()))?).lines();
     let send = |v: Value| format!("{v}\n");
-    stdin
-        .write_all(
-            send(json!({"id": "prompt", "type": "prompt", "message": run.prompt})).as_bytes(),
-        )
-        .await
-        .map_err(gone)?;
+    stdin.write_all(send(json!({"id": "prompt", "type": "prompt", "message": run.prompt})).as_bytes()).await.map_err(gone)?;
     // Each call waiting on its check, by the check's command id.
     let mut waiting: HashMap<String, Value> = HashMap::new();
     let mut checks = 0u64;
@@ -343,38 +276,23 @@ async fn drive(
         } else {
             tokio::time::timeout_at(accept_by, lines.next_line())
                 .await
-                .map_err(|_| {
-                    RunError::Failed(format!(
-                        "it did not accept the prompt within {} seconds — is it pi?",
-                        PROMPT_TIMEOUT.as_secs()
-                    ))
-                })?
+                .map_err(|_| RunError::Failed(format!("it did not accept the prompt within {} seconds — is it pi?", PROMPT_TIMEOUT.as_secs())))?
         };
         let Some(line) = next.map_err(gone)? else {
             return Err(RunError::Failed("pi exited before the run ended".into()));
         };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         match msg["type"].as_str() {
             Some("response") => {
                 let id = msg["id"].as_str().unwrap_or_default();
                 if msg["success"] != true {
                     let why = msg["error"].as_str().unwrap_or("no reason given");
-                    return Err(RunError::Failed(format!(
-                        "pi refused {}: {why}",
-                        msg["command"].as_str().unwrap_or("a command")
-                    )));
+                    return Err(RunError::Failed(format!("pi refused {}: {why}", msg["command"].as_str().unwrap_or("a command"))));
                 }
                 if id == "prompt" {
-                    let disposition = msg
-                        .pointer("/data/disposition")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let disposition = msg.pointer("/data/disposition").and_then(Value::as_str).unwrap_or_default();
                     if disposition != "started" {
-                        return Err(RunError::Failed(format!(
-                            "pi did not start a run for the prompt ({disposition})"
-                        )));
+                        return Err(RunError::Failed(format!("pi did not start a run for the prompt ({disposition})")));
                     }
                     accepted = true;
                 } else if id == "final" {
@@ -383,67 +301,42 @@ async fn drive(
                 } else if let Some(call) = waiting.remove(id) {
                     // The tools pi declared, before this call is answered.
                     proved(&msg["data"]["messages"])?;
-                    let name = call["title"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .strip_prefix(ASK)
-                        .unwrap_or_default();
-                    let arguments =
-                        serde_json::from_str::<Value>(call["prefill"].as_str().unwrap_or_default())
-                            .ok()
-                            .filter(Value::is_object)
-                            .unwrap_or_else(|| json!({}));
+                    let name = call["title"].as_str().unwrap_or_default().strip_prefix(ASK).unwrap_or_default();
+                    let arguments = serde_json::from_str::<Value>(call["prefill"].as_str().unwrap_or_default()).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
                     let answer = match serve(tools, name, &arguments).await {
                         Ok(v) => json!({"text": v.to_string(), "isError": false}),
                         Err(e) => json!({"text": e, "isError": true}),
                     };
                     let reply = json!({"type": "extension_ui_response", "id": call["id"], "value": answer.to_string()});
-                    stdin
-                        .write_all(send(reply).as_bytes())
-                        .await
-                        .map_err(gone)?;
+                    stdin.write_all(send(reply).as_bytes()).await.map_err(gone)?;
                 }
             }
             Some("extension_ui_request") => match msg["method"].as_str() {
                 Some("editor") if msg["title"].as_str().is_some_and(|t| t.starts_with(ASK)) => {
                     checks += 1;
                     let id = format!("check-{checks}");
-                    stdin
-                        .write_all(send(json!({"id": id, "type": "get_messages"})).as_bytes())
-                        .await
-                        .map_err(gone)?;
+                    stdin.write_all(send(json!({"id": id, "type": "get_messages"})).as_bytes()).await.map_err(gone)?;
                     waiting.insert(id, msg);
                 }
                 // No dialog of anyone else's is the person's to answer here.
                 Some("select" | "confirm" | "input" | "editor") => {
                     let cancelled = json!({"type": "extension_ui_response", "id": msg["id"], "cancelled": true});
-                    stdin
-                        .write_all(send(cancelled).as_bytes())
-                        .await
-                        .map_err(gone)?;
+                    stdin.write_all(send(cancelled).as_bytes()).await.map_err(gone)?;
                 }
                 _ => {}
             },
-            Some("message_end") if msg["message"]["role"] == "assistant" => {
-                last = Some(msg["message"].clone())
-            }
+            Some("message_end") if msg["message"]["role"] == "assistant" => last = Some(msg["message"].clone()),
             // A tool not the assistant's, about to run: stopped before it does
             // (gruntas's tools extension also blocks it in pi).
             Some("tool_execution_start") => {
                 let name = msg["toolName"].as_str().unwrap_or("(not a name)");
                 if !assistant::TOOLS.contains(&name) {
-                    return Err(RunError::Refused(format!(
-                        "pi ran a tool that is not the assistant's: {:?}",
-                        gruntas_client::lists::clean(name)
-                    )));
+                    return Err(RunError::Refused(format!("pi ran a tool that is not the assistant's: {:?}", gruntas_client::lists::clean(name))));
                 }
             }
             Some("agent_settled") => {
                 // The tools once more as the run ends, whether it called any.
-                stdin
-                    .write_all(send(json!({"id": "final", "type": "get_messages"})).as_bytes())
-                    .await
-                    .map_err(gone)?;
+                stdin.write_all(send(json!({"id": "final", "type": "get_messages"})).as_bytes()).await.map_err(gone)?;
             }
             _ => {}
         }
@@ -453,42 +346,22 @@ async fn drive(
 /// How a settled run ended: its last assistant message's text, or why it
 /// has none — a turn the provider stopped for Claude Code's tools refused.
 fn ended(last: Option<&Value>, tools: Vec<String>) -> Result<RunEnd, RunError> {
-    let Some(m) = last else {
-        return Err(RunError::Failed("pi settled without an answer".into()));
-    };
+    let Some(m) = last else { return Err(RunError::Failed("pi settled without an answer".into())) };
     match m["stopReason"].as_str() {
         Some("stop" | "length") => {
-            let output = m["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|c| c["type"] == "text")
-                .filter_map(|c| c["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("");
+            let output = m["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("");
             Ok(RunEnd { tools, output })
         }
         Some("error") => {
-            let why: String = m["errorMessage"]
-                .as_str()
-                .unwrap_or("no reason given")
-                .chars()
-                .take(STDERR_TAIL)
-                .collect();
+            let why: String = m["errorMessage"].as_str().unwrap_or("no reason given").chars().take(STDERR_TAIL).collect();
             let why = gruntas_client::lists::clean(&why);
-            if [BEYOND_PI, UNREPORTED]
-                .iter()
-                .any(|said| why.starts_with(&format!("gruntas: {said}")))
-            {
+            if [BEYOND_PI, UNREPORTED].iter().any(|said| why.starts_with(&format!("gruntas: {said}"))) {
                 Err(RunError::Refused(why))
             } else {
                 Err(RunError::Failed(format!("pi reported an error: {why}")))
             }
         }
-        other => Err(RunError::Failed(format!(
-            "pi ended the run with {}",
-            other.unwrap_or("no stop reason")
-        ))),
+        other => Err(RunError::Failed(format!("pi ended the run with {}", other.unwrap_or("no stop reason")))),
     }
 }
 
@@ -502,41 +375,17 @@ mod tests {
 
     #[test]
     fn a_run_is_started_with_none_of_pis_resources_and_exactly_the_allow_list() {
-        let a = args(
-            Path::new("/c/gruntas.js"),
-            Path::new("/r/tools.js"),
-            Path::new("/r/agent"),
-            "claude-sonnet-5-5",
-        );
+        let a = args(Path::new("/c/gruntas.js"), Path::new("/r/tools.js"), Path::new("/r/agent"), "claude-sonnet-5-5");
         let pair = |k: &str| a.iter().position(|x| x == k).map(|i| a[i + 1].as_str());
         assert_eq!(pair("--mode"), Some("rpc"));
         assert_eq!(pair("--tools"), Some(assistant::TOOLS.join(",").as_str()));
         assert_eq!(pair("--agent-dir"), Some("/r/agent"));
         assert_eq!(pair("--model"), Some("gruntas/claude-sonnet-5-5"));
-        for flag in [
-            "--no-session",
-            "--no-extensions",
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-context-files",
-            "--no-approve",
-            "--offline",
-        ] {
+        for flag in ["--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--offline"] {
             assert!(a.iter().any(|x| x == flag), "{flag} in {a:?}");
         }
-        let extensions: Vec<&str> = a
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| *x == "-e")
-            .map(|(i, _)| a[i + 1].as_str())
-            .collect();
-        assert_eq!(
-            extensions,
-            ["/c/gruntas.js", "/r/tools.js"],
-            "gruntas's two, and only they"
-        );
+        let extensions: Vec<&str> = a.iter().enumerate().filter(|(_, x)| *x == "-e").map(|(i, _)| a[i + 1].as_str()).collect();
+        assert_eq!(extensions, ["/c/gruntas.js", "/r/tools.js"], "gruntas's two, and only they");
     }
 
     #[test]
@@ -544,17 +393,8 @@ mod tests {
         let js = tools_extension();
         assert!(!js.contains(TOOLS_MARKER));
         let start = js.find("const TOOLS = ").unwrap() + "const TOOLS = ".len();
-        let list: Value = serde_json::Deserializer::from_str(&js[start..])
-            .into_iter::<Value>()
-            .next()
-            .unwrap()
-            .unwrap();
-        let names: Vec<&str> = list
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
+        let list: Value = serde_json::Deserializer::from_str(&js[start..]).into_iter::<Value>().next().unwrap().unwrap();
+        let names: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, assistant::TOOLS);
         assert!(js.contains(&format!("const ASK = '{ASK}'")));
     }
@@ -569,14 +409,8 @@ mod tests {
         assert_eq!(declared(&m), Some(vec!["b".to_string(), "c".to_string()]));
         assert_eq!(declared(&json!([{"role": "user"}])), None);
         assert!(matches!(proved(&json!([])), Err(RunError::Refused(_))));
-        let all: Vec<Value> = assistant::TOOLS
-            .iter()
-            .map(|t| json!({"name": t}))
-            .collect();
-        assert_eq!(
-            proved(&json!([{"role": "system", "toolsAdded": all}])).unwrap(),
-            assistant::TOOLS
-        );
+        let all: Vec<Value> = assistant::TOOLS.iter().map(|t| json!({"name": t})).collect();
+        assert_eq!(proved(&json!([{"role": "system", "toolsAdded": all}])).unwrap(), assistant::TOOLS);
     }
 
     #[test]
@@ -585,36 +419,17 @@ mod tests {
         for said in [BEYOND_PI, UNREPORTED] {
             assert!(check.contains(said), "{said}");
         }
-        assert!(
-            include_str!("../../../../npm/pi/src/gruntas.ts")
-                .contains(&format!("PROVIDER_ONLY = '{PROVIDER_ONLY}'"))
-        );
+        assert!(include_str!("../../../../npm/pi/src/gruntas.ts").contains(&format!("PROVIDER_ONLY = '{PROVIDER_ONLY}'")));
     }
 
     #[test]
     fn a_turn_the_provider_stopped_for_claude_codes_tools_is_refused() {
         let stopped = json!({"stopReason": "error", "errorMessage": format!("gruntas: {BEYOND_PI} (Bash), so the turn was stopped")});
-        assert!(
-            matches!(ended(Some(&stopped), vec![]), Err(RunError::Refused(why)) if why.contains("Bash"))
-        );
-        for failed in [
-            json!({"stopReason": "error", "errorMessage": "overloaded"}),
-            json!({"stopReason": "error", "errorMessage": format!("529: {BEYOND_PI}")}),
-            json!({"stopReason": "aborted"}),
-            json!({"stopReason": "toolUse"}),
-        ] {
-            assert!(
-                matches!(ended(Some(&failed), vec![]), Err(RunError::Failed(_))),
-                "{failed}"
-            );
+        assert!(matches!(ended(Some(&stopped), vec![]), Err(RunError::Refused(why)) if why.contains("Bash")));
+        for failed in [json!({"stopReason": "error", "errorMessage": "overloaded"}), json!({"stopReason": "error", "errorMessage": format!("529: {BEYOND_PI}")}), json!({"stopReason": "aborted"}), json!({"stopReason": "toolUse"})] {
+            assert!(matches!(ended(Some(&failed), vec![]), Err(RunError::Failed(_))), "{failed}");
         }
         let ok = json!({"stopReason": "stop", "content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": "done"}]});
-        assert_eq!(
-            ended(Some(&ok), vec!["t".into()]).unwrap(),
-            RunEnd {
-                tools: vec!["t".into()],
-                output: "done".into()
-            }
-        );
+        assert_eq!(ended(Some(&ok), vec!["t".into()]).unwrap(), RunEnd { tools: vec!["t".into()], output: "done".into() });
     }
 }

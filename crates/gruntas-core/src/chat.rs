@@ -36,7 +36,7 @@
 //! can do through the chat what `ChatAct::admit` lets the person do.
 
 use crate::host_command::session_id_shaped;
-use crate::lists::{Choice, OPTION_IDS, clean};
+use crate::lists::{clean, Choice, OPTION_IDS};
 use crate::protocol::{Origin, OriginKind};
 use crate::remote::Remote;
 use schemars::JsonSchema;
@@ -68,11 +68,7 @@ pub const LABEL_SEPARATOR: &str = " · ";
 /// until the item is answered or withdrawn (R-TC-2), and learns nothing
 /// else of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "what",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ChatItem {
     /// One of the sending machine's decisions, by its id.
     Decision { decision: String },
@@ -98,11 +94,7 @@ pub struct ChatUpdate {
 
 /// What the person sent: a message ids are Telegram's, in the one chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ChatInput {
     /// Free text, no reply: for Gruntas on the designated machine (D2).
     Text { message: i64, text: String },
@@ -121,11 +113,7 @@ pub enum ChatInput {
     },
     /// A press of a button on the bot's message `to`: `reference` is the
     /// one the machine put on it (`Button::Press`), `item` the message's.
-    Button {
-        to: i64,
-        reference: String,
-        item: ChatItem,
-    },
+    Button { to: i64, reference: String, item: ChatItem },
 }
 
 impl ChatUpdate {
@@ -150,28 +138,12 @@ impl ChatUpdate {
         }
         match &self.input {
             ChatInput::Text { text, .. } => text_fits("the text", text),
-            ChatInput::Reply {
-                text, item, quoted, ..
-            } => text_fits("the reply", text)
+            ChatInput::Reply { text, item, quoted, .. } => text_fits("the reply", text)
                 .and_then(|()| item.as_ref().map_or(Ok(()), ChatItem::check))
-                .and_then(|()| {
-                    quoted.as_deref().map_or(Ok(()), |q| {
-                        if q.chars().count() > MAX_TEXT {
-                            Err(format!(
-                                "the quoted message is longer than {MAX_TEXT} characters"
-                            ))
-                        } else {
-                            Ok(())
-                        }
-                    })
-                }),
-            ChatInput::Button {
-                reference, item, ..
-            } => {
+                .and_then(|()| quoted.as_deref().map_or(Ok(()), |q| if q.chars().count() > MAX_TEXT { Err(format!("the quoted message is longer than {MAX_TEXT} characters")) } else { Ok(()) })),
+            ChatInput::Button { reference, item, .. } => {
                 if !reference_shaped(reference) {
-                    return Err(
-                        "the button's reference is not one a machine puts on a button".into(),
-                    );
+                    return Err("the button's reference is not one a machine puts on a button".into());
                 }
                 item.check()
             }
@@ -187,60 +159,18 @@ impl ChatUpdate {
     /// machine answers its permission prompt's (`permission::DENY`).
     pub fn act(&self) -> Result<ChatAct, String> {
         let act = match &self.input {
-            ChatInput::Text { text, .. } => Act::Ask {
-                text: text.clone(),
-                quoted: None,
-            },
-            ChatInput::Reply {
-                text,
-                item: None,
-                quoted,
-                ..
-            } => Act::Ask {
-                text: text.clone(),
-                quoted: quoted.clone(),
-            },
-            ChatInput::Reply {
-                text,
-                item: Some(ChatItem::Decision { decision }),
-                ..
-            } => Act::Answer {
-                decision: decision.clone(),
-                choice: Choice::Text(text.clone()),
-            },
-            ChatInput::Reply {
-                text,
-                item: Some(ChatItem::Session { session }),
-                ..
-            } => Act::Message {
-                session: session.clone(),
-                text: text.clone(),
-            },
-            ChatInput::Button {
-                reference, item, ..
-            } => match (Press::parse(reference), item) {
-                (Some(Press::Option(o)), ChatItem::Decision { decision }) => Act::Answer {
-                    decision: decision.clone(),
-                    choice: Choice::Option(o),
-                },
-                (Some(Press::Deny), ChatItem::Decision { decision }) => Act::Deny {
-                    decision: decision.clone(),
-                },
-                (Some(Press::Stop), ChatItem::Session { session }) => Act::Interrupt {
-                    session: session.clone(),
-                },
-                _ => {
-                    return Err(format!(
-                        "the button {:?} does not act on this item",
-                        reference.escape_debug().to_string()
-                    ));
-                }
+            ChatInput::Text { text, .. } => Act::Ask { text: text.clone(), quoted: None },
+            ChatInput::Reply { text, item: None, quoted, .. } => Act::Ask { text: text.clone(), quoted: quoted.clone() },
+            ChatInput::Reply { text, item: Some(ChatItem::Decision { decision }), .. } => Act::Answer { decision: decision.clone(), choice: Choice::Text(text.clone()) },
+            ChatInput::Reply { text, item: Some(ChatItem::Session { session }), .. } => Act::Message { session: session.clone(), text: text.clone() },
+            ChatInput::Button { reference, item, .. } => match (Press::parse(reference), item) {
+                (Some(Press::Option(o)), ChatItem::Decision { decision }) => Act::Answer { decision: decision.clone(), choice: Choice::Option(o) },
+                (Some(Press::Deny), ChatItem::Decision { decision }) => Act::Deny { decision: decision.clone() },
+                (Some(Press::Stop), ChatItem::Session { session }) => Act::Interrupt { session: session.clone() },
+                _ => return Err(format!("the button {:?} does not act on this item", reference.escape_debug().to_string())),
             },
         };
-        Ok(ChatAct {
-            message: self.message(),
-            act,
-        })
+        Ok(ChatAct { message: self.message(), act })
     }
 }
 
@@ -250,21 +180,13 @@ impl ChatItem {
             ChatItem::Decision { decision } => ("decision", decision),
             ChatItem::Session { session } => ("session", session),
         };
-        if session_id_shaped(id) {
-            Ok(())
-        } else {
-            Err(format!("the item's {what} id is not a UUID"))
-        }
+        if session_id_shaped(id) { Ok(()) } else { Err(format!("the item's {what} id is not a UUID")) }
     }
 }
 
 /// What a machine asks the registry to send to the chat (R-TC-1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ChatSend {
     /// A new message. `id` is the machine's, a fresh UUID, which an edit
     /// names. `item` is what a reply to it or a press of its buttons goes
@@ -308,20 +230,8 @@ impl ChatSend {
     /// `MAX_BUTTONS` buttons, each shaped (`Button::check`).
     pub fn check(&self) -> Result<(), String> {
         let (id, label, text, buttons, item) = match self {
-            ChatSend::Message {
-                id,
-                label,
-                text,
-                buttons,
-                item,
-                ..
-            } => (id, label, text, buttons, item.as_ref()),
-            ChatSend::Edit {
-                of,
-                label,
-                text,
-                buttons,
-            } => (of, label, text, buttons, None),
+            ChatSend::Message { id, label, text, buttons, item, .. } => (id, label, text, buttons, item.as_ref()),
+            ChatSend::Edit { of, label, text, buttons } => (of, label, text, buttons, None),
             ChatSend::Typing => return Ok(()),
         };
         if !session_id_shaped(id) {
@@ -336,9 +246,7 @@ impl ChatSend {
         }
         // A press goes to the message's item, so a message with none has
         // no button to press; an edit keeps the item it was sent with.
-        if matches!(self, ChatSend::Message { item: None, .. })
-            && buttons.iter().any(|b| matches!(b, Button::Press { .. }))
-        {
+        if matches!(self, ChatSend::Message { item: None, .. }) && buttons.iter().any(|b| matches!(b, Button::Press { .. })) {
             return Err("a message with buttons to press names the item they act on".into());
         }
         buttons.iter().try_for_each(Button::check)?;
@@ -368,28 +276,11 @@ pub struct Label {
 impl Label {
     /// Its line, as the message's first.
     pub fn line(&self) -> String {
-        [
-            Some(self.machine.as_str()),
-            self.project.as_deref(),
-            self.session.as_deref(),
-            Some(self.kind.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(LABEL_SEPARATOR)
+        [Some(self.machine.as_str()), self.project.as_deref(), self.session.as_deref(), Some(self.kind.as_str())].into_iter().flatten().collect::<Vec<_>>().join(LABEL_SEPARATOR)
     }
 
     fn check(&self) -> Result<(), String> {
-        [
-            Some(&self.machine),
-            self.project.as_ref(),
-            self.session.as_ref(),
-            Some(&self.kind),
-        ]
-        .into_iter()
-        .flatten()
-        .try_for_each(|p| short("a label's part", p))
+        [Some(&self.machine), self.project.as_ref(), self.session.as_ref(), Some(&self.kind)].into_iter().flatten().try_for_each(|p| short("a label's part", p))
     }
 }
 
@@ -398,14 +289,7 @@ impl Label {
 pub fn answered(what: &str) -> String {
     let what = clean(what);
     let room = MAX_TEXT - "Answered: .".len();
-    let what: String = if what.chars().count() > room {
-        what.chars()
-            .take(room - 1)
-            .chain(std::iter::once('…'))
-            .collect()
-    } else {
-        what
-    };
+    let what: String = if what.chars().count() > room { what.chars().take(room - 1).chain(std::iter::once('…')).collect() } else { what };
     format!("Answered: {what}.")
 }
 
@@ -426,16 +310,9 @@ pub fn split(text: &str) -> Vec<String> {
             parts.push(rest.to_string());
             break;
         }
-        let cut = rest
-            .char_indices()
-            .nth(MAX_BODY)
-            .map_or(rest.len(), |(i, _)| i);
+        let cut = rest.char_indices().nth(MAX_BODY).map_or(rest.len(), |(i, _)| i);
         let head = &rest[..cut];
-        let at = head
-            .rfind('\n')
-            .or_else(|| head.rfind(' '))
-            .filter(|i| *i > cut / 2)
-            .unwrap_or(cut);
+        let at = head.rfind('\n').or_else(|| head.rfind(' ')).filter(|i| *i > cut / 2).unwrap_or(cut);
         parts.push(rest[..at].trim_end().to_string());
         rest = rest[at..].trim_start();
     }
@@ -447,20 +324,8 @@ pub fn split(text: &str) -> Vec<String> {
 /// the digest from the rings it folded, and sends each in full, from the
 /// message it kept, when its button is pressed.
 pub fn digest_line(label: Option<&Label>, text: &str) -> String {
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or_default();
-    let first: String = if first.chars().count() > MAX_SHORT {
-        first
-            .chars()
-            .take(MAX_SHORT - 1)
-            .chain(std::iter::once('…'))
-            .collect()
-    } else {
-        first.to_string()
-    };
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let first: String = if first.chars().count() > MAX_SHORT { first.chars().take(MAX_SHORT - 1).chain(std::iter::once('…')).collect() } else { first.to_string() };
     label.map_or(first.clone(), |l| format!("{} — {first}", l.line()))
 }
 
@@ -472,11 +337,7 @@ pub fn telegram_text(label: Option<&Label>, text: &str) -> String {
 
 /// A button under a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Button {
     /// Pressed in the chat: `reference` comes back to this machine in the
     /// press (`ChatInput::Button`). The machine's own (`Press`), opaque to
@@ -490,20 +351,8 @@ pub enum Button {
 impl Button {
     fn check(&self) -> Result<(), String> {
         match self {
-            Button::Press { text, reference } => short("a button's text", text).and_then(|()| {
-                if reference_shaped(reference) {
-                    Ok(())
-                } else {
-                    Err("a button's reference is 1 to 32 letters, digits, `:`, `_` or `-`".into())
-                }
-            }),
-            Button::FaceId { text, nonce } => short("a button's text", text).and_then(|()| {
-                if crate::ring::nonce_shaped(nonce) {
-                    Ok(())
-                } else {
-                    Err("a Face ID button's nonce is not shaped as a ring's".into())
-                }
-            }),
+            Button::Press { text, reference } => short("a button's text", text).and_then(|()| if reference_shaped(reference) { Ok(()) } else { Err("a button's reference is 1 to 32 letters, digits, `:`, `_` or `-`".into()) }),
+            Button::FaceId { text, nonce } => short("a button's text", text).and_then(|()| if crate::ring::nonce_shaped(nonce) { Ok(()) } else { Err("a Face ID button's nonce is not shaped as a ring's".into()) }),
         }
     }
 }
@@ -511,9 +360,7 @@ impl Button {
 /// Whether `s` is shaped as a button's reference: 1 to `MAX_REFERENCE`
 /// ASCII letters, digits, `:`, `_` and `-`.
 pub fn reference_shaped(s: &str) -> bool {
-    (1..=MAX_REFERENCE).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+    (1..=MAX_REFERENCE).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
 }
 
 /// What a machine's button does when pressed, as its reference says it:
@@ -566,14 +413,7 @@ impl AssistantFlag {
     /// `MAX_ACCOUNT` ASCII letters, digits, `_` and `-`.
     pub fn check(&self) -> Result<(), String> {
         let a = &self.account;
-        if (1..=MAX_ACCOUNT).contains(&a.len())
-            && a.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
-            Ok(())
-        } else {
-            Err("the account id is not one the registry names a person by".into())
-        }
+        if (1..=MAX_ACCOUNT).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) { Ok(()) } else { Err("the account id is not one the registry names a person by".into()) }
     }
 }
 
@@ -588,11 +428,7 @@ pub struct ChatAct {
 
 /// What a chat act does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Act {
     /// Answer one of this machine's decisions, by an option or in own words.
     Answer { decision: String, choice: Choice },
@@ -636,32 +472,17 @@ impl ChatAct {
     /// Its origin: the person's, `via: telegram` (D6), naming no session
     /// or device. The device that answered is the machine itself (D25).
     pub fn origin() -> Origin {
-        Origin {
-            kind: OriginKind::Person,
-            session_id: None,
-            device: None,
-            attendance: None,
-            via: Some(VIA.into()),
-            role: None,
-        }
+        Origin { kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: Some(VIA.into()), role: None }
     }
 
     /// Whether this machine, `machine` by name, at `remote`, takes it (D3,
     /// D6, D16, R-TC-10). `reversible` is the decision's flag for an
     /// answer, as the machine holds it (one that doesn't say is not); it
     /// is not read for anything else, a Deny included.
-    pub fn admit(
-        &self,
-        remote: Remote,
-        machine: &str,
-        reversible: bool,
-    ) -> Result<(), ChatRefusal> {
+    pub fn admit(&self, remote: Remote, machine: &str, reversible: bool) -> Result<(), ChatRefusal> {
         let needed = self.act.needed();
         if remote < needed {
-            return Err(ChatRefusal::RemoteTooLow {
-                machine: machine.into(),
-                needed,
-            });
+            return Err(ChatRefusal::RemoteTooLow { machine: machine.into(), needed });
         }
         if matches!(self.act, Act::Answer { .. }) && !reversible {
             return Err(ChatRefusal::NeedsFaceId);
@@ -700,23 +521,11 @@ impl std::fmt::Display for ChatRefusal {
 
 fn text_fits(what: &str, text: &str) -> Result<(), String> {
     let n = text.chars().count();
-    if text.trim().is_empty() || n > MAX_TEXT {
-        Err(format!(
-            "{what} is empty or longer than {MAX_TEXT} characters"
-        ))
-    } else {
-        Ok(())
-    }
+    if text.trim().is_empty() || n > MAX_TEXT { Err(format!("{what} is empty or longer than {MAX_TEXT} characters")) } else { Ok(()) }
 }
 
 /// A button's text or a label's part: 1 to `MAX_SHORT` characters, nothing
 /// `lists::clean` would take out.
 fn short(what: &str, s: &str) -> Result<(), String> {
-    if s.is_empty() || s.chars().count() > MAX_SHORT || clean(s) != s {
-        Err(format!(
-            "{what} is empty, longer than {MAX_SHORT} characters or not printable as given"
-        ))
-    } else {
-        Ok(())
-    }
+    if s.is_empty() || s.chars().count() > MAX_SHORT || clean(s) != s { Err(format!("{what} is empty, longer than {MAX_SHORT} characters or not printable as given")) } else { Ok(()) }
 }

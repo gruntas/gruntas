@@ -11,7 +11,7 @@
 use crate::instances::Backend;
 use crate::protocol::Billing;
 use crate::readiness::Probe;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
@@ -40,17 +40,9 @@ impl Status {
     /// when there is a login, and non-zero with `Not logged in` when there
     /// is none, on stderr or stdout depending on the version.
     pub fn parse(success: bool, said: &str) -> Status {
-        let line = said
-            .lines()
-            .map(str::trim)
-            .find(|l| l.starts_with("Logged in") || l.starts_with("Not logged in"))
-            .unwrap_or_default();
+        let line = said.lines().map(str::trim).find(|l| l.starts_with("Logged in") || l.starts_with("Not logged in")).unwrap_or_default();
         let logged_in = success && line.starts_with("Logged in");
-        let method = line
-            .split(" - ")
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let method = line.split(" - ").next().unwrap_or_default().to_ascii_lowercase();
         let billing = logged_in
             .then(|| {
                 if method.contains("chatgpt") {
@@ -84,23 +76,10 @@ pub fn command(b: &Backend, args: &[&str]) -> Command {
 pub fn status(b: &Backend, probe: &Probe) -> Result<Status, String> {
     let out = crate::readiness::output_within(&mut command(b, &["login", "status"]), probe)
         .map_err(|e| format!("{} could not be run: {e}", b.binary))?
-        .ok_or_else(|| {
-            format!(
-                "`{} login status` did not answer within {} seconds",
-                b.binary,
-                probe.within.as_secs_f32()
-            )
-        })?;
-    let said = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+        .ok_or_else(|| format!("`{} login status` did not answer within {} seconds", b.binary, probe.within.as_secs_f32()))?;
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     if !said.contains("Logged in") && !said.contains("Not logged in") {
-        return Err(format!(
-            "`{} login status` answered in a way gruntas does not read (exit {})",
-            b.binary, out.status
-        ));
+        return Err(format!("`{} login status` answered in a way gruntas does not read (exit {})", b.binary, out.status));
     }
     Ok(Status::parse(out.status.success(), &said))
 }
@@ -127,18 +106,9 @@ pub fn account(b: &Backend, probe: &Probe) -> Result<Status, String> {
     // Where the probe says, in a group of its own, as every check runs
     // (`readiness::probing`): a project's `.codex/config.toml` can change
     // whether a login is needed.
-    let mut cmd = command(
-        b,
-        &super::args(&b.args)
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-    );
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = crate::readiness::probing(&mut cmd, probe)
-        .map_err(|e| format!("{} could not be run: {e}", b.binary))?;
+    let mut cmd = command(b, &super::args(&b.args).iter().map(String::as_str).collect::<Vec<_>>());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = crate::readiness::probing(&mut cmd, probe).map_err(|e| format!("{} could not be run: {e}", b.binary))?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let out = child.stdout.take().expect("piped");
     std::thread::spawn(move || {
@@ -160,18 +130,13 @@ pub fn account(b: &Backend, probe: &Probe) -> Result<Status, String> {
     });
     let deadline = Instant::now() + within;
     let answer = match asked {
-        Some((_, Err(e))) => Err(format!(
-            "`{} app-server` did not take the question: {e}",
-            b.binary
-        )),
+        Some((_, Err(e))) => Err(format!("`{} app-server` did not take the question: {e}", b.binary)),
         None => Err(format!("`{} app-server` has no stdin", b.binary)),
         Some((_stdin, Ok(()))) => loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(line) => {
-                    let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                     if v.get("id").and_then(Value::as_u64) != Some(2) || v.get("method").is_some() {
                         continue;
                     }
@@ -180,19 +145,8 @@ pub fn account(b: &Backend, probe: &Probe) -> Result<Status, String> {
                         None => Err(format!("`{} app-server` refused account/read", b.binary)),
                     };
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    break Err(format!(
-                        "`{} app-server` did not answer account/read within {} seconds",
-                        b.binary,
-                        within.as_secs_f32()
-                    ));
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err(format!(
-                        "`{} app-server` exited before it answered account/read",
-                        b.binary
-                    ));
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Err(format!("`{} app-server` did not answer account/read within {} seconds", b.binary, within.as_secs_f32())),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(format!("`{} app-server` exited before it answered account/read", b.binary)),
             }
         },
     };
@@ -214,14 +168,7 @@ pub fn signed_in(b: &Backend, probe: &Probe) -> Result<Status, String> {
         if left.is_zero() {
             return Err(structured);
         }
-        status(
-            b,
-            &Probe {
-                within: left,
-                ..probe.clone()
-            },
-        )
-        .map_err(|text| format!("{structured}; {text}"))
+        status(b, &Probe { within: left, ..probe.clone() }).map_err(|text| format!("{structured}; {text}"))
     })
 }
 
@@ -229,18 +176,9 @@ pub fn signed_in(b: &Backend, probe: &Probe) -> Result<Status, String> {
 /// an API key; none is signed out unless Codex needs no login at all.
 fn read_account(r: &Value) -> Status {
     match r.pointer("/account/type").and_then(Value::as_str) {
-        Some("chatgpt") => Status {
-            logged_in: true,
-            billing: Some(Billing::Subscription),
-        },
-        Some(_) => Status {
-            logged_in: true,
-            billing: Some(Billing::ApiKey),
-        },
-        None => Status {
-            logged_in: r.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(false),
-            billing: None,
-        },
+        Some("chatgpt") => Status { logged_in: true, billing: Some(Billing::Subscription) },
+        Some(_) => Status { logged_in: true, billing: Some(Billing::ApiKey) },
+        None => Status { logged_in: r.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(false), billing: None },
     }
 }
 
@@ -252,18 +190,8 @@ fn read_account(r: &Value) -> Status {
 /// directory, never in a repository whose `.codex/config.toml` nobody
 /// trusted.
 pub fn login(b: &Backend, device: bool, dir: &Path) -> Result<ExitStatus, String> {
-    let args: &[&str] = if device {
-        &["login", "--device-auth"]
-    } else {
-        &["login"]
-    };
-    command(b, args)
-        .current_dir(dir)
-        .stdin(Stdio::inherit())
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| format!("{} could not be run: {e}", b.binary))
+    let args: &[&str] = if device { &["login", "--device-auth"] } else { &["login"] };
+    command(b, args).current_dir(dir).stdin(Stdio::inherit()).stdout(std::io::stderr()).stderr(Stdio::inherit()).status().map_err(|e| format!("{} could not be run: {e}", b.binary))
 }
 
 /// `codex logout`, for this instance's home: Codex's own sign-out, which
@@ -273,13 +201,7 @@ pub fn login(b: &Backend, device: bool, dir: &Path) -> Result<ExitStatus, String
 pub fn logout(b: &Backend, probe: &Probe) -> Result<ExitStatus, String> {
     let out = crate::readiness::output_within(&mut command(b, &["logout"]), probe)
         .map_err(|e| format!("{} could not be run: {e}", b.binary))?
-        .ok_or_else(|| {
-            format!(
-                "`{} logout` did not finish within {} seconds",
-                b.binary,
-                probe.within.as_secs_f32()
-            )
-        })?;
+        .ok_or_else(|| format!("`{} logout` did not finish within {} seconds", b.binary, probe.within.as_secs_f32()))?;
     Ok(out.status)
 }
 
@@ -290,37 +212,12 @@ mod tests {
     #[test]
     fn r_inst_2_codex_login_status_is_read_for_its_method_and_nothing_else() {
         let chatgpt = Status::parse(true, "Logged in using ChatGPT\n");
-        assert_eq!(
-            chatgpt,
-            Status {
-                logged_in: true,
-                billing: Some(Billing::Subscription)
-            }
-        );
+        assert_eq!(chatgpt, Status { logged_in: true, billing: Some(Billing::Subscription) });
         assert_eq!(chatgpt.describe(), "signed in with ChatGPT");
-        let key = Status::parse(
-            true,
-            "WARNING: something\nLogged in using an API key - sk-proj-***ABCD\n",
-        );
+        let key = Status::parse(true, "WARNING: something\nLogged in using an API key - sk-proj-***ABCD\n");
         assert_eq!(key.billing, Some(Billing::ApiKey));
-        assert!(
-            !format!("{key:?}").contains("ABCD"),
-            "the key's shown part is not kept"
-        );
-        assert_eq!(
-            Status::parse(false, "Not logged in\n"),
-            Status {
-                logged_in: false,
-                billing: None
-            }
-        );
-        assert_eq!(
-            Status::parse(false, "Logged in using ChatGPT"),
-            Status {
-                logged_in: false,
-                billing: None
-            },
-            "the exit code decides"
-        );
+        assert!(!format!("{key:?}").contains("ABCD"), "the key's shown part is not kept");
+        assert_eq!(Status::parse(false, "Not logged in\n"), Status { logged_in: false, billing: None });
+        assert_eq!(Status::parse(false, "Logged in using ChatGPT"), Status { logged_in: false, billing: None }, "the exit code decides");
     }
 }

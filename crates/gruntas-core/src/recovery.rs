@@ -62,8 +62,7 @@ impl RecoveryKit {
         let mut okm = Zeroizing::new([0u8; 64]);
         {
             let hk = hkdf::Hkdf::<sha2::Sha256>::new(None, &self.0);
-            hk.expand(INFO, &mut okm[..])
-                .expect("64 bytes is within HKDF-SHA256's limit");
+            hk.expand(INFO, &mut okm[..]).expect("64 bytes is within HKDF-SHA256's limit");
         }
         let mut ikm = Zeroizing::new([0u8; 32]);
         ikm.copy_from_slice(&okm[..32]);
@@ -105,9 +104,7 @@ fn to_words(kit: &[u8; 16]) -> Zeroizing<String> {
     bits.push(sha2::Sha256::digest(kit)[0]);
     let mut out = Zeroizing::new(String::with_capacity(KIT_WORDS * 9));
     for i in 0..KIT_WORDS {
-        let n = (i * 11..i * 11 + 11).fold(0usize, |n, b| {
-            (n << 1) | ((bits[b / 8] >> (7 - b % 8)) & 1) as usize
-        });
+        let n = (i * 11..i * 11 + 11).fold(0usize, |n, b| (n << 1) | ((bits[b / 8] >> (7 - b % 8)) & 1) as usize);
         if i > 0 {
             out.push(' ');
         }
@@ -120,19 +117,11 @@ fn from_words(words: &str) -> Result<Zeroizing<[u8; 16]>, String> {
     let mut lower = Zeroizing::new(words.to_lowercase());
     let given: Vec<&str> = lower.split_whitespace().collect();
     if given.len() != KIT_WORDS {
-        return Err(format!(
-            "a recovery kit is {KIT_WORDS} words, and this is {} — enter every word, in order",
-            given.len()
-        ));
+        return Err(format!("a recovery kit is {KIT_WORDS} words, and this is {} — enter every word, in order", given.len()));
     }
     let mut bits = Zeroizing::new([0u8; 17]);
     for (i, w) in given.iter().enumerate() {
-        let n = list().binary_search(w).map_err(|_| {
-            format!(
-                "word {} is not one a recovery kit uses — check its spelling",
-                i + 1
-            )
-        })?;
+        let n = list().binary_search(w).map_err(|_| format!("word {} is not one a recovery kit uses — check its spelling", i + 1))?;
         for k in 0..11 {
             if n >> (10 - k) & 1 == 1 {
                 let b = i * 11 + k;
@@ -160,16 +149,8 @@ mod tests {
     #[test]
     fn d1_the_kit_derives_its_recovery_device_known_answer() {
         let cases: [([u8; 16], &str, &str); 2] = [
-            (
-                [0; 16],
-                "99431817513a8a27a56fef4349664cd4cfaada795fd8c5fa1e5720d05d554f3b",
-                "dce4476f44aa387f22d70ae566ba8619e62aa418fc878b6c99166d5a80f5c4f3",
-            ),
-            (
-                core::array::from_fn(|i| i as u8 + 1),
-                "d6f91da4b504fe762ef2ff8a334d679fb97aceb38486dd12223c994ec0b72756",
-                "f1af1b746a2c3da55e4f0cbb5877bfe852d8a20b1562a2036a57b52ff15f3abf",
-            ),
+            ([0; 16], "99431817513a8a27a56fef4349664cd4cfaada795fd8c5fa1e5720d05d554f3b", "dce4476f44aa387f22d70ae566ba8619e62aa418fc878b6c99166d5a80f5c4f3"),
+            (core::array::from_fn(|i| i as u8 + 1), "d6f91da4b504fe762ef2ff8a334d679fb97aceb38486dd12223c994ec0b72756", "f1af1b746a2c3da55e4f0cbb5877bfe852d8a20b1562a2036a57b52ff15f3abf"),
         ];
         for (bytes, x25519, ed25519) in cases {
             let d = RecoveryKit::from_bytes(bytes).device();
@@ -197,26 +178,16 @@ mod tests {
     fn print_recovery_known_answer() {
         for bytes in [[0u8; 16], core::array::from_fn(|i| i as u8 + 1)] {
             let d = RecoveryKit::from_bytes(bytes).device();
-            println!(
-                "kat {} {}",
-                e2e::hex(&d.key.public().0),
-                e2e::hex(&d.signing.public().0)
-            );
+            println!("kat {} {}", e2e::hex(&d.key.public().0), e2e::hex(&d.signing.public().0));
         }
     }
 
     #[test]
     fn the_list_is_bip39_english_exactly() {
         let hash = sha2::Sha256::digest(ENGLISH.as_bytes());
-        assert_eq!(
-            crate::e2e::hex(&hash),
-            "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
-        );
+        assert_eq!(crate::e2e::hex(&hash), "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda");
         assert_eq!(list().len(), 2048);
-        assert!(
-            list().windows(2).all(|w| w[0] < w[1]),
-            "sorted, for the binary search"
-        );
+        assert!(list().windows(2).all(|w| w[0] < w[1]), "sorted, for the binary search");
     }
 
     /// BIP39's own vectors for 128-bit entropy (trezor/python-mnemonic's
@@ -225,22 +196,10 @@ mod tests {
     #[test]
     fn d1_the_recovery_kit_is_bip39s_12_word_encoding_of_128_bits() {
         let cases: [([u8; 16], &str); 4] = [
-            (
-                [0; 16],
-                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            ),
-            (
-                [0x7f; 16],
-                "legal winner thank year wave sausage worth useful legal winner thank yellow",
-            ),
-            (
-                [0x80; 16],
-                "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
-            ),
-            (
-                [0xff; 16],
-                "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
-            ),
+            ([0; 16], "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"),
+            ([0x7f; 16], "legal winner thank year wave sausage worth useful legal winner thank yellow"),
+            ([0x80; 16], "letter advice cage absurd amount doctor acoustic avoid letter advice cage above"),
+            ([0xff; 16], "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"),
         ];
         for (bytes, words) in cases {
             assert_eq!(&*to_words(&bytes), words);
@@ -263,15 +222,8 @@ mod tests {
         let e = from_words(&swapped).unwrap_err();
         assert!(e.contains("recovery kit does not check out"), "{e}");
         assert!(!e.contains("abandon"));
-        assert!(
-            from_words(right.rsplit_once(' ').unwrap().0)
-                .unwrap_err()
-                .contains("12 words, and this is 11")
-        );
+        assert!(from_words(right.rsplit_once(' ').unwrap().0).unwrap_err().contains("12 words, and this is 11"));
         let misspelt = right.replacen("abandon", "abandn", 1);
-        assert_eq!(
-            from_words(&misspelt).unwrap_err(),
-            "word 1 is not one a recovery kit uses — check its spelling"
-        );
+        assert_eq!(from_words(&misspelt).unwrap_err(), "word 1 is not one a recovery kit uses — check its spelling");
     }
 }

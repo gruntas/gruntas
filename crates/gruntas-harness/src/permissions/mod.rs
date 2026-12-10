@@ -49,10 +49,8 @@ pub mod scope;
 pub mod settings;
 
 use crate::engine::{EngineEvent, Events};
+use crate::protocol::{ApprovalDecision, ApprovalRequest, PermissionMode, Question, QuestionAnswer};
 use crate::permissions::scope::{Hidden, Reach, Scope};
-use crate::protocol::{
-    ApprovalDecision, ApprovalRequest, PermissionMode, Question, QuestionAnswer,
-};
 pub use rules::{Access, Call, Kind, Rule};
 use serde_json::Value;
 pub use settings::{Config, Loaded};
@@ -78,10 +76,7 @@ pub enum Verdict {
     Allow(Opens),
     /// A person decides: why, and the rules a session or project grant
     /// would remember (none when it cannot be remembered).
-    Ask {
-        reason: String,
-        remember: Vec<String>,
-    },
+    Ask { reason: String, remember: Vec<String> },
     Deny(String),
 }
 
@@ -118,51 +113,19 @@ impl Policy {
         // and lock (`gruntas_api::home::siblings`), and the old `~/.krowk`,
         // which holds the same keys once copied — as named and, when they exist,
         // as they lead (`Scope::secret`).
-        let default = cfg
-            .home
-            .as_ref()
-            .map(|h| gruntas_api::home::lexical(h).join(".gruntas"));
+        let default = cfg.home.as_ref().map(|h| gruntas_api::home::lexical(h).join(".gruntas"));
         let krowk = default.as_deref().map(gruntas_api::migrate::krowk_home);
-        let secrets = cfg
-            .gruntas_dir
-            .iter()
-            .chain(default.iter())
-            .chain(krowk.iter())
-            .flat_map(|d| gruntas_api::home::siblings(d))
-            .flat_map(|d| [d.canonicalize().ok(), Some(d)])
-            .flatten()
-            .collect();
-        Ok(Policy {
-            loaded,
-            cwd: cwd.to_path_buf(),
-            home: cfg.home.clone(),
-            read_dirs: Vec::new(),
-            protected,
-            secrets,
-            sandbox: cfg.sandbox,
-            walk: Default::default(),
-            rules_cwd: None,
-        })
+        let secrets = cfg.gruntas_dir.iter().chain(default.iter()).chain(krowk.iter()).flat_map(|d| gruntas_api::home::siblings(d)).flat_map(|d| [d.canonicalize().ok(), Some(d)]).flatten().collect();
+        Ok(Policy { loaded, cwd: cwd.to_path_buf(), home: cfg.home.clone(), read_dirs: Vec::new(), protected, secrets, sandbox: cfg.sandbox, walk: Default::default(), rules_cwd: None })
     }
 
     /// A policy with no settings: the modes alone.
     pub fn modes_only(cwd: &Path) -> Policy {
-        Policy {
-            cwd: cwd.to_path_buf(),
-            loaded: Loaded {
-                root: crate::trust::root(cwd),
-                ..Loaded::default()
-            },
-            ..Policy::default()
-        }
+        Policy { cwd: cwd.to_path_buf(), loaded: Loaded { root: crate::trust::root(cwd), ..Loaded::default() }, ..Policy::default() }
     }
 
     fn places(&self) -> rules::Places<'_> {
-        rules::Places {
-            cwd: &self.cwd,
-            home: self.home.as_deref(),
-            rules_cwd: self.rules_cwd.as_deref().unwrap_or(&self.cwd),
-        }
+        rules::Places { cwd: &self.cwd, home: self.home.as_deref(), rules_cwd: self.rules_cwd.as_deref().unwrap_or(&self.cwd) }
     }
 
     /// This policy for a worktree of its repository whose top is `top`, the
@@ -181,13 +144,7 @@ impl Policy {
             _ => p.to_path_buf(),
         };
         let mut p = self.clone();
-        for r in p
-            .loaded
-            .rules
-            .iter_mut()
-            .map(|(_, r)| r)
-            .chain(p.loaded.ignored_allow.iter_mut())
-        {
+        for r in p.loaded.rules.iter_mut().map(|(_, r)| r).chain(p.loaded.ignored_allow.iter_mut()) {
             r.root = moved(&r.root);
         }
         p.rules_cwd = Some(moved(self.rules_cwd.as_deref().unwrap_or(&self.cwd)));
@@ -225,16 +182,7 @@ impl Policy {
             sandbox: None,
         };
         if let Some(sandbox) = self.sandbox {
-            let plan = crate::sandbox::Plan::new_with(
-                sandbox,
-                &scope.cwd,
-                &scope.roots,
-                &scope.read_roots,
-                &scope.protected,
-                &scope.secrets,
-                self.home.as_deref(),
-                self.walk.clone(),
-            );
+            let plan = crate::sandbox::Plan::new_with(sandbox, &scope.cwd, &scope.roots, &scope.read_roots, &scope.protected, &scope.secrets, self.home.as_deref(), self.walk.clone());
             // What the sandbox hides, a search skips as it skips gruntas's home.
             scope.secrets.extend(plan.hidden.iter().cloned());
             scope.sandbox = Some(Arc::new(plan));
@@ -245,12 +193,7 @@ impl Policy {
 
 /// A short account of a call, for the person and the model.
 pub fn summary(call: &Call) -> String {
-    let paths = |ps: &[PathBuf]| {
-        ps.iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let paths = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
     match &call.access {
         Access::Read(ps) => format!("{} {}", call.tool, paths(ps)),
         Access::Edit(ps) => format!("{} {}", call.tool, paths(ps)),
@@ -275,20 +218,14 @@ fn remember(call: &Call) -> Vec<String> {
     // A grant is a rule, and a path in a rule is glob text: a file named
     // `a[1].rs` or `*` would grant more than itself. Such a call is allowed
     // once, never remembered.
-    let globby = |ps: &[PathBuf]| {
-        ps.iter()
-            .any(|p| p.to_string_lossy().contains(['*', '?', '[', ']', '{', '}']))
-    };
+    let globby = |ps: &[PathBuf]| ps.iter().any(|p| p.to_string_lossy().contains(['*', '?', '[', ']', '{', '}']));
     if let Access::Read(ps) | Access::Edit(ps) | Access::Publish(ps) = &call.access
         && globby(ps)
     {
         return Vec::new();
     }
     if let Access::Skill(_) = &call.access
-        && call
-            .subject
-            .as_deref()
-            .is_some_and(|s| s.contains(['*', '?', '[', ']', '{', '}', '(', ')']))
+        && call.subject.as_deref().is_some_and(|s| s.contains(['*', '?', '[', ']', '{', '}', '(', ')']))
     {
         return Vec::new();
     }
@@ -296,14 +233,7 @@ fn remember(call: &Call) -> Vec<String> {
         Access::Bash(c) => {
             let parsed = rules::split(c);
             match parsed.commands.as_slice() {
-                [one] if !parsed.opaque && !one.writes => vec![format!(
-                    "Bash({})",
-                    one.words
-                        .iter()
-                        .map(|w| quote(w))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )],
+                [one] if !parsed.opaque && !one.writes => vec![format!("Bash({})", one.words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "))],
                 _ => Vec::new(),
             }
         }
@@ -311,27 +241,13 @@ fn remember(call: &Call) -> Vec<String> {
         Access::Publish(ps) => ps.iter().map(|p| format!("Publish({})", abs(p))).collect(),
         // The file read, exactly; a directory's contents only when the call
         // read the directory itself.
-        Access::Read(ps) => ps
-            .iter()
-            .map(|p| {
-                if p.is_dir() {
-                    format!("Read({}/**)", abs(p).trim_end_matches('/'))
-                } else {
-                    format!("Read({})", abs(p))
-                }
-            })
-            .collect(),
-        Access::Fetch(u) => url::Url::parse(u)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| vec![format!("WebFetch(domain:{h})")]))
-            .unwrap_or_default(),
+        Access::Read(ps) => ps.iter().map(|p| if p.is_dir() { format!("Read({}/**)", abs(p).trim_end_matches('/')) } else { format!("Read({})", abs(p)) }).collect(),
+        Access::Fetch(u) => url::Url::parse(u).ok().and_then(|u| u.host_str().map(|h| vec![format!("WebFetch(domain:{h})")])).unwrap_or_default(),
         Access::Mcp { server, tool } => vec![format!("mcp__{server}__{tool}")],
         Access::Skill(_) => call.subject.iter().map(|s| format!("Skill({s})")).collect(),
         Access::Free | Access::Other => vec![call.tool.clone()],
         Access::Session => vec![match &call.subject {
-            Some(s) if !s.contains(['*', '?', '[', ']', '{', '}', '(', ')']) => {
-                format!("{}({s})", call.tool)
-            }
+            Some(s) if !s.contains(['*', '?', '[', ']', '{', '}', '(', ')']) => format!("{}({s})", call.tool),
             _ => call.tool.clone(),
         }],
     }
@@ -341,10 +257,7 @@ fn remember(call: &Call) -> Vec<String> {
 /// `rm 'a b'` is remembered as that, never as `rm a b`, which removes two
 /// other files.
 pub(crate) fn quote(w: &str) -> String {
-    if !w.is_empty()
-        && w.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%^".contains(c))
-    {
+    if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%^".contains(c)) {
         return w.to_string();
     }
     format!("'{}'", w.replace('\'', "'\\''"))
@@ -371,13 +284,7 @@ impl Approvals {
 
     fn wait(&self, id: &str, session_id: &str) -> oneshot::Receiver<Reply> {
         let (tx, rx) = oneshot::channel();
-        self.lock().insert(
-            id.to_string(),
-            Waiting {
-                session_id: session_id.to_string(),
-                answer: tx,
-            },
-        );
+        self.lock().insert(id.to_string(), Waiting { session_id: session_id.to_string(), answer: tx });
         rx
     }
 
@@ -395,26 +302,14 @@ impl Approvals {
 
     /// Answers the request `id` of `session_id`: with `answers` when it
     /// asked questions.
-    pub fn answer(
-        &self,
-        session_id: &str,
-        id: &str,
-        decision: ApprovalDecision,
-        answers: Vec<QuestionAnswer>,
-    ) -> Result<(), String> {
+    pub fn answer(&self, session_id: &str, id: &str, decision: ApprovalDecision, answers: Vec<QuestionAnswer>) -> Result<(), String> {
         let mut map = self.lock();
         match map.get(id) {
             Some(w) if w.session_id == session_id => {}
-            _ => {
-                return Err(format!(
-                    "session {session_id} has no approval request {id} waiting — it was answered, or its turn is over"
-                ));
-            }
+            _ => return Err(format!("session {session_id} has no approval request {id} waiting — it was answered, or its turn is over")),
         }
         let w = map.remove(id).expect("checked above");
-        w.answer
-            .send((decision, answers))
-            .map_err(|_| format!("the request {id} is no longer waiting"))
+        w.answer.send((decision, answers)).map_err(|_| format!("the request {id} is no longer waiting"))
     }
 
     /// Answers every request of `session_id` still waiting with `deny`:
@@ -459,47 +354,19 @@ struct Inner {
 
 impl std::fmt::Debug for Gate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Gate")
-            .field("mode", &self.0.mode)
-            .field("cwd", &self.0.policy.cwd)
-            .field("asks", &self.0.approvals.is_some())
-            .finish()
+        f.debug_struct("Gate").field("mode", &self.0.mode).field("cwd", &self.0.policy.cwd).field("asks", &self.0.approvals.is_some()).finish()
     }
 }
 
 impl Gate {
-    pub fn new(
-        policy: Policy,
-        mode: PermissionMode,
-        grants: SessionGrants,
-        approvals: Option<Approvals>,
-        grants_file: Option<PathBuf>,
-        session_id: &str,
-        turn_id: &str,
-    ) -> Gate {
-        Gate(Arc::new(Inner {
-            policy,
-            mode,
-            grants,
-            approvals,
-            grants_file,
-            session_id: session_id.into(),
-            turn_id: turn_id.into(),
-        }))
+    pub fn new(policy: Policy, mode: PermissionMode, grants: SessionGrants, approvals: Option<Approvals>, grants_file: Option<PathBuf>, session_id: &str, turn_id: &str) -> Gate {
+        Gate(Arc::new(Inner { policy, mode, grants, approvals, grants_file, session_id: session_id.into(), turn_id: turn_id.into() }))
     }
 
     /// The modes alone, in `cwd`, with nobody to ask: what a caller that
     /// was handed no settings judges by.
     pub fn modes_only(cwd: &Path, mode: PermissionMode) -> Gate {
-        Gate::new(
-            Policy::modes_only(cwd),
-            mode,
-            SessionGrants::default(),
-            None,
-            None,
-            "",
-            "",
-        )
+        Gate::new(Policy::modes_only(cwd), mode, SessionGrants::default(), None, None, "", "")
     }
 
     pub fn mode(&self) -> PermissionMode {
@@ -512,15 +379,7 @@ impl Gate {
 
     /// The same gate in another mode.
     fn in_mode(&self, mode: PermissionMode) -> Gate {
-        Gate(Arc::new(Inner {
-            policy: self.0.policy.clone(),
-            mode,
-            grants: self.0.grants.clone(),
-            approvals: None,
-            grants_file: None,
-            session_id: self.0.session_id.clone(),
-            turn_id: self.0.turn_id.clone(),
-        }))
+        Gate(Arc::new(Inner { policy: self.0.policy.clone(), mode, grants: self.0.grants.clone(), approvals: None, grants_file: None, session_id: self.0.session_id.clone(), turn_id: self.0.turn_id.clone() }))
     }
 
     /// The same gate, with more directories no file tool changes unasked: a
@@ -528,15 +387,7 @@ impl Gate {
     pub fn protecting(&self, dirs: impl IntoIterator<Item = PathBuf>) -> Gate {
         let mut policy = self.0.policy.clone();
         policy.protected.extend(dirs);
-        Gate(Arc::new(Inner {
-            policy,
-            mode: self.0.mode,
-            grants: self.0.grants.clone(),
-            approvals: self.0.approvals.clone(),
-            grants_file: self.0.grants_file.clone(),
-            session_id: self.0.session_id.clone(),
-            turn_id: self.0.turn_id.clone(),
-        }))
+        Gate(Arc::new(Inner { policy, mode: self.0.mode, grants: self.0.grants.clone(), approvals: self.0.approvals.clone(), grants_file: self.0.grants_file.clone(), session_id: self.0.session_id.clone(), turn_id: self.0.turn_id.clone() }))
     }
 
     /// The scope a call's file work runs in once it is allowed: the
@@ -545,46 +396,20 @@ impl Gate {
     /// files a deny rule keeps from being read — which a search skips.
     pub fn scope(&self, opens: Opens) -> Scope {
         let mut s = self.0.policy.scope(opens);
-        let (me, secrets) = (
-            self.clone(),
-            Scope {
-                secrets: s.secrets.clone(),
-                ..Scope::within(&s.cwd)
-            },
-        );
+        let (me, secrets) = (self.clone(), Scope { secrets: s.secrets.clone(), ..Scope::within(&s.cwd) });
         // A search skips gruntas's home as it skips what a deny rule hides —
         // except under unhinged, which no fence and no rule holds.
-        if self.0.mode != PermissionMode::Unhinged
-            && (!s.secrets.is_empty()
-                || self
-                    .0
-                    .policy
-                    .loaded
-                    .rules
-                    .iter()
-                    .any(|(k, _)| *k == Kind::Deny))
-        {
-            s.hidden = Hidden(Some(Arc::new(move |p: &Path| {
-                secrets.secret(p) || me.denies_read(p)
-            })));
+        if self.0.mode != PermissionMode::Unhinged && (!s.secrets.is_empty() || self.0.policy.loaded.rules.iter().any(|(k, _)| *k == Kind::Deny)) {
+            s.hidden = Hidden(Some(Arc::new(move |p: &Path| secrets.secret(p) || me.denies_read(p))));
         }
         s
     }
 
     /// Whether a deny rule keeps `p` from being read.
     pub fn denies_read(&self, p: &Path) -> bool {
-        let call = Call {
-            tool: "Read".into(),
-            access: Access::Read(vec![p.to_path_buf()]),
-            subject: None,
-        };
+        let call = Call { tool: "Read".into(), access: Access::Read(vec![p.to_path_buf()]), subject: None };
         let at = self.0.policy.places();
-        self.0
-            .policy
-            .loaded
-            .rules
-            .iter()
-            .any(|(k, r)| *k == Kind::Deny && rules::matches(r, &call, &at, false))
+        self.0.policy.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && rules::matches(r, &call, &at, false))
     }
 
     /// Where a call's paths lead: those outside the tools' reach, and the
@@ -612,37 +437,22 @@ impl Gate {
 
     fn allowed(&self, call: &Call) -> bool {
         let at = self.0.policy.places();
-        let grants = self
-            .0
-            .grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let allow: Vec<&Rule> = self
-            .0
-            .policy
-            .loaded
-            .rules
-            .iter()
-            .filter(|(k, _)| *k == Kind::Allow)
-            .map(|(_, r)| r)
-            .chain(grants.iter())
-            .collect();
+        let grants = self.0.grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let allow: Vec<&Rule> = self.0.policy.loaded.rules.iter().filter(|(k, _)| *k == Kind::Allow).map(|(_, r)| r).chain(grants.iter()).collect();
         match &call.access {
             Access::Bash(cmd) => rules::bash_covered(&allow, cmd, &self.0.policy.cwd),
             Access::Read(ps) | Access::Edit(ps) | Access::Publish(ps) => {
-                !ps.is_empty()
-                    && ps.iter().all(|p| {
-                        let one = Call {
-                            access: match call.access {
-                                Access::Edit(_) => Access::Edit(vec![p.clone()]),
-                                Access::Publish(_) => Access::Publish(vec![p.clone()]),
-                                _ => Access::Read(vec![p.clone()]),
-                            },
-                            ..call.clone()
-                        };
-                        allow.iter().any(|r| rules::matches(r, &one, &at, true))
-                    })
+                !ps.is_empty() && ps.iter().all(|p| {
+                    let one = Call {
+                        access: match call.access {
+                            Access::Edit(_) => Access::Edit(vec![p.clone()]),
+                            Access::Publish(_) => Access::Publish(vec![p.clone()]),
+                            _ => Access::Read(vec![p.clone()]),
+                        },
+                        ..call.clone()
+                    };
+                    allow.iter().any(|r| rules::matches(r, &one, &at, true))
+                })
             }
             _ => allow.iter().any(|r| rules::matches(r, call, &at, true)),
         }
@@ -651,24 +461,13 @@ impl Gate {
     /// The evaluator itself (see the module's notes for the order).
     pub fn verdict(&self, call: &Call) -> Verdict {
         if self.0.mode == PermissionMode::Unhinged {
-            return Verdict::Allow(Opens {
-                outside: true,
-                fences: true,
-            });
+            return Verdict::Allow(Opens { outside: true, fences: true });
         }
         let p = &self.0.policy;
         let at = p.places();
         let what = summary(call);
-        if let Some((_, r)) = p
-            .loaded
-            .rules
-            .iter()
-            .find(|(k, r)| *k == Kind::Deny && rules::matches(r, call, &at, false))
-        {
-            return Verdict::Deny(format!(
-                "{what} is denied by the rule `{}` in {}. Do not look for another way to do it; say what you needed it for instead.",
-                r.text, r.source
-            ));
+        if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Deny && rules::matches(r, call, &at, false)) {
+            return Verdict::Deny(format!("{what} is denied by the rule `{}` in {}. Do not look for another way to do it; say what you needed it for instead.", r.text, r.source));
         }
         if call.access == Access::Free {
             return Verdict::Allow(Opens::default());
@@ -676,80 +475,40 @@ impl Gate {
         // gruntas's own session tools: no mode, plan's included, holds them,
         // but an ask rule does — in bypassPermissions too, as for any call.
         if call.access == Access::Session {
-            if let Some((_, r)) = p
-                .loaded
-                .rules
-                .iter()
-                .find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false))
-            {
-                return Verdict::Ask {
-                    reason: format!("the rule `{}` in {} asks first", r.text, r.source),
-                    remember: remember(call),
-                };
+            if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
+                return Verdict::Ask { reason: format!("the rule `{}` in {} asks first", r.text, r.source), remember: remember(call) };
             }
             return Verdict::Allow(Opens::default());
         }
         let mode = self.0.mode;
-        if mode == PermissionMode::Plan
-            && !matches!(
-                call.access,
-                Access::Read(_) | Access::Fetch(_) | Access::Skill(_)
-            )
-        {
-            return Verdict::Deny(format!(
-                "{what} is not run in plan mode, which reads and plans but changes nothing. Say what you would do instead; the person leaves plan mode to have it done."
-            ));
+        if mode == PermissionMode::Plan && !matches!(call.access, Access::Read(_) | Access::Fetch(_) | Access::Skill(_)) {
+            return Verdict::Deny(format!("{what} is not run in plan mode, which reads and plans but changes nothing. Say what you would do instead; the person leaves plan mode to have it done."));
         }
         let bypass = mode == PermissionMode::BypassPermissions;
         let (outside, fenced) = self.reach(call);
         if !bypass && let Some(why) = fenced {
-            return Verdict::Ask {
-                reason: why,
-                remember: Vec::new(),
-            };
+            return Verdict::Ask { reason: why, remember: Vec::new() };
         }
-        if let Some((_, r)) = p
-            .loaded
-            .rules
-            .iter()
-            .find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false))
-        {
-            return Verdict::Ask {
-                reason: format!("the rule `{}` in {} asks first", r.text, r.source),
-                remember: remember(call),
-            };
+        if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
+            return Verdict::Ask { reason: format!("the rule `{}` in {} asks first", r.text, r.source), remember: remember(call) };
         }
         // A command line whose program the shell computes, or that gruntas
         // cannot follow, cannot be held to a deny rule: where one applies,
         // it is asked about — in bypassPermissions too, and refused where
         // nobody can be asked.
         if let Access::Bash(cmd) = &call.access
-            && p.loaded
-                .rules
-                .iter()
-                .any(|(k, r)| *k == Kind::Deny && r.tool == "Bash")
+            && p.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && r.tool == "Bash")
             && rules::split(cmd).opaque
         {
             return Verdict::Ask { reason: "gruntas cannot tell which program it runs (a name the shell expands, a quote it cannot follow), so a deny rule could not hold it".into(), remember: Vec::new() };
         }
         if bypass {
-            return Verdict::Allow(Opens {
-                outside: true,
-                fences: true,
-            });
+            return Verdict::Allow(Opens { outside: true, fences: true });
         }
         if self.allowed(call) {
-            return Verdict::Allow(Opens {
-                outside: !outside.is_empty(),
-                fences: false,
-            });
+            return Verdict::Allow(Opens { outside: !outside.is_empty(), fences: false });
         }
-        let out = |ps: &[PathBuf]| {
-            ps.iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let out = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
         let reason = match &call.access {
             Access::Read(_) if outside.is_empty() => return Verdict::Allow(Opens::default()),
             Access::Read(_) => format!("it reads outside the working directory {} ({})", p.cwd.display(), out(&outside)),
@@ -766,10 +525,7 @@ impl Gate {
             Access::Skill(_) => return Verdict::Allow(Opens::default()),
             Access::Free | Access::Other | Access::Session => format!("no allow rule covers {}", call.tool),
         };
-        Verdict::Ask {
-            reason,
-            remember: remember(call),
-        }
+        Verdict::Ask { reason, remember: remember(call) }
     }
 
     /// Judges a call and, when it is asked about, asks: through the host's
@@ -777,23 +533,14 @@ impl Gate {
     /// allow it. `tool` and `input` are the call as the model made it, for
     /// the person to see. Returns what the allowed call may reach, or the
     /// refusal the model reads.
-    pub async fn check(
-        &self,
-        call: &Call,
-        tool: &str,
-        input: &Value,
-        events: &Events,
-        cancel: &watch::Receiver<bool>,
-    ) -> Result<Opens, String> {
+    pub async fn check(&self, call: &Call, tool: &str, input: &Value, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Opens, String> {
         let (reason, remember) = match self.verdict(call) {
             Verdict::Allow(o) => return Ok(o),
             Verdict::Deny(m) => return Err(m),
             Verdict::Ask { reason, remember } => (reason, remember),
         };
         let what = summary(call);
-        let Some(approvals) = &self.0.approvals else {
-            return Err(self.nobody_to_ask(call, &what, &reason, &remember));
-        };
+        let Some(approvals) = &self.0.approvals else { return Err(self.nobody_to_ask(call, &what, &reason, &remember)) };
         let request_id = gruntas_store::new_id();
         let answer = approvals.wait(&request_id, &self.0.session_id);
         let req = ApprovalRequest {
@@ -814,18 +561,11 @@ impl Gate {
             _ = crate::engine::cancelled(&mut cancel) => ApprovalDecision::Deny,
         };
         approvals.forget(&request_id);
-        let _ = events
-            .send(EngineEvent::ApprovalResolved {
-                request_id,
-                decision,
-            })
-            .await;
+        let _ = events.send(EngineEvent::ApprovalResolved { request_id, decision }).await;
         let grant = |rules: &[String]| {
             let mut g = self.0.grants.lock().unwrap_or_else(|e| e.into_inner());
             for r in rules {
-                if let Ok(rule) =
-                    rules::parse(r, "a grant for this session", &self.0.policy.loaded.root)
-                {
+                if let Ok(rule) = rules::parse(r, "a grant for this session", &self.0.policy.loaded.root) {
                     g.push(rule);
                 }
             }
@@ -843,21 +583,10 @@ impl Gate {
                     let _ = settings::remember(file, &self.0.policy.loaded.root, &remember);
                 }
             }
-            ApprovalDecision::Deny if *cancel.borrow() => {
-                return Err(format!(
-                    "{what} was not run: it was stopped while it waited for approval — its turn interrupted, or the agent asking stopped"
-                ));
-            }
-            ApprovalDecision::Deny => {
-                return Err(format!(
-                    "the person declined {what}. Do not try another way around it; ask what they would like instead."
-                ));
-            }
+            ApprovalDecision::Deny if *cancel.borrow() => return Err(format!("{what} was not run: it was stopped while it waited for approval — its turn interrupted, or the agent asking stopped")),
+            ApprovalDecision::Deny => return Err(format!("the person declined {what}. Do not try another way around it; ask what they would like instead.")),
         }
-        Ok(Opens {
-            outside: true,
-            fences: true,
-        })
+        Ok(Opens { outside: true, fences: true })
     }
 
     /// Whether a person can be asked: a client that answers is attached.
@@ -870,17 +599,8 @@ impl Gate {
     /// asking which way to go, not a call to allow. The refusal the model
     /// reads when nobody can answer, the person declines, or the turn is
     /// interrupted.
-    pub async fn ask(
-        &self,
-        tool: &str,
-        input: &Value,
-        questions: Vec<Question>,
-        events: &Events,
-        cancel: &watch::Receiver<bool>,
-    ) -> Result<Vec<QuestionAnswer>, String> {
-        let Some(approvals) = &self.0.approvals else {
-            return Err(NOBODY_TO_ASK.into());
-        };
+    pub async fn ask(&self, tool: &str, input: &Value, questions: Vec<Question>, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Vec<QuestionAnswer>, String> {
+        let Some(approvals) = &self.0.approvals else { return Err(NOBODY_TO_ASK.into()) };
         let request_id = gruntas_store::new_id();
         let answer = approvals.wait(&request_id, &self.0.session_id);
         let summary = match questions.as_slice() {
@@ -907,12 +627,7 @@ impl Gate {
         };
         approvals.forget(&request_id);
         let decision = reply.as_ref().map_or(ApprovalDecision::Deny, |(d, _)| *d);
-        let _ = events
-            .send(EngineEvent::ApprovalResolved {
-                request_id,
-                decision,
-            })
-            .await;
+        let _ = events.send(EngineEvent::ApprovalResolved { request_id, decision }).await;
         match reply {
             _ if *cancel.borrow() => Err("it was stopped before the person answered — its turn interrupted, or the agent asking stopped".into()),
             None => Err(NOBODY_TO_ASK.into()),
@@ -927,61 +642,34 @@ impl Gate {
         // A session tool is asked about only by an ask rule, which no allow
         // rule and no mode but unhinged gets past.
         if call.access == Access::Session {
-            return format!(
-                "{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. Run it where someone can answer (bare `gruntas`), remove what asks, or rerun with `--permission-mode unhinged`."
-            );
+            return format!("{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. Run it where someone can answer (bare `gruntas`), remove what asks, or rerun with `--permission-mode unhinged`.");
         }
         // What bypassPermissions would still ask about — an ask rule, a line
         // a deny rule could not see into — only unhinged runs.
-        let past_bypass = matches!(
-            self.in_mode(PermissionMode::BypassPermissions)
-                .verdict(call),
-            Verdict::Ask { .. }
-        );
+        let past_bypass = matches!(self.in_mode(PermissionMode::BypassPermissions).verdict(call), Verdict::Ask { .. });
         let at = self.0.policy.places();
-        let untrusted = self
-            .0
-            .policy
-            .loaded
-            .ignored_allow
-            .iter()
-            .find(|r| rules::matches(r, call, &at, true));
+        let untrusted = self.0.policy.loaded.ignored_allow.iter().find(|r| rules::matches(r, call, &at, true));
         let (outside, fenced) = self.reach(call);
         let mode = match &call.access {
             _ if past_bypass => "unhinged",
-            Access::Edit(_) | Access::Publish(_) if outside.is_empty() && fenced.is_none() => {
-                "acceptEdits"
-            }
+            Access::Edit(_) | Access::Publish(_) if outside.is_empty() && fenced.is_none() => "acceptEdits",
             _ => "bypassPermissions",
         };
         // No allow rule gets past what only unhinged runs.
         let rule = remember.first().filter(|_| !past_bypass).map(|r| format!("an allow rule such as `{r}` in `permissions.allow` of .claude/settings.json or gruntas's config.json, or ")).unwrap_or_default();
         let hint = match untrusted.filter(|_| !past_bypass) {
-            Some(r) => format!(
-                " ({} allows it with `{}`, but a repository's own allow rules apply only once it is trusted — run `gruntas trust` in that repository, or pass --trust.)",
-                r.source, r.text
-            ),
+            Some(r) => format!(" ({} allows it with `{}`, but a repository's own allow rules apply only once it is trusted — run `gruntas trust` in that repository, or pass --trust.)", r.source, r.text),
             None => String::new(),
         };
-        format!(
-            "{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. It is allowed by {rule}rerunning with `--permission-mode {mode}`.{hint}"
-        )
+        format!("{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. It is allowed by {rule}rerunning with `--permission-mode {mode}`.{hint}")
     }
 }
 
 /// A call judged by the mode alone, as a result: what the backends' unit
 /// tests check their mapping against.
 #[cfg(test)]
-pub(crate) fn judge(
-    mode: PermissionMode,
-    call: Result<Call, String>,
-    cwd: &Path,
-    protected: &[PathBuf],
-) -> Result<(), String> {
-    match Gate::modes_only(cwd, mode)
-        .protecting(protected.to_vec())
-        .verdict(&call?)
-    {
+pub(crate) fn judge(mode: PermissionMode, call: Result<Call, String>, cwd: &Path, protected: &[PathBuf]) -> Result<(), String> {
+    match Gate::modes_only(cwd, mode).protecting(protected.to_vec()).verdict(&call?) {
         Verdict::Allow(_) => Ok(()),
         Verdict::Deny(m) => Err(m),
         Verdict::Ask { reason, .. } => Err(format!("asked: {reason}")),

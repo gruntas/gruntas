@@ -18,7 +18,7 @@ pub mod tempfile;
 pub mod types;
 
 pub use client::Client;
-pub use error::{Error, fail, private_needs_key};
+pub use error::{fail, private_needs_key, Error};
 pub use types::*;
 
 /// The production registries, each with the hosted relay on its domain:
@@ -26,10 +26,7 @@ pub use types::*;
 /// the rename default to and which serve in parallel until at least
 /// 2027-01-20. Either counts as
 /// production wherever that is decided.
-const PRODUCTION: [(&str, &str); 2] = [
-    ("https://api.gruntas.com/v1", "wss://relay.gruntas.com"),
-    ("https://api.krowk.com/v1", "wss://relay.krowk.com"),
-];
+const PRODUCTION: [(&str, &str); 2] = [("https://api.gruntas.com/v1", "wss://relay.gruntas.com"), ("https://api.krowk.com/v1", "wss://relay.krowk.com")];
 
 /// Overridden by GRUNTAS_API_URL.
 pub const DEFAULT_BASE_URL: &str = PRODUCTION[0].0;
@@ -38,10 +35,7 @@ pub const DEFAULT_BASE_URL: &str = PRODUCTION[0].0;
 /// trailing slash aside); None for any other registry.
 pub fn hosted_relay(base_url: &str) -> Option<&'static str> {
     let url = base_url.trim_end_matches('/');
-    PRODUCTION
-        .iter()
-        .find(|(api, _)| *api == url)
-        .map(|(_, relay)| *relay)
+    PRODUCTION.iter().find(|(api, _)| *api == url).map(|(_, relay)| *relay)
 }
 /// Where the local stand-in registry listens, and what --dev points at.
 pub const DEV_BASE_URL: &str = "http://localhost:8787/v1";
@@ -88,10 +82,7 @@ fn relay_env_for(debug: bool, env_name: &str, base_url: &str) -> &'static str {
 
 /// The spellings people type into an environment variable.
 pub fn truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+    matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
 #[cfg(test)]
@@ -104,41 +95,16 @@ mod relay_env_tests {
     #[test]
     fn r_relay_1_only_a_release_build_on_the_production_registry_joins_as_production() {
         assert_eq!(relay_env_for(false, "", DEFAULT_BASE_URL), "production");
-        assert_eq!(
-            relay_env_for(false, "production", "https://api.gruntas.com/v1/"),
-            "production"
-        );
-        assert_eq!(
-            relay_env_for(false, "", "https://api.krowk.com/v1"),
-            "production"
-        );
+        assert_eq!(relay_env_for(false, "production", "https://api.gruntas.com/v1/"), "production");
+        assert_eq!(relay_env_for(false, "", "https://api.krowk.com/v1"), "production");
         assert_eq!(relay_env_for(true, "", DEFAULT_BASE_URL), "development");
-        assert_eq!(
-            relay_env_for(false, "development", DEFAULT_BASE_URL),
-            "development"
-        );
-        assert_eq!(
-            relay_env_for(false, " Development ", DEFAULT_BASE_URL),
-            "development"
-        );
+        assert_eq!(relay_env_for(false, "development", DEFAULT_BASE_URL), "development");
+        assert_eq!(relay_env_for(false, " Development ", DEFAULT_BASE_URL), "development");
         assert_eq!(relay_env_for(false, "", DEV_BASE_URL), "development");
-        assert_eq!(
-            relay_env_for(false, "", "https://api.gruntas.com.evil.example/v1"),
-            "development"
-        );
-        assert_eq!(
-            relay_env_for(false, "", "https://api.krowk.com.evil.example/v1"),
-            "development"
-        );
+        assert_eq!(relay_env_for(false, "", "https://api.gruntas.com.evil.example/v1"), "development");
+        assert_eq!(relay_env_for(false, "", "https://api.krowk.com.evil.example/v1"), "development");
         let none = |_: &str| String::new();
-        assert_eq!(
-            relay_env(DEFAULT_BASE_URL, &none),
-            if cfg!(debug_assertions) {
-                "development"
-            } else {
-                "production"
-            }
-        );
+        assert_eq!(relay_env(DEFAULT_BASE_URL, &none), if cfg!(debug_assertions) { "development" } else { "production" });
     }
 
     /// D7: the gruntas registry is the default, and each production
@@ -146,18 +112,9 @@ mod relay_env_tests {
     #[test]
     fn each_production_registry_has_the_hosted_relay_on_its_domain() {
         assert_eq!(DEFAULT_BASE_URL, "https://api.gruntas.com/v1");
-        assert_eq!(
-            hosted_relay("https://api.gruntas.com/v1/"),
-            Some("wss://relay.gruntas.com")
-        );
-        assert_eq!(
-            hosted_relay("https://api.krowk.com/v1"),
-            Some("wss://relay.krowk.com")
-        );
+        assert_eq!(hosted_relay("https://api.gruntas.com/v1/"), Some("wss://relay.gruntas.com"));
+        assert_eq!(hosted_relay("https://api.krowk.com/v1"), Some("wss://relay.krowk.com"));
         assert_eq!(hosted_relay(DEV_BASE_URL), None);
-        assert_eq!(
-            hosted_relay("https://api.gruntas.com.evil.example/v1"),
-            None
-        );
+        assert_eq!(hosted_relay("https://api.gruntas.com.evil.example/v1"), None);
     }
 }

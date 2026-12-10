@@ -34,8 +34,8 @@
 //! columns are derived from it — so running it again changes nothing, and a
 //! transcript imported after the ledger turns its row observed on the next run.
 
-use crate::{StoreError, other};
-use rusqlite::{Connection, params};
+use crate::{other, StoreError};
+use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -64,9 +64,7 @@ const FINGERPRINT: &str = "COALESCE(json_extract(m.usage, '$.input_tokens'), jso
 /// Gives every ledger message its turn and marks each turn duplicate,
 /// observed or unobserved, in one transaction.
 pub fn reconcile_ledger(conn: &Connection) -> Result<Reconciled, StoreError> {
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| other("reconcile ledger", e))?;
+    let tx = conn.unchecked_transaction().map_err(|e| other("reconcile ledger", e))?;
     let now = crate::now_ms();
     // One turn per message, at the message's seq, created once.
     let missing: Vec<(String, i64)> = tx
@@ -115,18 +113,10 @@ pub fn reconcile_ledger(conn: &Connection) -> Result<Reconciled, StoreError> {
             ))
             .map_err(|e| other("reconcile ledger: read transcripts", e))?;
         let found = st
-            .query_map([LEDGER_HARNESS], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
-            })
+            .query_map([LEDGER_HARNESS], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)))
             .map_err(|e| other("reconcile ledger: read transcripts", e))?;
         for f in found {
-            if let (model, Some(input), Some(output)) =
-                f.map_err(|e| other("reconcile ledger: read transcripts", e))?
-            {
+            if let (model, Some(input), Some(output)) = f.map_err(|e| other("reconcile ledger: read transcripts", e))? {
                 *local.entry((model, input, output)).or_default() += 1;
             }
         }
@@ -144,10 +134,7 @@ pub fn reconcile_ledger(conn: &Connection) -> Result<Reconciled, StoreError> {
         let result = if !executions.insert((provider, foreign_id)) {
             out.duplicate += 1;
             zero(STATUS_DUPLICATE, &turn_id)
-        } else if let Some(n) = local
-            .get_mut(&(model, u.input, u.output))
-            .filter(|n| **n > 0)
-        {
+        } else if let Some(n) = local.get_mut(&(model, u.input, u.output)).filter(|n| **n > 0) {
             *n -= 1;
             out.observed += 1;
             zero(STATUS_OBSERVED, &turn_id)
@@ -188,10 +175,7 @@ impl LedgerUsage {
             reasoning: n("reasoning_tokens"),
             cache_read: n("cache_read_tokens"),
             cache_write: n("cache_write_tokens"),
-            cost_usd: v
-                .get("cost_usd")
-                .and_then(Value::as_f64)
-                .filter(|c| c.is_finite() && *c >= 0.0),
+            cost_usd: v.get("cost_usd").and_then(Value::as_f64).filter(|c| c.is_finite() && *c >= 0.0),
         }
     }
 
@@ -238,23 +222,9 @@ mod tests {
             })
             .collect();
         Thread {
-            worktree: Worktree {
-                path: "/ledger".into(),
-                vcs: "none".into(),
-                ..Worktree::default()
-            },
-            session: Session {
-                title: "ledger".into(),
-                harness: LEDGER_HARNESS.into(),
-                provider: "opencode".into(),
-                ..Session::default()
-            },
-            binding: Binding {
-                provider: LEDGER_HARNESS.into(),
-                harness: LEDGER_HARNESS.into(),
-                foreign_session_id: file.into(),
-                ..Binding::default()
-            },
+            worktree: Worktree { path: "/ledger".into(), vcs: "none".into(), ..Worktree::default() },
+            session: Session { title: "ledger".into(), harness: LEDGER_HARNESS.into(), provider: "opencode".into(), ..Session::default() },
+            binding: Binding { provider: LEDGER_HARNESS.into(), harness: LEDGER_HARNESS.into(), foreign_session_id: file.into(), ..Binding::default() },
             messages,
             ..Thread::default()
         }
@@ -262,22 +232,9 @@ mod tests {
 
     fn transcript(model: &str, usage: &str) -> Thread {
         Thread {
-            worktree: Worktree {
-                path: "/repo".into(),
-                ..Worktree::default()
-            },
-            session: Session {
-                title: "local".into(),
-                harness: "opencode".into(),
-                provider: "opencode".into(),
-                ..Session::default()
-            },
-            binding: Binding {
-                provider: "opencode".into(),
-                harness: "opencode".into(),
-                foreign_session_id: "ses_1".into(),
-                ..Binding::default()
-            },
+            worktree: Worktree { path: "/repo".into(), ..Worktree::default() },
+            session: Session { title: "local".into(), harness: "opencode".into(), provider: "opencode".into(), ..Session::default() },
+            binding: Binding { provider: "opencode".into(), harness: "opencode".into(), foreign_session_id: "ses_1".into(), ..Binding::default() },
             turns: vec![Turn::default()],
             messages: vec![Message {
                 role: Role::Assistant,
@@ -309,47 +266,22 @@ mod tests {
         let conn = open(&env).unwrap();
         let rows = [
             ("gen_seen", "qwen3.5-plus", usage(84, 1379, 1362, None)),
-            (
-                "gen_ghost",
-                "qwen3.5-plus",
-                usage(84, 3422, 3405, Some(0.0041)),
-            ),
+            ("gen_ghost", "qwen3.5-plus", usage(84, 3422, 3405, Some(0.0041))),
         ];
         let w = Writer::new(&conn);
         w.ingest(&ledger("zen", &rows)).unwrap();
         // opencode keeps reasoning beside output: 17 + 1362 is the 1379 billed.
-        w.ingest(&transcript(
-            "qwen3.5-plus",
-            r#"{"input":84,"output":17,"reasoning":1362,"cache":{"read":0,"write":0}}"#,
-        ))
-        .unwrap();
+        w.ingest(&transcript("qwen3.5-plus", r#"{"input":84,"output":17,"reasoning":1362,"cache":{"read":0,"write":0}}"#)).unwrap();
 
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 1,
-                unobserved: 1,
-                duplicate: 0
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 1, unobserved: 1, duplicate: 0 });
         assert_eq!(
             statuses(&conn),
-            vec![
-                ("observed".into(), 0, 0, None),
-                ("unobserved".into(), 17, 3405, Some(4100))
-            ],
+            vec![("observed".into(), 0, 0, None), ("unobserved".into(), 17, 3405, Some(4100))],
             "the ghost keeps its reasoning split and the provider's cost"
         );
         // Converges: a re-import and a second pass change nothing.
         w.ingest(&ledger("zen", &rows)).unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 1,
-                unobserved: 1,
-                duplicate: 0
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 1, unobserved: 1, duplicate: 0 });
         assert_eq!(statuses(&conn)[1].0, "unobserved");
     }
 
@@ -359,42 +291,14 @@ mod tests {
         let env = home.env();
         let conn = open(&env).unwrap();
         let w = Writer::new(&conn);
-        let rows = [
-            ("a", "m", usage(10, 20, 0, None)),
-            ("b", "m", usage(10, 20, 0, None)),
-        ];
+        let rows = [("a", "m", usage(10, 20, 0, None)), ("b", "m", usage(10, 20, 0, None))];
         w.ingest(&ledger("zen", &rows)).unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 0,
-                unobserved: 2,
-                duplicate: 0
-            }
-        );
-        w.ingest(&transcript(
-            "m",
-            r#"{"input_tokens":10,"output_tokens":20}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 1,
-                unobserved: 1,
-                duplicate: 0
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 0, unobserved: 2, duplicate: 0 });
+        w.ingest(&transcript("m", r#"{"input_tokens":10,"output_tokens":20}"#)).unwrap();
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 1, unobserved: 1, duplicate: 0 });
         let st = statuses(&conn);
-        assert_eq!(
-            (st[0].0.as_str(), st[1].0.as_str()),
-            ("observed", "unobserved")
-        );
-        assert_eq!(
-            reconcile_ledger(&Connection::open_in_memory().unwrap()).map_err(|_| ()),
-            Err(()),
-            "no schema, no answer"
-        );
+        assert_eq!((st[0].0.as_str(), st[1].0.as_str()), ("observed", "unobserved"));
+        assert_eq!(reconcile_ledger(&Connection::open_in_memory().unwrap()).map_err(|_| ()), Err(()), "no schema, no answer");
     }
 
     #[test]
@@ -403,25 +307,13 @@ mod tests {
         let env = home.env();
         let conn = open(&env).unwrap();
         let w = Writer::new(&conn);
-        let (a, b, c) = (
-            ("a", "m", usage(1, 100, 0, Some(1.0))),
-            ("b", "m", usage(2, 200, 0, Some(2.0))),
-            ("c", "m", usage(3, 300, 0, Some(3.0))),
-        );
+        let (a, b, c) = (("a", "m", usage(1, 100, 0, Some(1.0))), ("b", "m", usage(2, 200, 0, Some(2.0))), ("c", "m", usage(3, 300, 0, Some(3.0))));
         w.ingest(&ledger("zen", &[a.clone(), b.clone()])).unwrap();
         reconcile_ledger(&conn).unwrap();
         // A row prepended and the file truncated to it and a: nothing moves.
-        w.ingest(&ledger("zen", &[c.clone(), a.clone(), b.clone()]))
-            .unwrap();
+        w.ingest(&ledger("zen", &[c.clone(), a.clone(), b.clone()])).unwrap();
         w.ingest(&ledger("zen", &[c.clone(), a.clone()])).unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 0,
-                unobserved: 3,
-                duplicate: 0
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 0, unobserved: 3, duplicate: 0 });
         let costs: Vec<(String, Option<i64>)> = conn
             .prepare("SELECT m.foreign_id, t.cost_usd_micros FROM message m JOIN turn t ON t.id = m.turn_id ORDER BY m.seq")
             .unwrap()
@@ -429,24 +321,10 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(
-            costs,
-            vec![
-                ("a".into(), Some(1_000_000)),
-                ("b".into(), Some(2_000_000)),
-                ("c".into(), Some(3_000_000))
-            ]
-        );
+        assert_eq!(costs, vec![("a".into(), Some(1_000_000)), ("b".into(), Some(2_000_000)), ("c".into(), Some(3_000_000))]);
         // The same executions in a second file are the same executions.
         w.ingest(&ledger("zen-copy", &[a, c])).unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 0,
-                unobserved: 3,
-                duplicate: 2
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 0, unobserved: 3, duplicate: 2 });
     }
 
     #[test]
@@ -455,10 +333,7 @@ mod tests {
         let env = home.env();
         let conn = open(&env).unwrap();
         let w = Writer::new(&conn);
-        let rows = [
-            ("a", "m", usage(10, 20, 0, None)),
-            ("b", "m", usage(10, 20, 0, None)),
-        ];
+        let rows = [("a", "m", usage(10, 20, 0, None)), ("b", "m", usage(10, 20, 0, None))];
         w.ingest(&ledger("zen", &rows)).unwrap();
         let mut th = transcript("m", r#"{"input_tokens":10,"output_tokens":20}"#);
         let line = th.messages[0].clone();
@@ -474,13 +349,6 @@ mod tests {
             })
             .collect();
         w.ingest(&th).unwrap();
-        assert_eq!(
-            reconcile_ledger(&conn).unwrap(),
-            Reconciled {
-                observed: 1,
-                unobserved: 1,
-                duplicate: 0
-            }
-        );
+        assert_eq!(reconcile_ledger(&conn).unwrap(), Reconciled { observed: 1, unobserved: 1, duplicate: 0 });
     }
 }

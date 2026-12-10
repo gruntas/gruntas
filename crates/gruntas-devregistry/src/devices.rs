@@ -32,8 +32,8 @@ use crate::http::{Req, Resp};
 use crate::json::Value;
 use crate::store::{App, hex, person_for, rfc3339_nano, sha256_hex};
 use crate::sync::{SyncStore, burst, caller, check_signature, gate, signature_headers, unhex};
-use gruntas_client::device_chain::{Action, Chain, Entry, Kind, SignedEntry};
 use jiff::Timestamp;
+use gruntas_client::device_chain::{Action, Chain, Entry, Kind, SignedEntry};
 
 /// DeviceList::WRAP_BYTES: the client fixes the formats, the registry
 /// bounds them.
@@ -101,24 +101,13 @@ pub struct Person {
 
 impl Default for Person {
     fn default() -> Person {
-        Person {
-            epoch: 1,
-            entries: Vec::new(),
-            generations: Vec::new(),
-            wraps: Vec::new(),
-            devices: Vec::new(),
-        }
+        Person { epoch: 1, entries: Vec::new(), generations: Vec::new(), wraps: Vec::new(), devices: Vec::new() }
     }
 }
 
 impl Person {
     fn signed(&self) -> Result<Vec<SignedEntry>, Resp> {
-        self.entries
-            .iter()
-            .map(|e| {
-                SignedEntry::from_parts(e.bytes.clone(), &e.signatures).map_err(|e| refused(&e.0))
-            })
-            .collect()
+        self.entries.iter().map(|e| SignedEntry::from_parts(e.bytes.clone(), &e.signatures).map_err(|e| refused(&e.0))).collect()
     }
 
     /// The chain held here, verified from seq 0 as a fresh machine would
@@ -128,9 +117,7 @@ impl Person {
         if entries.is_empty() {
             return Ok(None);
         }
-        Chain::verify(&entries, None)
-            .map(Some)
-            .map_err(|e| refused(&e.0))
+        Chain::verify(&entries, None).map(Some).map_err(|e| refused(&e.0))
     }
 
     pub fn device(&self, id: &str) -> Option<&Listed> {
@@ -158,29 +145,14 @@ pub fn caller_of(s: &SyncStore, req: &Req) -> Result<Caller, Resp> {
         return Err(crate::errors::unauthorized());
     }
     gate(req)?;
-    Ok(Caller {
-        person: person_for(&token),
-        key,
-    })
+    Ok(Caller { person: person_for(&token), key })
 }
 
 /// A device a call is signed by or names, removed from the list or revoked
 /// from the dashboard (Device#refuse_if_revoked!).
 pub fn revoked(d: &Listed) -> Resp {
-    let how = if d.removed_seq.is_some() {
-        "removed from"
-    } else {
-        "revoked on"
-    };
-    error(
-        403,
-        "device_revoked",
-        &format!(
-            "device {} was {how} your device list and can no longer act",
-            d.id
-        ),
-        None,
-    )
+    let how = if d.removed_seq.is_some() { "removed from" } else { "revoked on" };
+    error(403, "device_revoked", &format!("device {} was {how} your device list and can no longer act", d.id), None)
 }
 
 pub fn refuse_if_revoked(d: &Listed) -> Result<(), Resp> {
@@ -190,37 +162,16 @@ pub fn refuse_if_revoked(d: &Listed) -> Result<(), Resp> {
 /// The key's own device, gone from the list or revoked
 /// (Api::Sync#refuse_key_without_an_active_device).
 fn key_device_revoked() -> Resp {
-    error(
-        403,
-        "device_revoked",
-        "the device this key speaks for was revoked or removed — sign in again on a device on your list",
-        None,
-    )
+    error(403, "device_revoked", "the device this key speaks for was revoked or removed — sign in again on a device on your list", None)
 }
 
 /// The device a signed call is signed by: on the person's list, not removed
 /// or revoked, its signature good, and the key's own device — binding a key
 /// that speaks for none yet to it.
-pub fn signed_device(
-    s: &mut SyncStore,
-    req: &Req,
-    caller: &Caller,
-    body: &[u8],
-) -> Result<String, Resp> {
+pub fn signed_device(s: &mut SyncStore, req: &Req, caller: &Caller, body: &[u8]) -> Result<String, Resp> {
     let (device, at, signature) = signature_headers(req)?;
-    let person = s
-        .people
-        .get(&caller.person)
-        .filter(|p| !p.entries.is_empty())
-        .ok_or_else(no_device_list)?;
-    let listed = person.device(&device).cloned().ok_or_else(|| {
-        error(
-            401,
-            "signature_invalid",
-            &format!("device {device} has no signing key on record to check this request against"),
-            None,
-        )
-    })?;
+    let person = s.people.get(&caller.person).filter(|p| !p.entries.is_empty()).ok_or_else(no_device_list)?;
+    let listed = person.device(&device).cloned().ok_or_else(|| error(401, "signature_invalid", &format!("device {device} has no signing key on record to check this request against"), None))?;
     check_signature(s, req, &device, &at, &signature, &listed.signing_key, body)?;
     refuse_if_revoked(&listed)?;
     // The recovery kit posts from whichever machine holds its words, on
@@ -229,12 +180,7 @@ pub fn signed_device(
         && *bound != device
         && listed.kind != "recovery"
     {
-        return Err(error(
-            403,
-            "device_mismatch",
-            &format!("this key speaks for device {bound}, not {device}"),
-            None,
-        ));
+        return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound}, not {device}"), None));
     }
     Ok(device)
 }
@@ -244,12 +190,7 @@ pub fn signed_device(
 /// (Api::Sync#refuse_key_without_an_active_device).
 pub fn key_device(s: &SyncStore, caller: &Caller) -> Result<String, Resp> {
     let Some(bound) = s.bindings.get(&caller.key) else {
-        return Err(error(
-            403,
-            "key_has_no_device",
-            "this key speaks for no device yet — set sync up with `gruntas sync init`, or join with `gruntas sync join`",
-            None,
-        ));
+        return Err(error(403, "key_has_no_device", "this key speaks for no device yet — set sync up with `gruntas sync init`, or join with `gruntas sync join`", None));
     };
     match s.people.get(&caller.person).and_then(|p| p.device(bound)) {
         Some(d) if d.active() => Ok(bound.clone()),
@@ -269,10 +210,7 @@ pub fn claim(app: &App, req: &mut Req) -> Resp {
         let device = signed_device(&mut s.sync, req, &who, &body)?;
         s.sync.bindings.insert(who.key.clone(), device.clone());
         let key_id = format!("key_{}", &who.key[..8]);
-        Ok(Resp::json(
-            200,
-            &Json::map([("key_id", Json::str(key_id)), ("device", Json::str(device))]),
-        ))
+        Ok(Resp::json(200, &Json::map([("key_id", Json::str(key_id)), ("device", Json::str(device))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -301,14 +239,7 @@ pub fn presence(app: &App, req: &mut Req) -> Resp {
         let bound = key_device(&s.sync, &who)?;
         let device = signed_device(&mut s.sync, req, &who, &body)?;
         if device != bound {
-            return Err(error(
-                403,
-                "device_mismatch",
-                &format!(
-                    "this key speaks for device {bound} but the request is signed by device {device}"
-                ),
-                None,
-            ));
+            return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound} but the request is signed by device {device}"), None));
         }
         burst(&mut s.sync, &caller(req), "presences", now)?;
         if req.method == "DELETE" {
@@ -317,47 +248,22 @@ pub fn presence(app: &App, req: &mut Req) -> Resp {
         }
         // From the body only, never the query string.
         let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
-        let given = v
-            .get("presence")
-            .map(|m| m.value.clone())
-            .filter(|v| matches!(v, Value::Obj(_)))
-            .unwrap_or(Value::Null);
+        let given = v.get("presence").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
         let f = given.fields();
         // A string of hex, not a number that happens to read as one; blob
         // refuses the empty one.
         let sealed = match f.get_value("sealed") {
-            Some(Value::Str(h)) => {
-                crate::sync::blob("sealed", h, None, Some(PRESENCE_SEALED_BYTES))?
-            }
+            Some(Value::Str(h)) => crate::sync::blob("sealed", h, None, Some(PRESENCE_SEALED_BYTES))?,
             _ => return Err(invalid("sealed", "must be hex")),
         };
         let expires_at = now + crate::sync::ttl_within(&f, DEFAULT_PRESENCE_TTL, PRESENCE_TTL)?;
         let created_at = s.sync.presences.get(&device).map_or(now, |p| p.created_at);
-        s.sync.presences.insert(
-            device.clone(),
-            crate::sync::Presence {
-                sealed,
-                created_at,
-                updated_at: now,
-                expires_at,
-            },
-        );
-        let answer = Json::map([
-            ("device", Json::str(&device)),
-            ("expires_at", Json::str(rfc3339_nano(expires_at))),
-            ("updated_at", Json::str(rfc3339_nano(now))),
-        ]);
+        s.sync.presences.insert(device.clone(), crate::sync::Presence { sealed, created_at, updated_at: now, expires_at });
+        let answer = Json::map([("device", Json::str(&device)), ("expires_at", Json::str(rfc3339_nano(expires_at))), ("updated_at", Json::str(rfc3339_nano(now)))]);
         // The commands waiting for the host ride along (R-HOST-4).
         let commands = crate::commands::waiting(&s.sync, &device, now);
         let requests = crate::pairing_requests::waiting(&s.sync, &who.person, now);
-        Ok(Resp::json(
-            200,
-            &Json::map([
-                ("presence", answer),
-                ("pairing_requests", requests),
-                ("commands", commands),
-            ]),
-        ))
+        Ok(Resp::json(200, &Json::map([("presence", answer), ("pairing_requests", requests), ("commands", commands)])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -373,12 +279,7 @@ pub fn presences(app: &App, req: &Req) -> Resp {
         let who = caller_of(&s.sync, req)?;
         key_device(&s.sync, &who)?;
         let person = s.sync.people.get(&who.person).cloned().unwrap_or_default();
-        let mut listed: Vec<(&String, &crate::sync::Presence)> = person
-            .devices
-            .iter()
-            .filter(|d| d.active())
-            .filter_map(|d| s.sync.presences.get_key_value(&d.id))
-            .collect();
+        let mut listed: Vec<(&String, &crate::sync::Presence)> = person.devices.iter().filter(|d| d.active()).filter_map(|d| s.sync.presences.get_key_value(&d.id)).collect();
         // In the order they were first published, as the registry lists them.
         listed.sort_by_key(|(d, p)| (p.created_at, (*d).clone()));
         let listed = listed
@@ -393,10 +294,7 @@ pub fn presences(app: &App, req: &Req) -> Resp {
                 ])
             })
             .collect();
-        Ok(Resp::json(
-            200,
-            &Json::map([("presences", Json::Arr(listed))]),
-        ))
+        Ok(Resp::json(200, &Json::map([("presences", Json::Arr(listed))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -425,17 +323,11 @@ pub fn presences_seen(app: &App) -> Resp {
 }
 
 pub fn no_device_list() -> Resp {
-    error(
-        409,
-        "no_device_list",
-        "you have no device list yet — set sync up with `gruntas sync init`",
-        None,
-    )
+    error(409, "no_device_list", "you have no device list yet — set sync up with `gruntas sync init`", None)
 }
 
 fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
-    req.read_body(1 << 20)
-        .map_err(|_| error(400, "bad_request", "the body could not be read", None))
+    req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
 /// GET /v1/users/:user_id/devices: the chain from `after` on, exactly as
@@ -448,33 +340,14 @@ pub fn show(app: &App, req: &Req) -> Resp {
         let caller = caller_of(&s.sync, req)?;
         let after = match req.query_get("after").as_str() {
             "" => -1,
-            a => a
-                .parse::<i64>()
-                .map_err(|_| invalid("after", "must be a seq"))?,
+            a => a.parse::<i64>().map_err(|_| invalid("after", "must be a seq"))?,
         };
-        let person = s
-            .sync
-            .people
-            .get(&caller.person)
-            .cloned()
-            .unwrap_or_default();
-        let page: Vec<&Stored> = person
-            .entries
-            .iter()
-            .filter(|e| e.seq as i64 > after)
-            .take(PAGE)
-            .collect();
+        let person = s.sync.people.get(&caller.person).cloned().unwrap_or_default();
+        let page: Vec<&Stored> = person.entries.iter().filter(|e| e.seq as i64 > after).take(PAGE).collect();
         let head = person.entries.last().map_or(Json::Null, |e| {
-            Json::map([
-                ("seq", Json::Int(e.seq as i64)),
-                ("hash", Json::str(sha256_hex(&e.bytes))),
-            ])
+            Json::map([("seq", Json::Int(e.seq as i64)), ("hash", Json::str(sha256_hex(&e.bytes)))])
         });
-        let next = if page.len() == PAGE {
-            page.last().map_or(Json::Null, |e| Json::Int(e.seq as i64))
-        } else {
-            Json::Null
-        };
+        let next = if page.len() == PAGE { page.last().map_or(Json::Null, |e| Json::Int(e.seq as i64)) } else { Json::Null };
         let entries = page
             .iter()
             .map(|e| {
@@ -489,16 +362,7 @@ pub fn show(app: &App, req: &Req) -> Resp {
             })
             .collect();
         let devices = person.devices.iter().map(serialize).collect();
-        Ok(Resp::json(
-            200,
-            &Json::map([
-                ("epoch", Json::Int(person.epoch as i64)),
-                ("entries", Json::Arr(entries)),
-                ("head", head),
-                ("next", next),
-                ("devices", Json::Arr(devices)),
-            ]),
-        ))
+        Ok(Resp::json(200, &Json::map([("epoch", Json::Int(person.epoch as i64)), ("entries", Json::Arr(entries)), ("head", head), ("next", next), ("devices", Json::Arr(devices))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -512,9 +376,7 @@ struct Post {
 }
 
 fn blob(field: &str, v: Option<&Value>, max: usize) -> Result<Vec<u8>, Resp> {
-    let Some(Value::Str(s)) = v else {
-        return Err(parameter_missing(field));
-    };
+    let Some(Value::Str(s)) = v else { return Err(parameter_missing(field)) };
     let b = unhex(s).ok_or_else(|| invalid(field, "must be hex"))?;
     if b.len() > max {
         return Err(invalid(field, &format!("must be at most {max} bytes")));
@@ -525,14 +387,7 @@ fn blob(field: &str, v: Option<&Value>, max: usize) -> Result<Vec<u8>, Resp> {
 fn wrap(field: &str, v: Option<&Value>) -> Result<Vec<u8>, Resp> {
     let b = blob(field, v, *WRAP_BYTES.end())?;
     if !WRAP_BYTES.contains(&b.len()) {
-        return Err(invalid(
-            field,
-            &format!(
-                "must be {} to {} bytes",
-                WRAP_BYTES.start(),
-                WRAP_BYTES.end()
-            ),
-        ));
+        return Err(invalid(field, &format!("must be {} to {} bytes", WRAP_BYTES.start(), WRAP_BYTES.end())));
     }
     Ok(b)
 }
@@ -547,50 +402,29 @@ fn list<'a>(field: &str, v: Option<&'a Value>) -> Result<&'a [Value], Resp> {
 
 fn post(body: &[u8]) -> Result<Post, Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
-    let list_value = v
-        .get("device_list")
-        .map(|m| m.value.clone())
-        .filter(|v| matches!(v, Value::Obj(_)))
-        .ok_or_else(|| parameter_missing("device_list"))?;
+    let list_value = v.get("device_list").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).ok_or_else(|| parameter_missing("device_list"))?;
     let field = |name: &str| list_value.get(name).map(|m| &m.value);
     let entries = list("entries", field("entries"))?
         .iter()
         .map(|e| {
             let bytes = blob("entry", e.get("entry").map(|m| &m.value), MAX_ENTRY_BYTES)?;
-            let signatures = blob(
-                "signatures",
-                e.get("signatures").map(|m| &m.value),
-                1 + 3 * 80,
-            )?;
+            let signatures = blob("signatures", e.get("signatures").map(|m| &m.value), 1 + 3 * 80)?;
             SignedEntry::from_parts(bytes, &signatures).map_err(|e| invalid("signatures", &e.0))
         })
         .collect::<Result<Vec<_>, Resp>>()?;
-    let links = list("links", field("links"))?
-        .iter()
-        .map(|l| wrap("links", Some(l)))
-        .collect::<Result<Vec<_>, Resp>>()?;
+    let links = list("links", field("links"))?.iter().map(|l| wrap("links", Some(l))).collect::<Result<Vec<_>, Resp>>()?;
     let mut wraps = Vec::new();
     for w in list("wraps", field("wraps"))? {
         let device = match w.get("device").map(|m| &m.value) {
-            Some(Value::Str(d)) if d.len() == 32 && d.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                d.to_ascii_lowercase()
-            }
+            Some(Value::Str(d)) if d.len() == 32 && d.bytes().all(|b| b.is_ascii_hexdigit()) => d.to_ascii_lowercase(),
             _ => return Err(invalid("device", "must be 32 hex characters")),
         };
         if wraps.iter().any(|(d, _)| *d == device) {
             return Err(invalid("wraps", "name each device once"));
         }
-        wraps.push((
-            device,
-            wrap("wrapped_key", w.get("wrapped_key").map(|m| &m.value))?,
-        ));
+        wraps.push((device, wrap("wrapped_key", w.get("wrapped_key").map(|m| &m.value))?));
     }
-    Ok(Post {
-        entries,
-        links,
-        wraps,
-        start_over: false,
-    })
+    Ok(Post { entries, links, wraps, start_over: false })
 }
 
 /// POST /v1/users/:user_id/devices for a person with no list yet: `gruntas
@@ -606,59 +440,23 @@ pub fn create(app: &App, req: &mut Req, start_over: bool) -> Resp {
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
         burst(&mut s.sync, &caller(req), "device_list_inits", now)?;
-        let p = Post {
-            start_over,
-            ..post(&body)?
-        };
-        let first = p.entries.first().ok_or_else(|| {
-            refused("sync init posts the list's first entry, adding the device setting sync up")
-        })?;
+        let p = Post { start_over, ..post(&body)? };
+        let first = p.entries.first().ok_or_else(|| refused("sync init posts the list's first entry, adding the device setting sync up"))?;
         let e = Entry::decode(&first.bytes).map_err(|e| refused(&e.0))?;
-        let device = e
-            .subjects
-            .iter()
-            .find(|s| s.kind == Kind::Device)
-            .filter(|_| e.seq == 0)
-            .ok_or_else(|| {
-                refused("sync init posts the list's first entry, adding the device setting sync up")
-            })?;
+        let device = e.subjects.iter().find(|s| s.kind == Kind::Device).filter(|_| e.seq == 0).ok_or_else(|| refused("sync init posts the list's first entry, adding the device setting sync up"))?;
         let (signer, at, signature) = signature_headers(req)?;
         let fingerprint = device.id().to_string();
-        check_signature(
-            &mut s.sync,
-            req,
-            &signer,
-            &at,
-            &signature,
-            &device.signing.0,
-            &body,
-        )?;
+        check_signature(&mut s.sync, req, &signer, &at, &signature, &device.signing.0, &body)?;
         if signer != fingerprint {
-            return Err(error(
-                403,
-                "device_mismatch",
-                &format!(
-                    "the list's first entry adds device {fingerprint} but the request is signed by {signer}"
-                ),
-                None,
-            ));
+            return Err(error(403, "device_mismatch", &format!("the list's first entry adds device {fingerprint} but the request is signed by {signer}"), None));
         }
         let written = append(&mut s.sync, &who, p, None, true, now)?;
         let epoch = s.sync.people[&who.person].epoch;
         drop(s);
         // A start over drops devices that may hold a state feed poll: wake it to be refused.
         app.woken.notify_all();
-        let seqs = written
-            .into_iter()
-            .map(|q| Json::map([("seq", Json::Int(q as i64))]))
-            .collect();
-        Ok(Resp::json(
-            201,
-            &Json::map([
-                ("epoch", Json::Int(epoch as i64)),
-                ("entries", Json::Arr(seqs)),
-            ]),
-        ))
+        let seqs = written.into_iter().map(|q| Json::map([("seq", Json::Int(q as i64))])).collect();
+        Ok(Resp::json(201, &Json::map([("epoch", Json::Int(epoch as i64)), ("entries", Json::Arr(seqs))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -674,25 +472,10 @@ pub fn post_devices(app: &App, req: &mut Req) -> Resp {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let starts = post(&body)
-        .ok()
-        .and_then(|p| p.entries.first().and_then(|e| Entry::decode(&e.bytes).ok()))
-        .is_some_and(|e| e.seq == 0);
+    let starts = post(&body).ok().and_then(|p| p.entries.first().and_then(|e| Entry::decode(&e.bytes).ok())).is_some_and(|e| e.seq == 0);
     let mut cursor = std::io::Cursor::new(body);
-    let mut inner = Req {
-        method: req.method.clone(),
-        path: req.path.clone(),
-        query: req.query.clone(),
-        headers: req.headers.clone(),
-        host: req.host.clone(),
-        remote: req.remote.clone(),
-        body: &mut cursor,
-    };
-    if starts {
-        create(app, &mut inner, false)
-    } else {
-        append_entries(app, &mut inner)
-    }
+    let mut inner = Req { method: req.method.clone(), path: req.path.clone(), query: req.query.clone(), headers: req.headers.clone(), host: req.host.clone(), remote: req.remote.clone(), body: &mut cursor };
+    if starts { create(app, &mut inner, false) } else { append_entries(app, &mut inner) }
 }
 
 fn append_entries(app: &App, req: &mut Req) -> Resp {
@@ -708,10 +491,7 @@ fn append_entries(app: &App, req: &mut Req) -> Resp {
         drop(s);
         // A device removed here may hold a state feed poll: wake it to be refused.
         app.woken.notify_all();
-        let seqs = written
-            .into_iter()
-            .map(|q| Json::map([("seq", Json::Int(q as i64))]))
-            .collect();
+        let seqs = written.into_iter().map(|q| Json::map([("seq", Json::Int(q as i64))])).collect();
         Ok(Resp::json(201, &Json::map([("entries", Json::Arr(seqs))])))
     };
     run().unwrap_or_else(|r| r)
@@ -727,24 +507,11 @@ fn kind_name(k: Kind) -> &'static str {
 
 /// DeviceList#append!, on a copy of the person that replaces theirs only if
 /// every check passes. Returns the seqs written.
-fn append(
-    s: &mut SyncStore,
-    caller: &Caller,
-    p: Post,
-    signer: Option<String>,
-    init: bool,
-    now: Timestamp,
-) -> Result<Vec<u64>, Resp> {
+fn append(s: &mut SyncStore, caller: &Caller, p: Post, signer: Option<String>, init: bool, now: Timestamp) -> Result<Vec<u64>, Resp> {
     if !(1..=MAX_ENTRIES_PER_POST).contains(&p.entries.len()) {
-        return Err(refused(&format!(
-            "a post carries 1 to {MAX_ENTRIES_PER_POST} entries"
-        )));
+        return Err(refused(&format!("a post carries 1 to {MAX_ENTRIES_PER_POST} entries")));
     }
-    let decoded = p
-        .entries
-        .iter()
-        .map(|e| Entry::decode(&e.bytes).map_err(|e| refused(&e.0)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let decoded = p.entries.iter().map(|e| Entry::decode(&e.bytes).map_err(|e| refused(&e.0))).collect::<Result<Vec<_>, _>>()?;
     let mut person = s.people.get(&caller.person).cloned().unwrap_or_default();
     // The devices whose keys go with them, and whether the key posting is
     // spared: only by a start-over, which it binds to the new list's first
@@ -753,32 +520,19 @@ fn append(
     let mut spare = false;
     if init && !person.entries.is_empty() {
         if !p.start_over {
-            return Err(error(
-                409,
-                "chain_exists",
-                "you already have a device list — add this machine from one of your devices with `gruntas sync join`, or start over with `gruntas sync init --start-over` if every device and the kit are lost",
-                None,
-            ));
+            return Err(error(409, "chain_exists", "you already have a device list — add this machine from one of your devices with `gruntas sync join`, or start over with `gruntas sync init --start-over` if every device and the kit are lost", None));
         }
         // A new chain, never a shorter one: the old devices are refused and
         // their keys revoked, but for the key doing it.
         revoke.extend(person.devices.iter().map(|d| d.id.clone()));
         spare = true;
-        person = Person {
-            epoch: person.epoch + 1,
-            ..Person::default()
-        };
+        person = Person { epoch: person.epoch + 1, ..Person::default() };
     }
     if !init && person.entries.is_empty() {
         return Err(no_device_list());
     }
     if person.entries.len() + p.entries.len() > MAX_ENTRIES {
-        return Err(error(
-            422,
-            "device_list_full",
-            &format!("your device list has taken as many entries as it may ({MAX_ENTRIES} in all)"),
-            None,
-        ));
+        return Err(error(422, "device_list_full", &format!("your device list has taken as many entries as it may ({MAX_ENTRIES} in all)"), None));
     }
     let mut chain = if init { None } else { person.verified()? };
     let base = chain.as_ref().map_or(0, Chain::generation);
@@ -786,19 +540,10 @@ fn append(
     let mut written = Vec::new();
     let mut signer = signer;
     for (entry, e) in p.entries.iter().zip(&decoded) {
-        let (seq, prev) = chain
-            .as_ref()
-            .map_or((0, [0; 32]), |c| (c.head().seq + 1, c.head().hash));
+        let (seq, prev) = chain.as_ref().map_or((0, [0; 32]), |c| (c.head().seq + 1, c.head().hash));
         if e.seq != seq || e.prev != prev {
-            let head = chain
-                .as_ref()
-                .map_or(Json::Null, |c| Json::Int(c.head().seq as i64));
-            return Err(error(
-                409,
-                "device_list_stale",
-                "this entry does not extend your device list — fetch the list, verify it and try again",
-                Some(Json::map([("seq", head)])),
-            ));
+            let head = chain.as_ref().map_or(Json::Null, |c| Json::Int(c.head().seq as i64));
+            return Err(error(409, "device_list_stale", "this entry does not extend your device list — fetch the list, verify it and try again", Some(Json::map([("seq", head)]))));
         }
         let generation_before = chain.as_ref().map_or(0, Chain::generation);
         let next = match &chain {
@@ -806,17 +551,9 @@ fn append(
             Some(c) => c.extend(entry),
         }
         .map_err(|e| refused(&e.0))?;
-        let poster = signer.clone().or_else(|| {
-            e.subjects
-                .iter()
-                .find(|s| s.kind == Kind::Device)
-                .map(|s| s.id().to_string())
-        });
+        let poster = signer.clone().or_else(|| e.subjects.iter().find(|s| s.kind == Kind::Device).map(|s| s.id().to_string()));
         if !e.signers.iter().any(|id| Some(id.to_string()) == poster) {
-            return Err(refused(&format!(
-                "entry {} is not signed by the device that posted it",
-                e.seq
-            )));
+            return Err(refused(&format!("entry {} is not signed by the device that posted it", e.seq)));
         }
         let rotated = next.generation() > generation_before;
         if rotated {
@@ -848,39 +585,17 @@ fn append(
                 remove(&mut person, &id, e.seq, now, &mut revoke);
             }
             Action::RotateRecovery => {
-                let old: Vec<String> = person
-                    .devices
-                    .iter()
-                    .filter(|d| d.kind == "recovery" && d.removed_seq.is_none())
-                    .map(|d| d.id.clone())
-                    .collect();
+                let old: Vec<String> = person.devices.iter().filter(|d| d.kind == "recovery" && d.removed_seq.is_none()).map(|d| d.id.clone()).collect();
                 for id in old {
                     remove(&mut person, &id, e.seq, now, &mut revoke);
                 }
                 let subject = &e.subjects[0];
                 let id = subject.id().to_string();
-                person.devices.push(Listed {
-                    id: id.clone(),
-                    kind: "recovery",
-                    name: subject.name.clone(),
-                    os: subject.os.clone(),
-                    public_key: subject.device.0,
-                    signing_key: subject.signing.0,
-                    added_seq: e.seq,
-                    removed_seq: None,
-                    revoked_at: None,
-                    created_at: now,
-                    last_seen_at: None,
-                });
+                person.devices.push(Listed { id: id.clone(), kind: "recovery", name: subject.name.clone(), os: subject.os.clone(), public_key: subject.device.0, signing_key: subject.signing.0, added_seq: e.seq, removed_seq: None, revoked_at: None, created_at: now, last_seen_at: None });
                 added.push(id);
             }
         }
-        person.entries.push(Stored {
-            seq: e.seq,
-            bytes: entry.bytes.clone(),
-            signatures: entry.signatures_bytes(),
-            received_at: now,
-        });
+        person.entries.push(Stored { seq: e.seq, bytes: entry.bytes.clone(), signatures: entry.signatures_bytes(), received_at: now });
         written.push(e.seq);
         chain = Some(next);
     }
@@ -888,70 +603,31 @@ fn append(
     let rotated = chain.generation() > base;
     let listed: Vec<String> = chain.devices().iter().map(|d| d.id().to_string()).collect();
     if rotated {
-        let revoked: Vec<&str> = person
-            .devices
-            .iter()
-            .filter(|d| d.removed_seq.is_none() && d.revoked_at.is_some())
-            .map(|d| d.name.as_str())
-            .collect();
+        let revoked: Vec<&str> = person.devices.iter().filter(|d| d.removed_seq.is_none() && d.revoked_at.is_some()).map(|d| d.name.as_str()).collect();
         if !revoked.is_empty() {
-            return Err(refused(&format!(
-                "a new key generation would be wrapped to {}, revoked from the dashboard — remove it in the same post, or un-revoke it",
-                revoked.join(", ")
-            )));
+            return Err(refused(&format!("a new key generation would be wrapped to {}, revoked from the dashboard — remove it in the same post, or un-revoke it", revoked.join(", "))));
         }
     }
-    if person
-        .devices
-        .iter()
-        .filter(|d| d.removed_seq.is_none())
-        .count()
-        > MAX_LISTED_DEVICES
-    {
-        return Err(error(
-            422,
-            "device_list_full",
-            &format!("a device list holds at most {MAX_LISTED_DEVICES} devices — remove one first"),
-            None,
-        ));
+    if person.devices.iter().filter(|d| d.removed_seq.is_none()).count() > MAX_LISTED_DEVICES {
+        return Err(error(422, "device_list_full", &format!("a device list holds at most {MAX_LISTED_DEVICES} devices — remove one first"), None));
     }
     let expected = rotations.iter().filter(|(g, _)| *g > 1).count();
     if p.links.len() != expected {
-        return Err(refused(&format!(
-            "the post makes {} generation(s) and needs {expected} link(s) to the one before, not {}",
-            rotations.len(),
-            p.links.len()
-        )));
+        return Err(refused(&format!("the post makes {} generation(s) and needs {expected} link(s) to the one before, not {}", rotations.len(), p.links.len())));
     }
     let mut links = p.links.into_iter();
     for (generation, key_id) in rotations {
         let wrapped_previous = if generation > 1 { links.next() } else { None };
-        person.generations.push(Generation {
-            generation,
-            key_id,
-            wrapped_previous,
-        });
+        person.generations.push(Generation { generation, key_id, wrapped_previous });
     }
     // Exactly the devices named: every listed device when anything rotated,
     // the added ones otherwise. A proposed kit is not a device yet.
-    let mut wanted: Vec<String> = if rotated {
-        listed
-    } else {
-        added.into_iter().filter(|id| listed.contains(id)).collect()
-    };
+    let mut wanted: Vec<String> = if rotated { listed } else { added.into_iter().filter(|id| listed.contains(id)).collect() };
     let mut named: Vec<String> = p.wraps.iter().map(|(d, _)| d.clone()).collect();
     wanted.sort();
     named.sort();
     if wanted != named {
-        return Err(refused(&format!(
-            "the user key at generation {} is wrapped to exactly {}",
-            chain.generation(),
-            if wanted.is_empty() {
-                "no device".into()
-            } else {
-                wanted.join(", ")
-            }
-        )));
+        return Err(refused(&format!("the user key at generation {} is wrapped to exactly {}", chain.generation(), if wanted.is_empty() { "no device".into() } else { wanted.join(", ") })));
     }
     for (device, wrapped) in p.wraps {
         person.wraps.push((chain.generation(), device, wrapped));
@@ -968,17 +644,8 @@ fn append(
     s.presences.retain(|device, _| !revoke.contains(device));
     s.status_boards.retain(|device, _| !revoke.contains(device));
     crate::commands::drop_device(s, |d| revoke.iter().any(|r| r == d));
-    if init
-        && person.epoch > 1
-        && s.people
-            .get(&caller.person)
-            .is_some_and(|old| old.epoch < person.epoch)
-    {
-        for p in s
-            .pairings
-            .values_mut()
-            .filter(|p| p.person == caller.person)
-        {
+    if init && person.epoch > 1 && s.people.get(&caller.person).is_some_and(|old| old.epoch < person.epoch) {
+        for p in s.pairings.values_mut().filter(|p| p.person == caller.person) {
             p.state = crate::pairings::State::Dead;
         }
     }
@@ -1009,12 +676,7 @@ pub fn user_key(app: &App, req: &mut Req, id: &str) -> Resp {
         let caller = caller_of(&s.sync, req)?;
         let device = signed_device(&mut s.sync, req, &caller, &body)?;
         if !device.eq_ignore_ascii_case(id) {
-            return Err(error(
-                403,
-                "device_mismatch",
-                &format!("the request names device {id} but is signed by device {device}"),
-                None,
-            ));
+            return Err(error(403, "device_mismatch", &format!("the request names device {id} but is signed by device {device}"), None));
         }
         let person = &s.sync.people[&caller.person];
         let generations = person
@@ -1024,12 +686,7 @@ pub fn user_key(app: &App, req: &mut Req, id: &str) -> Resp {
                 Json::map([
                     ("generation", Json::Int(i64::from(g.generation))),
                     ("key_id", Json::str(hex(&g.key_id))),
-                    (
-                        "wrapped_previous",
-                        g.wrapped_previous
-                            .as_ref()
-                            .map_or(Json::Null, |w| Json::str(hex(w))),
-                    ),
+                    ("wrapped_previous", g.wrapped_previous.as_ref().map_or(Json::Null, |w| Json::str(hex(w)))),
                 ])
             })
             .collect();
@@ -1037,20 +694,9 @@ pub fn user_key(app: &App, req: &mut Req, id: &str) -> Resp {
             .wraps
             .iter()
             .filter(|(_, d, _)| *d == device)
-            .map(|(g, _, w)| {
-                Json::map([
-                    ("generation", Json::Int(i64::from(*g))),
-                    ("wrapped_key", Json::str(hex(w))),
-                ])
-            })
+            .map(|(g, _, w)| Json::map([("generation", Json::Int(i64::from(*g))), ("wrapped_key", Json::str(hex(w)))]))
             .collect();
-        Ok(Resp::json(
-            200,
-            &Json::map([
-                ("generations", Json::Arr(generations)),
-                ("wraps", Json::Arr(wraps)),
-            ]),
-        ))
+        Ok(Resp::json(200, &Json::map([("generations", Json::Arr(generations)), ("wraps", Json::Arr(wraps))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -1064,29 +710,12 @@ pub fn serialize(d: &Listed) -> Json {
         ("public_key", Json::str(hex(&d.public_key))),
         ("signing_key", Json::str(hex(&d.signing_key))),
         ("name", Json::str(&d.name)),
-        (
-            "os",
-            if d.os.is_empty() {
-                Json::Null
-            } else {
-                Json::str(&d.os)
-            },
-        ),
+        ("os", if d.os.is_empty() { Json::Null } else { Json::str(&d.os) }),
         ("added_seq", Json::Int(d.added_seq as i64)),
-        (
-            "removed_seq",
-            d.removed_seq.map_or(Json::Null, |q| Json::Int(q as i64)),
-        ),
+        ("removed_seq", d.removed_seq.map_or(Json::Null, |q| Json::Int(q as i64))),
         ("created_at", Json::str(rfc3339_nano(d.created_at))),
-        (
-            "last_seen_at",
-            d.last_seen_at
-                .map_or(Json::Null, |t| Json::str(rfc3339_nano(t))),
-        ),
-        (
-            "revoked_at",
-            d.revoked_at
-                .map_or(Json::Null, |t| Json::str(rfc3339_nano(t))),
-        ),
+        ("last_seen_at", d.last_seen_at.map_or(Json::Null, |t| Json::str(rfc3339_nano(t)))),
+        ("revoked_at", d.revoked_at.map_or(Json::Null, |t| Json::str(rfc3339_nano(t)))),
     ])
 }
+

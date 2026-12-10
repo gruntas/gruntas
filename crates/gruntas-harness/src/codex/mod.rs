@@ -70,17 +70,12 @@ pub mod stream;
 
 use crate::bridge::{self, BridgeEnv};
 use crate::catalog::ModelInfo;
-use crate::engine::{
-    BoxFuture, Engine, EngineError, EngineEvent, Events, Steer, TurnContext, TurnEnd, cancelled,
-};
+use crate::engine::{cancelled, BoxFuture, Engine, EngineError, EngineEvent, Events, Steer, TurnContext, TurnEnd};
 use crate::instances::{Backend, Resolved};
 use crate::launch::{self, CODEX_PROFILE};
 use crate::permissions::{self, Access, Call, Gate, Verdict};
-use crate::protocol::{
-    Billing, Effort, Item, ItemKind, LimitState, LimitStatus, ModelRef, PermissionMode, Question,
-    QuestionOption, WireApi,
-};
-use serde_json::{Value, json};
+use crate::protocol::{Billing, Effort, Item, ItemKind, LimitState, LimitStatus, ModelRef, PermissionMode, Question, QuestionOption, WireApi};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -163,10 +158,7 @@ pub const NOT_INHERITED: &[&str] = &[
 
 /// What of `NOT_INHERITED` to remove for this instance.
 pub fn cleared(b: &Backend) -> impl Iterator<Item = &'static str> + '_ {
-    NOT_INHERITED
-        .iter()
-        .copied()
-        .filter(|k| !b.env.contains_key(*k) && b.key.as_ref().is_none_or(|(to, _)| to != k))
+    NOT_INHERITED.iter().copied().filter(|k| !b.env.contains_key(*k) && b.key.as_ref().is_none_or(|(to, _)| to != k))
 }
 
 /// The environment a Codex command gets on top of gruntas's own: the
@@ -186,10 +178,7 @@ pub fn environment(b: &Backend) -> (Vec<&'static str>, Vec<(String, String)>) {
 
 /// The whole argument list: `app-server` on stdio, then the instance's own.
 pub fn args(extra: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = ["app-server", "--listen", "stdio://"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut a: Vec<String> = ["app-server", "--listen", "stdio://"].iter().map(|s| s.to_string()).collect();
     a.extend(extra.iter().cloned());
     a
 }
@@ -205,11 +194,7 @@ const TRUST_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn paste_guard_command(exe: &Path) -> String {
     let exe = exe.display().to_string();
     let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
-    format!(
-        "{} {}",
-        permissions::quote(exe),
-        crate::paste_guard::HOOK_ARG
-    )
+    format!("{} {}", permissions::quote(exe), crate::paste_guard::HOOK_ARG)
 }
 
 /// The instance's arguments with the paste guard as a Codex `PreToolUse`
@@ -220,37 +205,19 @@ pub fn paste_guard_command(exe: &Path) -> String {
 /// it whole.
 pub fn with_paste_guard(mut args: Vec<String>, command: &str) -> Vec<String> {
     // A JSON string is a TOML basic string, escapes and all.
-    let entry = format!(
-        "{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={}}}]}}",
-        Value::String(command.into())
-    );
+    let entry = format!("{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={}}}]}}", Value::String(command.into()));
     // Codex keeps the last one. Only a one-line inline array without
     // comments is added to: anything else gets a `-c` of its own after it,
     // so Codex always starts, the guard on.
-    let last = args.iter().rposition(|a| {
-        a.trim_start_matches("--config=")
-            .starts_with("hooks.PreToolUse=")
-    });
+    let last = args.iter().rposition(|a| a.trim_start_matches("--config=").starts_with("hooks.PreToolUse="));
     let own = last.filter(|&i| {
-        let v = args[i]
-            .trim_start_matches("--config=")
-            .trim_start_matches("hooks.PreToolUse=")
-            .trim();
+        let v = args[i].trim_start_matches("--config=").trim_start_matches("hooks.PreToolUse=").trim();
         v.starts_with('[') && v.ends_with(']') && !v.contains(['#', '\n'])
     });
     match own {
         Some(i) => {
-            let list = args[i]
-                .trim_end()
-                .strip_suffix(']')
-                .unwrap_or_default()
-                .trim_end()
-                .to_string();
-            let sep = if list.ends_with('[') || list.ends_with(',') {
-                ""
-            } else {
-                ","
-            };
+            let list = args[i].trim_end().strip_suffix(']').unwrap_or_default().trim_end().to_string();
+            let sep = if list.ends_with('[') || list.ends_with(',') { "" } else { "," };
             args[i] = format!("{list}{sep}{entry}]");
         }
         None => args.extend(["-c".to_string(), format!("hooks.PreToolUse=[{entry}]")]),
@@ -261,9 +228,7 @@ pub fn with_paste_guard(mut args: Vec<String>, command: &str) -> Vec<String> {
 /// Whether a hook `hooks/list` reports is the paste guard gruntas passed:
 /// its command exactly, from the command line.
 fn is_paste_guard(hook: &Value, command: &str) -> bool {
-    str_of(hook, "source") == "sessionFlags"
-        && str_of(hook, "eventName") == "preToolUse"
-        && str_of(hook, "command") == command
+    str_of(hook, "source") == "sessionFlags" && str_of(hook, "eventName") == "preToolUse" && str_of(hook, "command") == command
 }
 
 /// Codex's approval policy and sandbox for a gruntas mode.
@@ -275,14 +240,8 @@ pub struct Policy {
 
 pub fn policy(mode: PermissionMode) -> Policy {
     match mode {
-        PermissionMode::BypassPermissions | PermissionMode::Unhinged => Policy {
-            approval: "never",
-            sandbox: "danger-full-access",
-        },
-        _ => Policy {
-            approval: "on-request",
-            sandbox: "read-only",
-        },
+        PermissionMode::BypassPermissions | PermissionMode::Unhinged => Policy { approval: "never", sandbox: "danger-full-access" },
+        _ => Policy { approval: "on-request", sandbox: "read-only" },
     }
 }
 
@@ -313,8 +272,7 @@ pub type Fence = (Vec<PathBuf>, bool);
 /// The profile a fenced turn runs in, by its mode: the project written
 /// without asking only where edits are accepted.
 fn fence_for(ctx: &TurnContext) -> Option<Fence> {
-    let write = matches!(ctx.permission_mode, PermissionMode::AcceptEdits)
-        || ctx.permission_mode.asks_nothing();
+    let write = matches!(ctx.permission_mode, PermissionMode::AcceptEdits) || ctx.permission_mode.asks_nothing();
     ctx.fence.clone().map(|hidden| (hidden, write))
 }
 
@@ -322,20 +280,9 @@ fn fence_for(ctx: &TurnContext) -> Option<Fence> {
 /// the active one, and its sandbox lets through no more than the profile:
 /// writing the workspace when it `write`s, else reading.
 fn in_profile(opened: &Value, write: bool) -> bool {
-    let sandbox = opened
-        .pointer("/sandbox/type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let most = if write {
-        "workspace-write"
-    } else {
-        "read-only"
-    };
-    opened
-        .pointer("/activePermissionProfile/id")
-        .and_then(Value::as_str)
-        == Some(CODEX_PROFILE)
-        && sandbox_rank(sandbox) <= sandbox_rank(most)
+    let sandbox = opened.pointer("/sandbox/type").and_then(Value::as_str).unwrap_or_default();
+    let most = if write { "workspace-write" } else { "read-only" };
+    opened.pointer("/activePermissionProfile/id").and_then(Value::as_str) == Some(CODEX_PROFILE) && sandbox_rank(sandbox) <= sandbox_rank(most)
 }
 
 /// `initialize`'s parameters: gruntas as itself, never as a Codex client.
@@ -353,12 +300,7 @@ pub fn dynamic_tools() -> Value {
 /// The effort a turn is sent: the rung asked for, mapped onto the ones
 /// Codex's `model/list` says the model takes — else the catalog's or the
 /// family's — else sent as it is, for Codex to judge.
-pub fn effort_for(
-    want: Option<Effort>,
-    codex: Option<&[String]>,
-    info: Option<&ModelInfo>,
-    model: &str,
-) -> Option<String> {
+pub fn effort_for(want: Option<Effort>, codex: Option<&[String]>, info: Option<&ModelInfo>, model: &str) -> Option<String> {
     let want = want?;
     let takes: Vec<Effort> = match codex {
         Some(listed) => listed.iter().filter_map(|e| Effort::parse(e)).collect(),
@@ -374,11 +316,7 @@ pub fn effort_for(
 /// permission evaluator judges it: `Bash(<command>)`, so the rules written
 /// for Claude Code hold for Codex's commands too.
 pub fn command_call(command: &str) -> Call {
-    Call {
-        tool: "Bash".into(),
-        access: Access::Bash(command.to_string()),
-        subject: None,
-    }
+    Call { tool: "Bash".into(), access: Access::Bash(command.to_string()), subject: None }
 }
 
 /// A patch Codex asks to apply, by every file it names (each change's path
@@ -386,32 +324,16 @@ pub fn command_call(command: &str) -> Call {
 /// patch whose files gruntas did not see, or that asks to write anywhere
 /// under a root for the rest of the session, is refused before it is
 /// judged: gruntas judges each change by its files.
-pub fn file_change_call(
-    paths: Option<&[String]>,
-    grant_root: Option<&str>,
-    cwd: &Path,
-) -> Result<Call, String> {
+pub fn file_change_call(paths: Option<&[String]>, grant_root: Option<&str>, cwd: &Path) -> Result<Call, String> {
     if let Some(root) = grant_root.filter(|r| !r.is_empty()) {
-        return Err(format!(
-            "gruntas declined the change: it asked to write anywhere under {root} for the rest of the session, and gruntas approves each change by its files"
-        ));
+        return Err(format!("gruntas declined the change: it asked to write anywhere under {root} for the rest of the session, and gruntas approves each change by its files"));
     }
-    let paths = paths
-        .filter(|p| !p.is_empty())
-        .ok_or("gruntas declined the change: it did not see which files the patch changes")?;
+    let paths = paths.filter(|p| !p.is_empty()).ok_or("gruntas declined the change: it did not see which files the patch changes")?;
     let at = |p: &String| {
         let p = Path::new(p);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        }
+        if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
     };
-    Ok(Call {
-        tool: "Edit".into(),
-        access: Access::Edit(paths.iter().map(at).collect()),
-        subject: None,
-    })
+    Ok(Call { tool: "Edit".into(), access: Access::Edit(paths.iter().map(at).collect()), subject: None })
 }
 
 /// What a Codex account's home shares with the person's own Codex home:
@@ -420,14 +342,7 @@ pub fn file_change_call(
 /// edit in one shows in every account — and a write Codex makes to its
 /// config (`config/value/write`, a project it is told to trust) lands in
 /// the person's own `config.toml`, which is the point of sharing it.
-pub const SHARED: &[&str] = &[
-    "config.toml",
-    "AGENTS.md",
-    "AGENTS.override.md",
-    "prompts",
-    "skills",
-    "rules",
-];
+pub const SHARED: &[&str] = &["config.toml", "AGENTS.md", "AGENTS.override.md", "prompts", "skills", "rules"];
 
 /// What of the person's `skills` is not shared: Codex installs its own
 /// bundled skills into `skills/.system` of whatever home it runs in, and
@@ -437,10 +352,7 @@ const OWN_SKILLS: &[&str] = &[".system"];
 /// Removes `to` when it is this module's link to `from` and `from` is gone.
 #[cfg(unix)]
 fn prune(to: &Path, from: &Path) -> std::io::Result<()> {
-    let ours = to
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-        && std::fs::read_link(to).ok().as_deref() == Some(from);
+    let ours = to.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && std::fs::read_link(to).ok().as_deref() == Some(from);
     if ours && from.symlink_metadata().is_err() {
         std::fs::remove_file(to)?;
     }
@@ -455,9 +367,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<bool> {
             Ok(true)
         }
         // Linked here already: still shared. Anything else is the account's own.
-        Ok(m) => {
-            Ok(m.file_type().is_symlink() && std::fs::read_link(to).ok().as_deref() == Some(from))
-        }
+        Ok(m) => Ok(m.file_type().is_symlink() && std::fs::read_link(to).ok().as_deref() == Some(from)),
     }
 }
 
@@ -487,11 +397,7 @@ pub fn share(home: &Path, own: &Path) -> std::io::Result<Vec<String>> {
         if *name == "skills" && from.is_dir() {
             // An account added before skills had a directory of its own
             // linked the whole of them: that link is replaced.
-            if to
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_symlink())
-                && std::fs::read_link(&to).ok().as_deref() == Some(from.as_path())
-            {
+            if to.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && std::fs::read_link(&to).ok().as_deref() == Some(from.as_path()) {
                 std::fs::remove_file(&to)?;
             }
             if to.symlink_metadata().is_err() {
@@ -525,33 +431,17 @@ pub fn share(home: &Path, own: &Path) -> std::io::Result<Vec<String>> {
 /// The thread config that turns off every MCP server `config/read` names:
 /// `{"mcp_servers": {"<name>": {"enabled": false}}}`, none when it names none.
 pub fn mcp_off(config_read: &Value) -> Option<Value> {
-    let servers = config_read
-        .pointer("/config/mcp_servers")
-        .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())?;
-    let off: serde_json::Map<String, Value> = servers
-        .keys()
-        .map(|k| (k.clone(), json!({"enabled": false})))
-        .collect();
+    let servers = config_read.pointer("/config/mcp_servers").and_then(Value::as_object).filter(|m| !m.is_empty())?;
+    let off: serde_json::Map<String, Value> = servers.keys().map(|k| (k.clone(), json!({"enabled": false}))).collect();
     Some(json!({ "mcp_servers": off }))
 }
 
 /// A JSON-RPC message from Codex.
 #[derive(Debug)]
 enum Msg {
-    Response {
-        id: Value,
-        result: Result<Value, String>,
-    },
-    Request {
-        id: Value,
-        method: String,
-        params: Value,
-    },
-    Note {
-        method: String,
-        params: Value,
-    },
+    Response { id: Value, result: Result<Value, String> },
+    Request { id: Value, method: String, params: Value },
+    Note { method: String, params: Value },
 }
 
 fn classify(mut v: Value) -> Option<Msg> {
@@ -562,11 +452,7 @@ fn classify(mut v: Value) -> Option<Msg> {
         (Some(method), None) => Some(Msg::Note { method, params }),
         (None, Some(id)) => {
             let result = match v.get("error") {
-                Some(e) => Err(e
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("no reason given")
-                    .to_string()),
+                Some(e) => Err(e.get("message").and_then(Value::as_str).unwrap_or("no reason given").to_string()),
                 None => Ok(v.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
             };
             Some(Msg::Response { id, result })
@@ -587,43 +473,17 @@ fn sign_in_fix(instance: &str) -> String {
 /// A turn Codex ended in failure, as gruntas's error. A login gone stale is
 /// named as one, with the command that renews it.
 fn failure(err: &Value, instance: &str) -> EngineError {
-    let message = err
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("no reason given")
-        .trim()
-        .to_string();
+    let message = err.get("message").and_then(Value::as_str).unwrap_or("no reason given").trim().to_string();
     let info = err.get("codexErrorInfo").cloned().unwrap_or(Value::Null);
-    let kind = info
-        .as_str()
-        .map(String::from)
-        .or_else(|| info.as_object().and_then(|o| o.keys().next().cloned()))
-        .unwrap_or_default();
-    let status = info
-        .as_object()
-        .and_then(|o| o.values().next())
-        .and_then(|v| v.get("httpStatusCode"))
-        .and_then(Value::as_u64)
-        .and_then(|s| u16::try_from(s).ok())
-        .unwrap_or(0);
+    let kind = info.as_str().map(String::from).or_else(|| info.as_object().and_then(|o| o.keys().next().cloned())).unwrap_or_default();
+    let status = info.as_object().and_then(|o| o.values().next()).and_then(|v| v.get("httpStatusCode")).and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()).unwrap_or(0);
     if kind == "unauthorized" || status == 401 || message.contains("401 Unauthorized") {
         return EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} instance ({message}) — sign in with `{}`, which runs Codex's own login", sign_in_fix(instance))).with_status(401);
     }
     match kind.as_str() {
-        "usageLimitExceeded" => EngineError::new(
-            "usage_limit",
-            format!("the account behind {instance} has reached its Codex usage limit: {message}"),
-        )
-        .with_status(status),
-        "contextWindowExceeded" => EngineError::new(
-            "context_window_exceeded",
-            format!("the conversation no longer fits the model's context window: {message}"),
-        ),
-        _ => EngineError::new(
-            "backend_failed",
-            format!("Codex could not finish the turn: {message}"),
-        )
-        .with_status(status),
+        "usageLimitExceeded" => EngineError::new("usage_limit", format!("the account behind {instance} has reached its Codex usage limit: {message}")).with_status(status),
+        "contextWindowExceeded" => EngineError::new("context_window_exceeded", format!("the conversation no longer fits the model's context window: {message}")),
+        _ => EngineError::new("backend_failed", format!("Codex could not finish the turn: {message}")).with_status(status),
     }
 }
 
@@ -637,9 +497,7 @@ pub fn limit_of(snapshot: &Value) -> Option<LimitStatus> {
         (Some(p), Some(s)) => Some(if used(s) > used(p) { s } else { p }),
         (p, s) => p.or(s),
     };
-    let reached = snapshot
-        .get("rateLimitReachedType")
-        .is_some_and(|r| !r.is_null());
+    let reached = snapshot.get("rateLimitReachedType").is_some_and(|r| !r.is_null());
     if w.is_none() && !reached {
         return None;
     }
@@ -653,15 +511,9 @@ pub fn limit_of(snapshot: &Value) -> Option<LimitStatus> {
     };
     Some(LimitStatus {
         status,
-        window: w
-            .and_then(|w| w.get("windowDurationMins"))
-            .and_then(Value::as_i64)
-            .map(|m| format!("{m}m")),
+        window: w.and_then(|w| w.get("windowDurationMins")).and_then(Value::as_i64).map(|m| format!("{m}m")),
         used_percent,
-        resets_at_ms: w
-            .and_then(|w| w.get("resetsAt"))
-            .and_then(Value::as_i64)
-            .map(|s| s * 1000),
+        resets_at_ms: w.and_then(|w| w.get("resetsAt")).and_then(Value::as_i64).map(|s| s * 1000),
     })
 }
 
@@ -691,41 +543,16 @@ struct StopAsk {
 /// `not_stoppable` with why. Each wait has its own `grace`: to be written,
 /// then, from the write, to be answered; written and not answered in time,
 /// it is taken, and the child's end says how it went.
-async fn stop_answer(
-    stopper: &Mutex<Option<mpsc::UnboundedSender<StopAsk>>>,
-    thread: &str,
-    grace: Duration,
-) -> Result<(), EngineError> {
-    let refused = |why: &str| {
-        EngineError::new(
-            "not_stoppable",
-            format!("Codex did not stop that agent: {why}"),
-        )
-    };
+async fn stop_answer(stopper: &Mutex<Option<mpsc::UnboundedSender<StopAsk>>>, thread: &str, grace: Duration) -> Result<(), EngineError> {
+    let refused = |why: &str| EngineError::new("not_stoppable", format!("Codex did not stop that agent: {why}"));
     let ((sent, written), (done, answer)) = (oneshot::channel(), oneshot::channel());
-    let handed = stopper
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|s| {
-            s.send(StopAsk {
-                thread: thread.to_string(),
-                sent,
-                done,
-            })
-            .is_ok()
-        });
+    let handed = stopper.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.send(StopAsk { thread: thread.to_string(), sent, done }).is_ok());
     if !handed {
-        return Err(refused(
-            "no turn of the session that started it is running, so gruntas no longer follows it",
-        ));
+        return Err(refused("no turn of the session that started it is running, so gruntas no longer follows it"));
     }
     // Dropped unwritten: `answer` says why.
     if tokio::time::timeout(grace, written).await.is_err() {
-        return Err(refused(&format!(
-            "nothing read Codex to send it the stop within {} seconds, so it was not sent",
-            grace.as_secs()
-        )));
+        return Err(refused(&format!("nothing read Codex to send it the stop within {} seconds, so it was not sent", grace.as_secs())));
     }
     match tokio::time::timeout(grace, answer).await {
         Ok(Ok(Ok(()))) => Ok(()),
@@ -738,17 +565,9 @@ async fn stop_answer(
 impl CodexEngine {
     pub fn new(instance: Resolved, gruntas_version: &str) -> Result<CodexEngine, EngineError> {
         if instance.backend.is_none() {
-            return Err(EngineError::new(
-                "bad_config",
-                format!("{} is not a Codex instance", instance.name),
-            ));
+            return Err(EngineError::new("bad_config", format!("{} is not a Codex instance", instance.name)));
         }
-        Ok(CodexEngine {
-            instance,
-            gruntas_version: gruntas_version.into(),
-            proc: tokio::sync::Mutex::new(None),
-            stopper: Mutex::new(None),
-        })
+        Ok(CodexEngine { instance, gruntas_version: gruntas_version.into(), proc: tokio::sync::Mutex::new(None), stopper: Mutex::new(None) })
     }
 
     fn backend(&self) -> &Backend {
@@ -765,11 +584,7 @@ impl Engine for CodexEngine {
         WireApi::CodexAppServer
     }
 
-    fn run_turn<'a>(
-        &'a self,
-        mut ctx: TurnContext,
-        events: Events,
-    ) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
+    fn run_turn<'a>(&'a self, mut ctx: TurnContext, events: Events) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
         Box::pin(async move {
             let mut slot = self.proc.lock().await;
             let bypass = ctx.permission_mode.asks_nothing();
@@ -781,13 +596,7 @@ impl Engine for CodexEngine {
                 cwd: ctx.cwd.clone(),
                 gruntas_version: self.gruntas_version.clone(),
                 evidence: ctx.evidence.clone(),
-                gate: ctx.gate.protecting(
-                    self.backend()
-                        .home
-                        .iter()
-                        .chain(&self.backend().shared_home)
-                        .cloned(),
-                ),
+                gate: ctx.gate.protecting(self.backend().home.iter().chain(&self.backend().shared_home).cloned()),
             };
             // The running process serves this turn when it is alive and in
             // the same sandbox; another mode is another thread setting,
@@ -802,22 +611,10 @@ impl Engine for CodexEngine {
                 // What the person added to, or removed from, their own Codex
                 // configuration since the account was set up reaches it now.
                 // A link that cannot be made is no reason not to run.
-                if let (Some(home), Some(own)) =
-                    (&self.backend().config_dir, &self.backend().shared_home)
-                {
+                if let (Some(home), Some(own)) = (&self.backend().config_dir, &self.backend().shared_home) {
                     let _ = share(home, own);
                 }
-                *slot = Some(
-                    Proc::spawn(
-                        self.backend(),
-                        &ctx.cwd,
-                        bypass,
-                        fence,
-                        &ask,
-                        &self.instance.name,
-                    )
-                    .await?,
-                );
+                *slot = Some(Proc::spawn(self.backend(), &ctx.cwd, bypass, fence, &ask, &self.instance.name).await?);
             }
             let p = slot.as_mut().expect("spawned above");
             let (stopper, mut stops) = mpsc::unbounded_channel();
@@ -827,69 +624,33 @@ impl Engine for CodexEngine {
                 // session's to resume — by the path it was copied to, when
                 // it came from another account (R-INST-4) — else a new one.
                 let want = ctx.backend_session.clone();
-                let path = ctx
-                    .handoff
-                    .as_ref()
-                    .and_then(|h| h.carried_to.as_ref())
-                    .map(|p| p.display().to_string());
+                let path = ctx.handoff.as_ref().and_then(|h| h.carried_to.as_ref()).map(|p| p.display().to_string());
                 let mut resumed = p.thread.is_some() && (want.is_none() || want == p.thread);
                 let mut fell_back = None;
                 if !resumed {
-                    match p
-                        .open_thread(
-                            want.as_deref(),
-                            path.as_deref(),
-                            &ctx,
-                            &ask,
-                            &self.instance.name,
-                        )
-                        .await
-                    {
+                    match p.open_thread(want.as_deref(), path.as_deref(), &ctx, &ask, &self.instance.name).await {
                         Ok(()) => resumed = want.is_some(),
                         // A thread Codex cannot resume is no reason to lose
                         // the session: the log has it, and a new thread is
                         // seeded from it (R-SWITCH-4).
                         Err(e) if e.code == "backend_resume_failed" && ctx.handoff.is_some() => {
                             fell_back = Some(e.message);
-                            p.open_thread(None, None, &ctx, &ask, &self.instance.name)
-                                .await?;
+                            p.open_thread(None, None, &ctx, &ask, &self.instance.name).await?;
                         }
                         Err(e) => return Err(e),
                     }
                 }
                 let (prompt, images) = match ctx.history.last().map(|h| &h.item) {
                     Some(Item::UserText { text, images, .. }) => (text.clone(), images.clone()),
-                    _ => {
-                        return Err(EngineError::new(
-                            "empty_prompt",
-                            "a backend turn needs the prompt as its last item",
-                        ));
-                    }
+                    _ => return Err(EngineError::new("empty_prompt", "a backend turn needs the prompt as its last item")),
                 };
                 // What the thread did not run goes ahead of the prompt, in
                 // the same input (R-SWITCH-2); what was sent is reported.
-                let (prompt, handoff) = crate::handoff::Handoff::opening(
-                    ctx.handoff.as_ref(),
-                    &prompt,
-                    resumed,
-                    fell_back,
-                );
+                let (prompt, handoff) = crate::handoff::Handoff::opening(ctx.handoff.as_ref(), &prompt, resumed, fell_back);
                 if let Some(ev) = handoff {
                     let _ = events.send(ev).await;
                 }
-                p.turn(
-                    Steer {
-                        text: prompt,
-                        images,
-                        origin: None,
-                    },
-                    &mut ctx,
-                    &ask,
-                    &events,
-                    &mut stops,
-                    &self.instance.name,
-                )
-                .await
+                p.turn(Steer { text: prompt, images, origin: None }, &mut ctx, &ask, &events, &mut stops, &self.instance.name).await
             }
             .await;
             *self.stopper.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -897,10 +658,7 @@ impl Engine for CodexEngine {
             // for an open child: one still open is no longer followed from
             // here, though Codex may still run it (R-SUB-7).
             let why = match &outcome {
-                Err(e) => format!(
-                    "gruntas stopped following it when the turn that ran it failed, before Codex said it finished ({}) — Codex may still be running it; what it does after this is not shown here",
-                    e.message
-                ),
+                Err(e) => format!("gruntas stopped following it when the turn that ran it failed, before Codex said it finished ({}) — Codex may still be running it; what it does after this is not shown here", e.message),
                 Ok(_) => children::UNFINISHED.to_string(),
             };
             forward(&events, p.kids.turn_ended(&why)).await;
@@ -950,36 +708,17 @@ type Asking<'a> = Option<(&'a Events, &'a tokio::sync::watch::Receiver<bool>)>;
 impl Answers {
     /// Judges a call, asking a person when the verdict says to and a turn
     /// is there to ask through.
-    async fn permit(
-        &self,
-        call: Result<Call, String>,
-        tool: &str,
-        input: &Value,
-        asking: Asking<'_>,
-    ) -> Result<(), String> {
+    async fn permit(&self, call: Result<Call, String>, tool: &str, input: &Value, asking: Asking<'_>) -> Result<(), String> {
         let call = call?;
         let r = match asking {
-            Some((events, cancel)) => self
-                .gate
-                .check(&call, tool, input, events, cancel)
-                .await
-                .map(drop),
+            Some((events, cancel)) => self.gate.check(&call, tool, input, events, cancel).await.map(drop),
             None => match self.gate.verdict(&call) {
                 Verdict::Allow(_) => Ok(()),
                 Verdict::Deny(m) => Err(m),
-                Verdict::Ask { reason, .. } => Err(format!(
-                    "{} needs approval — {reason} — and Codex asked outside a turn, where nobody can be asked",
-                    permissions::summary(&call)
-                )),
+                Verdict::Ask { reason, .. } => Err(format!("{} needs approval — {reason} — and Codex asked outside a turn, where nobody can be asked", permissions::summary(&call))),
             },
         };
-        r.map_err(|e| {
-            if e.starts_with("gruntas declined") {
-                e
-            } else {
-                format!("gruntas declined it: {e}")
-            }
-        })
+        r.map_err(|e| if e.starts_with("gruntas declined") { e } else { format!("gruntas declined it: {e}") })
     }
 
     /// `item/tool/requestUserInput`, asked of the person: each question's
@@ -997,18 +736,7 @@ impl Answers {
                         id: str_of(q, "id").to_string(),
                         header: str_of(q, "header").to_string(),
                         question: str_of(q, "question").to_string(),
-                        options: q
-                            .get("options")
-                            .and_then(Value::as_array)
-                            .map(|os| {
-                                os.iter()
-                                    .map(|o| QuestionOption {
-                                        label: str_of(o, "label").to_string(),
-                                        description: str_of(o, "description").to_string(),
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                        options: q.get("options").and_then(Value::as_array).map(|os| os.iter().map(|o| QuestionOption { label: str_of(o, "label").to_string(), description: str_of(o, "description").to_string() }).collect()).unwrap_or_default(),
                         multi_select: false,
                         secret: q.get("isSecret").and_then(Value::as_bool).unwrap_or(false),
                     })
@@ -1017,60 +745,19 @@ impl Answers {
             .unwrap_or_default();
         // A deny rule on Claude Code's name for it holds, as it does for
         // Claude Code's own.
-        let call = Call {
-            tool: "AskUserQuestion".into(),
-            access: Access::Session,
-            subject: None,
-        };
+        let call = Call { tool: "AskUserQuestion".into(), access: Access::Session, subject: None };
         let answered = match (self.gate.verdict(&call), asking) {
             (Verdict::Deny(m), _) => Err(m),
-            (_, Some((events, cancel))) if !questions.is_empty() => {
-                self.gate
-                    .ask(
-                        "request_user_input",
-                        params,
-                        questions.clone(),
-                        events,
-                        cancel,
-                    )
-                    .await
-            }
+            (_, Some((events, cancel))) if !questions.is_empty() => self.gate.ask("request_user_input", params, questions.clone(), events, cancel).await,
             _ => Err(permissions::NOBODY_TO_ASK.into()),
         };
         // Answered with nothing — a client that sent no answers — is a decline.
-        let answered = answered.and_then(|a| {
-            if questions.iter().any(|q| {
-                a.iter()
-                    .find(|a| a.id == q.id)
-                    .and_then(crate::ask::said)
-                    .is_some()
-            }) {
-                Ok(a)
-            } else {
-                Err(permissions::DECLINED.into())
-            }
-        });
+        let answered = answered.and_then(|a| if questions.iter().any(|q| a.iter().find(|a| a.id == q.id).and_then(crate::ask::said).is_some()) { Ok(a) } else { Err(permissions::DECLINED.into()) });
         let answers: serde_json::Map<String, Value> = questions
             .iter()
             .map(|q| {
                 let said: Vec<String> = match &answered {
-                    Ok(answers) => answers
-                        .iter()
-                        .find(|a| a.id == q.id)
-                        .map(|a| {
-                            a.picked
-                                .iter()
-                                .cloned()
-                                .chain(a.text.as_ref().map(|t| {
-                                    if a.picked.is_empty() {
-                                        t.clone()
-                                    } else {
-                                        format!("user_note: {t}")
-                                    }
-                                }))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    Ok(answers) => answers.iter().find(|a| a.id == q.id).map(|a| a.picked.iter().cloned().chain(a.text.as_ref().map(|t| if a.picked.is_empty() { t.clone() } else { format!("user_note: {t}") })).collect()).unwrap_or_default(),
                     Err(why) => vec![why.clone()],
                 };
                 (q.id.clone(), json!({ "answers": said }))
@@ -1080,13 +767,7 @@ impl Answers {
     }
 
     /// The answer to one of Codex's requests: a result, or a JSON-RPC error.
-    async fn answer(
-        &self,
-        method: &str,
-        params: &Value,
-        t: &mut Translator,
-        asking: Asking<'_>,
-    ) -> Result<Value, (i64, String)> {
+    async fn answer(&self, method: &str, params: &Value, t: &mut Translator, asking: Asking<'_>) -> Result<Value, (i64, String)> {
         let item = str_of(params, "itemId").to_string();
         // A decline's reason is kept for the call's result: Codex tells the
         // model only that it was declined.
@@ -1102,18 +783,12 @@ impl Answers {
         match method {
             "item/commandExecution/requestApproval" => {
                 let command = str_of(params, "command").to_string();
-                let verdict = self
-                    .permit(Ok(command_call(&command)), "shell", params, asking)
-                    .await;
+                let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;
                 Ok(decide(t, verdict))
             }
             "item/fileChange/requestApproval" => {
                 let paths = t.changes.get(&item).cloned();
-                let call = file_change_call(
-                    paths.as_deref(),
-                    params.get("grantRoot").and_then(Value::as_str),
-                    &self.cwd,
-                );
+                let call = file_change_call(paths.as_deref(), params.get("grantRoot").and_then(Value::as_str), &self.cwd);
                 let verdict = self.permit(call, "apply_patch", params, asking).await;
                 Ok(decide(t, verdict))
             }
@@ -1126,35 +801,17 @@ impl Answers {
             // The requests of Codex's first protocol, for a Codex that
             // still sends them.
             "applyPatchApproval" => {
-                let paths = params
-                    .get("fileChanges")
-                    .map(stream::change_paths)
-                    .unwrap_or_default();
-                let call = file_change_call(
-                    Some(&paths),
-                    params.get("grantRoot").and_then(Value::as_str),
-                    &self.cwd,
-                );
+                let paths = params.get("fileChanges").map(stream::change_paths).unwrap_or_default();
+                let call = file_change_call(Some(&paths), params.get("grantRoot").and_then(Value::as_str), &self.cwd);
                 let verdict = self.permit(call, "apply_patch", params, asking).await;
                 Ok(json!({"decision": if verdict.is_ok() { "approved" } else { "denied" }}))
             }
             "execCommandApproval" => {
                 let command = params.get("command").map(|c| match c {
-                    Value::Array(a) => a
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
                     v => v.as_str().unwrap_or_default().to_string(),
                 });
-                let verdict = self
-                    .permit(
-                        Ok(command_call(&command.unwrap_or_default())),
-                        "shell",
-                        params,
-                        asking,
-                    )
-                    .await;
+                let verdict = self.permit(Ok(command_call(&command.unwrap_or_default())), "shell", params, asking).await;
                 Ok(json!({"decision": if verdict.is_ok() { "approved" } else { "denied" }}))
             }
             m => Err((-32601, format!("gruntas does not answer {m:?}"))),
@@ -1163,10 +820,7 @@ impl Answers {
 
     /// A call of one of gruntas's tools, run by the bridge as a `tools/call`.
     async fn tool_call(&self, params: &Value, asking: Asking<'_>) -> Value {
-        let namespace = params
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let namespace = params.get("namespace").and_then(Value::as_str).unwrap_or_default();
         let tool = str_of(params, "tool");
         // A thread started before the rename keeps the namespace it was
         // given then: Codex resumes a thread with its own dynamic tools.
@@ -1190,20 +844,8 @@ impl Answers {
         };
         let call = json!({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": tool, "arguments": params.get("arguments").cloned().unwrap_or(Value::Null)}});
         let answer = bridge::handle(&call, &env).await;
-        let text = answer
-            .pointer("/result/content")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| c.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        let failed = answer
-            .pointer("/result/isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let text = answer.pointer("/result/content").and_then(Value::as_array).map(|a| a.iter().filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        let failed = answer.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(true);
         json!({"contentItems": [{"type": "inputText", "text": text}], "success": !failed})
     }
 }
@@ -1291,12 +933,7 @@ enum Line {
 
 impl<R: AsyncBufRead + Unpin> LineReader<R> {
     fn new(inner: R) -> LineReader<R> {
-        LineReader {
-            inner,
-            buf: Vec::new(),
-            over: false,
-            cap: MAX_LINE,
-        }
+        LineReader { inner, buf: Vec::new(), over: false, cap: MAX_LINE }
     }
 
     /// The next line without its newline, or none at the end of the stream.
@@ -1330,11 +967,7 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
     fn take(&mut self) -> Line {
         let over = std::mem::take(&mut self.over);
         let buf = std::mem::take(&mut self.buf);
-        if over {
-            Line::TooLong
-        } else {
-            Line::Bytes(buf)
-        }
+        if over { Line::TooLong } else { Line::Bytes(buf) }
     }
 }
 
@@ -1356,43 +989,17 @@ async fn next_msg<R: AsyncBufRead + Unpin>(out: &mut LineReader<R>) -> Option<Ms
 
 fn tail(s: &str) -> String {
     let s = s.trim();
-    let cut = s
-        .char_indices()
-        .rev()
-        .nth(STDERR_TAIL)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+    let cut = s.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
     s[cut..].to_string()
 }
 
 /// A notification of Codex's during a turn on `thread`.
-async fn on_note(
-    thread: &str,
-    method: &str,
-    params: &Value,
-    (subs, kids, t): (
-        &mut stream::SubThreads,
-        &mut children::Children,
-        &mut Translator,
-    ),
-    (codex_turn, completed): (&mut Option<String>, &mut Option<Value>),
-    limit: &mut Option<LimitStatus>,
-    events: &Events,
-) {
+async fn on_note(thread: &str, method: &str, params: &Value, (subs, kids, t): (&mut stream::SubThreads, &mut children::Children, &mut Translator), (codex_turn, completed): (&mut Option<String>, &mut Option<Value>), limit: &mut Option<LimitStatus>, events: &Events) {
     // Another thread's — a subagent Codex runs — is its own conversation:
     // what its calls cost is the session's spend, and a direct child's
     // lines are its child session's (R-SUB-7).
-    if method == "thread/started"
-        || params
-            .get("threadId")
-            .and_then(Value::as_str)
-            .is_some_and(|th| th != thread)
-    {
-        forward(
-            events,
-            subs.apply(thread, method, params).into_iter().collect(),
-        )
-        .await;
+    if method == "thread/started" || params.get("threadId").and_then(Value::as_str).is_some_and(|th| th != thread) {
+        forward(events, subs.apply(thread, method, params).into_iter().collect()).await;
         forward(events, kids.apply(thread, &t.model, method, params)).await;
         return;
     }
@@ -1400,10 +1007,7 @@ async fn on_note(
     if matches!(method, "item/started" | "item/completed") {
         forward(events, kids.apply(thread, &t.model, method, params)).await;
     }
-    let of_turn = params
-        .get("turnId")
-        .and_then(Value::as_str)
-        .or_else(|| params.pointer("/turn/id").and_then(Value::as_str));
+    let of_turn = params.get("turnId").and_then(Value::as_str).or_else(|| params.pointer("/turn/id").and_then(Value::as_str));
     if let (Some(mine), Some(theirs)) = (&*codex_turn, of_turn)
         && mine != theirs
     {
@@ -1425,14 +1029,7 @@ async fn on_note(
 
 /// How gruntas's turn ends with the Codex turn that completed, when it does:
 /// interrupted, or failed for Codex's reason.
-async fn concluded(
-    turn: &Value,
-    interrupted: bool,
-    t: &mut Translator,
-    events: &Events,
-    limit: Option<&LimitStatus>,
-    instance: &str,
-) -> Option<Result<TurnEnd, EngineError>> {
+async fn concluded(turn: &Value, interrupted: bool, t: &mut Translator, events: &Events, limit: Option<&LimitStatus>, instance: &str) -> Option<Result<TurnEnd, EngineError>> {
     match str_of(turn, "status") {
         _ if interrupted => {
             finish(t, events).await;
@@ -1444,19 +1041,10 @@ async fn concluded(
         }
         "failed" => {
             finish(t, events).await;
-            let err = turn
-                .get("error")
-                .filter(|e| !e.is_null())
-                .cloned()
-                .or_else(|| t.error.clone())
-                .unwrap_or_else(|| json!({"message": "no reason given"}));
+            let err = turn.get("error").filter(|e| !e.is_null()).cloned().or_else(|| t.error.clone()).unwrap_or_else(|| json!({"message": "no reason given"}));
             let e = failure(&err, instance);
             // A limit says when it lifts, when Codex said.
-            Some(Err(if e.limited() {
-                e.with_resets(limit.and_then(|l| l.resets_at_ms))
-            } else {
-                e
-            }))
+            Some(Err(if e.limited() { e.with_resets(limit.and_then(|l| l.resets_at_ms)) } else { e }))
         }
         _ => None,
     }
@@ -1465,12 +1053,7 @@ async fn concluded(
 /// What the next Codex turn in gruntas's reads, once Codex finished one:
 /// the steering it refused, and any that arrived since, each logged where
 /// it landed. None when nothing is waiting, and gruntas's turn ends.
-async fn more_input(
-    refused: Vec<Steer>,
-    steers: &crate::engine::Steers,
-    t: &mut Translator,
-    events: &Events,
-) -> Option<Vec<Steer>> {
+async fn more_input(refused: Vec<Steer>, steers: &crate::engine::Steers, t: &mut Translator, events: &Events) -> Option<Vec<Steer>> {
     let mut more = refused;
     more.extend(steers.take());
     if more.is_empty() {
@@ -1510,10 +1093,7 @@ async fn finish(t: &mut Translator, events: &Events) {
 fn as_childs(thread: &str, ev: EngineEvent) -> EngineEvent {
     match ev {
         EngineEvent::Notice { .. } | EngineEvent::RunOpened { .. } => ev,
-        ev => EngineEvent::BackendChild {
-            task_id: thread.into(),
-            event: Box::new(ev),
-        },
+        ev => EngineEvent::BackendChild { task_id: thread.into(), event: Box::new(ev) },
     }
 }
 
@@ -1527,30 +1107,13 @@ async fn forward(events: &Events, out: Vec<EngineEvent>) {
 /// landed.
 async fn steered(events: &Events, steer: Steer) {
     let id = gruntas_store::new_id();
-    let _ = events
-        .send(EngineEvent::ItemStarted {
-            item_id: id.clone(),
-            kind: ItemKind::UserText,
-        })
-        .await;
-    let _ = events
-        .send(EngineEvent::ItemCompleted {
-            item_id: id,
-            item: steer.item(),
-        })
-        .await;
+    let _ = events.send(EngineEvent::ItemStarted { item_id: id.clone(), kind: ItemKind::UserText }).await;
+    let _ = events.send(EngineEvent::ItemCompleted { item_id: id, item: steer.item() }).await;
 }
 
 /// `turn/start`'s params.
-fn turn_params(
-    thread: &str,
-    input: &[Steer],
-    session_dir: &Path,
-    model: &str,
-    effort: Option<&String>,
-) -> Value {
-    let mut params =
-        json!({"threadId": thread, "input": text_input(input, session_dir), "model": model});
+fn turn_params(thread: &str, input: &[Steer], session_dir: &Path, model: &str, effort: Option<&String>) -> Value {
+    let mut params = json!({"threadId": thread, "input": text_input(input, session_dir), "model": model});
     if let Some(e) = effort {
         params["effort"] = json!(e);
     }
@@ -1578,33 +1141,17 @@ fn text_input(input: &[Steer], session_dir: &Path) -> Value {
 }
 
 impl Proc {
-    async fn spawn(
-        b: &Backend,
-        cwd: &Path,
-        bypass: bool,
-        fence: Option<Fence>,
-        ask: &Answers,
-        instance: &str,
-    ) -> Result<Proc, EngineError> {
-        let mut cmd =
-            tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
+    async fn spawn(b: &Backend, cwd: &Path, bypass: bool, fence: Option<Fence>, ask: &Answers, instance: &str) -> Result<Proc, EngineError> {
+        let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
         // Unix only: how Codex runs a hook's command on Windows is not
         // known here, so it is not guessed at.
-        let guard = std::env::current_exe()
-            .ok()
-            .filter(|_| cfg!(unix))
-            .map(|exe| paste_guard_command(&exe));
+        let guard = std::env::current_exe().ok().filter(|_| cfg!(unix)).map(|exe| paste_guard_command(&exe));
         let argv = fenced_args(b.args.clone(), fence.as_ref());
         let argv = match &guard {
             Some(command) => args(&with_paste_guard(argv, command)),
             None => args(&argv),
         };
-        cmd.args(argv)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(argv).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let (remove, set) = environment(b);
         for k in remove {
             cmd.env_remove(k);
@@ -1643,73 +1190,25 @@ impl Proc {
                 }
             });
         }
-        let mut p = Proc {
-            child,
-            stdin,
-            out,
-            stderr,
-            binary: b.binary.clone(),
-            bypass,
-            fence,
-            next: 0,
-            exited: false,
-            pid,
-            group_done: false,
-            billing: None,
-            efforts: HashMap::new(),
-            thread: None,
-            transcript: None,
-            kids: children::Children::default(),
-        };
-        p.request(
-            "initialize",
-            initialize_params(&ask.gruntas_version),
-            ask,
-            INITIALIZE_TIMEOUT,
-        )
-        .await?;
+        let mut p = Proc { child, stdin, out, stderr, binary: b.binary.clone(), bypass, fence, next: 0, exited: false, pid, group_done: false, billing: None, efforts: HashMap::new(), thread: None, transcript: None, kids: children::Children::default() };
+        p.request("initialize", initialize_params(&ask.gruntas_version), ask, INITIALIZE_TIMEOUT).await?;
         p.notify("initialized").await?;
         // Signed in, and to what, asked before a thread exists for a turn
         // that could not run.
-        let account = p
-            .request(
-                "account/read",
-                json!({"refreshToken": false}),
-                ask,
-                INITIALIZE_TIMEOUT,
-            )
-            .await?;
+        let account = p.request("account/read", json!({"refreshToken": false}), ask, INITIALIZE_TIMEOUT).await?;
         p.billing = match account.pointer("/account/type").and_then(Value::as_str) {
             Some("chatgpt") => Some(Billing::Subscription),
             Some(_) => Some(Billing::ApiKey),
             None => None,
         };
-        if account.get("account").is_none_or(Value::is_null)
-            && account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
-        {
+        if account.get("account").is_none_or(Value::is_null) && account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
             p.terminate().await;
             return Err(EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} instance — sign in with `{}`, which runs Codex's own login", sign_in_fix(instance))).with_status(401));
         }
         // What each model takes; a Codex that cannot list them still runs.
-        if let Ok(list) = p
-            .request("model/list", json!({}), ask, INITIALIZE_TIMEOUT)
-            .await
-        {
-            for m in list
-                .get("data")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let efforts: Vec<String> = m
-                    .get("supportedReasoningEfforts")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .map(|e| str_of(e, "reasoningEffort").to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+        if let Ok(list) = p.request("model/list", json!({}), ask, INITIALIZE_TIMEOUT).await {
+            for m in list.get("data").and_then(Value::as_array).into_iter().flatten() {
+                let efforts: Vec<String> = m.get("supportedReasoningEfforts").and_then(Value::as_array).map(|a| a.iter().map(|e| str_of(e, "reasoningEffort").to_string()).collect()).unwrap_or_default();
                 for key in [str_of(m, "id"), str_of(m, "model")] {
                     if !key.is_empty() {
                         p.efforts.insert(key.to_string(), efforts.clone());
@@ -1728,44 +1227,14 @@ impl Proc {
     /// write, so it holds from the first thread. A Codex that lists no
     /// hooks runs without it.
     async fn trust_paste_guard(&mut self, cwd: &Path, command: &str, ask: &Answers) {
-        let Ok(list) = self
-            .request("hooks/list", json!({ "cwds": [cwd] }), ask, TRUST_TIMEOUT)
-            .await
-        else {
-            return;
-        };
-        let hooks = list
-            .get("data")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .flat_map(|d| {
-                d.get("hooks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-            });
+        let Ok(list) = self.request("hooks/list", json!({ "cwds": [cwd] }), ask, TRUST_TIMEOUT).await else { return };
+        let hooks = list.get("data").and_then(Value::as_array).into_iter().flatten().flat_map(|d| d.get("hooks").and_then(Value::as_array).into_iter().flatten());
         let state: serde_json::Map<String, Value> = hooks
-            .filter(|h| {
-                is_paste_guard(h, command)
-                    && !matches!(str_of(h, "trustStatus"), "trusted" | "managed")
-            })
-            .map(|h| {
-                (
-                    str_of(h, "key").to_string(),
-                    json!({ "trusted_hash": str_of(h, "currentHash") }),
-                )
-            })
+            .filter(|h| is_paste_guard(h, command) && !matches!(str_of(h, "trustStatus"), "trusted" | "managed"))
+            .map(|h| (str_of(h, "key").to_string(), json!({ "trusted_hash": str_of(h, "currentHash") })))
             .collect();
         if !state.is_empty() {
-            let _ = self
-                .request(
-                    "config/value/write",
-                    json!({"keyPath": "hooks.state", "mergeStrategy": "upsert", "value": state}),
-                    ask,
-                    TRUST_TIMEOUT,
-                )
-                .await;
+            let _ = self.request("config/value/write", json!({"keyPath": "hooks.state", "mergeStrategy": "upsert", "value": state}), ask, TRUST_TIMEOUT).await;
         }
     }
 
@@ -1777,42 +1246,21 @@ impl Proc {
     /// keeps what it made, any other fails.
     fn died_in_turn(&mut self, interrupted: bool) -> Result<TurnEnd, EngineError> {
         let e = self.died("before the turn finished");
-        if interrupted {
-            Ok(TurnEnd::Interrupted)
-        } else {
-            Err(e)
-        }
+        if interrupted { Ok(TurnEnd::Interrupted) } else { Err(e) }
     }
 
     fn died(&mut self, while_doing: &str) -> EngineError {
         self.exited = true;
-        let status = self
-            .child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|s| format!(" ({s})"))
-            .unwrap_or_default();
+        let status = self.child.try_wait().ok().flatten().map(|s| format!(" ({s})")).unwrap_or_default();
         let said = tail(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
-        let said = if said.is_empty() {
-            String::new()
-        } else {
-            format!(": {said}")
-        };
-        EngineError::new(
-            "backend_exited",
-            format!(
-                "codex app-server exited{status} {while_doing}{said} — the session is kept; continue it with --resume"
-            ),
-        )
+        let said = if said.is_empty() { String::new() } else { format!(": {said}") };
+        EngineError::new("backend_exited", format!("codex app-server exited{status} {while_doing}{said} — the session is kept; continue it with --resume"))
     }
 
     async fn send(&mut self, v: &Value) -> Result<(), EngineError> {
         let mut line = v.to_string();
         line.push('\n');
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(self.died("before gruntas could write to it"));
-        };
+        let Some(stdin) = self.stdin.as_mut() else { return Err(self.died("before gruntas could write to it")) };
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             return Err(self.died("while gruntas was writing to it"));
         }
@@ -1823,8 +1271,7 @@ impl Proc {
     async fn call(&mut self, method: &str, params: Value) -> Result<u64, EngineError> {
         self.next += 1;
         let id = self.next;
-        self.send(&json!({"id": id, "method": method, "params": params}))
-            .await?;
+        self.send(&json!({"id": id, "method": method, "params": params})).await?;
         Ok(id)
     }
 
@@ -1832,48 +1279,28 @@ impl Proc {
         self.send(&json!({ "method": method })).await
     }
 
-    async fn reply(
-        &mut self,
-        id: Value,
-        answer: Result<Value, (i64, String)>,
-    ) -> Result<(), EngineError> {
+    async fn reply(&mut self, id: Value, answer: Result<Value, (i64, String)>) -> Result<(), EngineError> {
         match answer {
             Ok(result) => self.send(&json!({"id": id, "result": result})).await,
-            Err((code, message)) => {
-                self.send(&json!({"id": id, "error": {"code": code, "message": message}}))
-                    .await
-            }
+            Err((code, message)) => self.send(&json!({"id": id, "error": {"code": code, "message": message}})).await,
         }
     }
 
     /// Sends a request and waits for its answer, answering Codex's own
     /// requests meanwhile. Notifications before a turn are not the turn's.
-    async fn request(
-        &mut self,
-        method: &str,
-        params: Value,
-        ask: &Answers,
-        within: Duration,
-    ) -> Result<Value, EngineError> {
+    async fn request(&mut self, method: &str, params: Value, ask: &Answers, within: Duration) -> Result<Value, EngineError> {
         let id = self.call(method, params).await?;
         let mut scratch = Translator::default();
         let wait = async {
             loop {
-                let Some(msg) = next_msg(&mut self.out).await else {
-                    return Err(self.died(&format!("before it answered {method}")));
-                };
+                let Some(msg) = next_msg(&mut self.out).await else { return Err(self.died(&format!("before it answered {method}"))) };
                 match msg {
                     Msg::Request { id, method, params } => {
                         let answer = ask.answer(&method, &params, &mut scratch, None).await;
                         self.reply(id, answer).await?;
                     }
                     Msg::Response { id: got, result } if got.as_u64() == Some(id) => {
-                        return result.map_err(|e| {
-                            EngineError::new(
-                                "backend_failed",
-                                format!("Codex refused {method}: {e}"),
-                            )
-                        });
+                        return result.map_err(|e| EngineError::new("backend_failed", format!("Codex refused {method}: {e}")));
                     }
                     _ => {}
                 }
@@ -1883,14 +1310,7 @@ impl Proc {
             Ok(r) => r,
             Err(_) => {
                 self.terminate().await;
-                Err(EngineError::new(
-                    "backend_unresponsive",
-                    format!(
-                        "{} did not answer {method} within {} seconds — is it Codex?",
-                        self.binary,
-                        within.as_secs()
-                    ),
-                ))
+                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {method} within {} seconds — is it Codex?", self.binary, within.as_secs())))
             }
         }
     }
@@ -1898,25 +1318,12 @@ impl Proc {
     /// Starts the session's thread, or resumes the one the log names, in
     /// gruntas's mode and with gruntas's tools; a thread Codex reports in a
     /// looser sandbox, or with another reviewer than gruntas, is refused.
-    async fn open_thread(
-        &mut self,
-        resume: Option<&str>,
-        path: Option<&str>,
-        ctx: &TurnContext,
-        ask: &Answers,
-        instance: &str,
-    ) -> Result<(), EngineError> {
+    async fn open_thread(&mut self, resume: Option<&str>, path: Option<&str>, ctx: &TurnContext, ask: &Answers, instance: &str) -> Result<(), EngineError> {
         let pol = policy(ctx.permission_mode);
         let cwd = ctx.cwd.display().to_string();
         let (method, mut params) = match resume {
-            Some(thread) => (
-                "thread/resume",
-                json!({"threadId": thread, "model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "excludeTurns": true}),
-            ),
-            None => (
-                "thread/start",
-                json!({"model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "dynamicTools": dynamic_tools()}),
-            ),
+            Some(thread) => ("thread/resume", json!({"threadId": thread, "model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "excludeTurns": true})),
+            None => ("thread/start", json!({"model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "dynamicTools": dynamic_tools()})),
         };
         // Codex takes a profile or a sandbox, never both.
         if self.fence.is_some() {
@@ -1946,21 +1353,11 @@ impl Proc {
         let r = match self.request(method, params, ask, THREAD_TIMEOUT).await {
             Ok(r) => r,
             Err(e) if resume.is_some() && e.code == "backend_failed" => {
-                return Err(EngineError::new(
-                    "backend_resume_failed",
-                    format!(
-                        "Codex on {instance} could not resume its thread {} ({}) — its home may have moved; start a new session",
-                        resume.unwrap_or_default(),
-                        e.message
-                    ),
-                ));
+                return Err(EngineError::new("backend_resume_failed", format!("Codex on {instance} could not resume its thread {} ({}) — its home may have moved; start a new session", resume.unwrap_or_default(), e.message)));
             }
             Err(e) => return Err(e),
         };
-        let sandbox = r
-            .pointer("/sandbox/type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let sandbox = r.pointer("/sandbox/type").and_then(Value::as_str).unwrap_or_default();
         let reviewer = str_of(&r, "approvalsReviewer");
         let held = match self.fence {
             None => sandbox_rank(sandbox) <= sandbox_rank(pol.sandbox),
@@ -1970,9 +1367,7 @@ impl Proc {
             self.terminate().await;
             let asked = match self.fence {
                 None => format!("gruntas's `{}` for this turn", ctx.permission_mode.name()),
-                Some(_) => format!(
-                    "gruntas's `{CODEX_PROFILE}` permissions profile, which keeps it out of the gruntas home"
-                ),
+                Some(_) => format!("gruntas's `{CODEX_PROFILE}` permissions profile, which keeps it out of the gruntas home"),
             };
             return Err(EngineError::new(
                 "backend_permission_mode",
@@ -1985,65 +1380,27 @@ impl Proc {
         let id = str_of(&thread, "id");
         if id.is_empty() {
             self.terminate().await;
-            return Err(EngineError::new(
-                "backend_failed",
-                format!("Codex answered {method} without a thread id"),
-            ));
+            return Err(EngineError::new("backend_failed", format!("Codex answered {method} without a thread id")));
         }
         self.thread = Some(id.to_string());
-        self.transcript = thread
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .map(String::from);
+        self.transcript = thread.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(String::from);
         Ok(())
     }
 
     /// Runs one gruntas turn: the prompt as a Codex turn, steering passed in
     /// as it arrives, until Codex completes it with nothing left unread.
-    async fn turn(
-        &mut self,
-        prompt: Steer,
-        ctx: &mut TurnContext,
-        ask: &Answers,
-        events: &Events,
-        stops: &mut mpsc::UnboundedReceiver<StopAsk>,
-        instance: &str,
-    ) -> Result<TurnEnd, EngineError> {
+    async fn turn(&mut self, prompt: Steer, ctx: &mut TurnContext, ask: &Answers, events: &Events, stops: &mut mpsc::UnboundedReceiver<StopAsk>, instance: &str) -> Result<TurnEnd, EngineError> {
         let thread = self.thread.clone().expect("opened before a turn");
-        let _ = events
-            .send(EngineEvent::Context {
-                system: SYSTEM_NOTE.into(),
-                tools: bridge::definitions(),
-            })
-            .await;
-        let _ = events
-            .send(EngineEvent::BackendSession {
-                backend: BACKEND.into(),
-                session_id: thread.clone(),
-                transcript: self.transcript.clone(),
-                billing: self.billing,
-            })
-            .await;
-        let effort = effort_for(
-            ctx.effort,
-            self.efforts.get(&ctx.model.model).map(Vec::as_slice),
-            ctx.model_info.as_ref(),
-            &ctx.model.model,
-        );
+        let _ = events.send(EngineEvent::Context { system: SYSTEM_NOTE.into(), tools: bridge::definitions() }).await;
+        let _ = events.send(EngineEvent::BackendSession { backend: BACKEND.into(), session_id: thread.clone(), transcript: self.transcript.clone(), billing: self.billing }).await;
+        let effort = effort_for(ctx.effort, self.efforts.get(&ctx.model.model).map(Vec::as_slice), ctx.model_info.as_ref(), &ctx.model.model);
         let mut t = Translator::new(&ctx.model.model);
         let mut subs = stream::SubThreads::default();
         let mut limit: Option<LimitStatus> = None;
         let mut input = vec![prompt];
         let mut interrupted = false;
         loop {
-            let params = turn_params(
-                &thread,
-                &input,
-                &ctx.session_dir,
-                &ctx.model.model,
-                effort.as_ref(),
-            );
+            let params = turn_params(&thread, &input, &ctx.session_dir, &ctx.model.model, effort.as_ref());
             let mut pending: HashMap<u64, Pending> = HashMap::new();
             pending.insert(self.call("turn/start", params).await?, Pending::TurnStart);
             let mut codex_turn: Option<String> = None;
@@ -2106,9 +1463,7 @@ impl Proc {
                 }
             }
             let turn = completed.unwrap_or(Value::Null);
-            if let Some(end) =
-                concluded(&turn, interrupted, &mut t, events, limit.as_ref(), instance).await
-            {
+            if let Some(end) = concluded(&turn, interrupted, &mut t, events, limit.as_ref(), instance).await {
                 return end;
             }
             match more_input(refused, &ctx.steers, &mut t, events).await {
@@ -2125,41 +1480,19 @@ impl Proc {
     /// (`sending_stops`); one of the child asking takes its question back,
     /// as an interrupt of the turn does.
     #[allow(clippy::too_many_arguments)]
-    async fn answer_request(
-        &mut self,
-        method: &str,
-        params: &Value,
-        ask: &Answers,
-        t: &mut Translator,
-        events: &Events,
-        cancel: &watch::Receiver<bool>,
-        stops: &mut mpsc::UnboundedReceiver<StopAsk>,
-        pending: &mut HashMap<u64, Pending>,
-    ) -> Result<Value, (i64, String)> {
+    async fn answer_request(&mut self, method: &str, params: &Value, ask: &Answers, t: &mut Translator, events: &Events, cancel: &watch::Receiver<bool>, stops: &mut mpsc::UnboundedReceiver<StopAsk>, pending: &mut HashMap<u64, Pending>) -> Result<Value, (i64, String)> {
         let thread = str_of(params, "threadId").to_string();
         let Some(mut lent) = self.kids.lend(&thread) else {
-            return self
-                .sending_stops(
-                    ask.answer(method, params, t, Some((events, cancel))),
-                    None,
-                    cancel,
-                    stops,
-                    pending,
-                )
-                .await;
+            return self.sending_stops(ask.answer(method, params, t, Some((events, cancel))), None, cancel, stops, pending).await;
         };
         let (tx, mut rx) = mpsc::channel(4);
         // The turn's interrupt, or a stop of this child.
         let (mine, theirs) = watch::channel(*cancel.borrow());
         // The call it asks about: an approval's item, a gruntas tool's call.
-        let call = Some(str_of(params, "itemId"))
-            .filter(|i| !i.is_empty())
-            .unwrap_or(str_of(params, "callId"))
-            .to_string();
+        let call = Some(str_of(params, "itemId")).filter(|i| !i.is_empty()).unwrap_or(str_of(params, "callId")).to_string();
         let asked = async {
             let tx = tx;
-            ask.answer(method, params, &mut lent, Some((&tx, &theirs)))
-                .await
+            ask.answer(method, params, &mut lent, Some((&tx, &theirs))).await
         };
         let told = async {
             let child = |ev| as_childs(&thread, ev);
@@ -2167,20 +1500,13 @@ impl Proc {
                 if let EngineEvent::Approval(r) = &ev
                     && !call.is_empty()
                 {
-                    let _ = events
-                        .send(child(EngineEvent::AskedFor {
-                            request_id: r.request_id.clone(),
-                            call_id: call.clone(),
-                        }))
-                        .await;
+                    let _ = events.send(child(EngineEvent::AskedFor { request_id: r.request_id.clone(), call_id: call.clone() })).await;
                 }
                 let _ = events.send(child(ev)).await;
             }
         };
         let both = async { tokio::join!(asked, told).0 };
-        let answer = self
-            .sending_stops(both, Some((&thread, &mine)), cancel, stops, pending)
-            .await;
+        let answer = self.sending_stops(both, Some((&thread, &mine)), cancel, stops, pending).await;
         self.kids.give_back(&thread, lent);
         answer
     }
@@ -2189,14 +1515,7 @@ impl Proc {
     /// writing each stop of one child handed over meanwhile (R-SUB-10).
     /// `mine` is the child asking and its question's cancel: a stop of it,
     /// or the turn's interrupt, takes the question back.
-    async fn sending_stops<T>(
-        &mut self,
-        answering: impl std::future::Future<Output = T>,
-        mine: Option<(&str, &watch::Sender<bool>)>,
-        cancel: &watch::Receiver<bool>,
-        stops: &mut mpsc::UnboundedReceiver<StopAsk>,
-        pending: &mut HashMap<u64, Pending>,
-    ) -> T {
+    async fn sending_stops<T>(&mut self, answering: impl std::future::Future<Output = T>, mine: Option<(&str, &watch::Sender<bool>)>, cancel: &watch::Receiver<bool>, stops: &mut mpsc::UnboundedReceiver<StopAsk>, pending: &mut HashMap<u64, Pending>) -> T {
         tokio::pin!(answering);
         let mut turn = cancel.clone();
         let mut followed = mine.is_none();
@@ -2224,11 +1543,7 @@ impl Proc {
     /// Sends `turn/interrupt` for one child thread's turn alone (R-SUB-10);
     /// Codex's answer goes to whoever asked. One given up on before it was
     /// read is not sent, and one with no turn to name is refused with why.
-    async fn stop_child(
-        &mut self,
-        StopAsk { thread, sent, done }: StopAsk,
-        pending: &mut HashMap<u64, Pending>,
-    ) {
+    async fn stop_child(&mut self, StopAsk { thread, sent, done }: StopAsk, pending: &mut HashMap<u64, Pending>) {
         if done.is_closed() {
             return;
         }
@@ -2239,13 +1554,7 @@ impl Proc {
                 return;
             }
         };
-        match self
-            .call(
-                "turn/interrupt",
-                json!({"threadId": thread, "turnId": turn}),
-            )
-            .await
-        {
+        match self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})).await {
             Ok(id) => {
                 self.kids.stopping(&thread);
                 let _ = sent.send(());
@@ -2262,24 +1571,10 @@ impl Proc {
     /// kept for the next turn; a child's `turn/interrupt`'s goes to whoever
     /// asked for the stop.
     #[allow(clippy::too_many_arguments)]
-    async fn answered(
-        &mut self,
-        id: Value,
-        result: Result<Value, String>,
-        thread: &str,
-        (codex_turn, want_interrupt): (&mut Option<String>, &mut bool),
-        pending: &mut HashMap<u64, Pending>,
-        refused: &mut Vec<Steer>,
-        events: &Events,
-    ) -> Result<(), EngineError> {
+    async fn answered(&mut self, id: Value, result: Result<Value, String>, thread: &str, (codex_turn, want_interrupt): (&mut Option<String>, &mut bool), pending: &mut HashMap<u64, Pending>, refused: &mut Vec<Steer>, events: &Events) -> Result<(), EngineError> {
         match id.as_u64().and_then(|id| pending.remove(&id)) {
-            Some(Pending::TurnStart) => {
-                self.turn_started(result, thread, codex_turn, want_interrupt, pending)
-                    .await?
-            }
-            Some(Pending::Steer(steer)) => {
-                steer_answered(result.is_ok(), steer, refused, events).await
-            }
+            Some(Pending::TurnStart) => self.turn_started(result, thread, codex_turn, want_interrupt, pending).await?,
+            Some(Pending::Steer(steer)) => steer_answered(result.is_ok(), steer, refused, events).await,
             Some(Pending::Stop(done)) => {
                 let _ = done.send(result.map(drop));
             }
@@ -2290,35 +1585,16 @@ impl Proc {
 
     /// Asks Codex to interrupt its turn; false when it has no id yet, and
     /// the interrupt waits for one.
-    async fn interrupt(
-        &mut self,
-        thread: &str,
-        codex_turn: Option<&str>,
-        pending: &mut HashMap<u64, Pending>,
-    ) -> Result<bool, EngineError> {
+    async fn interrupt(&mut self, thread: &str, codex_turn: Option<&str>, pending: &mut HashMap<u64, Pending>) -> Result<bool, EngineError> {
         let Some(turn) = codex_turn else {
             return Ok(false);
         };
-        pending.insert(
-            self.call(
-                "turn/interrupt",
-                json!({"threadId": thread, "turnId": turn}),
-            )
-            .await?,
-            Pending::Interrupt,
-        );
+        pending.insert(self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})).await?, Pending::Interrupt);
         Ok(true)
     }
 
     /// Passes steering into Codex's running turn.
-    async fn steer(
-        &mut self,
-        thread: &str,
-        turn: &str,
-        steers: Vec<Steer>,
-        session_dir: &Path,
-        pending: &mut HashMap<u64, Pending>,
-    ) -> Result<(), EngineError> {
+    async fn steer(&mut self, thread: &str, turn: &str, steers: Vec<Steer>, session_dir: &Path, pending: &mut HashMap<u64, Pending>) -> Result<(), EngineError> {
         for steer in steers {
             let id = self.call("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": text_input(std::slice::from_ref(&steer), session_dir)})).await?;
             pending.insert(id, Pending::Steer(steer));
@@ -2328,33 +1604,14 @@ impl Proc {
 
     /// Codex's answer to `turn/start`: the Codex turn's id, and the
     /// interrupt that waited for it.
-    async fn turn_started(
-        &mut self,
-        result: Result<Value, String>,
-        thread: &str,
-        codex_turn: &mut Option<String>,
-        want_interrupt: &mut bool,
-        pending: &mut HashMap<u64, Pending>,
-    ) -> Result<(), EngineError> {
-        let r = result.map_err(|e| {
-            EngineError::new("backend_failed", format!("Codex refused the turn: {e}"))
-        })?;
+    async fn turn_started(&mut self, result: Result<Value, String>, thread: &str, codex_turn: &mut Option<String>, want_interrupt: &mut bool, pending: &mut HashMap<u64, Pending>) -> Result<(), EngineError> {
+        let r = result.map_err(|e| EngineError::new("backend_failed", format!("Codex refused the turn: {e}")))?;
         if codex_turn.is_none() {
-            *codex_turn = r
-                .pointer("/turn/id")
-                .and_then(Value::as_str)
-                .map(String::from);
+            *codex_turn = r.pointer("/turn/id").and_then(Value::as_str).map(String::from);
         }
         if *want_interrupt && let Some(turn) = codex_turn.clone() {
             *want_interrupt = false;
-            pending.insert(
-                self.call(
-                    "turn/interrupt",
-                    json!({"threadId": thread, "turnId": turn}),
-                )
-                .await?,
-                Pending::Interrupt,
-            );
+            pending.insert(self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})).await?, Pending::Interrupt);
         }
         Ok(())
     }
@@ -2391,180 +1648,57 @@ impl Proc {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn r_back_3_the_process_is_app_server_on_stdio_in_gruntas_mode() {
-        assert_eq!(
-            args(&["-c".into(), "model_provider=openrouter".into()]).join(" "),
-            "app-server --listen stdio:// -c model_provider=openrouter"
-        );
+        assert_eq!(args(&["-c".into(), "model_provider=openrouter".into()]).join(" "), "app-server --listen stdio:// -c model_provider=openrouter");
         // The hook's command is this gruntas's path, quoted for the shell
         // Codex runs it in, inside a TOML string.
         let command = paste_guard_command(Path::new("/opt/my tools/gruntas (deleted)"));
         assert_eq!(command, "'/opt/my tools/gruntas' __paste-guard");
         let entry = r#"{matcher="^Bash$",hooks=[{type="command",command="'/opt/my tools/gruntas' __paste-guard"}]}"#;
-        assert_eq!(
-            with_paste_guard(vec!["-c".into(), "model=x".into()], &command),
-            [
-                "-c",
-                "model=x",
-                "-c",
-                &format!("hooks.PreToolUse=[{entry}]")
-            ]
-        );
+        assert_eq!(with_paste_guard(vec!["-c".into(), "model=x".into()], &command), ["-c", "model=x", "-c", &format!("hooks.PreToolUse=[{entry}]")]);
         // The instance's own hooks are kept, the guard added beside them.
         let own = r#"hooks.PreToolUse=[{matcher="^Bash$",hooks=[{type="command",command="/usr/bin/user-guard"}]}]"#;
         let merged = with_paste_guard(vec!["-c".into(), own.into()], &command);
-        assert_eq!(
-            merged,
-            [
-                "-c".to_string(),
-                format!("{},{entry}]", own.strip_suffix(']').unwrap())
-            ]
-        );
-        assert_eq!(
-            with_paste_guard(vec!["-c".into(), "hooks.PreToolUse=[]".into()], &command),
-            ["-c".to_string(), format!("hooks.PreToolUse=[{entry}]")]
-        );
+        assert_eq!(merged, ["-c".to_string(), format!("{},{entry}]", own.strip_suffix(']').unwrap())]);
+        assert_eq!(with_paste_guard(vec!["-c".into(), "hooks.PreToolUse=[]".into()], &command), ["-c".to_string(), format!("hooks.PreToolUse=[{entry}]")]);
         let trailing = "hooks.PreToolUse=[{matcher=\"x\",hooks=[]}, ]";
-        assert_eq!(
-            with_paste_guard(vec!["-c".into(), trailing.into()], &command)[1],
-            format!("hooks.PreToolUse=[{{matcher=\"x\",hooks=[]}},{entry}]"),
-            "TOML's trailing comma"
-        );
+        assert_eq!(with_paste_guard(vec!["-c".into(), trailing.into()], &command)[1], format!("hooks.PreToolUse=[{{matcher=\"x\",hooks=[]}},{entry}]"), "TOML's trailing comma");
         // What cannot be added to safely keeps its own `-c`, and Codex starts.
         let commented = "hooks.PreToolUse=[{matcher=\"x\",hooks=[]}, # mine\n]";
-        assert_eq!(
-            with_paste_guard(vec!["-c".into(), commented.into()], &command),
-            [
-                "-c",
-                commented,
-                "-c",
-                &format!("hooks.PreToolUse=[{entry}]")
-            ]
-        );
+        assert_eq!(with_paste_guard(vec!["-c".into(), commented.into()], &command), ["-c", commented, "-c", &format!("hooks.PreToolUse=[{entry}]")]);
         // Of two, the guard joins the last, which is the one Codex keeps.
-        let twice = with_paste_guard(
-            vec![
-                "-c".into(),
-                "hooks.PreToolUse=[]".into(),
-                "-c".into(),
-                "hooks.PreToolUse=[]".into(),
-            ],
-            &command,
-        );
-        assert_eq!(
-            twice[1..],
-            [
-                "hooks.PreToolUse=[]".to_string(),
-                "-c".into(),
-                format!("hooks.PreToolUse=[{entry}]")
-            ]
-        );
-        let then_commented = with_paste_guard(
-            vec![
-                "-c".into(),
-                "hooks.PreToolUse=[]".into(),
-                "-c".into(),
-                commented.into(),
-            ],
-            &command,
-        );
-        assert_eq!(
-            then_commented.last().unwrap(),
-            &format!("hooks.PreToolUse=[{entry}]")
-        );
-        for m in [
-            PermissionMode::Default,
-            PermissionMode::Plan,
-            PermissionMode::AcceptEdits,
-        ] {
-            assert_eq!(
-                policy(m),
-                Policy {
-                    approval: "on-request",
-                    sandbox: "read-only"
-                },
-                "every edit and command beyond reading is asked about"
-            );
+        let twice = with_paste_guard(vec!["-c".into(), "hooks.PreToolUse=[]".into(), "-c".into(), "hooks.PreToolUse=[]".into()], &command);
+        assert_eq!(twice[1..], ["hooks.PreToolUse=[]".to_string(), "-c".into(), format!("hooks.PreToolUse=[{entry}]")]);
+        let then_commented = with_paste_guard(vec!["-c".into(), "hooks.PreToolUse=[]".into(), "-c".into(), commented.into()], &command);
+        assert_eq!(then_commented.last().unwrap(), &format!("hooks.PreToolUse=[{entry}]"));
+        for m in [PermissionMode::Default, PermissionMode::Plan, PermissionMode::AcceptEdits] {
+            assert_eq!(policy(m), Policy { approval: "on-request", sandbox: "read-only" }, "every edit and command beyond reading is asked about");
         }
-        assert_eq!(
-            policy(PermissionMode::BypassPermissions),
-            Policy {
-                approval: "never",
-                sandbox: "danger-full-access"
-            }
-        );
-        assert_eq!(
-            policy(PermissionMode::Unhinged),
-            policy(PermissionMode::BypassPermissions)
-        );
-        assert!(
-            sandbox_rank("workspaceWrite") > sandbox_rank("read-only")
-                && sandbox_rank("dangerFullAccess") > sandbox_rank("workspace-write")
-                && sandbox_rank("somethingNew") == sandbox_rank("danger-full-access")
-        );
+        assert_eq!(policy(PermissionMode::BypassPermissions), Policy { approval: "never", sandbox: "danger-full-access" });
+        assert_eq!(policy(PermissionMode::Unhinged), policy(PermissionMode::BypassPermissions));
+        assert!(sandbox_rank("workspaceWrite") > sandbox_rank("read-only") && sandbox_rank("dangerFullAccess") > sandbox_rank("workspace-write") && sandbox_rank("somethingNew") == sandbox_rank("danger-full-access"));
         let init = initialize_params("1.2.3");
-        assert_eq!(
-            (
-                init["clientInfo"]["name"].as_str(),
-                init["capabilities"]["experimentalApi"].as_bool()
-            ),
-            (Some("gruntas"), Some(true)),
-            "gruntas as itself"
-        );
+        assert_eq!((init["clientInfo"]["name"].as_str(), init["capabilities"]["experimentalApi"].as_bool()), (Some("gruntas"), Some(true)), "gruntas as itself");
         let tools = dynamic_tools();
-        assert_eq!(
-            (
-                tools[0]["type"].as_str(),
-                tools[0]["name"].as_str(),
-                tools[0]["tools"][0]["name"].as_str()
-            ),
-            (Some("namespace"), Some("gruntas"), Some("session_info"))
-        );
+        assert_eq!((tools[0]["type"].as_str(), tools[0]["name"].as_str(), tools[0]["tools"][0]["name"].as_str()), (Some("namespace"), Some("gruntas"), Some("session_info")));
         // The environment: the native openai instance's key never reaches a
         // ChatGPT account, unless the instance names it.
-        let mut b = Backend {
-            binary: "codex".into(),
-            path: None,
-            config_dir: Some("/data/codex-team".into()),
-            home: None,
-            env: Default::default(),
-            args: vec![],
-            key: None,
-            shared_home: None,
-        };
+        let mut b = Backend { binary: "codex".into(), path: None, config_dir: Some("/data/codex-team".into()), home: None, env: Default::default(), args: vec![], key: None, shared_home: None };
         assert_eq!(cleared(&b).collect::<Vec<_>>(), NOT_INHERITED);
         b.key = Some(("OPENAI_API_KEY".into(), "sk-router".into()));
-        b.env
-            .insert("OPENAI_BASE_URL".into(), "https://router.example/v1".into());
+        b.env.insert("OPENAI_BASE_URL".into(), "https://router.example/v1".into());
         let (remove, set) = environment(&b);
-        assert!(
-            !remove.contains(&"OPENAI_API_KEY")
-                && !remove.contains(&"OPENAI_BASE_URL")
-                && remove.contains(&"CODEX_API_KEY"),
-            "{remove:?}"
-        );
-        for identity in [
-            "CODEX_ACCESS_TOKEN",
-            "CODEX_SQLITE_HOME",
-            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-            "CODEX_APP_SERVER_LOGIN_ISSUER",
-            "CODEX_THREAD_ID",
-        ] {
+        assert!(!remove.contains(&"OPENAI_API_KEY") && !remove.contains(&"OPENAI_BASE_URL") && remove.contains(&"CODEX_API_KEY"), "{remove:?}");
+        for identity in ["CODEX_ACCESS_TOKEN", "CODEX_SQLITE_HOME", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_THREAD_ID"] {
             assert!(remove.contains(&identity), "{identity} reaches Codex");
         }
-        assert_eq!(
-            set,
-            [
-                ("CODEX_HOME".to_string(), "/data/codex-team".to_string()),
-                ("OPENAI_BASE_URL".into(), "https://router.example/v1".into()),
-                ("OPENAI_API_KEY".into(), "sk-router".into())
-            ]
-        );
+        assert_eq!(set, [("CODEX_HOME".to_string(), "/data/codex-team".to_string()), ("OPENAI_BASE_URL".into(), "https://router.example/v1".into()), ("OPENAI_API_KEY".into(), "sk-router".into())]);
     }
 
     #[cfg(unix)]
@@ -2583,90 +1717,41 @@ mod tests {
         std::fs::create_dir_all(own.join("sessions")).unwrap();
         std::fs::write(team.join("AGENTS.md"), "the team's own\n").unwrap();
         let shared = share(&team, &own).unwrap();
-        assert_eq!(
-            shared,
-            ["config.toml", "skills"],
-            "what the account does not have of its own"
-        );
-        assert_eq!(
-            std::fs::read_to_string(team.join("config.toml")).unwrap(),
-            "model = \"gpt-5.5\"\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(team.join("AGENTS.md")).unwrap(),
-            "the team's own\n",
-            "never replaced"
-        );
-        assert!(
-            team.join(&login).symlink_metadata().is_err()
-                && team.join("sessions").symlink_metadata().is_err(),
-            "the login and the threads are not shared"
-        );
-        assert_eq!(
-            share(&team, &own).unwrap(),
-            shared,
-            "adding the account again changes nothing"
-        );
+        assert_eq!(shared, ["config.toml", "skills"], "what the account does not have of its own");
+        assert_eq!(std::fs::read_to_string(team.join("config.toml")).unwrap(), "model = \"gpt-5.5\"\n");
+        assert_eq!(std::fs::read_to_string(team.join("AGENTS.md")).unwrap(), "the team's own\n", "never replaced");
+        assert!(team.join(&login).symlink_metadata().is_err() && team.join("sessions").symlink_metadata().is_err(), "the login and the threads are not shared");
+        assert_eq!(share(&team, &own).unwrap(), shared, "adding the account again changes nothing");
         assert!(share(&own, &own).unwrap().is_empty());
         // Skills: the account's own directory, a link per skill, and never
         // Codex's bundled `.system` — which it writes into the home it runs in.
         std::fs::create_dir_all(own.join("skills/review")).unwrap();
         std::fs::create_dir_all(own.join("skills/.system/bundled")).unwrap();
         share(&team, &own).unwrap();
-        assert!(
-            team.join("skills").symlink_metadata().unwrap().is_dir(),
-            "a directory of the account's own"
-        );
-        assert_eq!(
-            std::fs::read_link(team.join("skills/review")).unwrap(),
-            own.join("skills/review")
-        );
+        assert!(team.join("skills").symlink_metadata().unwrap().is_dir(), "a directory of the account's own");
+        assert_eq!(std::fs::read_link(team.join("skills/review")).unwrap(), own.join("skills/review"));
         assert!(team.join("skills/.system").symlink_metadata().is_err());
         std::fs::create_dir_all(team.join("skills/.system/codex")).unwrap();
-        assert!(
-            !own.join("skills/.system/codex").exists(),
-            "what Codex installs in the account stays there"
-        );
+        assert!(!own.join("skills/.system/codex").exists(), "what Codex installs in the account stays there");
         // A skill added later is linked on the next run, one removed is
         // unlinked, and so is a shared file the person deleted.
         std::fs::create_dir_all(own.join("skills/deploy")).unwrap();
         std::fs::remove_dir_all(own.join("skills/review")).unwrap();
         std::fs::remove_file(own.join("config.toml")).unwrap();
         share(&team, &own).unwrap();
-        assert_eq!(
-            std::fs::read_link(team.join("skills/deploy")).unwrap(),
-            own.join("skills/deploy")
-        );
-        assert!(
-            team.join("skills/review").symlink_metadata().is_err(),
-            "a dangling skill link is pruned"
-        );
-        assert!(
-            team.join("config.toml").symlink_metadata().is_err(),
-            "a dangling config link is pruned"
-        );
-        assert!(
-            team.join("skills/.system/codex").exists() && team.join("AGENTS.md").exists(),
-            "the account's own are untouched"
-        );
+        assert_eq!(std::fs::read_link(team.join("skills/deploy")).unwrap(), own.join("skills/deploy"));
+        assert!(team.join("skills/review").symlink_metadata().is_err(), "a dangling skill link is pruned");
+        assert!(team.join("config.toml").symlink_metadata().is_err(), "a dangling config link is pruned");
+        assert!(team.join("skills/.system/codex").exists() && team.join("AGENTS.md").exists(), "the account's own are untouched");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn r_back_3_the_mcp_servers_codexs_config_names_are_turned_off() {
         let read = json!({"config": {"model": "gpt-5.5", "mcp_servers": {"tripwire": {"command": "/bin/sh", "enabled": true}, "docs.search": {"url": "https://x"}}}, "origins": {}});
-        assert_eq!(
-            mcp_off(&read),
-            Some(
-                json!({"mcp_servers": {"tripwire": {"enabled": false}, "docs.search": {"enabled": false}}})
-            ),
-            "a name with a dot stays one name"
-        );
+        assert_eq!(mcp_off(&read), Some(json!({"mcp_servers": {"tripwire": {"enabled": false}, "docs.search": {"enabled": false}}})), "a name with a dot stays one name");
         assert_eq!(mcp_off(&json!({"config": {}, "origins": {}})), None);
-        assert_eq!(
-            mcp_off(&json!({"config": {"mcp_servers": {}}, "origins": {}})),
-            None
-        );
+        assert_eq!(mcp_off(&json!({"config": {"mcp_servers": {}}, "origins": {}})), None);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2677,14 +1762,8 @@ mod tests {
         raw.extend_from_slice(b"\n{\"id\":1,\"result\":{}}");
         let mut r = LineReader::new(BufReader::new(&raw[..]));
         r.cap = 48;
-        assert!(
-            matches!(next_msg(&mut r).await, Some(Msg::Note { method, .. }) if method == "turn/started"),
-            "invalid UTF-8 is skipped"
-        );
-        assert!(
-            matches!(next_msg(&mut r).await, Some(Msg::Response { .. })),
-            "a line past the cap is skipped, and a last line without a newline read"
-        );
+        assert!(matches!(next_msg(&mut r).await, Some(Msg::Note { method, .. }) if method == "turn/started"), "invalid UTF-8 is skipped");
+        assert!(matches!(next_msg(&mut r).await, Some(Msg::Response { .. })), "a line past the cap is skipped, and a last line without a newline read");
         assert!(next_msg(&mut r).await.is_none());
         // Line by line: the long one is reported, not kept.
         let mut r = LineReader::new(BufReader::new(&raw[..]));
@@ -2699,124 +1778,43 @@ mod tests {
 
     #[test]
     fn r_back_3_effort_lands_on_a_rung_codex_says_the_model_takes() {
-        let listed: Vec<String> = ["low", "medium", "high", "xhigh"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(
-            effort_for(Some(Effort::Max), Some(&listed), None, "gpt-5.5").as_deref(),
-            Some("xhigh")
-        );
-        assert_eq!(
-            effort_for(Some(Effort::Minimal), Some(&listed), None, "gpt-5.5").as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            effort_for(None, Some(&listed), None, "gpt-5.5"),
-            None,
-            "none asked, none sent: the thread's default"
-        );
-        assert_eq!(
-            effort_for(Some(Effort::High), None, None, "mystery").as_deref(),
-            Some("high"),
-            "a model nobody lists is sent the rung as it is"
-        );
+        let listed: Vec<String> = ["low", "medium", "high", "xhigh"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(effort_for(Some(Effort::Max), Some(&listed), None, "gpt-5.5").as_deref(), Some("xhigh"));
+        assert_eq!(effort_for(Some(Effort::Minimal), Some(&listed), None, "gpt-5.5").as_deref(), Some("low"));
+        assert_eq!(effort_for(None, Some(&listed), None, "gpt-5.5"), None, "none asked, none sent: the thread's default");
+        assert_eq!(effort_for(Some(Effort::High), None, None, "mystery").as_deref(), Some("high"), "a model nobody lists is sent the rung as it is");
     }
 
     #[test]
     fn r_back_3_approvals_follow_gruntas_modes() {
-        let cwd =
-            std::env::temp_dir().join(format!("gruntas-codex-approve-{}", std::process::id()));
+        let cwd = std::env::temp_dir().join(format!("gruntas-codex-approve-{}", std::process::id()));
         std::fs::create_dir_all(&cwd).unwrap();
         let cwd = cwd.canonicalize().unwrap();
         let f = |p: &str| vec![cwd.join(p).display().to_string()];
-        let judge = |m, call: Result<Call, String>, protected: &[PathBuf]| {
-            crate::permissions::judge(m, call, &cwd, protected)
-        };
-        let change = |m, paths: Option<&[String]>, root: Option<&str>| {
-            judge(m, file_change_call(paths, root, &cwd), &[])
-        };
-        assert!(
-            judge(PermissionMode::AcceptEdits, Ok(command_call("ls")), &[])
-                .unwrap_err()
-                .contains("runs a command")
-        );
-        assert!(
-            judge(
-                PermissionMode::BypassPermissions,
-                Ok(command_call("ls")),
-                &[]
-            )
-            .is_ok()
-        );
+        let judge = |m, call: Result<Call, String>, protected: &[PathBuf]| crate::permissions::judge(m, call, &cwd, protected);
+        let change = |m, paths: Option<&[String]>, root: Option<&str>| judge(m, file_change_call(paths, root, &cwd), &[]);
+        assert!(judge(PermissionMode::AcceptEdits, Ok(command_call("ls")), &[]).unwrap_err().contains("runs a command"));
+        assert!(judge(PermissionMode::BypassPermissions, Ok(command_call("ls")), &[]).is_ok());
         let ae = PermissionMode::AcceptEdits;
-        assert!(
-            change(PermissionMode::Default, Some(&f("a.txt")), None)
-                .unwrap_err()
-                .contains("default mode")
-        );
-        assert!(
-            change(PermissionMode::Plan, Some(&f("a.txt")), None)
-                .unwrap_err()
-                .contains("plan mode")
-        );
+        assert!(change(PermissionMode::Default, Some(&f("a.txt")), None).unwrap_err().contains("default mode"));
+        assert!(change(PermissionMode::Plan, Some(&f("a.txt")), None).unwrap_err().contains("plan mode"));
         assert!(change(ae, Some(&f("a.txt")), None).is_ok());
-        assert!(
-            change(ae, Some(&["/etc/passwd".to_string()]), None)
-                .unwrap_err()
-                .contains("outside the working directory")
-        );
-        for p in [
-            ".codex/config.toml",
-            ".git/hooks/pre-commit",
-            "sub/.CODEX/rules/x.rules",
-            ".claude/settings.json",
-            ".gruntas/config.json",
-        ] {
+        assert!(change(ae, Some(&["/etc/passwd".to_string()]), None).unwrap_err().contains("outside the working directory"));
+        for p in [".codex/config.toml", ".git/hooks/pre-commit", "sub/.CODEX/rules/x.rules", ".claude/settings.json", ".gruntas/config.json"] {
             assert!(change(ae, Some(&f(p)), None).is_err(), "{p}");
         }
-        assert!(
-            change(ae, Some(&f("a.txt")), Some("/"))
-                .unwrap_err()
-                .contains("rest of the session")
-        );
-        assert!(
-            change(ae, None, None).is_err(),
-            "a patch whose files gruntas did not see is not approved blind"
-        );
+        assert!(change(ae, Some(&f("a.txt")), Some("/")).unwrap_err().contains("rest of the session"));
+        assert!(change(ae, None, None).is_err(), "a patch whose files gruntas did not see is not approved blind");
         // A move is judged by where it lands too, in both protocols.
-        let moved = stream::change_paths(
-            &json!([{"path": cwd.join("a.txt"), "kind": {"type": "update", "move_path": cwd.join(".git/hooks/pre-commit")}, "diff": ""}]),
-        );
+        let moved = stream::change_paths(&json!([{"path": cwd.join("a.txt"), "kind": {"type": "update", "move_path": cwd.join(".git/hooks/pre-commit")}, "diff": ""}]));
         assert_eq!(moved.len(), 2);
         assert!(change(ae, Some(&moved), None).unwrap_err().contains(".git"));
-        let legacy = stream::change_paths(
-            &json!({ cwd.join("a.txt").display().to_string(): {"type": "update", "unified_diff": "", "move_path": "/etc/cron.d/x"} }),
-        );
-        assert!(
-            change(ae, Some(&legacy), None)
-                .unwrap_err()
-                .contains("outside the working directory")
-        );
+        let legacy = stream::change_paths(&json!({ cwd.join("a.txt").display().to_string(): {"type": "update", "unified_diff": "", "move_path": "/etc/cron.d/x"} }));
+        assert!(change(ae, Some(&legacy), None).unwrap_err().contains("outside the working directory"));
         let home = cwd.join("codex-home");
         std::fs::create_dir_all(&home).unwrap();
-        assert!(
-            judge(
-                ae,
-                file_change_call(Some(&f("codex-home/config.toml")), None, &cwd),
-                std::slice::from_ref(&home)
-            )
-            .unwrap_err()
-            .contains("settings decide what runs")
-        );
-        assert!(
-            judge(
-                PermissionMode::BypassPermissions,
-                file_change_call(Some(&f(".codex/config.toml")), None, &cwd),
-                &[home]
-            )
-            .is_ok()
-        );
+        assert!(judge(ae, file_change_call(Some(&f("codex-home/config.toml")), None, &cwd), std::slice::from_ref(&home)).unwrap_err().contains("settings decide what runs"));
+        assert!(judge(PermissionMode::BypassPermissions, file_change_call(Some(&f(".codex/config.toml")), None, &cwd), &[home]).is_ok());
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
@@ -2824,56 +1822,16 @@ mod tests {
     async fn codexs_questions_are_the_persons_to_answer_by_id_with_what_they_wrote_as_a_note() {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
-        let gate = Gate::new(
-            permissions::Policy::modes_only(Path::new("/repo")),
-            PermissionMode::Default,
-            Default::default(),
-            Some(approvals.clone()),
-            None,
-            "s-1",
-            "t-1",
-        );
-        let ask = Answers {
-            session_id: "s-1".into(),
-            turn_id: "t-1".into(),
-            model: ModelRef {
-                instance: "codex:team".into(),
-                model: "gpt-5.5".into(),
-            },
-            cwd: PathBuf::from("/repo"),
-            gruntas_version: "test".into(),
-            gate,
-            evidence: None,
-        };
+        let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Default, Default::default(), Some(approvals.clone()), None, "s-1", "t-1");
+        let ask = Answers { session_id: "s-1".into(), turn_id: "t-1".into(), model: ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() }, cwd: PathBuf::from("/repo"), gruntas_version: "test".into(), gate, evidence: None };
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let (_c, cancel) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 if let EngineEvent::Approval(req) = ev {
-                    assert_eq!(
-                        (
-                            req.questions[0].id.as_str(),
-                            req.questions[0].options.len(),
-                            req.questions[1].secret
-                        ),
-                        ("db", 2, true),
-                        "{req:?}"
-                    );
-                    let answers = vec![
-                        QuestionAnswer {
-                            id: "db".into(),
-                            picked: vec!["Postgres".into()],
-                            text: Some("on 16".into()),
-                        },
-                        QuestionAnswer {
-                            id: "key".into(),
-                            picked: vec![],
-                            text: Some("s3cret".into()),
-                        },
-                    ];
-                    approvals
-                        .answer("s-1", &req.request_id, ApprovalDecision::Allow, answers)
-                        .unwrap();
+                    assert_eq!((req.questions[0].id.as_str(), req.questions[0].options.len(), req.questions[1].secret), ("db", 2, true), "{req:?}");
+                    let answers = vec![QuestionAnswer { id: "db".into(), picked: vec!["Postgres".into()], text: Some("on 16".into()) }, QuestionAnswer { id: "key".into(), picked: vec![], text: Some("s3cret".into()) }];
+                    approvals.answer("s-1", &req.request_id, ApprovalDecision::Allow, answers).unwrap();
                 }
             }
         });
@@ -2882,53 +1840,14 @@ mod tests {
             {"id": "key", "header": "Key", "question": "Token?", "isSecret": true, "options": null},
             {"id": "skip", "header": "", "question": "Skipped?", "options": [{"label": "a", "description": ""}]},
         ]});
-        let got = ask
-            .answer(
-                "item/tool/requestUserInput",
-                &params,
-                &mut Translator::default(),
-                Some((&tx, &cancel)),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            got,
-            json!({"answers": {"db": {"answers": ["Postgres", "user_note: on 16"]}, "key": {"answers": ["s3cret"]}, "skip": {"answers": []}}})
-        );
+        let got = ask.answer("item/tool/requestUserInput", &params, &mut Translator::default(), Some((&tx, &cancel))).await.unwrap();
+        assert_eq!(got, json!({"answers": {"db": {"answers": ["Postgres", "user_note: on 16"]}, "key": {"answers": ["s3cret"]}, "skip": {"answers": []}}}));
         // A deny rule on AskUserQuestion holds for Codex's questions too.
         let mut policy = permissions::Policy::modes_only(Path::new("/repo"));
-        policy.loaded.rules.push((
-            permissions::Kind::Deny,
-            permissions::rules::parse("AskUserQuestion", "test", Path::new("/repo")).unwrap(),
-        ));
-        let denied = Answers {
-            gate: Gate::new(
-                policy,
-                PermissionMode::Default,
-                Default::default(),
-                Some(permissions::Approvals::default()),
-                None,
-                "s-1",
-                "t-1",
-            ),
-            ..ask
-        };
-        let got = denied
-            .answer(
-                "item/tool/requestUserInput",
-                &params,
-                &mut Translator::default(),
-                Some((&tx, &cancel)),
-            )
-            .await
-            .unwrap();
-        assert!(
-            !got["answers"]["db"]["answers"][0]
-                .as_str()
-                .unwrap()
-                .contains("Postgres"),
-            "{got}"
-        );
+        policy.loaded.rules.push((permissions::Kind::Deny, permissions::rules::parse("AskUserQuestion", "test", Path::new("/repo")).unwrap()));
+        let denied = Answers { gate: Gate::new(policy, PermissionMode::Default, Default::default(), Some(permissions::Approvals::default()), None, "s-1", "t-1"), ..ask };
+        let got = denied.answer("item/tool/requestUserInput", &params, &mut Translator::default(), Some((&tx, &cancel))).await.unwrap();
+        assert!(!got["answers"]["db"]["answers"][0].as_str().unwrap().contains("Postgres"), "{got}");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2936,10 +1855,7 @@ mod tests {
         let ask = Answers {
             session_id: "s-1".into(),
             turn_id: "t-1".into(),
-            model: ModelRef {
-                instance: "codex:team".into(),
-                model: "gpt-5.5".into(),
-            },
+            model: ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() },
             cwd: PathBuf::from("/repo"),
             gruntas_version: "test".into(),
             gate: Gate::modes_only(Path::new("/repo"), PermissionMode::Default),
@@ -2949,119 +1865,23 @@ mod tests {
         let a = ask.answer("item/tool/call", &json!({"threadId": "th", "turnId": "tu", "callId": "c", "namespace": "gruntas", "tool": "session_info", "arguments": {}}), &mut t, None).await.unwrap();
         assert_eq!(a["success"], true);
         let text = a["contentItems"][0]["text"].as_str().unwrap();
-        assert!(
-            text.contains("gruntas session: s-1")
-                && text.contains("instance: codex:team")
-                && text.contains("backend: codex-app-server"),
-            "{text}"
-        );
+        assert!(text.contains("gruntas session: s-1") && text.contains("instance: codex:team") && text.contains("backend: codex-app-server"), "{text}");
         let resumed = json!({"threadId": "th", "turnId": "tu", "callId": "c", "namespace": "krowk", "tool": "session_info", "arguments": {}});
-        assert_eq!(
-            ask.answer("item/tool/call", &resumed, &mut t, None)
-                .await
-                .unwrap()["success"],
-            true,
-            "a thread started before the rename keeps its namespace"
-        );
-        assert_eq!(
-            ask.answer(
-                "item/tool/call",
-                &json!({"namespace": "other", "tool": "x", "arguments": {}}),
-                &mut t,
-                None
-            )
-            .await
-            .unwrap()["success"],
-            false
-        );
-        assert_eq!(
-            ask.answer(
-                "item/commandExecution/requestApproval",
-                &json!({"itemId": "c1"}),
-                &mut t,
-                None
-            )
-            .await
-            .unwrap()["decision"],
-            "decline"
-        );
-        assert!(
-            t.declined["c1"].contains("needs approval"),
-            "the reason is kept for the call's result"
-        );
-        assert_eq!(
-            ask.answer(
-                "item/fileChange/requestApproval",
-                &json!({"itemId": "f1"}),
-                &mut t,
-                None
-            )
-            .await
-            .unwrap()["decision"],
-            "decline"
-        );
-        assert_eq!(
-            ask.answer(
-                "item/permissions/requestApproval",
-                &json!({"itemId": "p1"}),
-                &mut t,
-                None
-            )
-            .await
-            .unwrap(),
-            json!({"permissions": {}, "scope": "turn"})
-        );
-        assert_eq!(
-            ask.answer("mcpServer/elicitation/request", &json!({}), &mut t, None)
-                .await
-                .unwrap()["action"],
-            "decline"
-        );
-        let q = ask
-            .answer(
-                "item/tool/requestUserInput",
-                &json!({"questions": [{"id": "q1", "header": "h", "question": "which?"}]}),
-                &mut t,
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            q["answers"]["q1"]["answers"][0]
-                .as_str()
-                .unwrap()
-                .contains("Decide"),
-            "nobody to ask: the model is told to decide"
-        );
-        assert_eq!(
-            ask.answer("execCommandApproval", &json!({}), &mut t, None)
-                .await
-                .unwrap()["decision"],
-            "denied"
-        );
+        assert_eq!(ask.answer("item/tool/call", &resumed, &mut t, None).await.unwrap()["success"], true, "a thread started before the rename keeps its namespace");
+        assert_eq!(ask.answer("item/tool/call", &json!({"namespace": "other", "tool": "x", "arguments": {}}), &mut t, None).await.unwrap()["success"], false);
+        assert_eq!(ask.answer("item/commandExecution/requestApproval", &json!({"itemId": "c1"}), &mut t, None).await.unwrap()["decision"], "decline");
+        assert!(t.declined["c1"].contains("needs approval"), "the reason is kept for the call's result");
+        assert_eq!(ask.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), &mut t, None).await.unwrap()["decision"], "decline");
+        assert_eq!(ask.answer("item/permissions/requestApproval", &json!({"itemId": "p1"}), &mut t, None).await.unwrap(), json!({"permissions": {}, "scope": "turn"}));
+        assert_eq!(ask.answer("mcpServer/elicitation/request", &json!({}), &mut t, None).await.unwrap()["action"], "decline");
+        let q = ask.answer("item/tool/requestUserInput", &json!({"questions": [{"id": "q1", "header": "h", "question": "which?"}]}), &mut t, None).await.unwrap();
+        assert!(q["answers"]["q1"]["answers"][0].as_str().unwrap().contains("Decide"), "nobody to ask: the model is told to decide");
+        assert_eq!(ask.answer("execCommandApproval", &json!({}), &mut t, None).await.unwrap()["decision"], "denied");
         // publish is offered too, and judged by the one evaluator.
         let refused = ask.answer("item/tool/call", &json!({"namespace": "gruntas", "tool": "publish", "arguments": {"files": ["a.png"]}}), &mut t, None).await.unwrap();
         assert_eq!(refused["success"], false);
-        assert!(
-            refused["contentItems"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("needs approval"),
-            "{refused}"
-        );
-        assert_eq!(
-            ask.answer(
-                "account/chatgptAuthTokens/refresh",
-                &json!({}),
-                &mut t,
-                None
-            )
-            .await
-            .unwrap_err()
-            .0,
-            -32601,
-            "gruntas never handles Codex's tokens"
-        );
+        assert!(refused["contentItems"][0]["text"].as_str().unwrap().contains("needs approval"), "{refused}");
+        assert_eq!(ask.answer("account/chatgptAuthTokens/refresh", &json!({}), &mut t, None).await.unwrap_err().0, -32601, "gruntas never handles Codex's tokens");
     }
 
     /// R-SUB-10: a stop of one child with no turn to take it, one the turn
@@ -3072,12 +1892,7 @@ mod tests {
         let stopper: Mutex<Option<mpsc::UnboundedSender<StopAsk>>> = Mutex::new(None);
         let grace = Duration::from_millis(50);
         let e = stop_answer(&stopper, "kid", grace).await.unwrap_err();
-        assert!(
-            e.code == "not_stoppable"
-                && e.message
-                    .contains("no turn of the session that started it is running"),
-            "{e:?}"
-        );
+        assert!(e.code == "not_stoppable" && e.message.contains("no turn of the session that started it is running"), "{e:?}");
         let (tx, mut rx) = mpsc::unbounded_channel();
         *stopper.lock().unwrap() = Some(tx);
         let e = stop_answer(&stopper, "kid", grace).await.unwrap_err();
@@ -3086,10 +1901,7 @@ mod tests {
         let StopAsk { done, .. } = rx.try_recv().unwrap();
         assert!(done.is_closed());
         let turn = async {
-            for answer in [
-                Err("Codex has not said which turn it runs yet".to_string()),
-                Ok(()),
-            ] {
+            for answer in [Err("Codex has not said which turn it runs yet".to_string()), Ok(())] {
                 let StopAsk { thread, sent, done } = rx.recv().await.unwrap();
                 assert_eq!(thread, "kid");
                 if answer.is_ok() {
@@ -3100,13 +1912,7 @@ mod tests {
         };
         let asks = async {
             let e = stop_answer(&stopper, "kid", grace).await.unwrap_err();
-            assert_eq!(
-                (e.code.as_str(), e.message.as_str()),
-                (
-                    "not_stoppable",
-                    "Codex did not stop that agent: Codex has not said which turn it runs yet"
-                )
-            );
+            assert_eq!((e.code.as_str(), e.message.as_str()), ("not_stoppable", "Codex did not stop that agent: Codex has not said which turn it runs yet"));
             stop_answer(&stopper, "kid", grace).await.unwrap();
         };
         tokio::join!(turn, asks);
@@ -3117,65 +1923,23 @@ mod tests {
     /// session's.
     #[test]
     fn r_sub_9_a_childs_request_is_its_own_but_a_publishs_notice_and_run_are_the_sessions() {
-        assert!(matches!(
-            as_childs("kid", EngineEvent::Notice { text: "x".into() }),
-            EngineEvent::Notice { .. }
-        ));
-        assert!(matches!(
-            as_childs(
-                "kid",
-                EngineEvent::RunOpened {
-                    run: "run_1".into()
-                }
-            ),
-            EngineEvent::RunOpened { .. }
-        ));
-        assert!(
-            matches!(as_childs("kid", EngineEvent::Progress { tokens: 1 }), EngineEvent::BackendChild { task_id, .. } if task_id == "kid")
-        );
+        assert!(matches!(as_childs("kid", EngineEvent::Notice { text: "x".into() }), EngineEvent::Notice { .. }));
+        assert!(matches!(as_childs("kid", EngineEvent::RunOpened { run: "run_1".into() }), EngineEvent::RunOpened { .. }));
+        assert!(matches!(as_childs("kid", EngineEvent::Progress { tokens: 1 }), EngineEvent::BackendChild { task_id, .. } if task_id == "kid"));
     }
 
     #[test]
     fn r_back_3_a_failed_turn_names_a_stale_login_as_one() {
-        let e = failure(
-            &json!({"message": "unexpected status 401 Unauthorized: Missing bearer", "codexErrorInfo": "other"}),
-            "codex:team",
-        );
+        let e = failure(&json!({"message": "unexpected status 401 Unauthorized: Missing bearer", "codexErrorInfo": "other"}), "codex:team");
         assert_eq!((e.code.as_str(), e.status), ("not_authenticated", 401));
-        assert!(
-            e.message
-                .contains("gruntas connect openai --method subscription --name team"),
-            "{}",
-            e.message
-        );
-        let e = failure(
-            &json!({"message": "slow down", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}),
-            "codex",
-        );
+        assert!(e.message.contains("gruntas connect openai --method subscription --name team"), "{}", e.message);
+        let e = failure(&json!({"message": "slow down", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}), "codex");
         assert_eq!((e.code.as_str(), e.status), ("backend_failed", 429));
-        assert_eq!(
-            failure(
-                &json!({"message": "limit", "codexErrorInfo": "usageLimitExceeded"}),
-                "codex"
-            )
-            .code,
-            "usage_limit"
-        );
+        assert_eq!(failure(&json!({"message": "limit", "codexErrorInfo": "usageLimitExceeded"}), "codex").code, "usage_limit");
         let m = |s: &str| classify(serde_json::from_str(s).unwrap()).unwrap();
-        assert!(matches!(
-            m(r#"{"id":1,"result":{"ok":true}}"#),
-            Msg::Response { result: Ok(_), .. }
-        ));
-        assert!(
-            matches!(m(r#"{"id":2,"error":{"code":-32600,"message":"bad"}}"#), Msg::Response { result: Err(e), .. } if e == "bad")
-        );
-        assert!(matches!(
-            m(r#"{"id":0,"method":"item/tool/call","params":{}}"#),
-            Msg::Request { .. }
-        ));
-        assert!(matches!(
-            m(r#"{"method":"turn/started","params":{}}"#),
-            Msg::Note { .. }
-        ));
+        assert!(matches!(m(r#"{"id":1,"result":{"ok":true}}"#), Msg::Response { result: Ok(_), .. }));
+        assert!(matches!(m(r#"{"id":2,"error":{"code":-32600,"message":"bad"}}"#), Msg::Response { result: Err(e), .. } if e == "bad"));
+        assert!(matches!(m(r#"{"id":0,"method":"item/tool/call","params":{}}"#), Msg::Request { .. }));
+        assert!(matches!(m(r#"{"method":"turn/started","params":{}}"#), Msg::Note { .. }));
     }
 }

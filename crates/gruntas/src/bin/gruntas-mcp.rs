@@ -18,9 +18,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let body = arg.trim_start_matches('-');
-        let (name, inline) = body
-            .split_once('=')
-            .map_or((body, None), |(n, v)| (n, Some(v.to_string())));
+        let (name, inline) = body.split_once('=').map_or((body, None), |(n, v)| (n, Some(v.to_string())));
         match name {
             "version" if arg.starts_with('-') => {
                 println!("{}", gruntas::cli::VERSION);
@@ -45,12 +43,8 @@ fn main() {
 
     // A home gruntas cannot use is no key, and says why, rather than a key
     // read from around it.
-    let unusable = gruntas_api::home::dir(&env)
-        .err()
-        .filter(|e| e.code() != "no_home");
-    let (token, workspace_err) = match unusable.map(Err).unwrap_or_else(|| {
-        gruntas::config::load(&root, &env, "").map_err(|e| gruntas_api::fail("bad_config", e))
-    }) {
+    let unusable = gruntas_api::home::dir(&env).err().filter(|e| e.code() != "no_home");
+    let (token, workspace_err) = match unusable.map(Err).unwrap_or_else(|| gruntas::config::load(&root, &env, "").map_err(|e| gruntas_api::fail("bad_config", e))) {
         Err(e) => (String::new(), Some(e)),
         Ok(cfg) => match gruntas_api::creds::resolve_token(&env, &cfg.workspace) {
             Ok(t) => (t, None),
@@ -58,14 +52,8 @@ fn main() {
         },
     };
     if let Some(e) = &workspace_err {
-        let reason = if e.fix().is_empty() {
-            e.code()
-        } else {
-            format!("{} — {}", e.code(), e.fix())
-        };
-        eprintln!(
-            "gruntas-mcp: {reason} — serving without a key: reads still work, uploads and claims are refused"
-        );
+        let reason = if e.fix().is_empty() { e.code() } else { format!("{} — {}", e.code(), e.fix()) };
+        eprintln!("gruntas-mcp: {reason} — serving without a key: reads still work, uploads and claims are refused");
     }
     let server = Server {
         client: gruntas_api::Client::new(&gruntas_api::base_url_for(false, &env), &token),

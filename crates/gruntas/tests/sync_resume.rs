@@ -29,34 +29,13 @@ fn r_sync_1_resume_of_a_session_only_another_machine_holds_attaches_it_through_s
     let root = std::env::temp_dir().join(format!("gruntas-sync-resume-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let registry = gruntas_devregistry::start(
-        TcpListener::bind("127.0.0.1:0").unwrap(),
-        Default::default(),
-    )
-    .unwrap();
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
     let api_url = format!("{}/v1", registry.url());
     let relay = TcpListener::bind("127.0.0.1:0").unwrap();
     let relay_url = format!("ws://{}", relay.local_addr().unwrap());
-    let roster = format!(
-        r#"{{"ticketKeys": {{"{}": "{}"}}}}"#,
-        e2e::hex(&gruntas_devregistry::TICKET_KID),
-        e2e::hex(&gruntas_devregistry::ticket_public_key())
-    );
+    let roster = format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, e2e::hex(&gruntas_devregistry::TICKET_KID), e2e::hex(&gruntas_devregistry::ticket_public_key()));
     let roster = gruntas_harness::relay::Roster::parse(&roster).unwrap();
-    std::thread::spawn(move || {
-        gruntas_harness::relay::run(
-            relay,
-            gruntas_harness::relay::Config {
-                roster,
-                origin: None,
-                limits: Default::default(),
-                state: None,
-                origins: Vec::new(),
-                whois: None,
-                pin: None,
-            },
-        )
-    });
+    std::thread::spawn(move || gruntas_harness::relay::run(relay, gruntas_harness::relay::Config { roster, origin: None, limits: Default::default(), state: None, origins: Vec::new(), whois: None, pin: None }));
 
     // Machines A and B, each a home of its own on the person's device list.
     let account = AccountKey::generate();
@@ -65,8 +44,7 @@ fn r_sync_1_resume_of_a_session_only_another_machine_holds_attaches_it_through_s
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let ks = Keystore::new(&dir.join(".gruntas"));
-        ks.recover(AccountKey::from_bytes(*account.as_bytes()))
-            .unwrap();
+        ks.recover(AccountKey::from_bytes(*account.as_bytes())).unwrap();
         (dir, ks)
     };
     let (_, a_keys) = home("a");
@@ -80,46 +58,19 @@ fn r_sync_1_resume_of_a_session_only_another_machine_holds_attaches_it_through_s
 
     // Machine A wrote the session to the registry, its record signed, and
     // went away.
-    let (a, a_signing) = (
-        a_keys.device().unwrap().unwrap(),
-        a_keys.signing_key().unwrap(),
-    );
+    let (a, a_signing) = (a_keys.device().unwrap().unwrap(), a_keys.signing_key().unwrap());
     // A's calls act as A, on its key, signed by its device.
     let api = Arc::new(people.client(&api_url, TOKEN, 0));
     let id = "01a0ec7b-1111-7000-8000-000000000019".to_string();
     let raw = gruntas_harness::daemon::ws::uuid(&id);
     let key = SessionKey::generate();
     let sealed_key = e2e::wrap_session_key(&key, &raw, people.user());
-    let signature = session_record::sign(
-        &raw,
-        &sealed_key,
-        session_record::SEAL_USER,
-        people.user(),
-        &a_signing,
-    )
-    .unwrap();
+    let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, people.user(), &a_signing).unwrap();
     let wrapped = e2e::hex(&sealed_key);
-    let index = store::Index {
-        title: "resumed from sync".into(),
-        ..Default::default()
-    };
-    api.put_sync_session(
-        &id,
-        &wrapped,
-        Some((&e2e::hex(&signature), &a.id().to_string())),
-        Some(&e2e::hex(&e2e::seal_session_index(
-            &key,
-            &raw,
-            &serde_json::to_vec(&index).unwrap(),
-        ))),
-        None,
-    )
-    .unwrap();
-    let lease = api
-        .acquire_lease(&id, &a.id().to_string(), 60, "development")
-        .unwrap();
-    let mut w =
-        store::Writer::take_up(api.clone(), key.into(), &id, wrapped, index, lease.fence).unwrap();
+    let index = store::Index { title: "resumed from sync".into(), ..Default::default() };
+    api.put_sync_session(&id, &wrapped, Some((&e2e::hex(&signature), &a.id().to_string())), Some(&e2e::hex(&e2e::seal_session_index(&key, &raw, &serde_json::to_vec(&index).unwrap()))), None).unwrap();
+    let lease = api.acquire_lease(&id, &a.id().to_string(), 60, "development").unwrap();
+    let mut w = store::Writer::take_up(api.clone(), key.into(), &id, wrapped, index, lease.fence).unwrap();
     w.push(serde_json::json!({"id": "01a0ec7b-1111-7000-8000-0000000000e1", "type": "item.completed", "item": {"type": "userText", "text": MARKER}}));
     w.checkpoint(None, &lease.token).unwrap();
     api.release_lease(&id, &lease.token).unwrap();
@@ -164,11 +115,7 @@ fn r_sync_1_resume_of_a_session_only_another_machine_holds_attaches_it_through_s
     }
     let _ = child.kill();
     let status = child.wait_with_output().unwrap();
-    assert!(
-        shown,
-        "B shows the session from its checkpoint: {seen:?} {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    assert!(shown, "B shows the session from its checkpoint: {seen:?} {}", String::from_utf8_lossy(&status.stderr));
     assert!(read_only, "and says no host is online: {seen:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

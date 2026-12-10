@@ -1,10 +1,6 @@
 //! The gruntas command line. `run` is the whole entry point, taking its streams
 //! and environment as arguments so tests never touch the process.
 
-#[cfg(all(feature = "harness", unix))]
-mod accept;
-#[cfg(all(feature = "harness", unix))]
-pub mod account;
 mod agent;
 #[cfg(all(feature = "harness", unix))]
 mod agents;
@@ -14,60 +10,66 @@ mod ask;
 mod assistant;
 mod auth;
 mod billing;
+pub mod catalog;
+mod doctor;
+mod health;
+pub mod exit;
+pub mod flags;
+pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
-pub mod catalog;
 #[cfg(feature = "harness")]
 mod chain;
+#[cfg(feature = "harness")]
+mod devices;
+#[cfg(feature = "harness")]
+mod first_run;
+#[cfg(all(feature = "harness", unix))]
+mod delegate;
 #[cfg(all(feature = "harness", unix))]
 mod decide;
 #[cfg(all(feature = "harness", unix))]
-mod delegate;
-#[cfg(feature = "harness")]
-mod devices;
-mod doctor;
-pub mod exit;
-#[cfg(feature = "harness")]
-mod first_run;
-pub mod flags;
-#[cfg(all(feature = "harness", unix))]
 mod god;
-mod health;
-pub mod help;
 #[cfg(all(feature = "harness", unix))]
 mod host;
 #[cfg(all(feature = "harness", unix))]
-mod launcher;
+mod accept;
+#[cfg(all(feature = "harness", unix))]
+mod server;
+#[cfg(all(feature = "harness", unix))]
+mod power;
 mod machine;
 #[cfg(feature = "harness")]
 mod mcp;
 #[cfg(feature = "harness")]
 mod own_worktree;
+#[cfg(all(feature = "harness", unix))]
+mod launcher;
+#[cfg(all(feature = "harness", unix))]
+pub mod account;
 #[cfg(feature = "harness")]
 mod pairing;
+#[cfg(feature = "harness")]
+mod telegram;
 #[cfg(all(feature = "harness", unix))]
 mod pi;
-#[cfg(all(feature = "harness", unix))]
-mod power;
 #[cfg(feature = "harness")]
 mod prompt;
-#[cfg(feature = "harness")]
-mod providers;
-#[cfg(feature = "harness")]
-mod recovery;
 #[cfg(all(feature = "harness", unix))]
 mod relay;
-#[cfg(feature = "harness")]
-mod reseal;
 #[cfg(all(feature = "harness", unix))]
 mod rules;
-#[cfg(all(feature = "harness", unix))]
-mod server;
+#[cfg(feature = "harness")]
+mod providers;
 #[cfg(feature = "sessions")]
 mod sessions;
+mod suggest;
 #[cfg(feature = "harness")]
 mod status;
-mod suggest;
+#[cfg(feature = "harness")]
+mod recovery;
+#[cfg(feature = "harness")]
+mod reseal;
 #[cfg(feature = "harness")]
 mod sync;
 #[cfg(all(feature = "harness", unix))]
@@ -75,17 +77,15 @@ mod synced;
 #[cfg(all(feature = "harness", unix))]
 mod t3;
 #[cfg(feature = "harness")]
-mod telegram;
-#[cfg(feature = "harness")]
 mod trust;
 mod upgrade;
 mod workspace;
 #[cfg(feature = "harness")]
 mod worktrees;
 
-use crate::output::{self, Format, jq};
+use crate::output::{self, jq, Format};
 use flags::Flags;
-use gruntas_api::{Error, fail};
+use gruntas_api::{fail, Error};
 use std::io::Write;
 
 /// Stamped at build time from GRUNTAS_VERSION. An unstamped build is a source
@@ -135,9 +135,7 @@ impl Ctx<'_, '_> {
             let _ = writeln!(self.io.stdout, "{rendered}");
             return Ok(());
         };
-        let (out, _) = filter
-            .write(rendered, self.io.tty)
-            .map_err(|e| after_the_command_ran(&e))?;
+        let (out, _) = filter.write(rendered, self.io.tty).map_err(|e| after_the_command_ran(&e))?;
         let _ = write!(self.io.stdout, "{out}");
         Ok(())
     }
@@ -156,20 +154,17 @@ fn after_the_command_ran(err: &Error) -> Error {
     )
 }
 
-/// gruntas-mcp's god agent tools: a question for the machine holding a session.
-#[cfg(all(feature = "harness", unix))]
-pub use agents::ask_holder;
-/// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
-#[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{
-    Asked, Machine, ask_every, ask_some, boards, changes_every, last_known_words, ping_data, said,
-    span, state_word, tree,
-};
 /// Runs one invocation and returns the process exit code.
 /// gruntas-mcp's delegation tools (`mcp.rs`): the `Placer` its tasks are
 /// placed by, and `gruntas machines --json`.
 #[cfg(all(feature = "harness", unix))]
 pub use delegate::{machines, placer};
+/// gruntas-mcp's god agent tools: a question for the machine holding a session.
+#[cfg(all(feature = "harness", unix))]
+pub use agents::ask_holder;
+/// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, said, span, state_word, tree, Asked, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};
@@ -205,17 +200,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         false => Ok(()),
     });
     if let Err(why) = parsed {
-        return report(
-            io,
-            &fail(
-                "bad_flag",
-                format!("{why}; run `{}`", help_for(&positionals)),
-            ),
-            format,
-            f.quiet,
-            err_colour,
-            None,
-        );
+        return report(io, &fail("bad_flag", format!("{why}; run `{}`", help_for(&positionals))), format, f.quiet, err_colour, None);
     }
 
     // Compiled before the command runs, so a typo is refused before anything
@@ -226,19 +211,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if !given.is_empty() {
             filter = Err(fail(
                 "bad_flag",
-                format!(
-                    "--destination prints the form that destination wants, so it cannot be combined with {given} — drop one of the two"
-                ),
+                format!("--destination prints the form that destination wants, so it cannot be combined with {given} — drop one of the two"),
             ));
         }
     }
     if matches!(filter, Ok(Some(_))) && !f.format.is_empty() && f.format != "json" {
         filter = Err(fail(
             "bad_flag",
-            format!(
-                "--jq reads the JSON, so it cannot be combined with --format {} — drop one of the two",
-                f.format
-            ),
+            format!("--jq reads the JSON, so it cannot be combined with --format {} — drop one of the two", f.format),
         ));
     }
     let filter = match filter {
@@ -266,13 +246,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `-p` is a mode rather than a command: its arguments are the prompt.
     #[cfg(feature = "harness")]
     if prompting(&f) {
-        let mut ctx = Ctx {
-            io,
-            f,
-            format,
-            colour,
-            filter,
-        };
+        let mut ctx = Ctx { io, f, format, colour, filter };
         return match prompt::run(&mut ctx, &positionals) {
             Ok(()) => exit::OK,
             Err(e) => {
@@ -285,13 +259,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // through sync, terminal or not (ticket 21's cards copy this command).
     #[cfg(all(feature = "harness", unix))]
     let (io, f, filter) = if positionals.is_empty() && !f.resume.is_empty() {
-        let mut ctx = Ctx {
-            io,
-            f,
-            format,
-            colour,
-            filter,
-        };
+        let mut ctx = Ctx { io, f, format, colour, filter };
         if let Some(r) = synced::resume(&mut ctx) {
             return match r {
                 Ok(()) => exit::OK,
@@ -309,51 +277,23 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // or `-p`: refused with the way to the same thing, on a terminal or not.
     #[cfg(feature = "harness")]
     if positionals.is_empty() && !f.help {
-        for name in [
-            "model",
-            "permission-mode",
-            "toolset",
-            "effort",
-            "resume",
-            "worktree",
-            "max-usd",
-            "max-tokens",
-        ] {
+        for name in ["model", "permission-mode", "toolset", "effort", "resume", "worktree", "max-usd", "max-tokens"] {
             if f.given.contains(name) {
-                let e = fail(
-                    "bad_flag",
-                    format!(
-                        "`--{name}` has nothing to act on without a command or `-p` — gruntas has no interactive screen; run `gruntas -p \"<prompt>\" --{name} …`"
-                    ),
-                );
+                let e = fail("bad_flag", format!("`--{name}` has nothing to act on without a command or `-p` — gruntas has no interactive screen; run `gruntas -p \"<prompt>\" --{name} …`"));
                 return report(io, &e, format, f.quiet, err_colour, None);
             }
         }
     }
     // Bare `gruntas` is the overview wherever it runs; the short greeting is
     // for the build with no agent, or when the human format is asked for.
-    if positionals.is_empty()
-        && !f.help
-        && format != Format::Json
-        && (!cfg!(feature = "harness") || f.format == "human")
-    {
+    if positionals.is_empty() && !f.help && format != Format::Json && (!cfg!(feature = "harness") || f.format == "human") {
         let _ = write!(io.stdout, "{}", help::greeting(VERSION));
         return exit::OK;
     }
 
-    let mut ctx = Ctx {
-        io,
-        f,
-        format,
-        colour,
-        filter,
-    };
+    let mut ctx = Ctx { io, f, format, colour, filter };
     let result = if ctx.f.help || positionals.is_empty() || positionals[0] == "help" {
-        let topic = if positionals.first().is_some_and(|p| p == "help") {
-            &positionals[1..]
-        } else {
-            &positionals[..]
-        };
+        let topic = if positionals.first().is_some_and(|p| p == "help") { &positionals[1..] } else { &positionals[..] };
         // Bare `gruntas`: the first machine's setup, with a person at the
         // terminal to answer it, then the overview with what needs doing.
         #[cfg(feature = "harness")]
@@ -371,8 +311,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         }
         shown
     } else {
-        reject_misplaced_sessions_flags(&ctx.f, &positionals)
-            .and_then(|()| dispatch(&mut ctx, &positionals, &typed))
+        reject_misplaced_sessions_flags(&ctx.f, &positionals).and_then(|()| dispatch(&mut ctx, &positionals, &typed))
     };
     match result {
         Ok(()) => {
@@ -386,14 +325,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         Err(e) => {
             let (quiet, err_tty) = (ctx.f.quiet, ctx.io.err_tty);
             let filter = ctx.filter.take();
-            report(
-                ctx.io,
-                &e,
-                format,
-                quiet,
-                err_colour,
-                filter.as_ref().map(|f| (f, err_tty)),
-            )
+            report(ctx.io, &e, format, quiet, err_colour, filter.as_ref().map(|f| (f, err_tty)))
         }
     }
 }
@@ -402,11 +334,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 /// as the one it now is — except under -p, where the words are the prompt,
 /// which reaches the model as typed.
 fn command_words(f: &Flags, typed: &[String]) -> Vec<String> {
-    if prompting(f) {
-        typed.to_vec()
-    } else {
-        catalog::canonical(typed)
-    }
+    if prompting(f) { typed.to_vec() } else { catalog::canonical(typed) }
 }
 
 /// Whether this is `gruntas -p`, whose words are a prompt rather than a command.
@@ -502,13 +430,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["t3"] => t3::t3(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["t3", ..] => Err(fail(
-            "unexpected_argument",
-            format!(
-                "`gruntas t3` takes no arguments, and got `{}`",
-                rest(1).join(" ")
-            ),
-        )),
+        ["t3", ..] => Err(fail("unexpected_argument", format!("`gruntas t3` takes no arguments, and got `{}`", rest(1).join(" ")))),
         #[cfg(feature = "harness")]
         ["trust", ..] => trust::run(ctx, rest(1)),
         #[cfg(feature = "harness")]
@@ -592,10 +514,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines", "always-on", ..] => match rest(2).first().map(String::as_str) {
             Some("on") => server::install(ctx),
             Some("off") => server::uninstall(ctx),
-            _ => Err(fail(
-                "missing_argument",
-                "say on or off: `gruntas server install` keeps this machine serving while you're away, `gruntas server uninstall` stops that",
-            )),
+            _ => Err(fail("missing_argument", "say on or off: `gruntas server install` keeps this machine serving while you're away, `gruntas server uninstall` stops that")),
         },
         #[cfg(all(feature = "harness", unix))]
         ["machines", "recovery"] => recovery::status(ctx),
@@ -650,10 +569,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         // `gruntas run <harness> …` was routed before the flags were read;
         // here it is a flag before the harness, or no harness.
         #[cfg(all(feature = "harness", unix))]
-        ["run", ..] => Err(fail(
-            "missing_argument",
-            "name the harness right after `run`, before any flag: `gruntas run claude --account work`, or `gruntas run codex`",
-        )),
+        ["run", ..] => Err(fail("missing_argument", "name the harness right after `run`, before any flag: `gruntas run claude --account work`, or `gruntas run codex`")),
         #[cfg(feature = "harness")]
         ["worktrees"] | ["worktrees", "list", ..] => worktrees::list(ctx),
         #[cfg(feature = "harness")]
@@ -682,68 +598,28 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
 fn unknown_command(p: &[String], typed: &[String]) -> Error {
     let c = catalog::catalog(VERSION);
     let typed = clip(typed, 2).join(" ");
-    let Some(group) = c
-        .commands
-        .iter()
-        .find(|cmd| cmd.name == p[0] && !cmd.subcommands.is_empty())
-    else {
-        let near = suggest::closest(
-            &p[0],
-            c.commands
-                .iter()
-                .map(|cmd| cmd.name.as_str())
-                .chain(aliases()),
-        )
-        .map(canonical_name);
+    let Some(group) = c.commands.iter().find(|cmd| cmd.name == p[0] && !cmd.subcommands.is_empty()) else {
+        let near = suggest::closest(&p[0], c.commands.iter().map(|cmd| cmd.name.as_str()).chain(aliases())).map(canonical_name);
         // A subcommand the guessed group has rides along: `artifacts list`.
         let near = near.map(|n| match (c.find(std::slice::from_ref(&n)), p.get(1)) {
-            (Some(g), Some(sub)) if g.subcommands.iter().any(|s| &s.name == sub) => {
-                format!("{n} {sub}")
-            }
+            (Some(g), Some(sub)) if g.subcommands.iter().any(|s| &s.name == sub) => format!("{n} {sub}"),
             _ => n,
         });
         return match near {
-            Some(near) => fail(
-                "unknown_command",
-                format!("`{typed}` is not a gruntas command — did you mean `gruntas {near}`?"),
-            ),
-            None => fail(
-                "unknown_command",
-                format!("`{typed}` is not a gruntas command — run `gruntas --help`"),
-            ),
+            Some(near) => fail("unknown_command", format!("`{typed}` is not a gruntas command — did you mean `gruntas {near}`?")),
+            None => fail("unknown_command", format!("`{typed}` is not a gruntas command — run `gruntas --help`")),
         };
     };
     // A group alone, or with a subcommand it lacks: name the ones it has.
     let subs: Vec<&str> = group.subcommands.iter().map(|s| s.name.as_str()).collect();
-    let near = p
-        .get(1)
-        .and_then(|w| suggest::closest(w, subs.iter().copied()));
+    let near = p.get(1).and_then(|w| suggest::closest(w, subs.iter().copied()));
     match (p.get(1), near) {
-        (Some(_), Some(near)) => fail(
-            "unknown_command",
-            format!(
-                "`{typed}` is not a gruntas command — did you mean `gruntas {} {near}`?",
-                group.name
-            ),
-        ),
+        (Some(_), Some(near)) => fail("unknown_command", format!("`{typed}` is not a gruntas command — did you mean `gruntas {} {near}`?", group.name)),
         (Some(_), None) => fail(
             "unknown_command",
-            format!(
-                "`{typed}` is not a gruntas command; the {} command takes {}; run `gruntas help {}`",
-                group.name,
-                either(&subs),
-                group.name
-            ),
+            format!("`{typed}` is not a gruntas command; the {} command takes {}; run `gruntas help {}`", group.name, either(&subs), group.name),
         ),
-        (None, _) => fail(
-            "unknown_command",
-            format!(
-                "the {} command needs a subcommand: {}; run `gruntas help {}`",
-                group.name,
-                either(&subs),
-                group.name
-            ),
-        ),
+        (None, _) => fail("unknown_command", format!("the {} command needs a subcommand: {}; run `gruntas help {}`", group.name, either(&subs), group.name)),
     }
 }
 
@@ -763,11 +639,7 @@ fn aliases<'a>() -> impl Iterator<Item = &'a str> {
 
 /// A guess named the way help names it now.
 fn canonical_name(name: &str) -> String {
-    catalog::ALIASES
-        .iter()
-        .find(|(old, _)| *old == name)
-        .map_or(name, |(_, now)| *now)
-        .to_string()
+    catalog::ALIASES.iter().find(|(old, _)| *old == name).map_or(name, |(_, now)| *now).to_string()
 }
 
 /// Where the flags of what was typed are explained: the command's own help,
@@ -830,45 +702,23 @@ fn show_help(ctx: &mut Ctx, topic: &[String]) -> Result<(), Error> {
         if !human {
             return ctx.emit(&output::encode(&cmd));
         }
-        let _ = writeln!(
-            ctx.io.stdout,
-            "{}",
-            help::command_help(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour)
-        );
+        let _ = writeln!(ctx.io.stdout, "{}", help::command_help(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour));
         return Ok(());
     }
-    let (credentials, config) = (
-        gruntas_api::creds::credentials_text(),
-        crate::config::global_text(),
-    );
-    let files = help::Files {
-        credentials: &credentials,
-        config: &config,
-    };
+    let (credentials, config) = (gruntas_api::creds::credentials_text(), crate::config::global_text());
+    let files = help::Files { credentials: &credentials, config: &config };
     let page = match topic[0].as_str() {
         "topics" if topic.len() == 1 => Some(help::topics(ctx.colour)),
         name if topic.len() == 1 => help::topic(name, &c, &files, ctx.colour),
         _ => None,
     };
     let Some(page) = page else {
-        let names = c
-            .commands
-            .iter()
-            .map(|cmd| cmd.name.as_str())
-            .chain(help::TOPICS.iter().map(|(n, _)| *n));
+        let names = c.commands.iter().map(|cmd| cmd.name.as_str()).chain(help::TOPICS.iter().map(|(n, _)| *n));
         let typed = clip(typed, 2).join(" ");
         let near = suggest::closest(&topic[0], names.chain(aliases())).map(canonical_name);
         return Err(match near {
-            Some(near) => fail(
-                "unknown_command",
-                format!(
-                    "`{typed}` is not a gruntas command or help topic — did you mean `gruntas help {near}`?"
-                ),
-            ),
-            None => fail(
-                "unknown_command",
-                format!("`{typed}` is not a gruntas command or help topic — run `gruntas help`"),
-            ),
+            Some(near) => fail("unknown_command", format!("`{typed}` is not a gruntas command or help topic — did you mean `gruntas help {near}`?")),
+            None => fail("unknown_command", format!("`{typed}` is not a gruntas command or help topic — run `gruntas help`")),
         });
     };
     // A topic is prose, so its JSON is the prose as one string.
@@ -911,9 +761,7 @@ fn filter_has_something_to_read(filtering: bool, f: &Flags, p: &[String]) -> Res
     };
     Err(fail(
         "jq_unsupported",
-        format!(
-            "`{name}` prints no JSON, so there is nothing for --jq to read — drop the flag, or ask a command that answers with a record"
-        ),
+        format!("`{name}` prints no JSON, so there is nothing for --jq to read — drop the flag, or ask a command that answers with a record"),
     ))
 }
 
@@ -928,8 +776,7 @@ const ALL_OWNERS: &str = "`gruntas help`";
 /// agent's build `assistant on` and `move`, which refuse one that can't run
 /// the assistant.
 #[cfg(all(feature = "harness", unix))]
-const HARNESS_OWNERS: &str =
-    "`gruntas sessions`, `gruntas assistant on` and `gruntas assistant move`";
+const HARNESS_OWNERS: &str = "`gruntas sessions`, `gruntas assistant on` and `gruntas assistant move`";
 #[cfg(not(all(feature = "harness", unix)))]
 const HARNESS_OWNERS: &str = "`gruntas sessions`";
 
@@ -954,34 +801,13 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
     );
     let owners = [
         ("dry-run", "`gruntas sessions import`", import),
-        (
-            "from",
-            "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`",
-            import
-                || words.starts_with(&["sessions", "restore"])
-                || words.starts_with(&["worktrees", "add"])
-                || words.starts_with(&["providers", "next"]),
-        ),
-        (
-            "harness",
-            HARNESS_OWNERS,
-            list || (cfg!(all(feature = "harness", unix))
-                && (words.starts_with(&["assistant", "on"])
-                    || words.starts_with(&["assistant", "move"]))),
-        ),
+        ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
+        ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
         ("all", ALL_OWNERS, list),
         ("thinking", "`gruntas sessions show`", show),
-        (
-            "older-than",
-            "`gruntas sessions archive`",
-            words.starts_with(&["sessions", "archive"]),
-        ),
-        (
-            "weekly",
-            "`gruntas sessions archive`",
-            words.starts_with(&["sessions", "archive"]),
-        ),
+        ("older-than", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
+        ("weekly", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
         ("yes", "`gruntas sessions rebuild`", rebuild),
         ("no-network", "`gruntas sessions sync`", sync),
     ];
@@ -990,83 +816,39 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         // `sync new` takes its own flags and those every command takes, no
         // other: no `--permission-mode` above all, since the host runs the
         // session in its own default mode (R-HOST-4).
-        let new = cfg!(unix)
-            && (words.starts_with(&["sync", "new"]) || words.starts_with(&["sessions", "new"]));
+        let new = cfg!(unix) && (words.starts_with(&["sync", "new"]) || words.starts_with(&["sessions", "new"]));
         if new {
-            let own = catalog::catalog("")
-                .find(&[words[0].into(), "new".into()])
-                .map(|c| c.flags)
-                .unwrap_or_default();
-            let takes = |name: &str| {
-                own.iter()
-                    .chain(&catalog::global_flags()[..catalog::CORE_FLAGS])
-                    .any(|f| f.name == name)
-            };
+            let own = catalog::catalog("").find(&[words[0].into(), "new".into()]).map(|c| c.flags).unwrap_or_default();
+            let takes = |name: &str| own.iter().chain(&catalog::global_flags()[..catalog::CORE_FLAGS]).any(|f| f.name == name);
             if let Some(name) = f.given.iter().find(|n| !takes(n)) {
-                return Err(fail(
-                    "bad_flag",
-                    format!(
-                        "unknown flag --{name} for `gruntas {} new`, which takes {}, --cwd and --model; the host runs the session in its own default permission mode",
-                        words[0],
-                        if words[0] == "sync" { "--host" } else { "--on" }
-                    ),
-                ));
+                return Err(fail("bad_flag", format!("unknown flag --{name} for `gruntas {} new`, which takes {}, --cwd and --model; the host runs the session in its own default permission mode", words[0], if words[0] == "sync" { "--host" } else { "--on" })));
             }
         }
         let assistant_on = words.starts_with(&["assistant", "on"]);
         let assistant_move = words.starts_with(&["assistant", "move"]);
         if f.given.contains("brief") && !assistant_on && words.first() != Some(&"decide") {
-            return Err(fail(
-                "bad_flag",
-                "`--brief` is only a flag of `gruntas assistant on` and `gruntas decide`",
-            ));
+            return Err(fail("bad_flag", "`--brief` is only a flag of `gruntas assistant on` and `gruntas decide`"));
         }
         if f.given.contains("wrap") && !assistant_on {
-            return Err(fail(
-                "bad_flag",
-                "`--wrap` is only a flag of `gruntas assistant on`",
-            ));
+            return Err(fail("bad_flag", "`--wrap` is only a flag of `gruntas assistant on`"));
         }
         if f.given.contains("include") && !assistant_on && !assistant_move {
-            return Err(fail(
-                "bad_flag",
-                "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`",
-            ));
+            return Err(fail("bad_flag", "`--include` is only a flag of `gruntas assistant on` and `gruntas assistant move`"));
         }
         for name in ["host", "on", "cwd"] {
             if name == "host" && assistant_on {
                 continue;
             }
             if f.given.contains(name) && !new {
-                return Err(fail(
-                    "bad_flag",
-                    format!(
-                        "`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)"
-                    ),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)")));
             }
         }
-        for name in [
-            "output-format",
-            "model",
-            "resume",
-            "permission-mode",
-            "toolset",
-            "effort",
-            "rollover",
-            "image",
-            "trust",
-            "daemon",
-            "sandbox",
-        ] {
+        for name in ["output-format", "model", "resume", "permission-mode", "toolset", "effort", "rollover", "image", "trust", "daemon", "sandbox"] {
             if name == "model" && new {
                 continue;
             }
             if f.given.contains(name) && !f.print {
-                return Err(fail(
-                    "bad_flag",
-                    format!("`--{name}` is only a flag of `gruntas -p`"),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p`")));
             }
         }
         // A budget holds a -p session or is the one `sessions budget` checks; anywhere else it would
@@ -1074,12 +856,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         let budget = words.starts_with(&["sessions", "budget"]);
         for name in ["max-usd", "max-tokens"] {
             if f.given.contains(name) && !f.print && !budget {
-                return Err(fail(
-                    "bad_flag",
-                    format!(
-                        "`--{name}` is only a flag of `gruntas -p` and `gruntas sessions budget`"
-                    ),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p` and `gruntas sessions budget`")));
             }
         }
         let add = words.starts_with(&["providers", "add"]);
@@ -1088,169 +865,68 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         // registers it: what the workspace's device list calls it.
         let names_device = matches!(words.as_slice(), ["sync", "init" | "recover" | "join", ..]);
         if f.given.contains("name") && !add && !connect && !names_device {
-            return Err(fail(
-                "bad_flag",
-                "`--name` is only a flag of `gruntas connect`, `gruntas providers add`, and `gruntas sync`",
-            ));
+            return Err(fail("bad_flag", "`--name` is only a flag of `gruntas connect`, `gruntas providers add`, and `gruntas sync`"));
         }
         for name in ["api-key-env", "base-url", "binary", "config-dir"] {
             if f.given.contains(name) && !add && !connect {
-                return Err(fail(
-                    "bad_flag",
-                    format!(
-                        "`--{name}` is only a flag of `gruntas connect` and `gruntas providers add`"
-                    ),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas connect` and `gruntas providers add`")));
             }
         }
-        let kit = words.starts_with(&["sync", "init"])
-            || words.starts_with(&["sync", "recovery", "new"])
-            || words.starts_with(&["machines", "recovery", "new"]);
+        let kit = words.starts_with(&["sync", "init"]) || words.starts_with(&["sync", "recovery", "new"]) || words.starts_with(&["machines", "recovery", "new"]);
         if f.given.contains("save") && !kit {
-            return Err(fail(
-                "bad_flag",
-                "`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`",
-            ));
+            return Err(fail("bad_flag", "`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"));
         }
         if f.given.contains("to") && !words.starts_with(&["worktrees", "apply"]) {
-            return Err(fail(
-                "bad_flag",
-                "`--to` is only a flag of `gruntas worktrees apply`",
-            ));
+            return Err(fail("bad_flag", "`--to` is only a flag of `gruntas worktrees apply`"));
         }
         if f.given.contains("start-over") && !words.starts_with(&["sync", "init"]) {
-            return Err(fail(
-                "bad_flag",
-                "`--start-over` is only a flag of `gruntas sync init`",
-            ));
+            return Err(fail("bad_flag", "`--start-over` is only a flag of `gruntas sync init`"));
         }
         let mcp_add = words.starts_with(&["mcp", "add"]);
         let stop = words.starts_with(&["server", "stop"]) || words.starts_with(&["host", "stop"]);
-        if f.given.contains("force")
-            && !stop
-            && !words.starts_with(&["worktrees", "remove"])
-            && !mcp_add
-        {
-            return Err(fail(
-                "bad_flag",
-                "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove` and `gruntas mcp add`",
-            ));
+        if f.given.contains("force") && !stop && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
+            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
         }
         if f.given.contains("if-idle") && !words.starts_with(&["server", "stop"]) {
-            return Err(fail(
-                "bad_flag",
-                "`--if-idle` is only a flag of `gruntas server stop`",
-            ));
+            return Err(fail("bad_flag", "`--if-idle` is only a flag of `gruntas server stop`"));
         }
         if f.given.contains("if-idle") && f.given.contains("force") {
-            return Err(fail(
-                "bad_flag",
-                "`--if-idle` stops it only when nothing uses it, and `--force` though something does: give one",
-            ));
+            return Err(fail("bad_flag", "`--if-idle` stops it only when nothing uses it, and `--force` though something does: give one"));
         }
         for name in ["follow", "lines"] {
             if f.given.contains(name) && !words.starts_with(&["server", "logs"]) {
-                return Err(fail(
-                    "bad_flag",
-                    format!("`--{name}` is only a flag of `gruntas server logs`"),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas server logs`")));
             }
         }
         for name in ["env", "header"] {
             if f.given.contains(name) && !mcp_add {
-                return Err(fail(
-                    "bad_flag",
-                    format!("`--{name}` is only a flag of `gruntas mcp add`"),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas mcp add`")));
             }
         }
-        for name in [
-            "account",
-            "unattended",
-            "no-sandbox",
-            "no-plugin",
-            "passthrough",
-        ] {
+        for name in ["account", "unattended", "no-sandbox", "no-plugin", "passthrough"] {
             if name == "account" && (assistant_on || assistant_move) {
                 continue;
             }
             if f.given.contains(name) && words.first() != Some(&"run") {
-                return Err(fail(
-                    "bad_flag",
-                    format!(
-                        "`--{name}` is only a flag of `gruntas run`, after the harness: `gruntas run claude --{name} …`"
-                    ),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas run`, after the harness: `gruntas run claude --{name} …`")));
             }
         }
         let trusting = words.first() == Some(&"trust") && !f.print;
         for name in ["list", "revoke"] {
             if f.given.contains(name) && !trusting {
-                return Err(fail(
-                    "bad_flag",
-                    format!("`--{name}` is only a flag of `gruntas trust`"),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [
-            (
-                "device",
-                "`gruntas providers add` (`gruntas connect` takes --method device)",
-                add,
-            ),
-            ("method", "`gruntas connect`", connect),
-            ("default", "`gruntas connect`", connect),
-            ("key-stdin", "`gruntas connect`", connect),
-            ("key-ref", "`gruntas connect`", connect),
-            (
-                "remove",
-                "`gruntas disconnect`",
-                words.first() == Some(&"disconnect"),
-            ),
-            (
-                "sign-out-vendor",
-                "`gruntas disconnect`",
-                words.first() == Some(&"disconnect"),
-            ),
-            (
-                "check",
-                "`gruntas providers list` and `gruntas server status`",
-                matches!(
-                    words.as_slice(),
-                    ["providers"]
-                        | ["providers", "list", ..]
-                        | ["server"]
-                        | ["server", "status", ..]
-                        | ["host"]
-                        | ["host", "status", ..]
-                ),
-            ),
-            (
-                "tried",
-                "`gruntas providers next`",
-                words.starts_with(&["providers", "next"]),
-            ),
-            (
-                "refresh",
-                "`gruntas brief`",
-                words.first() == Some(&"brief"),
-            ),
-        ];
+        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
-                return Err(fail(
-                    "bad_flag",
-                    format!("`--{name}` is only a flag of {owner}"),
-                ));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));
             }
         }
     }
     for (name, owner, allowed) in owners {
         if f.given.contains(name) && !allowed {
-            return Err(fail(
-                "bad_flag",
-                format!("`--{name}` is only a flag of {owner}"),
-            ));
+            return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));
         }
     }
     let why = if show {
@@ -1263,12 +939,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         return Ok(());
     };
     if f.given.contains("limit") {
-        return Err(fail(
-            "bad_flag",
-            format!(
-                "`--limit` is only a flag of `gruntas sessions` and `gruntas sessions import` — {why}"
-            ),
-        ));
+        return Err(fail("bad_flag", format!("`--limit` is only a flag of `gruntas sessions` and `gruntas sessions import` — {why}")));
     }
     Ok(())
 }
@@ -1277,14 +948,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
 /// one place a failure becomes a number. A failure is filtered like any other
 /// result, except one --jq caused, and one whose filtering fails falls back
 /// to the whole envelope rather than to silence.
-fn report(
-    io: &mut Io,
-    err: &Error,
-    format: Format,
-    quiet: bool,
-    colour: bool,
-    filter: Option<(&jq::Filter, bool)>,
-) -> i32 {
+fn report(io: &mut Io, err: &Error, format: Format, quiet: bool, colour: bool, filter: Option<(&jq::Filter, bool)>) -> i32 {
     let rendered = output::error(err, format, quiet, colour);
     if let Some((filter, err_tty)) = filter.filter(|_| !jq::is_filter_failure(err)) {
         match filter.write(&rendered, err_tty) {
@@ -1296,11 +960,7 @@ fn report(
             }
             Ok(_) => {}
             Err(filter_err) => {
-                let _ = writeln!(
-                    io.stderr,
-                    "{}",
-                    output::error(&filter_err, format, quiet, colour)
-                );
+                let _ = writeln!(io.stderr, "{}", output::error(&filter_err, format, quiet, colour));
             }
         }
     }
@@ -1339,11 +999,6 @@ mod tests {
     #[test]
     fn an_unknown_subcommand_is_quoted_as_typed() {
         let e = unknown_command(&words("artifacts bogus"), &words("uploads bogus"));
-        assert!(
-            e.fix()
-                .starts_with("`uploads bogus` is not a gruntas command"),
-            "{}",
-            e.fix()
-        );
+        assert!(e.fix().starts_with("`uploads bogus` is not a gruntas command"), "{}", e.fix());
     }
 }

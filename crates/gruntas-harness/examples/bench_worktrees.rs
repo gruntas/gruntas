@@ -56,10 +56,7 @@ fn main() {
     match create(&repo, &root, &config) {
         Ok((wt, _held, made)) => {
             let finished = worktree::finish(&wt);
-            println!(
-                "first creation, the template built: {} ({made:?}, {finished:?})",
-                secs(t.elapsed())
-            );
+            println!("first creation, the template built: {} ({made:?}, {finished:?})", secs(t.elapsed()));
         }
         Err(e) => failed.push(format!("first creation: {e}")),
     }
@@ -80,9 +77,7 @@ fn main() {
     }
     println!("{} of {count} made at once", live.len());
 
-    let builds = Builds::resolve(&BuildsConfig::default(), &|k| {
-        std::env::var(k).unwrap_or_default()
-    });
+    let builds = Builds::resolve(&BuildsConfig::default(), &|k| std::env::var(k).unwrap_or_default());
     let paths: Vec<PathBuf> = live.iter().map(|(wt, _)| wt.path.clone()).collect();
     let checked = check_all(&paths, &builds);
     failed.extend(checked.failed.iter().cloned());
@@ -101,18 +96,8 @@ fn main() {
     }
 
     let left = leftovers(&repo, &root);
-    if let Ok(kept) = git(
-        &repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            "refs/gruntas/snapshots/",
-        ],
-    ) {
-        println!(
-            "snapshot refs kept as the way back, as designed: {}",
-            kept.lines().count()
-        );
+    if let Ok(kept) = git(&repo, &["for-each-ref", "--format=%(refname)", "refs/gruntas/snapshots/"]) {
+        println!("snapshot refs kept as the way back, as designed: {}", kept.lines().count());
     }
     print_table(&times, &methods, &checked, &builds, left.len());
     for line in failed.iter().chain(&left) {
@@ -125,13 +110,8 @@ fn main() {
 
 /// A worktree of `repo` made as a subagent's is: `create_fastest`, then
 /// the prepare steps.
-fn create(
-    repo: &Path,
-    root: &Path,
-    config: &WorktreesConfig,
-) -> Result<(Worktree, manage::Held, Made), String> {
-    let (wt, held, made) =
-        worktree::create_fastest(repo, root, OWNER, config).map_err(|e| e.to_string())?;
+fn create(repo: &Path, root: &Path, config: &WorktreesConfig) -> Result<(Worktree, manage::Held, Made), String> {
+    let (wt, held, made) = worktree::create_fastest(repo, root, OWNER, config).map_err(|e| e.to_string())?;
     let mut p = Prepare::new(&wt, config);
     p.seeded = made == Made::Snapshot { seeded: true };
     for note in worktree::prepare(&p) {
@@ -155,13 +135,7 @@ fn create_all(repo: &Path, root: &Path, config: &WorktreesConfig, count: usize) 
                 })
             })
             .collect();
-        threads
-            .into_iter()
-            .map(|t| {
-                t.join()
-                    .unwrap_or_else(|_| Err("the thread panicked".into()))
-            })
-            .collect()
+        threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("the thread panicked".into()))).collect()
     })
 }
 
@@ -192,35 +166,20 @@ fn check_all(dirs: &[PathBuf], builds: &Builds) -> Checked {
             }
         });
         let threads: Vec<_> = dirs.iter().map(|d| s.spawn(|| check(d, builds))).collect();
-        let results = threads
-            .into_iter()
-            .map(|t| {
-                t.join()
-                    .unwrap_or_else(|_| Err("the thread panicked".into()))
-            })
-            .collect();
+        let results = threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("the thread panicked".into()))).collect();
         done.store(true, Ordering::Relaxed);
         results
     });
     let wall = t.elapsed();
     let waited = results.iter().filter_map(|r| r.as_ref().ok()).sum();
     let failed = results.into_iter().filter_map(Result::err).collect();
-    Checked {
-        wall,
-        waited,
-        total: memory().map(|(total, _)| total),
-        peak: peak.into_inner(),
-        failed,
-    }
+    Checked { wall, waited, total: memory().map(|(total, _)| total), peak: peak.into_inner(), failed }
 }
 
 /// `cargo check` in `dir` once a build slot is free, as the bash tool runs
 /// a heavy command: how long it waited for the slot.
 fn check(dir: &Path, builds: &Builds) -> Result<Duration, String> {
-    let pool = builds
-        .pool
-        .as_ref()
-        .ok_or_else(|| "no build slots".to_string())?;
+    let pool = builds.pool.as_ref().ok_or_else(|| "no build slots".to_string())?;
     let t = Instant::now();
     let _slot = loop {
         match pool.try_take()? {
@@ -230,23 +189,15 @@ fn check(dir: &Path, builds: &Builds) -> Result<Duration, String> {
     };
     let waited = t.elapsed();
     let mut c = Command::new("cargo");
-    c.args(["check", "--locked", "--workspace", "--quiet"])
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR");
+    c.args(["check", "--locked", "--workspace", "--quiet"]).current_dir(dir).env_remove("CARGO_TARGET_DIR");
     if let Some(jobs) = &builds.jobs {
         c.env("CARGO_BUILD_JOBS", jobs);
     }
-    let out = c
-        .output()
-        .map_err(|e| format!("cargo check in {}: {e}", dir.display()))?;
+    let out = c.output().map_err(|e| format!("cargo check in {}: {e}", dir.display()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(5).collect();
-        return Err(format!(
-            "cargo check in {}: {}",
-            dir.display(),
-            tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
-        ));
+        return Err(format!("cargo check in {}: {}", dir.display(), tail.into_iter().rev().collect::<Vec<_>>().join(" / ")));
     }
     Ok(waited)
 }
@@ -255,15 +206,7 @@ fn check(dir: &Path, builds: &Builds) -> Result<Duration, String> {
 /// available), in KiB, from `/proc/meminfo`.
 fn memory() -> Option<(u64, u64)> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let field = |key: &str| {
-        info.lines().find_map(|l| {
-            l.strip_prefix(key)?
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-    };
+    let field = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
     let total = field("MemTotal:")?;
     Some((total, total.saturating_sub(field("MemAvailable:")?)))
 }
@@ -281,18 +224,9 @@ fn subagents(repo: &Path, root: &Path, config: &WorktreesConfig) -> Result<Strin
     set_first_line(&b.path.join(SHARED), "# changed by subagent B")?;
     set_first_line(&c.path.join(SHARED), "# changed by subagent C")?;
 
-    expect(
-        worktree::finish_into(&a, repo),
-        &Applied::Applied(vec![ADDED.into()]),
-    )?;
-    expect(
-        worktree::finish_into(&b, repo),
-        &Applied::Applied(vec![SHARED.into()]),
-    )?;
-    expect(
-        worktree::finish_into(&c, repo),
-        &Applied::Conflicts(vec![SHARED.into()]),
-    )?;
+    expect(worktree::finish_into(&a, repo), &Applied::Applied(vec![ADDED.into()]))?;
+    expect(worktree::finish_into(&b, repo), &Applied::Applied(vec![SHARED.into()]))?;
+    expect(worktree::finish_into(&c, repo), &Applied::Conflicts(vec![SHARED.into()]))?;
     if !repo.join(ADDED).exists() || first_line(&repo.join(SHARED))? != "# changed by subagent B" {
         return Err("the parent's working tree lacks A's or B's change".into());
     }
@@ -300,11 +234,8 @@ fn subagents(repo: &Path, root: &Path, config: &WorktreesConfig) -> Result<Strin
     // The person resolves it their way, then applies the kept one.
     git(repo, &["checkout", "--", SHARED])?;
     drop(hc);
-    let (_, applied) = manage::apply(root, &c.hex, Some(repo))
-        .map_err(|e| format!("gruntas worktrees apply {}: {e:?}", c.hex))?;
-    if applied != Applied::Applied(vec![SHARED.into()])
-        || first_line(&repo.join(SHARED))? != "# changed by subagent C"
-    {
+    let (_, applied) = manage::apply(root, &c.hex, Some(repo)).map_err(|e| format!("gruntas worktrees apply {}: {e:?}", c.hex))?;
+    if applied != Applied::Applied(vec![SHARED.into()]) || first_line(&repo.join(SHARED))? != "# changed by subagent C" {
         return Err(format!("gruntas worktrees apply {}: {applied:?}", c.hex));
     }
     Ok("subagents: A's new file and B's edit applied; C's edit of the same line reported as a conflict, then applied by `gruntas worktrees apply`".into())
@@ -331,15 +262,9 @@ fn set_first_line(file: &Path, line: &str) -> Result<(), String> {
 /// What git printed in `repo`, or what it said when it failed: through
 /// `gruntas_api::git`, as every git gruntas runs is.
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = gruntas_api::git::command(repo)
-        .and_then(|mut c| c.args(args).output())
-        .map_err(|e| format!("git: {e}"))?;
+    let out = gruntas_api::git::command(repo).and_then(|mut c| c.args(args).output()).map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -352,99 +277,42 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
 fn leftovers(repo: &Path, root: &Path) -> Vec<String> {
     let mut left = Vec::new();
     match git(repo, &["worktree", "list", "--porcelain"]) {
-        Ok(list) => left.extend(
-            list.lines()
-                .filter_map(|l| l.strip_prefix("worktree "))
-                .skip(1)
-                .map(|p| format!("git worktree {p}")),
-        ),
+        Ok(list) => left.extend(list.lines().filter_map(|l| l.strip_prefix("worktree ")).skip(1).map(|p| format!("git worktree {p}"))),
         Err(e) => left.push(e),
     }
-    match git(
-        repo,
-        &["for-each-ref", "--format=%(refname)", "refs/heads/gruntas/"],
-    ) {
+    match git(repo, &["for-each-ref", "--format=%(refname)", "refs/heads/gruntas/"]) {
         Ok(refs) => left.extend(refs.lines().map(|r| format!("branch {r}"))),
         Err(e) => left.push(e),
     }
-    left.extend(
-        manage::list(root)
-            .into_iter()
-            .map(|l| format!("listed {}", l.path.display())),
-    );
-    let entries = |d: &Path| {
-        std::fs::read_dir(d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect::<Vec<_>>()
-    };
+    left.extend(manage::list(root).into_iter().map(|l| format!("listed {}", l.path.display())));
+    let entries = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     for repo_dir in entries(root) {
         let scratch = entries(&repo_dir.join(worktree::template::SCRATCH_DIR));
-        let own = entries(&repo_dir).into_iter().filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(worktree_file)
-        });
-        left.extend(
-            scratch
-                .into_iter()
-                .chain(own)
-                .map(|p| format!("file {}", p.display())),
-        );
+        let own = entries(&repo_dir).into_iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(worktree_file));
+        left.extend(scratch.into_iter().chain(own).map(|p| format!("file {}", p.display())));
     }
     left
 }
 
 /// A worktree's directory, record or live file: `<8 hex>`, `.json`, `.live`.
 fn worktree_file(name: &str) -> bool {
-    let stem = name
-        .strip_suffix(".json")
-        .or_else(|| name.strip_suffix(".live"))
-        .unwrap_or(name);
+    let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".live")).unwrap_or(name);
     stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn print_table(
-    times: &[Duration],
-    methods: &[Made],
-    checked: &Checked,
-    builds: &Builds,
-    left: usize,
-) {
+fn print_table(times: &[Duration], methods: &[Made], checked: &Checked, builds: &Builds, left: usize) {
     let mut sorted = times.to_vec();
     sorted.sort();
-    let snapshots = methods
-        .iter()
-        .filter(|m| matches!(m, Made::Snapshot { .. }))
-        .count();
-    let method = if snapshots == methods.len() {
-        format!("snapshot ({snapshots}/{})", methods.len())
-    } else {
-        format!(
-            "snapshot {snapshots}, checkout {}",
-            methods.len() - snapshots
-        )
-    };
+    let snapshots = methods.iter().filter(|m| matches!(m, Made::Snapshot { .. })).count();
+    let method = if snapshots == methods.len() { format!("snapshot ({snapshots}/{})", methods.len()) } else { format!("snapshot {snapshots}, checkout {}", methods.len() - snapshots) };
     let peak = match checked.total {
-        Some(total) => format!(
-            "{} ({:.0}% of {})",
-            gib(checked.peak),
-            checked.peak as f64 * 100.0 / total as f64,
-            gib(total)
-        ),
+        Some(total) => format!("{} ({:.0}% of {})", gib(checked.peak), checked.peak as f64 * 100.0 / total as f64, gib(total)),
         None => "n/a".into(),
     };
-    let slots = builds
-        .pool
-        .as_ref()
-        .map_or(0, gruntas_harness::slots::Pool::size);
+    let slots = builds.pool.as_ref().map_or(0, gruntas_harness::slots::Pool::size);
     let jobs = builds.jobs.as_deref().unwrap_or("-");
     println!();
-    println!(
-        "| method | creation p50 | creation p95 | check wall time | peak RSS | total slot wait | leftovers |"
-    );
+    println!("| method | creation p50 | creation p95 | check wall time | peak RSS | total slot wait | leftovers |");
     println!("|---|---|---|---|---|---|---|");
     println!(
         "| {method} | {} | {} | {} ({slots} slots × {jobs} jobs) | {peak} | {} | {left} |",

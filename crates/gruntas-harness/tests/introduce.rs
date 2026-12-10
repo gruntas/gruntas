@@ -9,7 +9,7 @@
 use gruntas_api::sync::{DeliveredPairingRequest, ListPost, Pairing, PairingStep};
 use gruntas_api::{Client, Error};
 use gruntas_client::device_chain::{Chain, Change, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{DeviceId, DeviceKey, DeviceSigner, SigningKey, hex};
+use gruntas_client::e2e::{hex, DeviceId, DeviceKey, DeviceSigner, SigningKey};
 use gruntas_client::keystore::{Keystore, MemoryStorage};
 use gruntas_client::pairing::{Binding, NewDevice, PairingCode, PeerKind};
 use gruntas_client::pairing_join::{self, JoinFailed, Mailbox};
@@ -31,11 +31,7 @@ struct Machine {
 
 impl Machine {
     fn new(name: &str) -> Machine {
-        Machine {
-            device: DeviceKey::generate(),
-            signing: *SigningKey::generate().secret_bytes(),
-            key: format!("{TOKEN}#{name}"),
-        }
+        Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}") }
     }
 
     fn signing(&self) -> SigningKey {
@@ -43,18 +39,11 @@ impl Machine {
     }
 
     fn subject(&self, name: &str) -> Subject {
-        Subject {
-            kind: Kind::Device,
-            name: name.into(),
-            os: "Linux".into(),
-            device: self.device.public(),
-            signing: self.signing().public(),
-        }
+        Subject { kind: Kind::Device, name: name.into(), os: "Linux".into(), device: self.device.public(), signing: self.signing().public() }
     }
 
     fn client(&self, url: &str) -> Client {
-        Client::new(url, &self.key)
-            .signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
     }
 }
 
@@ -70,79 +59,34 @@ struct Person {
 }
 
 fn person() -> Person {
-    let registry = gruntas_devregistry::start(
-        TcpListener::bind("127.0.0.1:0").unwrap(),
-        gruntas_devregistry::Config::default(),
-    )
-    .unwrap();
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
     let url = format!("{}/v1", registry.url());
     let hosts = [Machine::new("a"), Machine::new("c")];
-    let (chain, start) =
-        Chain::start(hosts[0].subject("desktop"), &hosts[0].signing(), None, T0).unwrap();
+    let (chain, start) = Chain::start(hosts[0].subject("desktop"), &hosts[0].signing(), None, T0).unwrap();
     let user = start.newest.clone();
     let post = |b: &gruntas_client::device_chain::Batch, to: &Machine| ListPost {
-        entries: b
-            .entries
-            .iter()
-            .map(|e| (hex(&e.bytes), hex(&e.signatures_bytes())))
-            .collect(),
+        entries: b.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
         links: Vec::new(),
-        wraps: vec![(
-            to.device.id().to_string(),
-            hex(&user.wrap_to(&to.device.public()).unwrap()),
-        )],
+        wraps: vec![(to.device.id().to_string(), hex(&user.wrap_to(&to.device.public()).unwrap()))],
         start_over: false,
     };
-    hosts[0]
-        .client(&url)
-        .init_device_list(&post(&start, &hosts[0]))
-        .unwrap();
-    let (chain, added) = chain
-        .batch(
-            &user,
-            vec![Change::Add(hosts[1].subject("server"))],
-            hosts[0].device.id(),
-            &hosts[0].signing(),
-            T0 + 1,
-        )
-        .unwrap();
-    hosts[0]
-        .client(&url)
-        .append_device_list(&post(&added, &hosts[1]))
-        .unwrap();
+    hosts[0].client(&url).init_device_list(&post(&start, &hosts[0])).unwrap();
+    let (chain, added) = chain.batch(&user, vec![Change::Add(hosts[1].subject("server"))], hosts[0].device.id(), &hosts[0].signing(), T0 + 1).unwrap();
+    hosts[0].client(&url).append_device_list(&post(&added, &hosts[1])).unwrap();
     hosts[1].client(&url).claim_key_device().unwrap();
-    let entries = start
-        .entries
-        .iter()
-        .chain(added.entries.iter())
-        .cloned()
-        .collect();
-    Person {
-        url,
-        _registry: registry,
-        hosts,
-        user,
-        chain,
-        entries,
-    }
+    let entries = start.entries.iter().chain(added.entries.iter()).cloned().collect();
+    Person { url, _registry: registry, hosts, user, chain, entries }
 }
 
 impl Person {
     /// The host `n`'s answer to requests, as the daemon builds it.
     fn introductions(&self, n: usize) -> Arc<Introductions> {
-        let (url, user, chain, entries) = (
-            self.url.clone(),
-            self.user.clone(),
-            self.chain.clone(),
-            self.entries.clone(),
-        );
+        let (url, user, chain, entries) = (self.url.clone(), self.user.clone(), self.chain.clone(), self.entries.clone());
         let me = &self.hosts[n];
         let (device, signing, key) = (me.device.id(), me.signing, me.key.clone());
         let build = move || {
             Ok(Introducer {
-                api: Arc::new(Client::new(&url, &key).signed_by(
-                    DeviceSigner::new(device, SigningKey::from_secret(&signing).unwrap()).shared(),
-                )),
+                api: Arc::new(Client::new(&url, &key).signed_by(DeviceSigner::new(device, SigningKey::from_secret(&signing).unwrap()).shared())),
                 keys: UserKeys::new(user.clone(), []).unwrap(),
                 chain: chain.clone(),
                 entries: entries.clone(),
@@ -151,22 +95,12 @@ impl Person {
                 keep: None,
             })
         };
-        Introductions::with_timing(
-            Box::new(build),
-            Timing {
-                poll: Duration::from_millis(20),
-                wait: Duration::from_secs(30),
-            },
-        )
+        Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(30) })
     }
 
     /// A host's presence refresh, and what it carries.
     fn requests(&self, n: usize) -> Vec<DeliveredPairingRequest> {
-        self.hosts[n]
-            .client(&self.url)
-            .put_presence(b"host", 30)
-            .unwrap()
-            .pairing_requests
+        self.hosts[n].client(&self.url).put_presence(b"host", 30).unwrap().pairing_requests
     }
 }
 
@@ -182,9 +116,7 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 fn stage(i: &Introductions, want: OfferStage) -> PairingOffer {
-    until(&format!("{want:?}"), || {
-        i.offer().filter(|o| o.stage == want)
-    })
+    until(&format!("{want:?}"), || i.offer().filter(|o| o.stage == want))
 }
 
 struct Mail {
@@ -211,11 +143,7 @@ impl Mailbox for Mail {
 }
 
 /// The new machine, signed in as the person, joining with `typed`.
-fn join(
-    p: &Person,
-    name: &str,
-    typed: &str,
-) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
+fn join(p: &Person, name: &str, typed: &str) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
     let (url, name, typed) = (p.url.clone(), name.to_string(), typed.to_string());
     std::thread::spawn(move || {
         let b = Machine::new("b");
@@ -225,36 +153,10 @@ fn join(
         let store = Keystore::with(Arc::new(MemoryStorage::new()));
         let device = store.device_key().unwrap();
         let signing = store.signing_key().unwrap();
-        let me = NewDevice {
-            kind: Kind::Device,
-            device: device.public(),
-            signing: signing.public(),
-            name,
-            os: "Linux".into(),
-        };
-        let binding = Binding {
-            kind: PeerKind::SamePersonDevice,
-            user_id: user,
-            a_device: DeviceId::parse(&open.initiator_device.id).unwrap(),
-            b_device: device.id(),
-            b_kind: Kind::Device,
-        };
-        let mail = Mail {
-            client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()),
-            id: open.id,
-        };
-        pairing_join::join(
-            &mail,
-            &store,
-            &device,
-            binding,
-            PairingCode::parse(&typed).unwrap(),
-            me,
-            &pairing_join::Timing {
-                poll: Duration::from_millis(20),
-                ..Default::default()
-            },
-        )
+        let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os: "Linux".into() };
+        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
+        let mail = Mail { client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()), id: open.id };
+        pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&typed).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() })
     })
 }
 
@@ -277,44 +179,20 @@ fn r_ease_5_a_host_opens_the_pairing_and_a_typed_code_adds_the_new_machine() {
 
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
-    assert_eq!(
-        (waiting.name.as_str(), waiting.os.as_str()),
-        ("", ""),
-        "no name or OS before the checks: {waiting:?}"
-    );
+    assert_eq!((waiting.name.as_str(), waiting.os.as_str()), ("", ""), "no name or OS before the checks: {waiting:?}");
     assert_eq!(waiting.code.len(), 9, "XXXX-XXXX");
-    assert!(
-        !format!("{waiting:?}").contains("SECRET-HINT"),
-        "the request's hints are never shown"
-    );
-    assert!(
-        !host.answer(&waiting.pairing, true),
-        "nothing is asked yet, so a yes is refused"
-    );
+    assert!(!format!("{waiting:?}").contains("SECRET-HINT"), "the request's hints are never shown");
+    assert!(!host.answer(&waiting.pairing, true), "nothing is asked yet, so a yes is refused");
 
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
     let asked = stage(&host, OfferStage::Confirm);
-    assert_eq!(
-        (asked.name.as_str(), asked.os.as_str(), asked.code.as_str()),
-        ("laptop", "Linux", ""),
-        "the pairing's own name and OS, after the checks: {asked:?}"
-    );
-    assert_eq!(
-        listed(&p).len(),
-        before,
-        "nothing is on the list before the yes"
-    );
+    assert_eq!((asked.name.as_str(), asked.os.as_str(), asked.code.as_str()), ("laptop", "Linux", ""), "the pairing's own name and OS, after the checks: {asked:?}");
+    assert_eq!(listed(&p).len(), before, "nothing is on the list before the yes");
 
-    assert!(
-        !host.answer("another-pairing", true),
-        "a yes about another pairing is refused"
-    );
+    assert!(!host.answer("another-pairing", true), "a yes about another pairing is refused");
     assert!(host.answer(&asked.pairing, true));
-    assert!(
-        !host.answer(&asked.pairing, true),
-        "the question is answered once, even before it is carried out"
-    );
+    assert!(!host.answer(&asked.pairing, true), "the question is answered once, even before it is carried out");
     let joined = joining.join().unwrap().unwrap();
     assert_eq!(joined.name, "laptop");
     let added = stage(&host, OfferStage::Added);
@@ -331,9 +209,7 @@ fn r_ease_5_a_host_opens_the_pairing_and_a_typed_code_adds_the_new_machine() {
 fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
     let p = person();
     let (a, c) = (p.introductions(0), p.introductions(1));
-    Client::new(&p.url, &Machine::new("b").key)
-        .request_pairing("desk", "Linux")
-        .unwrap();
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
     let (for_a, for_c) = (p.requests(0), p.requests(1));
     assert_eq!(for_a.len(), 1);
     std::thread::scope(|s| {
@@ -341,17 +217,9 @@ fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
         s.spawn(|| c.deliver(&for_c));
     });
     // Both ran; one opened, the other found it open and shows nothing.
-    until("one host with a code", || {
-        (a.offer().is_some() || c.offer().is_some()).then_some(())
-    });
+    until("one host with a code", || (a.offer().is_some() || c.offer().is_some()).then_some(()));
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        [a.offer().is_some(), c.offer().is_some()]
-            .iter()
-            .filter(|x| **x)
-            .count(),
-        1
-    );
+    assert_eq!([a.offer().is_some(), c.offer().is_some()].iter().filter(|x| **x).count(), 1);
 }
 
 /// A wrong code ends the pairing and asks nobody anything; nothing is added,
@@ -360,30 +228,18 @@ fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
 fn a_wrong_code_asks_nothing_and_adds_nothing() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key)
-        .request_pairing("desk", "Linux")
-        .unwrap();
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
     let carried = p.requests(0);
     host.deliver(&carried);
     let waiting = stage(&host, OfferStage::Waiting);
-    let wrong = if waiting.code.starts_with('K') {
-        "7777-7777"
-    } else {
-        "KKKK-KKKK"
-    };
+    let wrong = if waiting.code.starts_with('K') { "7777-7777" } else { "KKKK-KKKK" };
     let before = listed(&p).len();
     let joining = join(&p, "laptop", wrong);
     let failed = stage(&host, OfferStage::Failed);
-    assert!(
-        failed.note.contains("confirmation did not check"),
-        "{failed:?}"
-    );
+    assert!(failed.note.contains("confirmation did not check"), "{failed:?}");
     assert!(joining.join().unwrap().is_err());
     assert_eq!(listed(&p).len(), before);
-    assert!(
-        failed.name.is_empty() && failed.code.is_empty(),
-        "no name, no code left: {failed:?}"
-    );
+    assert!(failed.name.is_empty() && failed.code.is_empty(), "no name, no code left: {failed:?}");
     // The same request again: taken up once.
     host.deliver(&carried);
     std::thread::sleep(Duration::from_millis(100));
@@ -395,19 +251,14 @@ fn a_wrong_code_asks_nothing_and_adds_nothing() {
 fn a_no_adds_nothing() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key)
-        .request_pairing("desk", "Linux")
-        .unwrap();
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
     let asked = stage(&host, OfferStage::Confirm);
     assert!(host.answer(&asked.pairing, false));
-    assert_eq!(
-        stage(&host, OfferStage::Failed).note,
-        "not added — the new machine was told, and nothing reached your device list"
-    );
+    assert_eq!(stage(&host, OfferStage::Failed).note, "not added — the new machine was told, and nothing reached your device list");
     assert!(joining.join().unwrap().is_err());
     assert_eq!(listed(&p).len(), before);
 }

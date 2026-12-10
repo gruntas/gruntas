@@ -63,14 +63,7 @@ impl Spend {
 
     /// One call, priced by the model the request named, else the one the
     /// provider says answered (a snapshot id) — as the host prices a turn.
-    pub fn add(
-        &mut self,
-        pricer: &Pricer,
-        provider: &str,
-        asked: &str,
-        answered: &str,
-        usage: &Usage,
-    ) {
+    pub fn add(&mut self, pricer: &Pricer, provider: &str, asked: &str, answered: &str, usage: &Usage) {
         self.usage += *usage;
         match pricer(provider, asked, usage).or_else(|| pricer(provider, answered, usage)) {
             Some(usd) => self.known_usd += usd,
@@ -133,32 +126,11 @@ struct LogMeter {
 impl LogMeter {
     fn apply(&mut self, ev: &LogEvent, pricer: &Pricer) {
         match &ev.body {
-            LogBody::TurnStarted {
-                turn_id,
-                model,
-                provider,
-                ..
-            } => {
-                self.turns
-                    .insert(turn_id.clone(), (provider.clone(), model.model.clone()));
+            LogBody::TurnStarted { turn_id, model, provider, .. } => {
+                self.turns.insert(turn_id.clone(), (provider.clone(), model.model.clone()));
             }
-            LogBody::ResponseCompleted {
-                turn_id,
-                model: answered,
-                usage,
-                ..
-            }
-            | LogBody::SubagentResponse {
-                turn_id,
-                model: answered,
-                usage,
-                ..
-            } => {
-                let (provider, asked) = self
-                    .turns
-                    .get(turn_id.as_str())
-                    .cloned()
-                    .unwrap_or_else(|| (String::new(), answered.clone()));
+            LogBody::ResponseCompleted { turn_id, model: answered, usage, .. } | LogBody::SubagentResponse { turn_id, model: answered, usage, .. } => {
+                let (provider, asked) = self.turns.get(turn_id.as_str()).cloned().unwrap_or_else(|| (String::new(), answered.clone()));
                 let spend = self.per_turn.entry(turn_id.clone()).or_default();
                 if matches!(ev.body, LogBody::SubagentResponse { .. }) {
                     // A subagent runs on a model of its own (a sonnet
@@ -166,19 +138,10 @@ impl LogMeter {
                     spend.add(pricer, &provider, answered, &asked, usage);
                 } else {
                     spend.add(pricer, &provider, &asked, answered, usage);
-                    self.last = Some(LastCall {
-                        provider,
-                        model: asked,
-                        answered: answered.clone(),
-                        usage: *usage,
-                    });
+                    self.last = Some(LastCall { provider, model: asked, answered: answered.clone(), usage: *usage });
                 }
             }
-            LogBody::TurnCompleted {
-                turn_id,
-                reported_cost_usd: Some(r),
-                ..
-            } => reconcile(self.per_turn.entry(turn_id.clone()).or_default(), *r),
+            LogBody::TurnCompleted { turn_id, reported_cost_usd: Some(r), .. } => reconcile(self.per_turn.entry(turn_id.clone()).or_default(), *r),
             _ => {}
         }
     }
@@ -189,9 +152,7 @@ impl LogMeter {
     /// read — and a line that does not parse costs that line, not the count.
     fn catch_up(&mut self, path: &Path, pricer: &Pricer) {
         use std::io::{Read, Seek};
-        let Ok(mut f) = std::fs::File::open(path) else {
-            return;
-        };
+        let Ok(mut f) = std::fs::File::open(path) else { return };
         if f.seek(std::io::SeekFrom::Start(self.offset)).is_err() {
             return;
         }
@@ -199,9 +160,7 @@ impl LogMeter {
         if f.read_to_end(&mut more).is_err() {
             return;
         }
-        let Some(end) = more.iter().rposition(|b| *b == b'\n') else {
-            return;
-        };
+        let Some(end) = more.iter().rposition(|b| *b == b'\n') else { return };
         for line in more[..=end].split(|b| *b == b'\n') {
             if let Ok(ev) = serde_json::from_slice::<LogEvent>(line) {
                 self.apply(&ev, pricer);
@@ -226,9 +185,7 @@ fn parent_of(path: &Path) -> Option<Option<String>> {
     let mut first = String::new();
     std::io::BufReader::new(f).read_line(&mut first).ok()?;
     match serde_json::from_str::<LogEvent>(&first).ok()?.body {
-        LogBody::SessionStarted {
-            parent_session_id, ..
-        } => Some(parent_session_id),
+        LogBody::SessionStarted { parent_session_id, .. } => Some(parent_session_id),
         _ => Some(None),
     }
 }
@@ -246,11 +203,7 @@ struct TreeMeter {
 
 impl TreeMeter {
     fn spent(&mut self, sessions: &Path, root: &str, pricer: &Pricer) -> Spend {
-        let newer: Vec<(String, PathBuf)> = log::list(sessions)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(id, _)| id.as_str() > root)
-            .collect();
+        let newer: Vec<(String, PathBuf)> = log::list(sessions).unwrap_or_default().into_iter().filter(|(id, _)| id.as_str() > root).collect();
         for (id, path) in &newer {
             if !self.parents.contains_key(id)
                 && let Some(p) = parent_of(path)
@@ -318,18 +271,10 @@ pub fn descendants(sessions: &Path, root: &str) -> Vec<(String, PathBuf)> {
 pub enum Trip {
     /// `generated` tokens so far; `next` is whether a call is about to add
     /// at least one more.
-    Tokens {
-        generated: i64,
-        limit: i64,
-        next: bool,
-    },
+    Tokens { generated: i64, limit: i64, next: bool },
     /// `spent` so far, and the least the next call costs when one is about
     /// to be made.
-    Usd {
-        spent: f64,
-        next: Option<f64>,
-        limit: f64,
-    },
+    Usd { spent: f64, next: Option<f64>, limit: f64 },
     /// Some of the cost has no price; `known` is the part that has one.
     Unknown { known: f64, unpriced: Vec<String> },
 }
@@ -338,42 +283,15 @@ impl Trip {
     /// The sentence `gruntas sessions budget` words the same trip in.
     fn sentence(&self) -> String {
         match self {
-            Trip::Tokens {
-                generated,
-                limit,
-                next: false,
-            } => format!("{generated} tokens generated, over --max-tokens {limit}"),
-            Trip::Tokens {
-                generated,
-                limit,
-                next: true,
-            } => {
-                format!(
-                    "{generated} tokens generated of --max-tokens {limit}, and the next model call generates at least one more"
-                )
+            Trip::Tokens { generated, limit, next: false } => format!("{generated} tokens generated, over --max-tokens {limit}"),
+            Trip::Tokens { generated, limit, next: true } => {
+                format!("{generated} tokens generated of --max-tokens {limit}, and the next model call generates at least one more")
             }
-            Trip::Usd {
-                spent,
-                next: None,
-                limit,
-            } => format!("{} metered, over --max-usd {}", usd(*spent), usd(*limit)),
-            Trip::Usd {
-                spent,
-                next: Some(n),
-                limit,
-            } => {
-                format!(
-                    "{} metered, and the next model call costs at least {}, over --max-usd {}",
-                    usd(*spent),
-                    usd(*n),
-                    usd(*limit)
-                )
+            Trip::Usd { spent, next: None, limit } => format!("{} metered, over --max-usd {}", usd(*spent), usd(*limit)),
+            Trip::Usd { spent, next: Some(n), limit } => {
+                format!("{} metered, and the next model call costs at least {}, over --max-usd {}", usd(*spent), usd(*n), usd(*limit))
             }
-            Trip::Unknown { known, unpriced } => format!(
-                "the cost is unknown — at least {}, with no price for {}",
-                usd(*known),
-                unpriced.join(", ")
-            ),
+            Trip::Unknown { known, unpriced } => format!("the cost is unknown — at least {}, with no price for {}", usd(*known), unpriced.join(", ")),
         }
     }
 
@@ -401,22 +319,12 @@ pub fn usd(v: f64) -> String {
 /// call about to be made — its usage, and its price when it has one — or
 /// none for the check after a call. Strictly over trips; at the limit is
 /// inside it.
-pub fn judge(
-    limits: &BudgetLimits,
-    spent: &Spend,
-    next: Option<(&Usage, Option<f64>, &str)>,
-) -> Option<Trip> {
+pub fn judge(limits: &BudgetLimits, spent: &Spend, next: Option<(&Usage, Option<f64>, &str)>) -> Option<Trip> {
     if let Some(limit) = limits.max_tokens {
         let generated = spent.generated();
-        let more = next.map_or(0, |(u, _, _)| {
-            u.output_tokens.max(0) + u.reasoning_tokens.max(0)
-        });
+        let more = next.map_or(0, |(u, _, _)| u.output_tokens.max(0) + u.reasoning_tokens.max(0));
         if generated + more > limit {
-            return Some(Trip::Tokens {
-                generated,
-                limit,
-                next: next.is_some(),
-            });
+            return Some(Trip::Tokens { generated, limit, next: next.is_some() });
         }
     }
     if let Some(limit) = limits.max_usd {
@@ -427,18 +335,11 @@ pub fn judge(
             unpriced.push(model.to_string());
         }
         if !unpriced.is_empty() {
-            return Some(Trip::Unknown {
-                known: spent.known_usd,
-                unpriced,
-            });
+            return Some(Trip::Unknown { known: spent.known_usd, unpriced });
         }
         let floor = next.and_then(|(_, usd, _)| usd);
         if spent.known_usd + floor.unwrap_or(0.0) > limit {
-            return Some(Trip::Usd {
-                spent: spent.known_usd,
-                next: floor,
-                limit,
-            });
+            return Some(Trip::Usd { spent: spent.known_usd, next: floor, limit });
         }
     }
     None
@@ -452,18 +353,8 @@ pub fn judge(
 fn floor(last: Option<&LastCall>, provider: &str, model: &str) -> Usage {
     let resent = last
         .filter(|l| l.provider == provider && l.model == model)
-        .map_or(0, |l| {
-            (l.usage.input_tokens
-                + l.usage.cache_read_tokens
-                + l.usage.cache_write_tokens
-                + l.usage.output_tokens)
-                .max(0)
-        });
-    Usage {
-        cache_read_tokens: resent,
-        output_tokens: 1,
-        ..Usage::default()
-    }
+        .map_or(0, |l| (l.usage.input_tokens + l.usage.cache_read_tokens + l.usage.cache_write_tokens + l.usage.output_tokens).max(0));
+    Usage { cache_read_tokens: resent, output_tokens: 1, ..Usage::default() }
 }
 
 struct State {
@@ -497,10 +388,7 @@ pub struct Budget(Arc<Inner>);
 
 impl std::fmt::Debug for Budget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Budget")
-            .field("limits", &self.0.limits)
-            .field("session_id", &self.0.session_id)
-            .finish_non_exhaustive()
+        f.debug_struct("Budget").field("limits", &self.0.limits).field("session_id", &self.0.session_id).finish_non_exhaustive()
     }
 }
 
@@ -515,23 +403,11 @@ pub struct Snapshot {
 impl Budget {
     /// The budget for a turn of `session_id` on `provider`/`model`, whose
     /// log so far is `events`.
-    pub fn new(
-        limits: BudgetLimits,
-        session_id: &str,
-        sessions: &Path,
-        pricer: Pricer,
-        provider: &str,
-        model: &str,
-        events: &[LogEvent],
-    ) -> Budget {
+    pub fn new(limits: BudgetLimits, session_id: &str, sessions: &Path, pricer: Pricer, provider: &str, model: &str, events: &[LogEvent]) -> Budget {
         let (earlier, last) = metered(events, &pricer);
         let mut meter = TreeMeter::default();
         // A session with nothing but its root has spawned nothing yet.
-        let subagents = if events.len() > 1 {
-            meter.spent(sessions, session_id, &pricer)
-        } else {
-            Spend::default()
-        };
+        let subagents = if events.len() > 1 { meter.spent(sessions, session_id, &pricer) } else { Spend::default() };
         Budget(Arc::new(Inner {
             limits,
             session_id: session_id.into(),
@@ -539,12 +415,7 @@ impl Budget {
             pricer,
             provider: provider.into(),
             model: model.into(),
-            state: Mutex::new(State {
-                earlier,
-                turn: Spend::default(),
-                subagents,
-                last,
-            }),
+            state: Mutex::new(State { earlier, turn: Spend::default(), subagents, last }),
             meter: Arc::new(Mutex::new(meter)),
         }))
     }
@@ -559,29 +430,14 @@ impl Budget {
             self.recount().await;
         }
         let s = self.state();
-        Snapshot {
-            total: Budget::total(&s),
-            turn: s.turn.clone(),
-        }
+        Snapshot { total: Budget::total(&s), turn: s.turn.clone() }
     }
 
     /// The subagents' spend counted again from their logs, off the runtime,
     /// like any file work.
     async fn recount(&self) {
-        let (sessions, id, pricer, meter) = (
-            self.0.sessions.clone(),
-            self.0.session_id.clone(),
-            self.0.pricer.clone(),
-            self.0.meter.clone(),
-        );
-        let subagents = tokio::task::spawn_blocking(move || {
-            meter
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .spent(&sessions, &id, &pricer)
-        })
-        .await
-        .unwrap_or_default();
+        let (sessions, id, pricer, meter) = (self.0.sessions.clone(), self.0.session_id.clone(), self.0.pricer.clone(), self.0.meter.clone());
+        let subagents = tokio::task::spawn_blocking(move || meter.lock().unwrap_or_else(|e| e.into_inner()).spent(&sessions, &id, &pricer)).await.unwrap_or_default();
         let mut s = self.state();
         s.subagents = subagents;
     }
@@ -606,19 +462,10 @@ impl Budget {
     /// the model that answered first — a subagent runs on its own.
     pub fn record_subagent(&self, answered: &str, usage: &Usage) -> Snapshot {
         let mut call = Spend::default();
-        call.add(
-            &self.0.pricer,
-            &self.0.provider,
-            answered,
-            &self.0.model,
-            usage,
-        );
+        call.add(&self.0.pricer, &self.0.provider, answered, &self.0.model, usage);
         let mut s = self.state();
         s.turn.merge(&call);
-        Snapshot {
-            total: Budget::total(&s),
-            turn: s.turn.clone(),
-        }
+        Snapshot { total: Budget::total(&s), turn: s.turn.clone() }
     }
 
     /// What the backend said the turn cost: counted when it is more than
@@ -626,34 +473,17 @@ impl Budget {
     pub fn reported(&self, usd: f64) -> Snapshot {
         let mut s = self.state();
         reconcile(&mut s.turn, usd);
-        Snapshot {
-            total: Budget::total(&s),
-            turn: s.turn.clone(),
-        }
+        Snapshot { total: Budget::total(&s), turn: s.turn.clone() }
     }
 
     /// Records one metered call of this turn.
     pub fn record(&self, answered: &str, usage: &Usage) -> Snapshot {
         let mut call = Spend::default();
-        call.add(
-            &self.0.pricer,
-            &self.0.provider,
-            &self.0.model,
-            answered,
-            usage,
-        );
+        call.add(&self.0.pricer, &self.0.provider, &self.0.model, answered, usage);
         let mut s = self.state();
         s.turn.merge(&call);
-        s.last = Some(LastCall {
-            provider: self.0.provider.clone(),
-            model: self.0.model.clone(),
-            answered: answered.into(),
-            usage: *usage,
-        });
-        Snapshot {
-            total: Budget::total(&s),
-            turn: s.turn.clone(),
-        }
+        s.last = Some(LastCall { provider: self.0.provider.clone(), model: self.0.model.clone(), answered: answered.into(), usage: *usage });
+        Snapshot { total: Budget::total(&s), turn: s.turn.clone() }
     }
 
     /// Before a backend's turn. Its model is often an alias the price list
@@ -667,21 +497,13 @@ impl Budget {
         }
         let (next, answered) = {
             let s = self.state();
-            let answered = s
-                .last
-                .as_ref()
-                .filter(|l| l.provider == self.0.provider && l.model == self.0.model)
-                .map(|l| l.answered.clone());
-            (
-                floor(s.last.as_ref(), &self.0.provider, &self.0.model),
-                answered,
-            )
+            let answered = s.last.as_ref().filter(|l| l.provider == self.0.provider && l.model == self.0.model).map(|l| l.answered.clone());
+            (floor(s.last.as_ref(), &self.0.provider, &self.0.model), answered)
         };
         if answered.is_none() {
             return self.judge_tree(None).await;
         }
-        let price = (self.0.pricer)(&self.0.provider, &self.0.model, &next)
-            .or_else(|| answered.and_then(|a| (self.0.pricer)(&self.0.provider, &a, &next)));
+        let price = (self.0.pricer)(&self.0.provider, &self.0.model, &next).or_else(|| answered.and_then(|a| (self.0.pricer)(&self.0.provider, &a, &next)));
         let model = format!("{}/{}", self.0.provider, self.0.model);
         self.judge_tree(Some((next, price, model))).await
     }
@@ -689,17 +511,10 @@ impl Budget {
     /// Judges the turn about to start against the limits, over the
     /// session's tree: its agents are counted again — one spends during its
     /// parent's turn — off the runtime, like any file work.
-    async fn judge_tree(
-        &self,
-        next: Option<(Usage, Option<f64>, String)>,
-    ) -> Result<(), EngineError> {
+    async fn judge_tree(&self, next: Option<(Usage, Option<f64>, String)>) -> Result<(), EngineError> {
         self.recount().await;
         let spent = Budget::total(&self.state());
-        match judge(
-            &self.0.limits,
-            &spent,
-            next.as_ref().map(|(u, p, m)| (u, *p, m.as_str())),
-        ) {
+        match judge(&self.0.limits, &spent, next.as_ref().map(|(u, p, m)| (u, *p, m.as_str()))) {
             None => Ok(()),
             Some(trip) => Err(self.refusal(&trip, true)),
         }
@@ -717,27 +532,14 @@ impl Budget {
     /// of `gruntas sessions budget`, its sentence, and the next action.
     fn refusal(&self, trip: &Trip, before_call: bool) -> EngineError {
         let id = &self.0.session_id;
-        let stopped = if before_call {
-            "gruntas refused the turn before it started"
-        } else {
-            "gruntas interrupted the turn; what it produced is kept"
-        };
+        let stopped = if before_call { "gruntas refused the turn before it started" } else { "gruntas interrupted the turn; what it produced is kept" };
         let fix = match trip {
             Trip::Unknown { .. } => format!(
                 "refresh the prices with `gruntas pricing refresh`, or hold it to --max-tokens instead: `gruntas -p --resume {id} --max-tokens <count> \"…\"`"
             ),
-            _ => format!(
-                "to go on, raise the limit: `gruntas -p --resume {id} {} <more> \"…\"`",
-                trip.flag()
-            ),
+            _ => format!("to go on, raise the limit: `gruntas -p --resume {id} {} <more> \"…\"`", trip.flag()),
         };
-        EngineError::new(
-            EXCEEDED,
-            format!(
-                "session {id} is over budget: {} — {stopped}; {fix}",
-                trip.sentence()
-            ),
-        )
+        EngineError::new(EXCEEDED, format!("session {id} is over budget: {} — {stopped}; {fix}", trip.sentence()))
     }
 }
 
@@ -747,14 +549,7 @@ mod tests {
     use crate::protocol::ModelRef;
 
     fn spend(output: i64, reasoning: i64, usd: Option<f64>) -> Spend {
-        let mut s = Spend {
-            usage: Usage {
-                output_tokens: output,
-                reasoning_tokens: reasoning,
-                ..Usage::default()
-            },
-            ..Spend::default()
-        };
+        let mut s = Spend { usage: Usage { output_tokens: output, reasoning_tokens: reasoning, ..Usage::default() }, ..Spend::default() };
         match usd {
             Some(u) => s.known_usd = u,
             None => {
@@ -765,213 +560,69 @@ mod tests {
     }
 
     #[test]
-    fn r_budget_1_a_call_is_refused_when_its_floor_would_cross_the_limit_and_at_the_limit_is_inside()
-     {
-        let one = Usage {
-            output_tokens: 1,
-            ..Usage::default()
-        };
-        let tokens = BudgetLimits {
-            max_tokens: Some(100),
-            max_usd: None,
-        };
+    fn r_budget_1_a_call_is_refused_when_its_floor_would_cross_the_limit_and_at_the_limit_is_inside() {
+        let one = Usage { output_tokens: 1, ..Usage::default() };
+        let tokens = BudgetLimits { max_tokens: Some(100), max_usd: None };
         // 99 generated: the next call's one token lands on the limit — allowed.
-        assert_eq!(
-            judge(
-                &tokens,
-                &spend(90, 9, Some(0.0)),
-                Some((&one, Some(0.0), "p/m"))
-            ),
-            None
-        );
+        assert_eq!(judge(&tokens, &spend(90, 9, Some(0.0)), Some((&one, Some(0.0), "p/m"))), None);
         // 100 generated: at the limit is inside it, but the next call would cross.
+        assert_eq!(judge(&tokens, &spend(100, 0, Some(0.0)), None), None, "at the limit, after a call, is inside it");
         assert_eq!(
-            judge(&tokens, &spend(100, 0, Some(0.0)), None),
-            None,
-            "at the limit, after a call, is inside it"
-        );
-        assert_eq!(
-            judge(
-                &tokens,
-                &spend(60, 40, Some(0.0)),
-                Some((&one, Some(0.0), "p/m"))
-            ),
-            Some(Trip::Tokens {
-                generated: 100,
-                limit: 100,
-                next: true
-            }),
+            judge(&tokens, &spend(60, 40, Some(0.0)), Some((&one, Some(0.0), "p/m"))),
+            Some(Trip::Tokens { generated: 100, limit: 100, next: true }),
             "reasoning counts: it is the part that overshoots"
         );
-        let usd_limit = BudgetLimits {
-            max_usd: Some(0.01),
-            max_tokens: None,
-        };
+        let usd_limit = BudgetLimits { max_usd: Some(0.01), max_tokens: None };
+        assert_eq!(judge(&usd_limit, &spend(0, 0, Some(0.009)), Some((&one, Some(0.0009), "p/m"))), None);
         assert_eq!(
-            judge(
-                &usd_limit,
-                &spend(0, 0, Some(0.009)),
-                Some((&one, Some(0.0009), "p/m"))
-            ),
-            None
-        );
-        assert_eq!(
-            judge(
-                &usd_limit,
-                &spend(0, 0, Some(0.009)),
-                Some((&one, Some(0.0011), "p/m"))
-            ),
-            Some(Trip::Usd {
-                spent: 0.009,
-                next: Some(0.0011),
-                limit: 0.01
-            }),
+            judge(&usd_limit, &spend(0, 0, Some(0.009)), Some((&one, Some(0.0011), "p/m"))),
+            Some(Trip::Usd { spent: 0.009, next: Some(0.0011), limit: 0.01 }),
             "compared unrounded: $0.0101 is over $0.01"
         );
         // An unknown price trips a dollar limit — spent or about to be.
-        assert!(matches!(
-            judge(&usd_limit, &spend(0, 0, None), None),
-            Some(Trip::Unknown { .. })
-        ));
+        assert!(matches!(judge(&usd_limit, &spend(0, 0, None), None), Some(Trip::Unknown { .. })));
         assert_eq!(
-            judge(
-                &usd_limit,
-                &spend(0, 0, Some(0.0)),
-                Some((&one, None, "x/unpriced"))
-            ),
-            Some(Trip::Unknown {
-                known: 0.0,
-                unpriced: vec!["x/unpriced".into()]
-            })
+            judge(&usd_limit, &spend(0, 0, Some(0.0)), Some((&one, None, "x/unpriced"))),
+            Some(Trip::Unknown { known: 0.0, unpriced: vec!["x/unpriced".into()] })
         );
-        assert_eq!(
-            judge(
-                &BudgetLimits::default(),
-                &spend(1 << 40, 0, None),
-                Some((&one, None, "p/m"))
-            ),
-            None,
-            "no limit, no check"
-        );
+        assert_eq!(judge(&BudgetLimits::default(), &spend(1 << 40, 0, None), Some((&one, None, "p/m"))), None, "no limit, no check");
     }
 
     #[test]
     fn r_budget_1_the_floor_is_the_last_prompt_resent_from_cache_and_one_token() {
-        let last = LastCall {
-            provider: "anthropic".into(),
-            model: "m".into(),
-            answered: "m-2026".into(),
-            usage: Usage {
-                input_tokens: 10,
-                cache_read_tokens: 3000,
-                cache_write_tokens: 40,
-                output_tokens: 50,
-                reasoning_tokens: 900,
-            },
-        };
-        assert_eq!(
-            floor(Some(&last), "anthropic", "m"),
-            Usage {
-                cache_read_tokens: 3100,
-                output_tokens: 1,
-                ..Usage::default()
-            }
-        );
-        assert_eq!(
-            floor(Some(&last), "anthropic", "other"),
-            Usage {
-                output_tokens: 1,
-                ..Usage::default()
-            },
-            "another model counts tokens its own way"
-        );
-        assert_eq!(
-            floor(None, "anthropic", "m"),
-            Usage {
-                output_tokens: 1,
-                ..Usage::default()
-            }
-        );
+        let last = LastCall { provider: "anthropic".into(), model: "m".into(), answered: "m-2026".into(), usage: Usage { input_tokens: 10, cache_read_tokens: 3000, cache_write_tokens: 40, output_tokens: 50, reasoning_tokens: 900 } };
+        assert_eq!(floor(Some(&last), "anthropic", "m"), Usage { cache_read_tokens: 3100, output_tokens: 1, ..Usage::default() });
+        assert_eq!(floor(Some(&last), "anthropic", "other"), Usage { output_tokens: 1, ..Usage::default() }, "another model counts tokens its own way");
+        assert_eq!(floor(None, "anthropic", "m"), Usage { output_tokens: 1, ..Usage::default() });
     }
 
     #[test]
-    fn r_budget_1_a_backend_alias_is_priced_by_the_model_that_answered_and_its_reported_total_counts()
-     {
+    fn r_budget_1_a_backend_alias_is_priced_by_the_model_that_answered_and_its_reported_total_counts() {
         let dir = std::env::temp_dir().join(format!("gruntas-budget-alias-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (_, root) = log::SessionLog::create(&dir, Path::new("/repo"), "t").unwrap();
         // Prices the snapshot id only, as models.dev does: `sonnet` is Claude
         // Code's alias for it.
-        let pricer: Pricer = Arc::new(|_, m: &str, u: &Usage| {
-            (m == "claude-sonnet-4-6")
-                .then(|| u.output_tokens as f64 / 1000.0 + u.cache_read_tokens as f64 / 1e6)
-        });
-        let limits = BudgetLimits {
-            max_usd: Some(0.10),
-            max_tokens: None,
-        };
-        let b = Budget::new(
-            limits,
-            &root.session_id,
-            &dir,
-            pricer.clone(),
-            "anthropic",
-            "sonnet",
-            std::slice::from_ref(&root),
-        );
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        assert!(
-            rt.block_on(b.admit_turn()).is_ok(),
-            "no call yet: the floor is zero, not an unknown price"
-        );
-        let snap = b.record(
-            "claude-sonnet-4-6",
-            &Usage {
-                output_tokens: 50,
-                cache_read_tokens: 1000,
-                ..Usage::default()
-            },
-        );
-        assert!(
-            (snap.turn.cost().unwrap() - 0.051).abs() < 1e-9,
-            "priced by the answering id: {:?}",
-            snap.turn
-        );
-        assert!(
-            rt.block_on(b.admit_turn()).is_ok(),
-            "the next floor is priced by the answering id too"
-        );
+        let pricer: Pricer = Arc::new(|_, m: &str, u: &Usage| (m == "claude-sonnet-4-6").then(|| u.output_tokens as f64 / 1000.0 + u.cache_read_tokens as f64 / 1e6));
+        let limits = BudgetLimits { max_usd: Some(0.10), max_tokens: None };
+        let b = Budget::new(limits, &root.session_id, &dir, pricer.clone(), "anthropic", "sonnet", std::slice::from_ref(&root));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert!(rt.block_on(b.admit_turn()).is_ok(), "no call yet: the floor is zero, not an unknown price");
+        let snap = b.record("claude-sonnet-4-6", &Usage { output_tokens: 50, cache_read_tokens: 1000, ..Usage::default() });
+        assert!((snap.turn.cost().unwrap() - 0.051).abs() < 1e-9, "priced by the answering id: {:?}", snap.turn);
+        assert!(rt.block_on(b.admit_turn()).is_ok(), "the next floor is priced by the answering id too");
         // A subagent's call counts, and the vendor's reported total wins when larger.
-        b.record_subagent(
-            "claude-sonnet-4-6",
-            &Usage {
-                output_tokens: 20,
-                ..Usage::default()
-            },
-        );
+        b.record_subagent("claude-sonnet-4-6", &Usage { output_tokens: 20, ..Usage::default() });
         let snap = b.reported(0.12);
         assert_eq!(snap.turn.cost(), Some(0.12));
-        assert!(
-            b.over()
-                .is_some_and(|e| e.message.contains("over --max-usd $0.100")),
-            "past the limit on the reported total"
-        );
-        assert_eq!(
-            b.reported(0.01).turn.cost(),
-            Some(0.12),
-            "a smaller reported total changes nothing"
-        );
+        assert!(b.over().is_some_and(|e| e.message.contains("over --max-usd $0.100")), "past the limit on the reported total");
+        assert_eq!(b.reported(0.01).turn.cost(), Some(0.12), "a smaller reported total changes nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn r_budget_1_a_subagent_is_priced_by_the_model_it_ran_on() {
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-budget-subagent-model-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-budget-subagent-model-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // Sonnet a dollar per thousand output tokens, Haiku a tenth of that.
         let pricer: Pricer = Arc::new(|_, m: &str, u: &Usage| match m {
@@ -980,109 +631,32 @@ mod tests {
             _ => None,
         });
         let (mut log, root) = log::SessionLog::create(&dir, Path::new("/repo"), "t").unwrap();
-        let model = ModelRef {
-            instance: "anthropic".into(),
-            model: "claude-sonnet-4-6".into(),
-        };
-        log.append(LogBody::TurnStarted {
-            turn_id: "t1".into(),
-            model,
-            provider: "anthropic".into(),
-            wire_api: crate::protocol::WireApi::ClaudeCode,
-            permission_mode: Default::default(),
-            effort: None,
-            rollover: None,
-        })
-        .unwrap();
-        log.append(LogBody::SubagentResponse {
-            turn_id: "t1".into(),
-            response_id: None,
-            model: "claude-haiku-4-5".into(),
-            usage: Usage {
-                output_tokens: 1000,
-                ..Usage::default()
-            },
-        })
-        .unwrap();
+        let model = ModelRef { instance: "anthropic".into(), model: "claude-sonnet-4-6".into() };
+        log.append(LogBody::TurnStarted { turn_id: "t1".into(), model, provider: "anthropic".into(), wire_api: crate::protocol::WireApi::ClaudeCode, permission_mode: Default::default(), effort: None, rollover: None }).unwrap();
+        log.append(LogBody::SubagentResponse { turn_id: "t1".into(), response_id: None, model: "claude-haiku-4-5".into(), usage: Usage { output_tokens: 1000, ..Usage::default() } }).unwrap();
         drop(log);
         let events = log::read_events(&dir.join(&root.session_id).join(log::EVENTS_FILE)).unwrap();
         let (spent, _) = metered(&events, &pricer);
-        assert!(
-            (spent.cost().unwrap() - 0.1).abs() < 1e-9,
-            "from the log, at Haiku's price: {spent:?}"
-        );
-        let b = Budget::new(
-            BudgetLimits::default(),
-            &root.session_id,
-            &dir,
-            pricer,
-            "anthropic",
-            "claude-sonnet-4-6",
-            &[],
-        );
-        let snap = b.record_subagent(
-            "claude-haiku-4-5",
-            &Usage {
-                output_tokens: 1000,
-                ..Usage::default()
-            },
-        );
-        assert!(
-            (snap.turn.cost().unwrap() - 0.1).abs() < 1e-9,
-            "live, at Haiku's price: {:?}",
-            snap.turn
-        );
-        let snap = b.record_subagent(
-            "claude-opus-9",
-            &Usage {
-                output_tokens: 1000,
-                ..Usage::default()
-            },
-        );
-        assert!(
-            (snap.turn.cost().unwrap() - 1.1).abs() < 1e-9,
-            "an unpriced answer falls back to the session's model"
-        );
+        assert!((spent.cost().unwrap() - 0.1).abs() < 1e-9, "from the log, at Haiku's price: {spent:?}");
+        let b = Budget::new(BudgetLimits::default(), &root.session_id, &dir, pricer, "anthropic", "claude-sonnet-4-6", &[]);
+        let snap = b.record_subagent("claude-haiku-4-5", &Usage { output_tokens: 1000, ..Usage::default() });
+        assert!((snap.turn.cost().unwrap() - 0.1).abs() < 1e-9, "live, at Haiku's price: {:?}", snap.turn);
+        let snap = b.record_subagent("claude-opus-9", &Usage { output_tokens: 1000, ..Usage::default() });
+        assert!((snap.turn.cost().unwrap() - 1.1).abs() < 1e-9, "an unpriced answer falls back to the session's model");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn pricer() -> Pricer {
         // A dollar per thousand generated tokens; nothing else costs.
-        Arc::new(|_, model: &str, u: &Usage| {
-            (model != "free-lunch").then(|| (u.output_tokens + u.reasoning_tokens) as f64 / 1000.0)
-        })
+        Arc::new(|_, model: &str, u: &Usage| (model != "free-lunch").then(|| (u.output_tokens + u.reasoning_tokens) as f64 / 1000.0))
     }
 
     fn write_session(sessions: &Path, parent: Option<&str>, output: i64) -> String {
-        let (mut log, root) =
-            log::SessionLog::create_child(sessions, Path::new("/repo"), "t", parent, None).unwrap();
+        let (mut log, root) = log::SessionLog::create_child(sessions, Path::new("/repo"), "t", parent, None).unwrap();
         let turn = "t1".to_string();
-        let model = ModelRef {
-            instance: "anthropic".into(),
-            model: "m".into(),
-        };
-        log.append(LogBody::TurnStarted {
-            turn_id: turn.clone(),
-            model,
-            provider: "anthropic".into(),
-            wire_api: crate::protocol::WireApi::AnthropicMessages,
-            permission_mode: Default::default(),
-            effort: None,
-            rollover: None,
-        })
-        .unwrap();
-        log.append(LogBody::ResponseCompleted {
-            turn_id: turn,
-            response_id: None,
-            model: "m".into(),
-            usage: Usage {
-                output_tokens: output,
-                ..Usage::default()
-            },
-            stop_reason: None,
-            item_ids: vec![],
-        })
-        .unwrap();
+        let model = ModelRef { instance: "anthropic".into(), model: "m".into() };
+        log.append(LogBody::TurnStarted { turn_id: turn.clone(), model, provider: "anthropic".into(), wire_api: crate::protocol::WireApi::AnthropicMessages, permission_mode: Default::default(), effort: None, rollover: None }).unwrap();
+        log.append(LogBody::ResponseCompleted { turn_id: turn, response_id: None, model: "m".into(), usage: Usage { output_tokens: output, ..Usage::default() }, stop_reason: None, item_ids: vec![] }).unwrap();
         root.session_id
     }
 
@@ -1096,13 +670,7 @@ mod tests {
         let mut meter = TreeMeter::default();
         assert_eq!(meter.spent(&dir, &parent, &pricer()).generated(), 200);
         let at = meter.logs[&child].offset;
-        assert_eq!(
-            at,
-            std::fs::metadata(dir.join(&child).join(log::EVENTS_FILE))
-                .unwrap()
-                .len(),
-            "read to the end once"
-        );
+        assert_eq!(at, std::fs::metadata(dir.join(&child).join(log::EVENTS_FILE)).unwrap().len(), "read to the end once");
         // A torn line waits for the next count; a whole one is read from
         // where the last count stopped.
         let line = serde_json::to_string(&LogEvent {
@@ -1110,23 +678,10 @@ mod tests {
             parent_id: None,
             session_id: child.clone(),
             time_ms: 0,
-            body: LogBody::ResponseCompleted {
-                turn_id: "t1".into(),
-                response_id: None,
-                model: "m".into(),
-                usage: Usage {
-                    output_tokens: 50,
-                    ..Usage::default()
-                },
-                stop_reason: None,
-                item_ids: vec![],
-            },
+            body: LogBody::ResponseCompleted { turn_id: "t1".into(), response_id: None, model: "m".into(), usage: Usage { output_tokens: 50, ..Usage::default() }, stop_reason: None, item_ids: vec![] },
         })
         .unwrap();
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join(&child).join(log::EVENTS_FILE))
-            .unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.join(&child).join(log::EVENTS_FILE)).unwrap();
         f.write_all(&line.as_bytes()[..20]).unwrap();
         assert_eq!(meter.spent(&dir, &parent, &pricer()).generated(), 200);
         assert_eq!(meter.logs[&child].offset, at);
@@ -1144,58 +699,24 @@ mod tests {
         let child = write_session(&dir, Some(&parent), 200);
         let grandchild = write_session(&dir, Some(&child), 300);
         let _stranger = write_session(&dir, None, 5000);
-        let found: Vec<String> = descendants(&dir, &parent)
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        assert_eq!(
-            found,
-            [child.clone(), grandchild],
-            "subagents, and theirs; nobody else's"
-        );
+        let found: Vec<String> = descendants(&dir, &parent).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(found, [child.clone(), grandchild], "subagents, and theirs; nobody else's");
         let (_, events) = log::SessionLog::open(&dir, &parent).unwrap();
-        let limits = BudgetLimits {
-            max_tokens: Some(650),
-            max_usd: None,
-        };
+        let limits = BudgetLimits { max_tokens: Some(650), max_usd: None };
         let b = Budget::new(limits, &parent, &dir, pricer(), "anthropic", "m", &events);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         // 100 + 200 + 300 = 600 generated: a turn starts.
         assert!(rt.block_on(b.admit_turn()).is_ok());
         // The child spends 60 more while the parent's turn runs: 660, past
         // the limit, so the next turn is refused.
         let (mut clog, _) = log::SessionLog::open(&dir, &child).unwrap();
-        clog.append(LogBody::ResponseCompleted {
-            turn_id: "t1".into(),
-            response_id: None,
-            model: "m".into(),
-            usage: Usage {
-                output_tokens: 60,
-                ..Usage::default()
-            },
-            stop_reason: None,
-            item_ids: vec![],
-        })
-        .unwrap();
+        clog.append(LogBody::ResponseCompleted { turn_id: "t1".into(), response_id: None, model: "m".into(), usage: Usage { output_tokens: 60, ..Usage::default() }, stop_reason: None, item_ids: vec![] }).unwrap();
         let e = rt.block_on(b.admit_turn()).unwrap_err();
         assert_eq!(e.code, EXCEEDED);
-        assert!(
-            e.message
-                .contains("660 tokens generated of --max-tokens 650")
-                && e.message
-                    .contains(&format!("gruntas -p --resume {parent} --max-tokens")),
-            "{}",
-            e.message
-        );
+        assert!(e.message.contains("660 tokens generated of --max-tokens 650") && e.message.contains(&format!("gruntas -p --resume {parent} --max-tokens")), "{}", e.message);
         // Priced the same way: $0.66 across the tree.
         let snap = b.record("m", &Usage::default());
-        assert!(
-            (snap.total.cost().unwrap() - 0.66).abs() < 1e-9,
-            "{:?}",
-            snap.total
-        );
+        assert!((snap.total.cost().unwrap() - 0.66).abs() < 1e-9, "{:?}", snap.total);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

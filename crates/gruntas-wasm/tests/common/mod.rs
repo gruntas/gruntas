@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use gruntas_core::device_chain::{Chain, Change, Kind, SignedEntry, Subject};
+use gruntas_core::device_chain::{Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, Label, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer};
 use gruntas_core::pairing::{NewDevice, PairA, PeerKind};
@@ -28,14 +28,7 @@ pub trait Api: Sized {
     fn load_slot(&mut self, slot: &str, bytes: &[u8]) -> Result<(), String>;
     fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)>;
     fn state(&mut self) -> Result<Value, String>;
-    fn pair_start(
-        &mut self,
-        name: &str,
-        os: &str,
-        user: &str,
-        a: &str,
-        code: &str,
-    ) -> Result<Vec<u8>, String>;
+    fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String>;
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String>;
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String>;
     fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
@@ -45,55 +38,16 @@ pub trait Api: Sized {
     fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn open_board(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
-    fn open_answer_record(
-        &mut self,
-        command: &str,
-        host: &str,
-        sealed: &[u8],
-    ) -> Result<Value, String>;
+    fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String>;
-    fn sign_telegram_binding(
-        &mut self,
-        user: &str,
-        init_data: &str,
-        now: i64,
-    ) -> Result<Value, String>;
-    fn seal_host_command(
-        &mut self,
-        user: &str,
-        to: &str,
-        command: Value,
-        now: i64,
-    ) -> Result<Value, String>;
+    fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String>;
+    fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
-    fn approval_key_put(
-        &mut self,
-        user: &str,
-        seed: &[u8],
-        record: Option<(&[u8], u64)>,
-    ) -> Result<Value, String>;
-    fn record_write(
-        &mut self,
-        user: &str,
-        sealed: Option<&[u8]>,
-        revision: u64,
-        write: Value,
-        seed: &[u8],
-        now: i64,
-    ) -> Result<Value, String>;
-    fn permission_input_hash(
-        &self,
-        session: &str,
-        tool: &str,
-        input: Value,
-    ) -> Result<String, String>;
-    fn open_assistant(
-        &mut self,
-        user: &str,
-        record: Option<(&[u8], u64)>,
-        notebook: Option<(&[u8], u64)>,
-    ) -> Result<Value, String>;
+    fn approval_key_put(&mut self, user: &str, seed: &[u8], record: Option<(&[u8], u64)>) -> Result<Value, String>;
+    fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
+    fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
+    fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -106,24 +60,13 @@ pub struct Dev {
 
 impl Dev {
     fn new(name: &'static str, kind: Kind) -> Dev {
-        Dev {
-            key: DeviceKey::generate(),
-            signing: SigningKey::generate(),
-            name,
-            kind,
-        }
+        Dev { key: DeviceKey::generate(), signing: SigningKey::generate(), name, kind }
     }
     pub fn id(&self) -> DeviceId {
         self.key.id()
     }
     pub fn subject(&self) -> Subject {
-        Subject {
-            kind: self.kind,
-            name: self.name.into(),
-            os: "linux".into(),
-            device: self.key.public(),
-            signing: self.signing.public(),
-        }
+        Subject { kind: self.kind, name: self.name.into(), os: "linux".into(), device: self.key.public(), signing: self.signing.public() }
     }
 }
 
@@ -140,95 +83,34 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
-        let (host, second, kit) = (
-            Dev::new("studio", Kind::Device),
-            Dev::new("laptop", Kind::Device),
-            Dev::new("kit", Kind::Recovery),
-        );
-        let (chain, first) = Chain::start(
-            host.subject(),
-            &host.signing,
-            Some((kit.subject(), &kit.signing)),
-            T,
-        )
-        .unwrap();
-        let (chain, added) = chain
-            .batch(
-                &first.newest,
-                vec![Change::Add(second.subject())],
-                host.id(),
-                &host.signing,
-                T,
-            )
-            .unwrap();
+        let (host, second, kit) = (Dev::new("studio", Kind::Device), Dev::new("laptop", Kind::Device), Dev::new("kit", Kind::Recovery));
+        let (chain, first) = Chain::start(host.subject(), &host.signing, Some((kit.subject(), &kit.signing)), T).unwrap();
+        let (chain, added) = chain.batch(&first.newest, vec![Change::Add(second.subject())], host.id(), &host.signing, T).unwrap();
         let entries = [first.entries, added.entries].concat();
-        World {
-            host,
-            second,
-            kit,
-            chain,
-            entries,
-            keys: UserKeys::new(added.newest, added.links).unwrap(),
-        }
+        World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap() }
     }
 
     /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
     /// the whole exchange, with the module's writes kept as the key origin
     /// would, and A acknowledged. Returns the browser's new device id.
-    pub fn pair<A: Api>(
-        &mut self,
-        b: &mut A,
-        code_typed: Option<&str>,
-        kept: &mut Kept,
-    ) -> Result<String, String> {
+    pub fn pair<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>, kept: &mut Kept) -> Result<String, String> {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, self.host.id()).unwrap();
         let code = a.code().to_string();
-        let hello = b.pair_start(
-            "Firefox",
-            "linux",
-            USER,
-            &self.host.id().to_string(),
-            code_typed.unwrap_or(&code),
-        )?;
+        let hello = b.pair_start("Firefox", "linux", USER, &self.host.id().to_string(), code_typed.unwrap_or(&code))?;
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|e| e.0)?;
         let confirm = b.pair_receive_spake(&spake)?;
         let confirmed = await_confirm.receive_confirm(&confirm).map_err(|e| e.0)?;
         let new = confirmed.device().clone();
-        let browser = Subject {
-            kind: Kind::Browser,
-            name: new.name.clone(),
-            os: new.os.clone(),
-            device: new.device,
-            signing: new.signing,
-        };
-        let (next, batch) = self
-            .chain
-            .batch(
-                self.keys.newest(),
-                vec![Change::Add(browser)],
-                self.host.id(),
-                &self.host.signing,
-                T + 1,
-            )
-            .unwrap();
+        let browser = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (next, batch) = self.chain.batch(self.keys.newest(), vec![Change::Add(browser)], self.host.id(), &self.host.signing, T + 1).unwrap();
         let all = [self.entries.clone(), batch.entries.clone()].concat();
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
-        let payload = pairing_payload::seal(
-            &all,
-            &self.keys,
-            next.generation(),
-            wrap,
-            &self.host.signing.public(),
-        );
+        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public());
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
         b.pair_receive_reply(&reply)?;
         // The ack waits for the writes that keep the keys: asked before they
         // are taken it is refused, and after, it is the ack A checks.
-        assert!(
-            b.pair_acknowledge()
-                .unwrap_err()
-                .contains("take the writes")
-        );
+        assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));
         kept.keep(b.take_writes());
         let ack = b.pair_acknowledge()?;
         assert!(b.pair_acknowledge().is_err(), "an ack is handed out once");
@@ -253,34 +135,14 @@ impl World {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: Some(presence::Form::Laptop),
-            capabilities: Vec::new(),
+            form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 0,
             teammates: None,
         }
     }
 
     pub fn board(&self) -> Board {
-        Board {
-            device: self.host.id().to_string(),
-            published_at: "2026-11-30T06:00:00Z".into(),
-            sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()],
-            tasks: Vec::new(),
-            load_history: vec![
-                status::LoadSample {
-                    at: "2026-11-30T05:40:00Z".into(),
-                    in_use: 1,
-                    total: 4,
-                    percent: 25,
-                },
-                status::LoadSample {
-                    at: "2026-11-30T05:50:00Z".into(),
-                    in_use: 3,
-                    total: 4,
-                    percent: 75,
-                },
-            ],
-        }
+        Board { device: self.host.id().to_string(), published_at: "2026-11-30T06:00:00Z".into(), sessions: vec!["0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into()], tasks: Vec::new(), load_history: vec![status::LoadSample { at: "2026-11-30T05:40:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 3, total: 4, percent: 75 }] }
     }
 }
 
@@ -329,22 +191,12 @@ pub fn pairs_keeps_and_opens<A: Api>() {
     let mut w = World::new();
     let (mut b, kept, id) = paired::<A>(&mut w);
     let slots: Vec<&str> = kept.0.iter().map(|(s, _)| s.as_str()).collect();
-    assert!(
-        ["device", "signing", "user-keys", "device-list"]
-            .iter()
-            .all(|s| slots.contains(s)),
-        "{slots:?}"
-    );
+    assert!(["device", "signing", "user-keys", "device-list"].iter().all(|s| slots.contains(s)), "{slots:?}");
     let s = b.state().unwrap();
     assert_eq!(s["paired"], true);
     assert_eq!(s["device"]["id"], id.as_str());
     assert_eq!(s["heldGeneration"], 1);
-    let kinds: Vec<&str> = s["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["kind"].as_str().unwrap())
-        .collect();
+    let kinds: Vec<&str> = s["devices"].as_array().unwrap().iter().map(|d| d["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["device", "recovery", "device", "browser"]);
     assert!(s["devices"][3]["own"].as_bool().unwrap());
 
@@ -356,106 +208,30 @@ pub fn pairs_keeps_and_opens<A: Api>() {
     assert_eq!(opened["accepting"], true);
     // IC01: the machine's form opens with its presence, and is absent when it did not say.
     assert_eq!(opened["form"], "laptop");
-    let unsaid = presence::seal(
-        &Announcement {
-            form: None,
-            ..w.announcement()
-        },
-        &w.keys,
-        generation,
-        &host,
-    )
-    .unwrap();
-    assert!(
-        !b.open_presence(&host.to_string(), &unsaid)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .contains_key("form")
-    );
+    let unsaid = presence::seal(&Announcement { form: None, ..w.announcement() }, &w.keys, generation, &host).unwrap();
+    assert!(!b.open_presence(&host.to_string(), &unsaid).unwrap().as_object().unwrap().contains_key("form"));
     let board = status::seal_board(&w.board(), &w.keys, generation, &host).unwrap();
     let opened = b.open_board(&host.to_string(), &board).unwrap();
     assert_eq!(opened["device"], host.to_string());
     // IC01: the load history opens with the board, in the typings' names.
-    assert_eq!(
-        opened["loadHistory"],
-        json!([{"at": "2026-11-30T05:40:00Z", "inUse": 1, "total": 4, "percent": 25}, {"at": "2026-11-30T05:50:00Z", "inUse": 3, "total": 4, "percent": 75}])
-    );
-    let bare = status::seal_board(
-        &Board {
-            load_history: Vec::new(),
-            ..w.board()
-        },
-        &w.keys,
-        generation,
-        &host,
-    )
-    .unwrap();
-    assert!(
-        !b.open_board(&host.to_string(), &bare)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .contains_key("loadHistory")
-    );
+    assert_eq!(opened["loadHistory"], json!([{"at": "2026-11-30T05:40:00Z", "inUse": 1, "total": 4, "percent": 25}, {"at": "2026-11-30T05:50:00Z", "inUse": 3, "total": 4, "percent": 75}]));
+    let bare = status::seal_board(&Board { load_history: Vec::new(), ..w.board() }, &w.keys, generation, &host).unwrap();
+    assert!(!b.open_board(&host.to_string(), &bare).unwrap().as_object().unwrap().contains_key("loadHistory"));
 
     let me = DeviceId::parse(&id).unwrap();
     let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
-    let answer = HostAnswer::Delivered {
-        session: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into(),
-    };
+    let answer = HostAnswer::Delivered { session: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into() };
     let sealed = host_command::seal_answer(&answer, cid, &host, &me, &w.keys, generation).unwrap();
-    assert_eq!(
-        b.open_answer(cid, &host.to_string(), &sealed).unwrap()["type"],
-        "delivered"
-    );
-    let record = host_command::seal_record(
-        &HostAnswer::Refused {
-            code: "no_session".into(),
-            message: "no".into(),
-        },
-        cid,
-        &host,
-        &me,
-        &w.keys,
-        generation,
-    )
-    .unwrap();
-    assert_eq!(
-        b.open_answer_record(cid, &host.to_string(), &record)
-            .unwrap()["code"],
-        "no_session"
-    );
+    assert_eq!(b.open_answer(cid, &host.to_string(), &sealed).unwrap()["type"], "delivered");
+    let record = host_command::seal_record(&HostAnswer::Refused { code: "no_session".into(), message: "no".into() }, cid, &host, &me, &w.keys, generation).unwrap();
+    assert_eq!(b.open_answer_record(cid, &host.to_string(), &record).unwrap()["code"], "no_session");
     // An answer bound to another command, or opened as the other kind, does not open.
-    assert!(
-        b.open_answer(
-            "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2c",
-            &host.to_string(),
-            &sealed
-        )
-        .is_err()
-    );
-    assert!(
-        b.open_answer_record(cid, &host.to_string(), &sealed)
-            .is_err()
-    );
+    assert!(b.open_answer("5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2c", &host.to_string(), &sealed).is_err());
+    assert!(b.open_answer_record(cid, &host.to_string(), &sealed).is_err());
     // A presence sealed by a device not on the list, or about another, does not open.
     let stranger = Dev::new("stranger", Kind::Device);
-    let theirs = presence::seal(
-        &Announcement {
-            device: stranger.id().to_string(),
-            name: "x".into(),
-            ..w.announcement()
-        },
-        &w.keys,
-        generation,
-        &stranger.id(),
-    )
-    .unwrap();
-    assert!(
-        b.open_presence(&stranger.id().to_string(), &theirs)
-            .is_err()
-    );
+    let theirs = presence::seal(&Announcement { device: stranger.id().to_string(), name: "x".into(), ..w.announcement() }, &w.keys, generation, &stranger.id()).unwrap();
+    assert!(b.open_presence(&stranger.id().to_string(), &theirs).is_err());
     assert!(b.open_presence(&host.to_string(), &board).is_err());
 }
 
@@ -467,34 +243,15 @@ pub fn unpaired_does_nothing<A: Api>() {
     assert!(b.state().unwrap()["device"].is_null());
     let host = "00112233445566778899aabbccddeeff";
     assert!(b.open_presence(host, b"x").is_err());
-    assert!(
-        b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW)
-            .is_err()
-    );
-    assert!(
-        b.seal_host_command(USER, host, json!({"type": "ping"}), NOW)
-            .is_err()
-    );
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err());
+    assert!(b.seal_host_command(USER, host, json!({"type": "ping"}), NOW).is_err());
     // The first list is trusted from nowhere: only a pairing makes one.
     let w = World::new();
-    assert!(
-        b.adopt_device_list(&w.entries)
-            .unwrap_err()
-            .contains("not paired")
-    );
+    assert!(b.adopt_device_list(&w.entries).unwrap_err().contains("not paired"));
     assert!(b.take_writes().is_empty());
-    assert!(
-        A::new("https://api.gruntas.com/v1").is_err(),
-        "an origin has no path"
-    );
-    assert!(
-        A::new("https://API.gruntas.com").is_err(),
-        "an origin is lowercase"
-    );
-    assert!(
-        A::new("https://api.gruntas.com:443").is_err(),
-        "a default port is not spelled"
-    );
+    assert!(A::new("https://api.gruntas.com/v1").is_err(), "an origin has no path");
+    assert!(A::new("https://API.gruntas.com").is_err(), "an origin is lowercase");
+    assert!(A::new("https://api.gruntas.com:443").is_err(), "a default port is not spelled");
     assert!(A::new("http://api.gruntas.localhost:3000").is_ok());
     // The account key is not a slot a browser keeps, nor any other name.
     assert!(b.load_slot("account", b"{}").is_err());
@@ -509,42 +266,20 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let host = w.host.id().to_string();
     assert!(b.pair_receive_spake(b"x").is_err());
     assert!(b.pair_receive_reply(b"x").is_err());
-    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH")
-        .unwrap();
-    assert!(
-        b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH")
-            .unwrap_err()
-            .contains("used up"),
-        "a second start on an open pairing is refused, and ends it"
-    );
-    assert!(
-        b.pair_receive_reply(b"x").is_err(),
-        "no pairing is open any more"
-    );
-    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH")
-        .unwrap();
+    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap();
+    assert!(b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap_err().contains("used up"), "a second start on an open pairing is refused, and ends it");
+    assert!(b.pair_receive_reply(b"x").is_err(), "no pairing is open any more");
+    b.pair_start("Firefox", "linux", USER, &host, "ABCD-EFGH").unwrap();
     b.pair_cancel();
     assert!(b.pair_receive_spake(b"x").is_err());
-    assert!(
-        b.pair_start("Firefox", "linux", USER, "nope", "ABCD-EFGH")
-            .is_err()
-    );
-    assert!(
-        b.pair_start("Firefox", "linux", USER, &host, "short")
-            .is_err()
-    );
-    assert!(
-        b.pair_start("", "linux", USER, &host, "ABCD-EFGH").is_err(),
-        "a name is printable text"
-    );
+    assert!(b.pair_start("Firefox", "linux", USER, "nope", "ABCD-EFGH").is_err());
+    assert!(b.pair_start("Firefox", "linux", USER, &host, "short").is_err());
+    assert!(b.pair_start("", "linux", USER, &host, "ABCD-EFGH").is_err(), "a name is printable text");
     // The wrong code: A refuses B's confirmation, and B holds no keys.
     let mut w = World::new();
     let mut b = A::new(ORIGIN).unwrap();
     // (A's own code is one in 30^8; "2222-2222" is not it.)
-    assert!(
-        w.pair(&mut b, Some("2222-2222"), &mut Kept::default())
-            .is_err()
-    );
+    assert!(w.pair(&mut b, Some("2222-2222"), &mut Kept::default()).is_err());
     let s = b.state().unwrap();
     assert_eq!(s["paired"], false);
     assert!(s["heldGeneration"].is_null());
@@ -552,52 +287,21 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let (mut w, mut b) = (World::new(), A::new(ORIGIN).unwrap());
     let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
     let code = a.code().to_string();
-    let hello = b
-        .pair_start("Firefox", "linux", USER, &host_of(&w), &code)
-        .unwrap();
+    let hello = b.pair_start("Firefox", "linux", USER, &host_of(&w), &code).unwrap();
     let (ac, spake) = a.receive_hello(&hello).unwrap();
-    let confirmed = ac
-        .receive_confirm(&b.pair_receive_spake(&spake).unwrap())
-        .unwrap();
+    let confirmed = ac.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
     let other = Dev::new("intruder", Kind::Browser);
-    let (next, batch) = w
-        .chain
-        .batch(
-            w.keys.newest(),
-            vec![Change::Add(other.subject())],
-            w.host.id(),
-            &w.host.signing,
-            T + 1,
-        )
-        .unwrap();
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(other.subject())], w.host.id(), &w.host.signing, T + 1).unwrap();
     let all = [w.entries.clone(), batch.entries.clone()].concat();
-    let wrap = &batch
-        .wraps
-        .iter()
-        .find(|(d, _)| *d == other.id())
-        .unwrap()
-        .1;
-    let payload = pairing_payload::seal(
-        &all,
-        &w.keys,
-        next.generation(),
-        wrap,
-        &w.host.signing.public(),
-    );
+    let wrap = &batch.wraps.iter().find(|(d, _)| *d == other.id()).unwrap().1;
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
     let (_, reply) = confirmed.approve(&payload).unwrap();
     assert!(b.pair_receive_reply(&reply).is_err());
     assert_eq!(b.state().unwrap()["paired"], false);
     let mut k = Kept::default();
     k.keep(b.take_writes());
-    assert!(
-        !k.0.iter()
-            .any(|(s, _)| s == "user-keys" || s == "device-list"),
-        "nothing of the refused reply is kept"
-    );
-    assert!(
-        b.pair_acknowledge().is_err(),
-        "no ack for a reply that was refused"
-    );
+    assert!(!k.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "nothing of the refused reply is kept");
+    assert!(b.pair_acknowledge().is_err(), "no ack for a reply that was refused");
     let _ = &mut w;
 }
 
@@ -610,11 +314,7 @@ fn host_of(w: &World) -> String {
 pub fn a_paired_browser_does_not_pair_again<A: Api>() {
     let mut w = World::new();
     let (mut b, _, _) = paired::<A>(&mut w);
-    assert!(
-        b.pair_start("Firefox", "linux", USER, &host_of(&w), "ABCD-EFGH")
-            .unwrap_err()
-            .contains("paired already")
-    );
+    assert!(b.pair_start("Firefox", "linux", USER, &host_of(&w), "ABCD-EFGH").unwrap_err().contains("paired already"));
 }
 
 /// Lock wipes what is held; loading the slots again brings it back.
@@ -623,18 +323,12 @@ pub fn lock_wipes_and_the_slots_restore<A: Api>() {
     let (mut b, kept, _) = paired::<A>(&mut w);
     b.lock();
     assert_eq!(b.state().unwrap()["paired"], false);
-    assert!(
-        b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW)
-            .is_err()
-    );
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err());
     for (slot, bytes) in &kept.0 {
         b.load_slot(slot, bytes).unwrap();
     }
     assert_eq!(b.state().unwrap()["paired"], true);
-    assert!(
-        b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW)
-            .is_ok()
-    );
+    assert!(b.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_ok());
     // A slot that does not read is named, and nothing else is signed with it.
     let mut c = A::new(ORIGIN).unwrap();
     c.load_slot("device", b"not json").unwrap();
@@ -648,41 +342,19 @@ pub fn lock_wipes_and_the_slots_restore<A: Api>() {
 pub fn signs_a_telegram_binding_as_the_put_that_binds_it<A: Api>() {
     let mut unpaired = A::new(ORIGIN).unwrap();
     let init = "query_id=AAH&user=%7B%22id%22%3A4242%7D&auth_date=1800000000&signature=abc&hash=0";
-    assert!(
-        unpaired.sign_telegram_binding(USER, init, NOW).is_err(),
-        "no device, no binding"
-    );
+    assert!(unpaired.sign_telegram_binding(USER, init, NOW).is_err(), "no device, no binding");
     let mut w = World::new();
     let (mut b, _, id) = paired::<A>(&mut w);
-    let mine = w
-        .chain
-        .devices()
-        .iter()
-        .find(|d| d.id().to_string() == id)
-        .unwrap()
-        .signing;
+    let mine = w.chain.devices().iter().find(|d| d.id().to_string() == id).unwrap().signing;
     let r = b.sign_telegram_binding(USER, init, NOW).unwrap();
     let target = format!("/v1/users/{USER}/telegram_binding");
-    assert_eq!(
-        (r["method"].as_str(), r["target"].as_str()),
-        (Some("PUT"), Some(target.as_str()))
-    );
+    assert_eq!((r["method"].as_str(), r["target"].as_str()), (Some("PUT"), Some(target.as_str())));
     let body = r["body"].as_str().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(body).unwrap(),
-        json!({ "telegram_binding": { "init_data": init } })
-    );
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "telegram_binding": { "init_data": init } }));
     let h = &r["headers"];
     let digest = e2e::hex(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
-    let lines = format!(
-        "krowk/registry/v2\nPUT\n{target}\n{}\n{digest}\n{id}\n{ORIGIN}",
-        h["X-Krowk-Timestamp"].as_str().unwrap()
-    );
-    assert!(e2e::verify_registry_request(
-        &mine.0,
-        &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(),
-        lines.as_bytes()
-    ));
+    let lines = format!("krowk/registry/v2\nPUT\n{target}\n{}\n{digest}\n{id}\n{ORIGIN}", h["X-Krowk-Timestamp"].as_str().unwrap());
+    assert!(e2e::verify_registry_request(&mine.0, &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()));
     for bad in ["", "a\nb", &"x".repeat(4097)] {
         assert!(b.sign_telegram_binding(USER, bad, NOW).is_err(), "{bad:?}");
     }
@@ -696,13 +368,7 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
     let (mut b, _, id) = paired::<A>(&mut w);
     let host = w.host.id().to_string();
     let cid = "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b";
-    let mine = w
-        .chain
-        .devices()
-        .iter()
-        .find(|d| d.id().to_string() == id)
-        .unwrap()
-        .signing;
+    let mine = w.chain.devices().iter().find(|d| d.id().to_string() == id).unwrap().signing;
     let ok = [
         format!("/v1/users/{USER}/devices"),
         format!("/v1/users/{USER}/devices?after=12"),
@@ -721,22 +387,9 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         assert_eq!(h["X-Krowk-Device"], id.as_str());
         assert_eq!(h["X-Krowk-Signature-Version"], "2");
         // The timestamp moves on at each signing, though the clock did not.
-        assert_eq!(
-            h["X-Krowk-Timestamp"],
-            (NOW + i as i64).to_string().as_str()
-        );
-        let lines = format!(
-            "krowk/registry/v2\nGET\n{target}\n{}\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n{id}\n{ORIGIN}",
-            NOW + i as i64
-        );
-        assert!(
-            e2e::verify_registry_request(
-                &mine.0,
-                &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(),
-                lines.as_bytes()
-            ),
-            "{target}"
-        );
+        assert_eq!(h["X-Krowk-Timestamp"], (NOW + i as i64).to_string().as_str());
+        let lines = format!("krowk/registry/v2\nGET\n{target}\n{}\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n{id}\n{ORIGIN}", NOW + i as i64);
+        assert!(e2e::verify_registry_request(&mine.0, &e2e::unhex(h["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()), "{target}");
     }
     for refused in [
         ("POST", format!("/v1/users/{USER}/devices")),
@@ -745,18 +398,9 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/devices?after=x")),
         ("GET", format!("/v1/users/{USER}/devices?after=1&x=2")),
         ("GET", format!("/v1/users/{USER}/devices/{host}/commands")),
-        (
-            "GET",
-            format!("/v1/users/{USER}/devices/{host}/commands/{cid}/other"),
-        ),
-        (
-            "GET",
-            format!("/v1/users/{USER}/devices/{host}/commands/../{cid}"),
-        ),
-        (
-            "GET",
-            format!("/v1/users/{USER}/devices/{host}/commands/{cid}?x=1"),
-        ),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{cid}/other")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/../{cid}")),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{cid}?x=1")),
         ("GET", format!("/v1/users/{USER}/devices/../devices")),
         ("GET", "/v1/users/../devices".to_string()),
         ("GET", format!("/v1/users/{USER}/devices/{id}/key/")),
@@ -766,47 +410,20 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/leases")),
         ("GET", format!("//v1/users/{USER}/devices")),
         ("GET", format!("/v1/users/{USER}/devices\n")),
-        (
-            "GET",
-            format!("https://evil.example/v1/users/{USER}/devices"),
-        ),
+        ("GET", format!("https://evil.example/v1/users/{USER}/devices")),
         ("GET", format!("/v2/users/{USER}/devices")),
         ("GET", format!("/v1/users/{USER}/devices?after=")),
-        (
-            "GET",
-            format!("/v1/users/{USER}/devices?after=1234567890123456789"),
-        ),
+        ("GET", format!("/v1/users/{USER}/devices?after=1234567890123456789")),
         ("GET", format!("/v1/users/{USER}/devices?after=1?after=2")),
         ("GET", format!("/v1/users/{USER}/devices#x")),
         ("GET", "/v1/users/%75ser/devices".to_string()),
-        (
-            "GET",
-            format!(
-                "/v1/users/{USER}/devices/{}/commands/{cid}",
-                host.to_uppercase()
-            ),
-        ),
-        (
-            "GET",
-            format!(
-                "/v1/users/{USER}/devices/{host}/commands/{}",
-                cid.to_uppercase()
-            ),
-        ),
+        ("GET", format!("/v1/users/{USER}/devices/{}/commands/{cid}", host.to_uppercase())),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/commands/{}", cid.to_uppercase())),
         ("GET", "/v1/users/u\u{e9}/devices".to_string()),
         ("GET", format!("/v1/users/{USER}@evil/devices")),
         ("GET", format!("/v1/users/{USER}/devices/{id}/key?x=1")),
-        (
-            "GET",
-            format!("/v1/users/{USER}/devices/{host}/status_board?x=1"),
-        ),
-        (
-            "GET",
-            format!(
-                "/v1/users/{USER}/devices/{}/status_board",
-                host.to_uppercase()
-            ),
-        ),
+        ("GET", format!("/v1/users/{USER}/devices/{host}/status_board?x=1")),
+        ("GET", format!("/v1/users/{USER}/devices/{}/status_board", host.to_uppercase())),
         ("GET", format!("/v1/users/{USER}/devices/../status_board")),
         ("PUT", format!("/v1/users/{USER}/records/notebook")),
         ("GET", format!("/v1/users/{USER}/records/assistant")),
@@ -816,19 +433,13 @@ pub fn signs_only_the_allowed_requests_over_the_registrys_lines<A: Api>() {
         ("GET", format!("/v1/users/{USER}/records")),
         ("GET", format!("/v1/users/{USER}/presences")),
     ] {
-        assert!(
-            b.sign_request(refused.0, &refused.1, NOW).is_err(),
-            "{refused:?}"
-        );
+        assert!(b.sign_request(refused.0, &refused.1, NOW).is_err(), "{refused:?}");
     }
     assert!(b.sign_request("GET", &ok[0], 0).is_err());
     assert!(b.sign_request("GET", &ok[0], -5).is_err());
     // A clock stepped back more than a second is taken again.
     let r = b.sign_request("GET", &ok[0], NOW - 60_000).unwrap();
-    assert_eq!(
-        r["headers"]["X-Krowk-Timestamp"],
-        (NOW - 60_000).to_string().as_str()
-    );
+    assert_eq!(r["headers"]["X-Krowk-Timestamp"], (NOW - 60_000).to_string().as_str());
 }
 
 /// A command is built from typed fields, with the person as its origin, and
@@ -859,55 +470,29 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     ];
     let mut seen = Vec::new();
     for (i, c) in cases.iter().enumerate() {
-        let post = b
-            .seal_host_command(USER, &host.to_string(), c.clone(), NOW + 10 * i as i64)
-            .unwrap();
+        let post = b.seal_host_command(USER, &host.to_string(), c.clone(), NOW + 10 * i as i64).unwrap();
         let cid = post["commandId"].as_str().unwrap().to_string();
-        assert!(
-            host_command::session_id_shaped(&cid)
-                && cid == cid.to_lowercase()
-                && cid.as_bytes()[14] == b'4',
-            "a random version 4 UUID: {cid}"
-        );
+        assert!(host_command::session_id_shaped(&cid) && cid == cid.to_lowercase() && cid.as_bytes()[14] == b'4', "a random version 4 UUID: {cid}");
         assert!(!seen.contains(&cid));
         seen.push(cid.clone());
         let r = &post["request"];
         let target = format!("/v1/users/{USER}/devices/{host}/commands");
-        assert_eq!(
-            (r["method"].as_str().unwrap(), r["target"].as_str().unwrap()),
-            ("POST", target.as_str())
-        );
+        assert_eq!((r["method"].as_str().unwrap(), r["target"].as_str().unwrap()), ("POST", target.as_str()));
         let body = r["body"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(body).unwrap();
         assert_eq!(parsed["command"]["id"], cid.as_str());
         let sealed = e2e::unhex(parsed["command"]["sealed"].as_str().unwrap()).unwrap();
         // The signature covers the body as sent.
-        let signing = w
-            .chain
-            .devices()
-            .iter()
-            .find(|d| d.id() == me)
-            .unwrap()
-            .signing;
+        let signing = w.chain.devices().iter().find(|d| d.id() == me).unwrap().signing;
         let at = r["headers"]["X-Krowk-Timestamp"].as_str().unwrap();
         let digest = {
             use sha2::{Digest as _, Sha256};
             e2e::hex(&Sha256::digest(body.as_bytes()))
         };
         let lines = format!("krowk/registry/v2\nPOST\n{target}\n{at}\n{digest}\n{id}\n{ORIGIN}");
-        assert!(e2e::verify_registry_request(
-            &signing.0,
-            &e2e::unhex(r["headers"]["X-Krowk-Signature"].as_str().unwrap()).unwrap(),
-            lines.as_bytes()
-        ));
+        assert!(e2e::verify_registry_request(&signing.0, &e2e::unhex(r["headers"]["X-Krowk-Signature"].as_str().unwrap()).unwrap(), lines.as_bytes()));
         // At the host: bound to this id and these two devices, sealed to the person.
-        let json = e2e::open_from_person(
-            &sealed,
-            Label::HostCommand,
-            &host_command::binding(&cid, &me, &host),
-            &w.keys,
-        )
-        .unwrap();
+        let json = e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &me, &host), &w.keys).unwrap();
         let c: Value = serde_json::from_slice(&json).unwrap();
         assert_eq!(c["type"], cases[i]["type"]);
         if let Some(origin) = c.get("origin") {
@@ -917,10 +502,7 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
             // The channel is a label the sender names (the Telegram spec, D10).
             assert_eq!(origin.get("via"), cases[i].get("via"), "{origin}");
         } else {
-            assert!(matches!(
-                cases[i]["type"].as_str().unwrap(),
-                "ping" | "lists" | "read" | "ring" | "ledger" | "lower"
-            ));
+            assert!(matches!(cases[i]["type"].as_str().unwrap(), "ping" | "lists" | "read" | "ring" | "ledger" | "lower"));
         }
         if cases[i]["type"] != "decide" {
             // What the host reads is what was asked, field for field.
@@ -930,44 +512,21 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
                 assert_eq!(&c[k], v, "{k} of {c}");
             }
         }
-        assert!(
-            e2e::open_from_person(
-                &sealed,
-                Label::HostCommand,
-                &host_command::binding(&cid, &host, &me),
-                &w.keys
-            )
-            .is_err(),
-            "not bound the other way round"
-        );
+        assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &host, &me), &w.keys).is_err(), "not bound the other way round");
     }
     assert_eq!(seen.len(), 14);
     // What a command may not be.
     let mut bad = |c: Value| assert!(b_err(&mut b, &host.to_string(), c.clone()).is_some(), "{c}");
-    bad(
-        json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}),
-    );
+    bad(json!({"type": "start", "cwd": "/", "model": {"instance": "a", "model": "b"}, "prompt": "x"}));
     bad(json!({"type": "run"}));
     bad(json!({"type": "message", "session": "../x", "text": "hi"}));
-    bad(
-        json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "  "}),
-    );
-    bad(
-        json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "x".repeat(9000)}),
-    );
-    bad(
-        json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "origin": {"kind": "agent"}}),
-    );
-    bad(
-        json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "z"}}),
-    );
-    bad(
-        json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "  "}}),
-    );
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "  "}));
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "x".repeat(9000)}));
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "origin": {"kind": "agent"}}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "z"}}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"text": "  "}}));
     bad(json!({"type": "decide", "decision": "nope", "choice": {"option": "a"}}));
-    bad(
-        json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}),
-    );
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "origin": {"kind": "agent", "sessionId": "x"}}));
     bad(json!({"type": "interrupt"}));
     bad(json!({"type": "assistantRequest", "text": " "}));
     bad(json!({"type": "assistantRequest", "text": "x".repeat(9000)}));
@@ -976,50 +535,22 @@ pub fn host_commands_are_built_sealed_and_signed_here<A: Api>() {
     bad(json!({"type": "lower", "setting": "remote", "value": "max"}));
     bad(json!({"type": "lower", "setting": "account", "value": "off"}));
     bad(json!({"type": "ping", "session": ""}));
-    bad(
-        json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "via": ""}),
-    );
-    bad(
-        json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "tele\u{202e}gram"}),
-    );
-    bad(
-        json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "via": "x".repeat(65)}),
-    );
+    bad(json!({"type": "message", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "text": "hi", "via": ""}));
+    bad(json!({"type": "interrupt", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "tele\u{202e}gram"}));
+    bad(json!({"type": "decide", "decision": "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b", "choice": {"option": "a"}, "via": "x".repeat(65)}));
     bad(json!({"type": "read", "session": "../x"}));
     bad(json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "page": ""}));
-    bad(
-        json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "telegram"}),
-    );
+    bad(json!({"type": "read", "session": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "via": "telegram"}));
     bad(json!({"type": "ring", "nonce": "00112233445566778899AABBCCDDEEFF"}));
     bad(json!({"type": "ring", "nonce": "0011"}));
     bad(json!({"type": "changes", "since": "2026-01-01T00:00:00Z"}));
     bad(json!({"nothing": 1}));
     // Where it may go: a machine on the list, and no one else.
-    for to in [
-        me.to_string(),
-        w.kit.id().to_string(),
-        "00112233445566778899aabbccddeeff".to_string(),
-        "nope".to_string(),
-    ] {
-        assert!(
-            b.seal_host_command(USER, &to, json!({"type": "ping"}), NOW)
-                .is_err(),
-            "{to}"
-        );
+    for to in [me.to_string(), w.kit.id().to_string(), "00112233445566778899aabbccddeeff".to_string(), "nope".to_string()] {
+        assert!(b.seal_host_command(USER, &to, json!({"type": "ping"}), NOW).is_err(), "{to}");
     }
-    assert!(
-        b.seal_host_command("../x", &host.to_string(), json!({"type": "ping"}), NOW)
-            .is_err()
-    );
-    assert!(
-        b.seal_host_command(
-            USER,
-            &w.second.id().to_string(),
-            json!({"type": "ping"}),
-            NOW
-        )
-        .is_ok()
-    );
+    assert!(b.seal_host_command("../x", &host.to_string(), json!({"type": "ping"}), NOW).is_err());
+    assert!(b.seal_host_command(USER, &w.second.id().to_string(), json!({"type": "ping"}), NOW).is_ok());
 }
 
 fn b_err<A: Api>(b: &mut A, to: &str, c: Value) -> Option<String> {
@@ -1035,108 +566,37 @@ pub fn a_rotation_is_taken_up_only_as_the_list_commits_to_it<A: Api>() {
     let me = DeviceId::parse(&id).unwrap();
     let before = w.entries.clone();
     let second = w.second.subject();
-    let (next, batch) = w
-        .chain
-        .batch(
-            w.keys.newest(),
-            vec![Change::Remove(second)],
-            w.host.id(),
-            &w.host.signing,
-            T + 5,
-        )
-        .unwrap();
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(second)], w.host.id(), &w.host.signing, T + 5).unwrap();
     assert_eq!(next.generation(), 2);
     let all = [w.entries.clone(), batch.entries.clone()].concat();
 
     // A shorter list is an older one, a forked one another's: refused.
-    assert!(
-        b.adopt_device_list(&before[..before.len() - 1]).is_err(),
-        "shorter than the kept head"
-    );
+    assert!(b.adopt_device_list(&before[..before.len() - 1]).is_err(), "shorter than the kept head");
     let state = b.adopt_device_list(&all).unwrap();
-    assert_eq!(
-        (
-            state["heldGeneration"].as_u64(),
-            state["listGeneration"].as_u64()
-        ),
-        (Some(1), Some(2))
-    );
+    assert_eq!((state["heldGeneration"].as_u64(), state["listGeneration"].as_u64()), (Some(1), Some(2)));
     let host = w.host.id();
-    let sealed_new = presence::seal(
-        &w.announcement(),
-        &UserKeys::new(batch.newest.clone(), batch.links.clone()).unwrap(),
-        2,
-        &host,
-    )
-    .unwrap();
+    let sealed_new = presence::seal(&w.announcement(), &UserKeys::new(batch.newest.clone(), batch.links.clone()).unwrap(), 2, &host).unwrap();
     // Behind: nothing opens or is sealed until the new generation is taken up.
-    assert!(
-        b.open_presence(&host.to_string(), &sealed_new)
-            .unwrap_err()
-            .contains("user_key_behind")
-    );
-    assert!(
-        b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW)
-            .is_err()
-    );
+    assert!(b.open_presence(&host.to_string(), &sealed_new).unwrap_err().contains("user_key_behind"));
+    assert!(b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW).is_err());
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == me).unwrap().1;
     let links: Vec<String> = batch.links.iter().map(|l| e2e::hex(l)).collect();
     // Another device's wrap, a wrong generation and a forged link are refused.
     let other = &batch.wraps.iter().find(|(d, _)| *d == host).unwrap().1;
-    assert!(
-        b.adopt_key_generation(
-            json!({"generation": 2, "wrappedKey": e2e::hex(other), "links": links})
-        )
-        .is_err()
-    );
-    assert!(
-        b.adopt_key_generation(
-            json!({"generation": 3, "wrappedKey": e2e::hex(wrap), "links": links})
-        )
-        .is_err()
-    );
-    assert!(
-        b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": []}))
-            .is_err(),
-        "it must lead back down to the key held"
-    );
-    let state = b
-        .adopt_key_generation(
-            json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links}),
-        )
-        .unwrap();
-    assert_eq!(
-        (
-            state["heldGeneration"].as_u64(),
-            state["listGeneration"].as_u64()
-        ),
-        (Some(2), Some(2))
-    );
-    assert_eq!(
-        b.open_presence(&host.to_string(), &sealed_new).unwrap()["name"],
-        "studio"
-    );
-    assert!(
-        b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW)
-            .is_ok()
-    );
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(other), "links": links})).is_err());
+    assert!(b.adopt_key_generation(json!({"generation": 3, "wrappedKey": e2e::hex(wrap), "links": links})).is_err());
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": []})).is_err(), "it must lead back down to the key held");
+    let state = b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})).unwrap();
+    assert_eq!((state["heldGeneration"].as_u64(), state["listGeneration"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(b.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
+    assert!(b.seal_host_command(USER, &host.to_string(), json!({"type": "ping"}), NOW).is_ok());
     // The writes are the keystore's, and a restart holds the new generation.
     kept.keep(b.take_writes());
     let mut restarted: A = kept.load();
     assert_eq!(restarted.state().unwrap()["heldGeneration"], 2);
-    assert_eq!(
-        restarted
-            .open_presence(&host.to_string(), &sealed_new)
-            .unwrap()["name"],
-        "studio"
-    );
+    assert_eq!(restarted.open_presence(&host.to_string(), &sealed_new).unwrap()["name"], "studio");
     // Taking it up again is refused: this browser holds it.
-    assert!(
-        b.adopt_key_generation(
-            json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})
-        )
-        .is_err()
-    );
+    assert!(b.adopt_key_generation(json!({"generation": 2, "wrappedKey": e2e::hex(wrap), "links": links})).is_err());
 }
 
 /// A list this browser is no longer on is refused, with the reason.
@@ -1144,24 +604,9 @@ pub fn a_removed_browser_is_told_so<A: Api>() {
     let mut w = World::new();
     let (mut b, _, id) = paired::<A>(&mut w);
     let me = DeviceId::parse(&id).unwrap();
-    let (_, batch) = w
-        .chain
-        .batch(
-            w.keys.newest(),
-            vec![Change::Remove(Subject::of(
-                w.chain.devices().iter().find(|d| d.id() == me).unwrap(),
-            ))],
-            w.host.id(),
-            &w.host.signing,
-            T + 5,
-        )
-        .unwrap();
+    let (_, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == me).unwrap()))], w.host.id(), &w.host.signing, T + 5).unwrap();
     let all = [w.entries.clone(), batch.entries].concat();
-    assert!(
-        b.adopt_device_list(&all)
-            .unwrap_err()
-            .contains("device_removed")
-    );
+    assert!(b.adopt_device_list(&all).unwrap_err().contains("device_removed"));
 }
 
 /// A reply that checks in no way it must: another device's wrap, a signer
@@ -1169,75 +614,30 @@ pub fn a_removed_browser_is_told_so<A: Api>() {
 /// machine. Each is refused, keeps nothing, earns no ack, and cannot be
 /// tried again (the pairing is over).
 pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
-    fn attempt<A: Api>(
-        because: &str,
-        tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>,
-    ) {
+    fn attempt<A: Api>(because: &str, tamper: impl Fn(&World, &NewDevice) -> gruntas_core::Zeroizing<Vec<u8>>) {
         let w = World::new();
         let mut b = A::new(ORIGIN).unwrap();
         let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
         let code = a.code().to_string();
-        let hello = b
-            .pair_start("Firefox", "linux", USER, &host_of(&w), &code)
-            .unwrap();
+        let hello = b.pair_start("Firefox", "linux", USER, &host_of(&w), &code).unwrap();
         let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
-        let confirmed = await_confirm
-            .receive_confirm(&b.pair_receive_spake(&spake).unwrap())
-            .unwrap();
+        let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
         let payload = tamper(&w, confirmed.device());
         let (_, reply) = confirmed.approve(&payload).unwrap();
         let why = b.pair_receive_reply(&reply).unwrap_err();
         assert!(why.contains(because), "{why}");
-        assert!(
-            b.pair_receive_reply(&reply).is_err(),
-            "the pairing is over, so a retry has none to reach"
-        );
+        assert!(b.pair_receive_reply(&reply).is_err(), "the pairing is over, so a retry has none to reach");
         assert!(b.pair_acknowledge().is_err());
         let mut kept = Kept::default();
         kept.keep(b.take_writes());
-        assert!(
-            !kept
-                .0
-                .iter()
-                .any(|(s, _)| s == "user-keys" || s == "device-list")
-        );
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
         assert_eq!(b.state().unwrap()["paired"], false);
     }
-    fn add(
-        w: &World,
-        new: &NewDevice,
-        kind: Kind,
-        signer: &Dev,
-    ) -> (Vec<SignedEntry>, u32, Vec<u8>) {
-        let subject = Subject {
-            kind,
-            name: new.name.clone(),
-            os: new.os.clone(),
-            device: new.device,
-            signing: new.signing,
-        };
-        let (next, batch) = w
-            .chain
-            .batch(
-                w.keys.newest(),
-                vec![Change::Add(subject)],
-                signer.id(),
-                &signer.signing,
-                T + 1,
-            )
-            .unwrap();
-        let wrap = batch
-            .wraps
-            .iter()
-            .find(|(d, _)| *d == new.id())
-            .unwrap()
-            .1
-            .clone();
-        (
-            [w.entries.clone(), batch.entries].concat(),
-            next.generation(),
-            wrap,
-        )
+    fn add(w: &World, new: &NewDevice, kind: Kind, signer: &Dev) -> (Vec<SignedEntry>, u32, Vec<u8>) {
+        let subject = Subject { kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], signer.id(), &signer.signing, T + 1).unwrap();
+        let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
+        ([w.entries.clone(), batch.entries].concat(), next.generation(), wrap)
     }
     attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
@@ -1249,24 +649,12 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
     });
     attempt::<A>("not the generation", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
-        pairing_payload::seal(
-            &all,
-            &w.keys,
-            generation + 1,
-            &wrap,
-            &w.host.signing.public(),
-        )
+        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public())
     });
     attempt::<A>("wrapped for another device", |w, new| {
         let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
         let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
-        pairing_payload::seal(
-            &all,
-            &w.keys,
-            generation,
-            &to_host,
-            &w.host.signing.public(),
-        )
+        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public())
     });
     attempt::<A>("not on the chain with the signing key it sent", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
@@ -1279,40 +667,15 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
 fn reach_reply<A: Api>(w: &World, b: &mut A) -> Vec<u8> {
     let a = PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
     let code = a.code().to_string();
-    let hello = b
-        .pair_start("Firefox", "linux", USER, &host_of(w), &code)
-        .unwrap();
+    let hello = b.pair_start("Firefox", "linux", USER, &host_of(w), &code).unwrap();
     let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
-    let confirmed = await_confirm
-        .receive_confirm(&b.pair_receive_spake(&spake).unwrap())
-        .unwrap();
+    let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
     let new = confirmed.device().clone();
-    let subject = Subject {
-        kind: Kind::Browser,
-        name: new.name.clone(),
-        os: new.os.clone(),
-        device: new.device,
-        signing: new.signing,
-    };
-    let (next, batch) = w
-        .chain
-        .batch(
-            w.keys.newest(),
-            vec![Change::Add(subject)],
-            w.host.id(),
-            &w.host.signing,
-            T + 1,
-        )
-        .unwrap();
+    let subject = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], w.host.id(), &w.host.signing, T + 1).unwrap();
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
     let all = [w.entries.clone(), batch.entries].concat();
-    let payload = pairing_payload::seal(
-        &all,
-        &w.keys,
-        next.generation(),
-        wrap,
-        &w.host.signing.public(),
-    );
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
     confirmed.approve(&payload).unwrap().1
 }
 
@@ -1323,12 +686,7 @@ pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
     // Another browser's slots, valid ones, to load where they do not belong.
     let (_, other, _) = paired::<A>(&mut World::new());
     let slot = |name: &str| other.0.iter().find(|(s, _)| s == name).unwrap().1.clone();
-    for (loaded, because) in [
-        ("user-keys", "holds keys already"),
-        ("device-list", "holds keys already"),
-        ("signing", "keys changed"),
-        ("device", "keys changed"),
-    ] {
+    for (loaded, because) in [("user-keys", "holds keys already"), ("device-list", "holds keys already"), ("signing", "keys changed"), ("device", "keys changed")] {
         let w = World::new();
         let mut b = A::new(ORIGIN).unwrap();
         let reply = reach_reply(&w, &mut b);
@@ -1338,13 +696,7 @@ pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
         assert!(b.pair_acknowledge().is_err());
         let mut kept = Kept::default();
         kept.keep(b.take_writes());
-        assert!(
-            !kept
-                .0
-                .iter()
-                .any(|(s, _)| s == "user-keys" || s == "device-list"),
-            "{loaded}: the reply kept nothing"
-        );
+        assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"), "{loaded}: the reply kept nothing");
     }
     // Cancelled after the reply: forgotten again, and the removals are to be taken.
     let w = World::new();
@@ -1352,18 +704,10 @@ pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
     let reply = reach_reply(&w, &mut b);
     b.pair_receive_reply(&reply).unwrap();
     b.pair_cancel();
-    assert!(
-        b.pair_acknowledge().is_err(),
-        "a cancelled pairing has no ack"
-    );
+    assert!(b.pair_acknowledge().is_err(), "a cancelled pairing has no ack");
     let mut kept = Kept::default();
     kept.keep(b.take_writes());
-    assert!(
-        !kept
-            .0
-            .iter()
-            .any(|(s, _)| s == "user-keys" || s == "device-list")
-    );
+    assert!(!kept.0.iter().any(|(s, _)| s == "user-keys" || s == "device-list"));
     assert_eq!(b.state().unwrap()["paired"], false);
     // Locked after the reply: the pending ack goes with the keys.
     let mut b = A::new(ORIGIN).unwrap();
@@ -1379,54 +723,25 @@ pub fn a_pairing_is_ended_by_what_changes_under_it<A: Api>() {
 /// approval_vectors.json), with no keys held, and refuses a seed that is
 /// not 32 bytes and an act that is not well formed.
 pub fn approves_as_the_shared_vectors_say<A: Api>() {
-    let v: Value = serde_json::from_str(include_str!(
-        "../../../gruntas-core/tests/fixtures/approval_vectors.json"
-    ))
-    .unwrap();
+    let v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/approval_vectors.json")).unwrap();
     let seed = e2e::unhex(v["seed"].as_str().unwrap()).unwrap();
     let mut b = A::new(ORIGIN).unwrap();
     for c in v["vectors"].as_array().unwrap() {
-        let a = b
-            .approve(&seed, c["act"].clone(), c["epoch"].as_u64().unwrap())
-            .unwrap();
-        assert_eq!(
-            a,
-            json!({ "key": v["key"], "signature": c["signature"] }),
-            "{}",
-            c["act"]
-        );
+        let a = b.approve(&seed, c["act"].clone(), c["epoch"].as_u64().unwrap()).unwrap();
+        assert_eq!(a, json!({ "key": v["key"], "signature": c["signature"] }), "{}", c["act"]);
     }
-    assert!(
-        b.approve(
-            &seed[..31],
-            json!({ "type": "resume", "day": "2026-12-02" }),
-            1
-        )
-        .is_err()
-    );
-    assert!(
-        b.approve(&seed, json!({ "type": "resume", "day": "tomorrow" }), 1)
-            .is_err()
-    );
+    assert!(b.approve(&seed[..31], json!({ "type": "resume", "day": "2026-12-02" }), 1).is_err());
+    assert!(b.approve(&seed, json!({ "type": "resume", "day": "tomorrow" }), 1).is_err());
 }
 
 /// TG05 (Telegram spec, D12): the module hashes a permission prompt's input
 /// as the core's shared vectors say (gruntas-core's tests/fixtures/
 /// permission_vectors.json), with no keys held.
 pub fn hashes_a_permission_input_as_the_shared_vectors_say<A: Api>() {
-    let v: Value = serde_json::from_str(include_str!(
-        "../../../gruntas-core/tests/fixtures/permission_vectors.json"
-    ))
-    .unwrap();
+    let v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/permission_vectors.json")).unwrap();
     let b = A::new(ORIGIN).unwrap();
     for c in v["vectors"].as_array().unwrap() {
-        let hash = b
-            .permission_input_hash(
-                c["session"].as_str().unwrap(),
-                c["tool"].as_str().unwrap(),
-                c["input"].clone(),
-            )
-            .unwrap();
+        let hash = b.permission_input_hash(c["session"].as_str().unwrap(), c["tool"].as_str().unwrap(), c["input"].clone()).unwrap();
         assert_eq!(hash, c["hash"].as_str().unwrap(), "{}", c["tool"]);
     }
 }
@@ -1443,26 +758,11 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
     let key = ApprovalKey::from_seed(&seed).unwrap();
     assert_eq!(out["fingerprint"], key.fingerprint());
     let published: PublishedKey = serde_json::from_value(out["published"].clone()).unwrap();
-    let listed = ApprovalKeys {
-        keys: vec![published],
-    }
-    .listed(USER, &w.chain);
+    let listed = ApprovalKeys { keys: vec![published] }.listed(USER, &w.chain);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].fingerprint, key.fingerprint());
-    assert!(
-        ApprovalKeys {
-            keys: vec![serde_json::from_value(out["published"].clone()).unwrap()]
-        }
-        .listed("someone-else", &w.chain)
-        .is_empty()
-    );
-    assert!(
-        A::new(ORIGIN)
-            .unwrap()
-            .publish_approval_key(USER, &seed)
-            .is_err(),
-        "unpaired"
-    );
+    assert!(ApprovalKeys { keys: vec![serde_json::from_value(out["published"].clone()).unwrap()] }.listed("someone-else", &w.chain).is_empty());
+    assert!(A::new(ORIGIN).unwrap().publish_approval_key(USER, &seed).is_err(), "unpaired");
 }
 
 /// TG10 (D10): the desktop's approval key, put into the person's
@@ -1471,113 +771,38 @@ pub fn publishes_its_approval_key_signed_by_its_device<A: Api>() {
 /// signature. A record the registry gives under another revision is refused.
 pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
     use gruntas_core::approval::{ApprovalKey, ApprovalKeys, PublishedKey};
-    use gruntas_core::assistant::{OpenRecord, open_record};
+    use gruntas_core::assistant::{open_record, OpenRecord};
     let mut w = World::new();
     let (mut b, _, me) = paired::<A>(&mut w);
-    let at = OpenRecord {
-        person: USER,
-        keys: &w.keys,
-        chain: &w.chain,
-        seen: None,
-        pins: &[],
-        epoch: 0,
-        attributed: false,
-        floors: gruntas_core::assistant::attributed::Floors::NONE,
-    };
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
     let sealed_of = |put: &Value| {
         let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
         e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap()
     };
     let first = b.approval_key_put(USER, &[4u8; 32], None).unwrap();
-    assert_eq!(
-        (first["revision"].as_u64(), first["replaces"].as_u64()),
-        (Some(1), Some(0))
-    );
+    assert_eq!((first["revision"].as_u64(), first["replaces"].as_u64()), (Some(1), Some(0)));
     assert_eq!(first["request"]["method"], "PUT");
-    assert_eq!(
-        first["request"]["target"],
-        format!("/v1/users/{USER}/records/approvalKeys")
-    );
-    assert_eq!(
-        first["fingerprint"],
-        ApprovalKey::from_seed(&[4u8; 32]).unwrap().fingerprint()
-    );
+    assert_eq!(first["request"]["target"], format!("/v1/users/{USER}/records/approvalKeys"));
+    assert_eq!(first["fingerprint"], ApprovalKey::from_seed(&[4u8; 32]).unwrap().fingerprint());
     let record = sealed_of(&first);
     let opened = open_record::<ApprovalKeys>(&record, &at).unwrap();
     let listed = opened.record.listed(USER, &w.chain);
-    assert_eq!(
-        (
-            listed.len(),
-            listed[0].device.to_string(),
-            &listed[0].fingerprint
-        ),
-        (
-            1,
-            me.clone(),
-            &first["fingerprint"].as_str().unwrap().to_string()
-        )
-    );
+    assert_eq!((listed.len(), listed[0].device.to_string(), &listed[0].fingerprint), (1, me.clone(), &first["fingerprint"].as_str().unwrap().to_string()));
     // Again, with a new key, over a record that also holds a device this browser's list doesn't
     // know yet (a phone paired a moment ago): one key for this device, the other kept, at revision 2.
     let mut held = opened.record.clone();
-    held.keys.push(PublishedKey {
-        device: "00112233445566778899aabbccddeeff".into(),
-        key: "ab".repeat(32),
-        signature: "cd".repeat(64),
-    });
-    let record = gruntas_core::assistant::seal_record(
-        &held,
-        USER,
-        1,
-        &w.host.id(),
-        &w.host.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    let second = b
-        .approval_key_put(USER, &[5u8; 32], Some((&record, 1)))
-        .unwrap();
-    assert_eq!(
-        (second["revision"].as_u64(), second["replaces"].as_u64()),
-        (Some(2), Some(1))
-    );
-    let written = open_record::<ApprovalKeys>(&sealed_of(&second), &at)
-        .unwrap()
-        .record;
-    assert_eq!(
-        written
-            .keys
-            .iter()
-            .map(|k| k.device.clone())
-            .collect::<Vec<_>>(),
-        vec!["00112233445566778899aabbccddeeff".to_string(), me.clone()]
-    );
+    held.keys.push(PublishedKey { device: "00112233445566778899aabbccddeeff".into(), key: "ab".repeat(32), signature: "cd".repeat(64) });
+    let record = gruntas_core::assistant::seal_record(&held, USER, 1, &w.host.id(), &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    let second = b.approval_key_put(USER, &[5u8; 32], Some((&record, 1))).unwrap();
+    assert_eq!((second["revision"].as_u64(), second["replaces"].as_u64()), (Some(2), Some(1)));
+    let written = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record;
+    assert_eq!(written.keys.iter().map(|k| k.device.clone()).collect::<Vec<_>>(), vec!["00112233445566778899aabbccddeeff".to_string(), me.clone()]);
     let listed = written.listed(USER, &w.chain);
-    assert_eq!(
-        listed
-            .iter()
-            .map(|l| l.fingerprint.clone())
-            .collect::<Vec<_>>(),
-        vec![ApprovalKey::from_seed(&[5u8; 32]).unwrap().fingerprint()]
-    );
-    assert!(
-        b.approval_key_put(USER, &[5u8; 32], Some((&record, 2)))
-            .is_err(),
-        "held to the revision the registry gave"
-    );
-    assert!(
-        b.approval_key_put(USER, &[5u8; 32], Some((b"not sealed", 1)))
-            .is_err()
-    );
+    assert_eq!(listed.iter().map(|l| l.fingerprint.clone()).collect::<Vec<_>>(), vec![ApprovalKey::from_seed(&[5u8; 32]).unwrap().fingerprint()]);
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((&record, 2))).is_err(), "held to the revision the registry gave");
+    assert!(b.approval_key_put(USER, &[5u8; 32], Some((b"not sealed", 1))).is_err());
     assert!(b.approval_key_put("../x", &[5u8; 32], None).is_err());
-    assert!(
-        A::new(ORIGIN)
-            .unwrap()
-            .approval_key_put(USER, &[5u8; 32], None)
-            .is_err(),
-        "unpaired"
-    );
+    assert!(A::new(ORIGIN).unwrap().approval_key_put(USER, &[5u8; 32], None).is_err(), "unpaired");
 }
 
 /// TG04 (Telegram spec D14): a paired browser writes the attributed
@@ -1589,161 +814,38 @@ pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
 pub fn writes_the_assistant_record_with_attribution<A: Api>() {
     use gruntas_core::approval::{ApprovalKey, Pin};
     use gruntas_core::assistant::attributed::{self, AttributedRecord};
-    use gruntas_core::assistant::{
-        AssistantRecord, Designation, OpenRecord, open_record, seal_record,
-    };
+    use gruntas_core::assistant::{seal_record, open_record, AssistantRecord, Designation, OpenRecord};
     let mut w = World::new();
     let (mut b, _, me) = paired::<A>(&mut w);
     let host = w.host.id();
     let on = AssistantRecord {
         epoch: 1,
-        designation: Some(Designation {
-            device: host.to_string(),
-            account: "claude:work".into(),
-            harness: None,
-            epoch: 1,
-            previous: None,
-            reach: vec![host.to_string()],
-            lease_start: "2026-09-21T00:00:00Z".into(),
-            brief: "08:30".into(),
-        }),
+        designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![host.to_string()], lease_start: "2026-09-21T00:00:00Z".into(), brief: "08:30".into() }),
         ..AssistantRecord::default()
     };
-    let written = attributed::attribute(
-        None,
-        &AssistantRecord::default(),
-        &on,
-        USER,
-        &host,
-        &w.host.signing,
-    )
-    .unwrap();
-    let sealed = seal_record(
-        &written,
-        USER,
-        1,
-        &host,
-        &w.host.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
+    let written = attributed::attribute(None, &AssistantRecord::default(), &on, USER, &host, &w.host.signing).unwrap();
+    let sealed = seal_record(&written, USER, 1, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
     let rule = json!({ "id": "r1", "project": "github.com/acme/app", "kind": "merge-order", "labels": ["merge", "wait"], "answer": "merge", "statement": "Merge when green.", "acceptedAt": "2026-09-21T09:00:00Z" });
     let seed = [9u8; 32];
-    let put = b
-        .record_write(
-            USER,
-            Some(&sealed),
-            1,
-            json!({ "type": "acceptRule", "rule": rule }),
-            &seed,
-            NOW,
-        )
-        .unwrap();
-    assert_eq!(
-        (put["revision"].as_u64(), put["replaces"].as_u64()),
-        (Some(2), Some(1))
-    );
+    let put = b.record_write(USER, Some(&sealed), 1, json!({ "type": "acceptRule", "rule": rule }), &seed, NOW).unwrap();
+    assert_eq!((put["revision"].as_u64(), put["replaces"].as_u64()), (Some(2), Some(1)));
     assert_eq!(put["request"]["method"], "PUT");
-    assert_eq!(
-        put["request"]["target"],
-        format!("/v1/users/{USER}/records/assistantV2")
-    );
+    assert_eq!(put["request"]["target"], format!("/v1/users/{USER}/records/assistantV2"));
     let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        (
-            body["record"]["revision"].as_u64(),
-            body["record"]["replaces"].as_u64()
-        ),
-        (Some(2), Some(1))
-    );
+    assert_eq!((body["record"]["revision"].as_u64(), body["record"]["replaces"].as_u64()), (Some(2), Some(1)));
     let next = e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap();
-    let at = OpenRecord {
-        person: USER,
-        keys: &w.keys,
-        chain: &w.chain,
-        seen: None,
-        pins: &[],
-        epoch: 0,
-        attributed: false,
-        floors: gruntas_core::assistant::attributed::Floors::NONE,
-    };
+    let at = OpenRecord { person: USER, keys: &w.keys, chain: &w.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
     let opened = open_record::<AttributedRecord>(&next, &at).unwrap();
     assert_eq!(opened.signer.to_string(), me);
-    let pins = [Pin {
-        device: me.clone(),
-        fingerprint: ApprovalKey::from_seed(&seed).unwrap().fingerprint(),
-    }];
-    assert_eq!(
-        opened
-            .record
-            .counted(
-                USER,
-                &w.chain,
-                &pins,
-                gruntas_core::assistant::attributed::Floors::NONE
-            )
-            .unwrap()
-            .rules
-            .len(),
-        1,
-        "counted where the key is pinned"
-    );
-    assert!(
-        opened
-            .record
-            .counted(
-                USER,
-                &w.chain,
-                &[],
-                gruntas_core::assistant::attributed::Floors::NONE
-            )
-            .unwrap()
-            .rules
-            .is_empty(),
-        "and nowhere else"
-    );
+    let pins = [Pin { device: me.clone(), fingerprint: ApprovalKey::from_seed(&seed).unwrap().fingerprint() }];
+    assert_eq!(opened.record.counted(USER, &w.chain, &pins, gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.len(), 1, "counted where the key is pinned");
+    assert!(opened.record.counted(USER, &w.chain, &[], gruntas_core::assistant::attributed::Floors::NONE).unwrap().rules.is_empty(), "and nowhere else");
 
-    let focus = b
-        .record_write(
-            USER,
-            Some(&next),
-            2,
-            json!({ "type": "focus", "focus": "billing" }),
-            &[],
-            NOW,
-        )
-        .unwrap();
+    let focus = b.record_write(USER, Some(&next), 2, json!({ "type": "focus", "focus": "billing" }), &[], NOW).unwrap();
     assert_eq!(focus["replaces"].as_u64(), Some(2));
-    assert!(
-        b.record_write(
-            USER,
-            Some(&next),
-            2,
-            json!({ "type": "renewLease" }),
-            &[],
-            NOW
-        )
-        .unwrap_err()
-        .contains("approval key")
-    );
-    assert!(
-        b.record_write(USER, None, 0, json!({ "type": "off" }), &[], NOW)
-            .unwrap_err()
-            .contains("this release's format")
-    );
-    assert!(
-        b.record_write(
-            USER,
-            Some(&next),
-            2,
-            json!({ "type": "designate" }),
-            &[],
-            NOW
-        )
-        .is_err(),
-        "no write names the designation"
-    );
+    assert!(b.record_write(USER, Some(&next), 2, json!({ "type": "renewLease" }), &[], NOW).unwrap_err().contains("approval key"));
+    assert!(b.record_write(USER, None, 0, json!({ "type": "off" }), &[], NOW).unwrap_err().contains("this release's format"));
+    assert!(b.record_write(USER, Some(&next), 2, json!({ "type": "designate" }), &[], NOW).is_err(), "no write names the designation");
 }
 
 /// The inbox's view of the assistant (the Telegram spec, D9, D10): the
@@ -1752,118 +854,33 @@ pub fn writes_the_assistant_record_with_attribution<A: Api>() {
 /// does not open, gives none; no record is epoch 0.
 pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     use gruntas_core::assistant::attributed;
-    use gruntas_core::assistant::{
-        AssistantRecord, Designation, Notebook, StoredRecommendation, seal_record,
-    };
+    use gruntas_core::assistant::{seal_record, AssistantRecord, Designation, Notebook, StoredRecommendation};
     let mut w = World::new();
     let (mut b, _, _) = paired::<A>(&mut w);
     let host = w.host.id();
     let none = b.open_assistant(USER, None, None).unwrap();
-    assert_eq!(
-        (&none["epoch"], &none["recommendations"]),
-        (&json!(0), &json!([]))
-    );
+    assert_eq!((&none["epoch"], &none["recommendations"]), (&json!(0), &json!([])));
     let on = AssistantRecord {
         epoch: 3,
-        designation: Some(Designation {
-            device: host.to_string(),
-            account: "claude:work".into(),
-            harness: None,
-            epoch: 3,
-            previous: None,
-            reach: vec![host.to_string()],
-            lease_start: "2026-09-21T00:00:00Z".into(),
-            brief: "08:30".into(),
-        }),
+        designation: Some(Designation { device: host.to_string(), account: "claude:work".into(), harness: None, epoch: 3, previous: None, reach: vec![host.to_string()], lease_start: "2026-09-21T00:00:00Z".into(), brief: "08:30".into() }),
         ..AssistantRecord::default()
     };
-    let written = attributed::attribute(
-        None,
-        &AssistantRecord::default(),
-        &on,
-        USER,
-        &host,
-        &w.host.signing,
-    )
-    .unwrap();
-    let record = seal_record(
-        &written,
-        USER,
-        4,
-        &host,
-        &w.host.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    let rec = StoredRecommendation {
-        machine: host.to_string(),
-        decision: "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b".into(),
-        option: "b".into(),
-        why: "The tests pass on b.".into(),
-        evidence: vec![],
-    };
-    let notebook = Notebook {
-        epoch: 3,
-        recommendations: vec![rec],
-        ..Notebook::default()
-    };
-    let sealed = seal_record(
-        &notebook,
-        USER,
-        7,
-        &host,
-        &w.host.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    let view = b
-        .open_assistant(USER, Some((&record, 4)), Some((&sealed, 7)))
-        .unwrap();
+    let written = attributed::attribute(None, &AssistantRecord::default(), &on, USER, &host, &w.host.signing).unwrap();
+    let record = seal_record(&written, USER, 4, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    let rec = StoredRecommendation { machine: host.to_string(), decision: "5b1c7f9e-2a4d-4e6f-8a1b-3c5d7e9f1a2b".into(), option: "b".into(), why: "The tests pass on b.".into(), evidence: vec![] };
+    let notebook = Notebook { epoch: 3, recommendations: vec![rec], ..Notebook::default() };
+    let sealed = seal_record(&notebook, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    let view = b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 7))).unwrap();
     assert_eq!(view["epoch"], 3);
     assert_eq!(view["recommendations"][0]["option"], "b");
     assert_eq!(view["recommendations"][0]["why"], "The tests pass on b.");
     // Held to the revision the registry gave it.
     assert!(b.open_assistant(USER, Some((&record, 5)), None).is_err());
-    assert_eq!(
-        b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8)))
-            .unwrap()["recommendations"],
-        json!([])
-    );
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&sealed, 8))).unwrap()["recommendations"], json!([]));
     // Written by another than the designated device, or under another epoch: none.
-    let other = seal_record(
-        &notebook,
-        USER,
-        7,
-        &w.second.id(),
-        &w.second.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    assert_eq!(
-        b.open_assistant(USER, Some((&record, 4)), Some((&other, 7)))
-            .unwrap()["recommendations"],
-        json!([])
-    );
-    let stale = seal_record(
-        &Notebook {
-            epoch: 2,
-            ..notebook.clone()
-        },
-        USER,
-        7,
-        &host,
-        &w.host.signing,
-        &w.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    assert_eq!(
-        b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7)))
-            .unwrap()["recommendations"],
-        json!([])
-    );
+    let other = seal_record(&notebook, USER, 7, &w.second.id(), &w.second.signing, &w.keys, w.chain.generation()).unwrap();
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&other, 7))).unwrap()["recommendations"], json!([]));
+    let stale = seal_record(&Notebook { epoch: 2, ..notebook.clone() }, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
+    assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7))).unwrap()["recommendations"], json!([]));
     assert!(b.open_assistant("../x", None, None).is_err());
 }

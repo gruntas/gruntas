@@ -189,11 +189,7 @@ impl App {
                 clock,
             }),
             woken: Condvar::new(),
-            limit_bytes: if limit_bytes <= 0 {
-                DEFAULT_LIMIT_BYTES
-            } else {
-                limit_bytes
-            },
+            limit_bytes: if limit_bytes <= 0 { DEFAULT_LIMIT_BYTES } else { limit_bytes },
             site: site.to_owned(),
         }
     }
@@ -219,14 +215,8 @@ impl Store {
     /// A lookup scoped to the request's workspace, so another tenant's slug
     /// reads as not existing. The write paths use it; reads use [`readable`].
     pub fn find(&self, workspace: &str, slug: &str) -> Option<&Artifact> {
-        let workspace = if workspace.is_empty() {
-            ANONYMOUS_WORKSPACE
-        } else {
-            workspace
-        };
-        self.artifacts
-            .get(slug)
-            .filter(|a| a.workspace == workspace)
+        let workspace = if workspace.is_empty() { ANONYMOUS_WORKSPACE } else { workspace };
+        self.artifacts.get(slug).filter(|a| a.workspace == workspace)
     }
 
     pub fn find_run(&self, workspace: &str, slug: &str) -> Option<&Run> {
@@ -239,21 +229,12 @@ impl Store {
         self.artifacts.values().find(|a| a.storage_key == key)
     }
 
-    pub fn replay(
-        &self,
-        kind: &str,
-        scope: &str,
-        key: &str,
-        hash: &str,
-    ) -> Option<(&Answered, bool)> {
-        self.idempotent
-            .get(&format!("{kind}\n{scope}\n{key}"))
-            .map(|f| (f, f.request_hash == hash))
+    pub fn replay(&self, kind: &str, scope: &str, key: &str, hash: &str) -> Option<(&Answered, bool)> {
+        self.idempotent.get(&format!("{kind}\n{scope}\n{key}")).map(|f| (f, f.request_hash == hash))
     }
 
     pub fn remember(&mut self, kind: &str, scope: &str, key: &str, entry: Answered) {
-        self.idempotent
-            .insert(format!("{kind}\n{scope}\n{key}"), entry);
+        self.idempotent.insert(format!("{kind}\n{scope}\n{key}"), entry);
     }
 }
 
@@ -276,11 +257,7 @@ pub fn authorized_to_write(a: Option<&Artifact>, workspace: &str, claim_token: &
     match a {
         None => false,
         Some(a) if !workspace.is_empty() => a.workspace == workspace,
-        Some(a) => {
-            !a.claim_hash.is_empty()
-                && !a.claimed
-                && a.claim_hash == sha256_hex(claim_token.as_bytes())
-        }
+        Some(a) => !a.claim_hash.is_empty() && !a.claimed && a.claim_hash == sha256_hex(claim_token.as_bytes()),
     }
 }
 
@@ -312,10 +289,7 @@ pub const SLUG_RANDOM_LENGTH: usize = 24;
 /// Lowercase base36, because a slug becomes a DNS label and labels ignore case.
 pub fn random_base36() -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    random_bytes(SLUG_RANDOM_LENGTH)
-        .iter()
-        .map(|v| ALPHABET[*v as usize % ALPHABET.len()] as char)
-        .collect()
+    random_bytes(SLUG_RANDOM_LENGTH).iter().map(|v| ALPHABET[*v as usize % ALPHABET.len()] as char).collect()
 }
 
 pub fn generate_slug(prefix: &str) -> String {
@@ -334,10 +308,7 @@ pub const CODE_ALPHABET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 /// hour leaves room to guess.
 pub fn generate_code() -> String {
     let a = CODE_ALPHABET.as_bytes();
-    let c: String = random_bytes(8)
-        .iter()
-        .map(|v| a[*v as usize % a.len()] as char)
-        .collect();
+    let c: String = random_bytes(8).iter().map(|v| a[*v as usize % a.len()] as char).collect();
     format!("{}-{}", &c[..4], &c[4..])
 }
 
@@ -346,10 +317,7 @@ pub fn generate_code() -> String {
 /// A token's `#label` suffix is left out (`person_for`), so one person's two
 /// machines can hold two keys to one workspace.
 pub fn workspace_for(token: &str) -> String {
-    format!(
-        "ws_{}",
-        &sha256_hex(token_base(token).as_bytes())[..SLUG_RANDOM_LENGTH]
-    )
+    format!("ws_{}", &sha256_hex(token_base(token).as_bytes())[..SLUG_RANDOM_LENGTH])
 }
 
 /// A token up to its first `#`: what names its workspace and its person.
@@ -368,15 +336,12 @@ pub fn person_for(token: &str) -> String {
     format!("usr_{}", &h[..24])
 }
 
+
 /// Checksums travel as hex in the API and as base64 in S3's header.
 pub fn base64_sum(hex_sum: &str) -> String {
     let Some(raw) = (0..hex_sum.len())
         .step_by(2)
-        .map(|i| {
-            hex_sum
-                .get(i..i + 2)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        })
+        .map(|i| hex_sum.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
         .collect::<Option<Vec<u8>>>()
         .filter(|_| hex_sum.len().is_multiple_of(2))
     else {
@@ -385,16 +350,9 @@ pub fn base64_sum(hex_sum: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in raw.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
         for i in 0..4 {
-            out.push(if i <= chunk.len() {
-                T[(n >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
+            out.push(if i <= chunk.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
         }
     }
     out
@@ -405,11 +363,7 @@ pub fn rfc3339_nano(ts: Timestamp) -> String {
     let s = ts.strftime("%Y-%m-%dT%H:%M:%S").to_string();
     let frac = format!("{:09}", ts.subsec_nanosecond());
     let frac = frac.trim_end_matches('0');
-    if frac.is_empty() {
-        format!("{s}Z")
-    } else {
-        format!("{s}.{frac}Z")
-    }
+    if frac.is_empty() { format!("{s}Z") } else { format!("{s}.{frac}Z") }
 }
 
 pub fn rfc3339(ts: Timestamp) -> String {
@@ -424,10 +378,7 @@ mod tests {
     fn times_print_the_way_go_prints_them() {
         let ts: Timestamp = "2026-09-24T10:00:00.120Z".parse().unwrap();
         assert_eq!(rfc3339_nano(ts), "2026-09-24T10:00:00.12Z");
-        assert_eq!(
-            rfc3339_nano("2026-09-24T10:00:00Z".parse().unwrap()),
-            "2026-09-24T10:00:00Z"
-        );
+        assert_eq!(rfc3339_nano("2026-09-24T10:00:00Z".parse().unwrap()), "2026-09-24T10:00:00Z");
         assert_eq!(rfc3339(ts), "2026-09-24T10:00:00Z");
     }
 
@@ -438,21 +389,10 @@ mod tests {
         for _ in 0..200 {
             let code = generate_code();
             let (a, b) = code.split_once('-').unwrap();
-            assert!(
-                a.len() == 4
-                    && b.len() == 4
-                    && (a.to_owned() + b)
-                        .chars()
-                        .all(|c| CODE_ALPHABET.contains(c)),
-                "{code}"
-            );
+            assert!(a.len() == 4 && b.len() == 4 && (a.to_owned() + b).chars().all(|c| CODE_ALPHABET.contains(c)), "{code}");
             seen.insert(code);
         }
-        assert!(
-            seen.len() >= 190,
-            "200 codes produced only {} distinct ones",
-            seen.len()
-        );
+        assert!(seen.len() >= 190, "200 codes produced only {} distinct ones", seen.len());
         assert!(!CODE_ALPHABET.contains(['0', '1', 'O', 'I']));
     }
 

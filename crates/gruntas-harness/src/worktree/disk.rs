@@ -14,7 +14,7 @@
 //! creation the listing before it; it is a number and nothing more, so one
 //! that does not read is as good as none.
 
-use super::{Error, query, read};
+use super::{query, read, Error};
 use std::path::Path;
 
 /// Space a worktree's creation leaves free beyond twice its expected size.
@@ -31,10 +31,7 @@ pub const SIZE_FILE: &str = "size";
 /// will not say.
 pub(super) fn admit(cwd: &Path, head: &str, dir: &Path) -> Result<(), Error> {
     let Some(free) = free(dir) else { return Ok(()) };
-    let expected = match std::fs::read_to_string(dir.join(SIZE_FILE))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-    {
+    let expected = match std::fs::read_to_string(dir.join(SIZE_FILE)).ok().and_then(|s| s.trim().parse().ok()) {
         Some(size) => size,
         None => tracked(cwd, head)?,
     };
@@ -61,15 +58,8 @@ pub(super) fn record(cwd: &Path, base: &str, dir: &Path) {
 /// The size of the files `rev` tracks, submodules (which have none in the
 /// listing) aside.
 fn tracked(cwd: &Path, rev: &str) -> Result<u64, Error> {
-    let listing = read(
-        query(cwd)?.args(["ls-tree", "-r", "-l", "-z", rev]),
-        "ls-tree",
-    )?;
-    Ok(listing
-        .split('\0')
-        .filter_map(|e| e.split_once('\t'))
-        .filter_map(|(meta, _)| meta.split_whitespace().nth(3)?.parse::<u64>().ok())
-        .sum())
+    let listing = read(query(cwd)?.args(["ls-tree", "-r", "-l", "-z", rev]), "ls-tree")?;
+    Ok(listing.split('\0').filter_map(|e| e.split_once('\t')).filter_map(|(meta, _)| meta.split_whitespace().nth(3)?.parse::<u64>().ok()).sum())
 }
 
 /// `n` bytes, as a person reads a disk's space.
@@ -112,25 +102,12 @@ fn available(at: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            dir: *const u16,
-            available: *mut u64,
-            total: *mut u64,
-            free: *mut u64,
-        ) -> i32;
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     }
     let wide: Vec<u16> = at.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free = 0u64;
     // SAFETY: `wide` is a NUL-terminated path; the totals it may leave null.
-    (unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } != 0)
-        .then_some(free)
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -156,22 +133,11 @@ mod tests {
         FREE.with(|f| f.set(Some(1 << 30)));
         let refused = super::super::create(&main, &root, "owner");
         FREE.with(|f| f.set(None));
-        let Err(Error::Failed(why)) = refused else {
-            panic!("made on a full disk: {refused:?}")
-        };
-        assert!(
-            why.starts_with("not enough disk for a worktree: 1.0 GiB free, 4.0 GiB needed"),
-            "{why}"
-        );
+        let Err(Error::Failed(why)) = refused else { panic!("made on a full disk: {refused:?}") };
+        assert!(why.starts_with("not enough disk for a worktree: 1.0 GiB free, 4.0 GiB needed"), "{why}");
         assert!(why.contains("gruntas worktrees prune"), "{why}");
         assert!(!root.exists(), "nothing under the root");
-        assert_eq!(
-            git_ok(&main, &["worktree", "list", "--porcelain"])
-                .lines()
-                .filter(|l| l.starts_with("worktree "))
-                .count(),
-            1
-        );
+        assert_eq!(git_ok(&main, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count(), 1);
         assert_eq!(git_ok(&main, &["branch", "--list", "gruntas/*"]), "");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -187,16 +153,10 @@ mod tests {
         let (base, main, root) = repo("disksize");
         let wt = super::super::create(&main, &root, "owner").unwrap();
         let dir = wt.repo_dir().to_path_buf();
-        assert_eq!(
-            std::fs::read_to_string(dir.join(SIZE_FILE)).unwrap(),
-            "2",
-            "a.txt's two bytes"
-        );
+        assert_eq!(std::fs::read_to_string(dir.join(SIZE_FILE)).unwrap(), "2", "a.txt's two bytes");
         std::fs::write(dir.join(SIZE_FILE), (1u64 << 30).to_string()).unwrap();
         FREE.with(|f| f.set(Some(RESERVE + (2 << 30) - 1)));
-        let Err(Error::Failed(why)) = admit(&main, "HEAD", &dir) else {
-            panic!("admitted")
-        };
+        let Err(Error::Failed(why)) = admit(&main, "HEAD", &dir) else { panic!("admitted") };
         assert!(why.contains("6.0 GiB needed"), "{why}");
         FREE.with(|f| f.set(Some(RESERVE + (2 << 30))));
         assert_eq!(admit(&main, "HEAD", &dir), Ok(()));

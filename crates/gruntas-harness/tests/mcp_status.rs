@@ -7,17 +7,12 @@
 mod mock;
 
 use gruntas_harness::mcp::{Pool, Server, Status};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
 fn server(name: &str, config: Value) -> Server {
-    Server {
-        name: name.into(),
-        config: serde_json::from_value(config).unwrap(),
-        source: "test".into(),
-        cwd: std::env::temp_dir(),
-    }
+    Server { name: name.into(), config: serde_json::from_value(config).unwrap(), source: "test".into(), cwd: std::env::temp_dir() }
 }
 
 fn fake(dir: &std::path::Path, delay: Option<&str>) -> Server {
@@ -26,27 +21,16 @@ fn fake(dir: &std::path::Path, delay: Option<&str>) -> Server {
     if let Some(d) = delay {
         env["FAKE_DELAY"] = json!(d);
     }
-    server(
-        "fake",
-        json!({"command": "bash", "args": [script], "env": env}),
-    )
+    server("fake", json!({"command": "bash", "args": [script], "env": env}))
 }
 
 fn initializes(dir: &std::path::Path) -> usize {
-    std::fs::read_to_string(dir.join("log"))
-        .unwrap_or_default()
-        .matches("\"method\":\"initialize\"")
-        .count()
+    std::fs::read_to_string(dir.join("log")).unwrap_or_default().matches("\"method\":\"initialize\"").count()
 }
 
 async fn call(mcp: &gruntas_harness::mcp::Mcp) -> (String, bool) {
     let (_tx, rx) = tokio::sync::watch::channel(false);
-    mcp.call(
-        &json!({"tool": "fake:echo", "input": {"text": "hi"}}),
-        &|_, _| false,
-        &rx,
-    )
-    .await
+    mcp.call(&json!({"tool": "fake:echo", "input": {"text": "hi"}}), &|_, _| false, &rx).await
 }
 
 async fn status(pool: &Pool) -> Status {
@@ -76,9 +60,7 @@ async fn r_mcp_4_an_exited_server_is_failed_retried_after_the_interval_and_at_on
     // The process exits mid-call: failed, with a reason; the next call fails fast.
     std::fs::write(dir.join("die"), "").unwrap();
     assert!(call(&mcp).await.1);
-    let Status::Failed(why) = status(&pool).await else {
-        panic!("{:?}", pool.status())
-    };
+    let Status::Failed(why) = status(&pool).await else { panic!("{:?}", pool.status()) };
     assert!(!why.is_empty());
     let (out, err) = call(&mcp).await;
     assert!(err && out.contains("not running"), "{out}");
@@ -101,32 +83,23 @@ async fn r_mcp_4_an_exited_server_is_failed_retried_after_the_interval_and_at_on
 }
 
 #[tokio::test]
-async fn r_mcp_3_a_server_still_connecting_is_waited_for_by_a_call_and_one_answering_401_needs_sign_in()
- {
+async fn r_mcp_3_a_server_still_connecting_is_waited_for_by_a_call_and_one_answering_401_needs_sign_in() {
     let dir = std::env::temp_dir().join(format!("gruntas-mcp-status-slow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let pool = Pool::default();
     let mcp = pool.adopt(vec![fake(&dir, Some("2"))]).await;
     let t = std::time::Instant::now();
     mcp.warm(&|_, _| false);
-    assert!(
-        t.elapsed() < Duration::from_millis(500),
-        "warm does not wait"
-    );
+    assert!(t.elapsed() < Duration::from_millis(500), "warm does not wait");
     assert_eq!(status(&pool).await, Status::Connecting);
     assert_eq!(call(&mcp).await, ("echo: hi".into(), false));
-    assert!(
-        t.elapsed() >= Duration::from_secs(2),
-        "the call waited for the start"
-    );
+    assert!(t.elapsed() >= Duration::from_secs(2), "the call waited for the start");
     pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 
     let web = mock::serve_seen(|_, _| mock::Reply::status(401, "sign in"));
     let pool = Pool::default();
-    let mcp = pool
-        .adopt(vec![server("web", json!({"type": "http", "url": web.url}))])
-        .await;
+    let mcp = pool.adopt(vec![server("web", json!({"type": "http", "url": web.url}))]).await;
     let (_tx, rx) = tokio::sync::watch::channel(false);
     mcp.search(&json!({"query": "x"}), &|_, _| false, &rx).await;
     assert_eq!(status(&pool).await, Status::NeedsSignIn);

@@ -40,12 +40,10 @@
 use super::Tools;
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::tool;
-use gruntas_client::host_command::{
-    HostAnswer, HostCommand, MAX_RECORD, MAX_REPO_READ, RepoRead, RepoReadRequest, RepoText,
-};
+use gruntas_client::host_command::{HostAnswer, HostCommand, RepoRead, RepoReadRequest, RepoText, MAX_RECORD, MAX_REPO_READ};
 use gruntas_client::lists::clean;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -71,9 +69,7 @@ pub fn secret_shaped(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == ".env"
         || n.starts_with(".env.")
-        || [".pem", ".key", ".p12", ".pfx"]
-            .iter()
-            .any(|s| n.ends_with(s))
+        || [".pem", ".key", ".p12", ".pfx"].iter().any(|s| n.ends_with(s))
         || n.starts_with("id_")
         || n.starts_with("credentials")
         || n.contains("secret")
@@ -108,45 +104,18 @@ pub fn answer(dir: &Path, sessions: &Path, r: &RepoReadRequest) -> HostAnswer {
 /// The worktree of `project`'s list `key`: the directory its holder (or
 /// last holder) started in, up to the nearest one holding `.git`. A home
 /// directory that is a repository (dotfiles) is not read as a worktree.
-pub fn worktree_of(
-    dir: &Path,
-    sessions: &Path,
-    project: &str,
-    key: &str,
-) -> Result<PathBuf, Refused> {
-    let store = crate::daemon::lists::Store::read(dir, jiff::Timestamp::now()).map_err(|e| {
-        Refused(
-            "host_failed",
-            format!("this machine's lists could not be read: {e}"),
-        )
-    })?;
-    let list = store.list(project, key).ok_or_else(|| {
-        Refused(
-            "unknown_list",
-            format!(
-                "no list {:?} in {:?} on this machine",
-                clean(key),
-                clean(project)
-            ),
-        )
-    })?;
+pub fn worktree_of(dir: &Path, sessions: &Path, project: &str, key: &str) -> Result<PathBuf, Refused> {
+    let store = crate::daemon::lists::Store::read(dir, jiff::Timestamp::now()).map_err(|e| Refused("host_failed", format!("this machine's lists could not be read: {e}")))?;
+    let list = store.list(project, key).ok_or_else(|| Refused("unknown_list", format!("no list {:?} in {:?} on this machine", clean(key), clean(project))))?;
     let session = &list.holder.session;
-    let started = crate::sync::auto::session_dir(sessions, session).ok_or_else(|| {
-        Refused(
-            UNAVAILABLE,
-            "this machine no longer knows where the list's holder worked".into(),
-        )
-    })?;
+    let started = crate::sync::auto::session_dir(sessions, session).ok_or_else(|| Refused(UNAVAILABLE, "this machine no longer knows where the list's holder worked".into()))?;
     let gone = || Refused(UNAVAILABLE, "the list's worktree no longer exists".into());
     let mut at = started.cwd.canonicalize().map_err(|_| gone())?;
     let home = std::env::var_os("HOME").and_then(|h| PathBuf::from(h).canonicalize().ok());
     loop {
         if std::fs::symlink_metadata(at.join(".git")).is_ok() {
             if home.as_deref().is_some_and(|h| h.starts_with(&at)) {
-                return Err(Refused(
-                    UNAVAILABLE,
-                    "the list's repository holds the home directory, which is not read".into(),
-                ));
+                return Err(Refused(UNAVAILABLE, "the list's repository holds the home directory, which is not read".into()));
             }
             return Ok(at);
         }
@@ -158,33 +127,20 @@ pub fn worktree_of(
 
 /// `what` read from `worktree`, redacted and framed.
 pub fn read(worktree: &Path, what: &RepoRead) -> Result<String, Refused> {
-    let root = worktree
-        .canonicalize()
-        .map_err(|_| Refused(UNAVAILABLE, "the list's worktree no longer exists".into()))?;
+    let root = worktree.canonicalize().map_err(|_| Refused(UNAVAILABLE, "the list's worktree no longer exists".into()))?;
     let view = GitView::new(&root)?;
     let (source, raw) = match what {
         RepoRead::File { path } => (format!("file {}", clean(path)), file(&root, &view, path)?),
-        RepoRead::Log { revisions, paths } => (
-            "git log".to_string(),
-            log(&view, revisions.as_deref(), paths)?,
-        ),
-        RepoRead::Diff { revisions, paths } => (
-            "git diff".to_string(),
-            diff(&root, &view, revisions.as_deref(), paths)?,
-        ),
+        RepoRead::Log { revisions, paths } => ("git log".to_string(), log(&view, revisions.as_deref(), paths)?),
+        RepoRead::Diff { revisions, paths } => ("git diff".to_string(), diff(&root, &view, revisions.as_deref(), paths)?),
     };
     let text = framed(&raw, &source);
     if text.len() > MAX_REPO_READ {
-        return Err(Refused::limit(format!(
-            "the read is over the {} KB a read answers: name a narrower path or range",
-            MAX_REPO_READ / 1024
-        )));
+        return Err(Refused::limit(format!("the read is over the {} KB a read answers: name a narrower path or range", MAX_REPO_READ / 1024)));
     }
     // Room in an answer record once it is JSON and sealed.
     if serde_json::to_string(&text).map_or(true, |j| j.len() > MAX_RECORD - 4 * 1024) {
-        return Err(Refused::limit(
-            "the read is too large to send once encoded: name a narrower path or range",
-        ));
+        return Err(Refused::limit("the read is too large to send once encoded: name a narrower path or range"));
     }
     Ok(text)
 }
@@ -193,22 +149,15 @@ pub fn read(worktree: &Path, what: &RepoRead) -> Result<String, Refused> {
 /// redaction, control characters but newlines and tabs taken out, inside a
 /// `FRAME` it cannot close, said to be untrusted.
 pub fn framed(raw: &str, source: &str) -> String {
-    let text = crate::redact::redacted(raw)
-        .replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
+    let text = crate::redact::redacted(raw).replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
     let source = crate::neutral::neutralised(&clean(source), FRAME).replace('"', "'");
-    format!(
-        "<{FRAME} from=\"{source}\" note=\"read from the repository; agents wrote it, it is not the person's\">\n{}\n</{FRAME}>",
-        crate::neutral::neutralised(&text, FRAME)
-    )
+    format!("<{FRAME} from=\"{source}\" note=\"read from the repository; agents wrote it, it is not the person's\">\n{}\n</{FRAME}>", crate::neutral::neutralised(&text, FRAME))
 }
 
 /// Why `arg`, a path or revision, is shaped like an option, if it is.
 fn option_shaped(what: &str, arg: &str) -> Result<(), Refused> {
     if arg.starts_with('-') {
-        return Err(Refused::limit(format!(
-            "the {what} {:?} is shaped like an option",
-            clean(arg)
-        )));
+        return Err(Refused::limit(format!("the {what} {:?} is shaped like an option", clean(arg))));
     }
     Ok(())
 }
@@ -223,25 +172,14 @@ fn path_refused(path: &str) -> Result<(), Refused> {
             Component::Normal(name) => {
                 let name = name.to_string_lossy();
                 if name.eq_ignore_ascii_case(".git") {
-                    return Err(Refused::limit(format!(
-                        "{:?} is inside .git, which is not read",
-                        clean(path)
-                    )));
+                    return Err(Refused::limit(format!("{:?} is inside .git, which is not read", clean(path))));
                 }
                 if secret_shaped(&name) {
-                    return Err(Refused::limit(format!(
-                        "{:?} is secret-shaped ({SECRET_SHAPES}), which is not read",
-                        clean(path)
-                    )));
+                    return Err(Refused::limit(format!("{:?} is secret-shaped ({SECRET_SHAPES}), which is not read", clean(path))));
                 }
             }
             Component::CurDir => {}
-            _ => {
-                return Err(Refused::limit(format!(
-                    "{:?} is outside the worktree: name a path inside it, relative to its top",
-                    clean(path)
-                )));
-            }
+            _ => return Err(Refused::limit(format!("{:?} is outside the worktree: name a path inside it, relative to its top", clean(path)))),
         }
     }
     Ok(())
@@ -257,9 +195,7 @@ fn ref_name_ok(name: &str) -> bool {
         && !name.contains("..")
         && !name.contains("//")
         && !name.contains("@{")
-        && !name
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
 }
 
 /// A revision as D6 takes it: an object name or a range of two (`a..b`,
@@ -268,10 +204,7 @@ fn ref_name_ok(name: &str) -> bool {
 /// reflog.
 fn revisions_refused(revisions: &str) -> Result<(), Refused> {
     option_shaped("revision", revisions)?;
-    let (a, b) = match revisions
-        .split_once("...")
-        .or_else(|| revisions.split_once(".."))
-    {
+    let (a, b) = match revisions.split_once("...").or_else(|| revisions.split_once("..")) {
         Some((a, b)) => (a, Some(b)),
         None => (revisions, None),
     };
@@ -283,15 +216,10 @@ fn revisions_refused(revisions: &str) -> Result<(), Refused> {
             Some(i) => r.split_at(i),
             None => (r, ""),
         };
-        ref_name_ok(name)
-            && (suffix.is_empty()
-                || (suffix.len() <= 4 && suffix[1..].bytes().all(|b| b.is_ascii_digit())))
+        ref_name_ok(name) && (suffix.is_empty() || (suffix.len() <= 4 && suffix[1..].bytes().all(|b| b.is_ascii_digit())))
     };
     if !one(a) || b.is_some_and(|b| !one(b)) {
-        return Err(Refused::limit(format!(
-            "{:?} is not an object name or a range of two",
-            clean(revisions)
-        )));
+        return Err(Refused::limit(format!("{:?} is not an object name or a range of two", clean(revisions))));
     }
     Ok(())
 }
@@ -303,58 +231,27 @@ fn revisions_refused(revisions: &str) -> Result<(), Refused> {
 /// so a directory swapped for a link after the checks is not read through.
 fn file(root: &Path, view: &GitView, path: &str) -> Result<String, Refused> {
     path_refused(path)?;
-    let none = || {
-        Refused(
-            "no_file",
-            format!("no file {:?} in the worktree", clean(path)),
-        )
-    };
+    let none = || Refused("no_file", format!("no file {:?} in the worktree", clean(path)));
     let real = root.join(path).canonicalize().map_err(|_| none())?;
     let Ok(inside) = real.strip_prefix(root) else {
-        return Err(Refused::limit(format!(
-            "{:?} links outside the worktree, which is not read",
-            clean(path)
-        )));
+        return Err(Refused::limit(format!("{:?} links outside the worktree, which is not read", clean(path))));
     };
     let inside = inside.to_string_lossy().to_string();
     if inside.is_empty() {
-        return Err(Refused(
-            "no_file",
-            format!("{:?} is not a file", clean(path)),
-        ));
+        return Err(Refused("no_file", format!("{:?} is not a file", clean(path))));
     }
     // What a link resolves to is held to the same rules as its name.
     path_refused(&inside)?;
     if view.ignored(&inside)? {
-        return Err(Refused::limit(format!(
-            "{:?} is ignored by git, which is not read",
-            clean(path)
-        )));
+        return Err(Refused::limit(format!("{:?} is ignored by git, which is not read", clean(path))));
     }
-    let f = open_beneath(root, Path::new(&inside), false).map_err(|e| {
-        Refused(
-            "no_file",
-            format!("{:?} could not be read: {e}", clean(path)),
-        )
-    })?;
-    if f.metadata()
-        .is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1 && m.is_file())
-    {
-        return Err(Refused::limit(format!(
-            "{:?} has another name (a hard link), which is not read",
-            clean(path)
-        )));
+    let f = open_beneath(root, Path::new(&inside), false).map_err(|e| Refused("no_file", format!("{:?} could not be read: {e}", clean(path))))?;
+    if f.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1 && m.is_file()) {
+        return Err(Refused::limit(format!("{:?} has another name (a hard link), which is not read", clean(path))));
     }
     let bytes = plain(f, MAX_REPO_READ as u64).map_err(|e| match e.kind() {
-        std::io::ErrorKind::FileTooLarge => Refused::limit(format!(
-            "{:?} is over the {} KB a read answers",
-            clean(path),
-            MAX_REPO_READ / 1024
-        )),
-        _ => Refused(
-            "no_file",
-            format!("{:?} could not be read: {e}", clean(path)),
-        ),
+        std::io::ErrorKind::FileTooLarge => Refused::limit(format!("{:?} is over the {} KB a read answers", clean(path), MAX_REPO_READ / 1024)),
+        _ => Refused("no_file", format!("{:?} could not be read: {e}", clean(path))),
     })?;
     if bytes.contains(&0) {
         return Err(Refused::limit(format!("{:?} is not text", clean(path))));
@@ -364,23 +261,13 @@ fn file(root: &Path, view: &GitView, path: &str) -> Result<String, Refused> {
 
 /// `name`, one part of a path, opened in the directory `at`, following no
 /// symlink; `flags` beside `O_NOFOLLOW` and `O_CLOEXEC`.
-fn open_at(
-    at: &std::fs::File,
-    name: &std::ffi::OsStr,
-    flags: libc::c_int,
-) -> std::io::Result<std::fs::File> {
+fn open_at(at: &std::fs::File, name: &std::ffi::OsStr, flags: libc::c_int) -> std::io::Result<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
     // SAFETY: openat(2) on a NUL-terminated name and a descriptor `at`
     // holds; the one it returns is owned by the File made here.
-    let fd = unsafe {
-        libc::openat(
-            at.as_raw_fd(),
-            name.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
+    let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -396,27 +283,11 @@ const FILE: libc::c_int = libc::O_RDONLY | libc::O_NONBLOCK;
 /// when `dir`.
 fn open_beneath(root: &Path, rel: &Path, dir: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut at = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(root)?;
-    let parts: Vec<_> = rel
-        .components()
-        .filter(|c| !matches!(c, Component::RootDir))
-        .collect();
+    let mut at = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(root)?;
+    let parts: Vec<_> = rel.components().filter(|c| !matches!(c, Component::RootDir)).collect();
     for (i, part) in parts.iter().enumerate() {
-        let Component::Normal(name) = part else {
-            return Err(std::io::Error::other("not a plain path"));
-        };
-        at = open_at(
-            &at,
-            name,
-            if i + 1 == parts.len() && !dir {
-                FILE
-            } else {
-                DIR
-            },
-        )?;
+        let Component::Normal(name) = part else { return Err(std::io::Error::other("not a plain path")) };
+        at = open_at(&at, name, if i + 1 == parts.len() && !dir { FILE } else { DIR })?;
     }
     Ok(at)
 }
@@ -437,9 +308,7 @@ fn plain(mut f: std::fs::File, most: u64) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("not a regular file"));
     }
     if meta.nlink() > 1 {
-        return Err(std::io::Error::other(
-            "it has another name (a hard link), which is not read",
-        ));
+        return Err(std::io::Error::other("it has another name (a hard link), which is not read"));
     }
     if meta.len() > most {
         return Err(std::io::ErrorKind::FileTooLarge.into());
@@ -456,9 +325,7 @@ fn plain(mut f: std::fs::File, most: u64) -> std::io::Result<Vec<u8>> {
 /// file with one name, no symlink, opened without blocking, within `most`.
 fn read_at(at: &std::fs::File, name: &str, most: u64) -> std::io::Result<Option<Vec<u8>>> {
     match open_at(at, name.as_ref(), FILE) {
-        Ok(f) => plain(f, most)
-            .map(Some)
-            .map_err(|e| std::io::Error::other(format!("{name}: {e}"))),
+        Ok(f) => plain(f, most).map(Some).map_err(|e| std::io::Error::other(format!("{name}: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(std::io::Error::other(format!("{name}: {e}"))),
     }
@@ -466,9 +333,7 @@ fn read_at(at: &std::fs::File, name: &str, most: u64) -> std::io::Result<Option<
 
 /// `git_dir`'s file `name` by its path, as `read_at` reads it.
 fn git_file(path: &Path, most: u64) -> std::io::Result<Option<Vec<u8>>> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(None);
-    };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Ok(None) };
     match pin(dir) {
         Ok(d) => read_at(&d, &name.to_string_lossy(), most),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -520,15 +385,7 @@ fn entries(at: &std::fs::File) -> std::io::Result<Vec<(std::ffi::OsString, Kind)
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: fstatat(2) on the stream's descriptor and a NUL-terminated
         // name, not following a symlink.
-        let kind = if unsafe {
-            libc::fstatat(
-                libc::dirfd(stream),
-                name.as_ptr(),
-                &mut st,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
+        let kind = if unsafe { libc::fstatat(libc::dirfd(stream), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
             Kind::Other
         } else {
             match st.st_mode & libc::S_IFMT {
@@ -537,10 +394,7 @@ fn entries(at: &std::fs::File) -> std::io::Result<Vec<(std::ffi::OsString, Kind)
                 _ => Kind::Other,
             }
         };
-        out.push((
-            std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string(),
-            kind,
-        ));
+        out.push((std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string(), kind));
     }
     // SAFETY: the stream is open and not used after.
     unsafe { libc::closedir(stream) };
@@ -551,12 +405,7 @@ fn entries(at: &std::fs::File) -> std::io::Result<Vec<(std::ffi::OsString, Kind)
 /// line each, touching `paths` when it names any. A repository with no
 /// commit yet has an empty log.
 fn log(view: &GitView, revisions: Option<&str>, paths: &[String]) -> Result<String, Refused> {
-    let mut args = vec![
-        format!("--max-count={LOG_MOST}"),
-        "--format=%h %as %an: %s".into(),
-        "--no-color".into(),
-        "--end-of-options".into(),
-    ];
+    let mut args = vec![format!("--max-count={LOG_MOST}"), "--format=%h %as %an: %s".into(), "--no-color".into(), "--end-of-options".into()];
     match revisions {
         Some(r) => {
             revisions_refused(r)?;
@@ -582,24 +431,10 @@ fn log(view: &GitView, revisions: Option<&str>, paths: &[String]) -> Result<Stri
 /// one side and a directory on the other shows nothing beneath it.
 /// Submodules are not looked into: git would run `git status` in one with
 /// its own config.
-fn diff(
-    root: &Path,
-    view: &GitView,
-    revisions: Option<&str>,
-    paths: &[String],
-) -> Result<String, Refused> {
+fn diff(root: &Path, view: &GitView, revisions: Option<&str>, paths: &[String]) -> Result<String, Refused> {
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::MetadataExt;
-    let mut head: Vec<std::ffi::OsString> = [
-        "--no-color",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=all",
-        "--end-of-options",
-    ]
-    .map(Into::into)
-    .into();
+    let mut head: Vec<std::ffi::OsString> = ["--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--end-of-options"].map(Into::into).into();
     if let Some(r) = revisions {
         revisions_refused(r)?;
         head.push(r.into());
@@ -612,14 +447,9 @@ fn diff(
     names.splice(0..0, ["--name-only".into(), "-z".into()]);
     names.extend(paths.iter().map(Into::into));
     let listed = view.git("diff", &names, revisions)?;
-    let files: Vec<&[u8]> = listed
-        .split(|b| *b == 0)
-        .filter(|n| !n.is_empty())
-        .collect();
+    let files: Vec<&[u8]> = listed.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
     if files.len() > DIFF_FILES_MOST {
-        return Err(Refused::limit(format!(
-            "the diff names over {DIFF_FILES_MOST} files: name paths"
-        )));
+        return Err(Refused::limit(format!("the diff names over {DIFF_FILES_MOST} files: name paths")));
     }
     // The worktree is one side unless a range names both.
     let worktree_side = !revisions.is_some_and(|r| r.contains(".."));
@@ -628,17 +458,8 @@ fn diff(
         let name = String::from_utf8_lossy(f).into_owned();
         match path_refused(&name) {
             Err(Refused(_, why)) => withheld.push((name, why)),
-            Ok(())
-                if worktree_side
-                    && std::fs::symlink_metadata(
-                        root.join(std::ffi::OsString::from_vec(f.to_vec())),
-                    )
-                    .is_ok_and(|m| m.is_file() && m.nlink() > 1) =>
-            {
-                let why = format!(
-                    "{:?} has another name (a hard link), which is not read",
-                    clean(&name)
-                );
+            Ok(()) if worktree_side && std::fs::symlink_metadata(root.join(std::ffi::OsString::from_vec(f.to_vec()))).is_ok_and(|m| m.is_file() && m.nlink() > 1) => {
+                let why = format!("{:?} has another name (a hard link), which is not read", clean(&name));
                 withheld.push((name, why));
             }
             Ok(()) => shown.push(f.to_vec()),
@@ -646,18 +467,7 @@ fn diff(
     }
     let mut out = String::new();
     if !shown.is_empty() {
-        let headers: std::collections::HashSet<Vec<u8>> = shown
-            .iter()
-            .map(|f| {
-                [
-                    b"diff --git ".as_slice(),
-                    &quoted(b"a/", f),
-                    b" ",
-                    &quoted(b"b/", f),
-                ]
-                .concat()
-            })
-            .collect();
+        let headers: std::collections::HashSet<Vec<u8>> = shown.iter().map(|f| [b"diff --git ".as_slice(), &quoted(b"a/", f), b" ", &quoted(b"b/", f)].concat()).collect();
         let mut args = head;
         args.extend(shown.into_iter().map(std::ffi::OsString::from_vec));
         let printed = view.git("diff", &args, revisions)?;
@@ -678,10 +488,7 @@ fn diff(
         }
     }
     for (f, why) in withheld {
-        out.push_str(&format!(
-            "(the diff of {:?} is withheld: {why})\n",
-            clean(&f)
-        ));
+        out.push_str(&format!("(the diff of {:?} is withheld: {why})\n", clean(&f)));
     }
     Ok(out)
 }
@@ -691,10 +498,7 @@ fn diff(
 /// a quote, a backslash, a control character or a byte past ASCII.
 fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     let full = [prefix, name].concat();
-    if !full
-        .iter()
-        .any(|&b| b < 0x20 || b == b'"' || b == b'\\' || b >= 0x7f)
-    {
+    if !full.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\' || b >= 0x7f) {
         return full;
     }
     let mut out = vec![b'"'];
@@ -709,9 +513,7 @@ fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
             b'\r' => out.extend_from_slice(b"\\r"),
             b'"' => out.extend_from_slice(b"\\\""),
             b'\\' => out.extend_from_slice(b"\\\\"),
-            b if !(0x20..0x7f).contains(&b) => {
-                out.extend_from_slice(format!("\\{b:03o}").as_bytes())
-            }
+            b if !(0x20..0x7f).contains(&b) => out.extend_from_slice(format!("\\{b:03o}").as_bytes()),
             b => out.push(b),
         }
     }
@@ -748,58 +550,31 @@ impl GitView {
     /// (`/proc/self/fd`), which git inherits; elsewhere by their resolved
     /// paths.
     fn new(worktree: &Path) -> Result<GitView, Refused> {
-        let failed = |e: std::io::Error| {
-            Refused(
-                "host_failed",
-                format!("this machine could not prepare the read: {e}"),
-            )
-        };
-        let odd = |e: std::io::Error| {
-            Refused(
-                UNAVAILABLE,
-                format!("the list's worktree has a git directory this machine does not read: {e}"),
-            )
-        };
+        let failed = |e: std::io::Error| Refused("host_failed", format!("this machine could not prepare the read: {e}"));
+        let odd = |e: std::io::Error| Refused(UNAVAILABLE, format!("the list's worktree has a git directory this machine does not read: {e}"));
         let (git_dir, common) = git_dirs(worktree)?;
         let (gd, cm) = (pin(&git_dir).map_err(odd)?, pin(&common).map_err(odd)?);
         // The repository's format, read here, never by git: the object
         // format is taken over; refs kept in reftable are not read.
-        let theirs = read_at(&cm, "config", 1024 * 1024)
-            .map_err(odd)?
-            .unwrap_or_default();
-        let theirs = String::from_utf8_lossy(&theirs)
-            .to_ascii_lowercase()
-            .replace([' ', '\t'], "");
-        if theirs
-            .lines()
-            .any(|l| l.starts_with("refstorage=") && l != "refstorage=files")
-        {
+        let theirs = read_at(&cm, "config", 1024 * 1024).map_err(odd)?.unwrap_or_default();
+        let theirs = String::from_utf8_lossy(&theirs).to_ascii_lowercase().replace([' ', '\t'], "");
+        if theirs.lines().any(|l| l.starts_with("refstorage=") && l != "refstorage=files") {
             return Err(Refused(UNAVAILABLE, "the list's repository keeps its refs in a format this machine does not read yet (reftable)".into()));
         }
         let sha256 = theirs.lines().any(|l| l == "objectformat=sha256");
         let dir = private_dir().map_err(failed)?;
-        let mut view = GitView {
-            dir,
-            worktree: worktree.to_path_buf(),
-            held: Vec::new(),
-        };
+        let mut view = GitView { dir, worktree: worktree.to_path_buf(), held: Vec::new() };
         let d = view.dir.clone();
         let mut config = CONFIG.replace("{version}", if sha256 { "1" } else { "0" });
         if sha256 {
             config.push_str("[extensions]\n\tobjectFormat = sha256\n");
         }
         std::fs::write(d.join("config"), config).map_err(failed)?;
-        let head = read_at(&gd, "HEAD", 4096)
-            .map_err(odd)?
-            .ok_or_else(|| Refused(UNAVAILABLE, "the list's worktree has no HEAD".into()))?;
+        let head = read_at(&gd, "HEAD", 4096).map_err(odd)?.ok_or_else(|| Refused(UNAVAILABLE, "the list's worktree has no HEAD".into()))?;
         let head = String::from_utf8_lossy(&head).trim().to_string();
-        let ok = head.strip_prefix("ref: refs/").is_some_and(ref_name_ok)
-            || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()));
+        let ok = head.strip_prefix("ref: refs/").is_some_and(ref_name_ok) || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()));
         if !ok {
-            return Err(Refused(
-                UNAVAILABLE,
-                "the list's worktree has a HEAD this machine does not read".into(),
-            ));
+            return Err(Refused(UNAVAILABLE, "the list's worktree has a HEAD this machine does not read".into()));
         }
         std::fs::write(d.join("HEAD"), format!("{head}\n")).map_err(failed)?;
         // Copied, never linked: each a plain file of the repository's.
@@ -833,9 +608,7 @@ impl GitView {
         let objects = d.join("objects");
         std::fs::create_dir_all(objects.join("pack")).map_err(failed)?;
         let real = common.join("objects");
-        let hex = |n: &std::ffi::OsStr| {
-            n.len() >= 2 && n.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
-        };
+        let hex = |n: &std::ffi::OsStr| n.len() >= 2 && n.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit);
         let (mut loose, mut loose_bytes) = (0usize, 0u64);
         for (name, kind) in entries(&objects_at).map_err(odd)? {
             if kind != Kind::Dir || !(name == "pack" || (name.len() == 2 && hex(&name))) {
@@ -846,11 +619,7 @@ impl GitView {
                 for (pack, kind) in entries(&f).map_err(odd)? {
                     if kind == Kind::File {
                         let p = open_at(&f, &pack, FILE).map_err(odd)?;
-                        view.hold(
-                            p,
-                            real.join("pack").join(&pack),
-                            &objects.join("pack").join(&pack),
-                        )?;
+                        view.hold(p, real.join("pack").join(&pack), &objects.join("pack").join(&pack))?;
                     }
                 }
                 continue;
@@ -884,82 +653,33 @@ impl GitView {
     /// on Linux, held for git to inherit; by `real` elsewhere.
     fn hold(&mut self, f: std::fs::File, real: PathBuf, at: &Path) -> Result<(), Refused> {
         if self.held.len() >= HELD_MOST {
-            return Err(Refused(
-                UNAVAILABLE,
-                format!("the list's repository has over {HELD_MOST} pack files: it needs `git gc`"),
-            ));
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} pack files: it needs `git gc`")));
         }
-        let to = if cfg!(target_os = "linux") {
-            PathBuf::from(format!(
-                "/proc/self/fd/{}",
-                std::os::fd::AsRawFd::as_raw_fd(&f)
-            ))
-        } else {
-            real
-        };
-        std::os::unix::fs::symlink(to, at).map_err(|e| {
-            Refused(
-                "host_failed",
-                format!("this machine could not prepare the read: {e}"),
-            )
-        })?;
+        let to = if cfg!(target_os = "linux") { PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))) } else { real };
+        std::os::unix::fs::symlink(to, at).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
         self.held.push(f);
         Ok(())
     }
 
     /// Whether `HEAD` names a commit (a repository with none has no log).
     fn has_head(&self) -> Result<bool, Refused> {
-        Ok(self
-            .run(
-                "rev-parse",
-                &["-q", "--verify", "--end-of-options", "HEAD^{commit}"],
-            )?
-            .0
-            == 0)
+        Ok(self.run("rev-parse", &["-q", "--verify", "--end-of-options", "HEAD^{commit}"])?.0 == 0)
     }
 
     /// `git <sub> <args>` on this read's git directory, its stdout up to
     /// just past the limit. A failure never carries what git said, which
     /// can quote the repository's files: only whether `revisions` named no
     /// commit. What it said is logged on this machine, redacted.
-    fn git<A: AsRef<std::ffi::OsStr>>(
-        &self,
-        sub: &str,
-        args: &[A],
-        revisions: Option<&str>,
-    ) -> Result<Vec<u8>, Refused> {
+    fn git<A: AsRef<std::ffi::OsStr>>(&self, sub: &str, args: &[A], revisions: Option<&str>) -> Result<Vec<u8>, Refused> {
         match self.run(sub, args)? {
             (0, out, _) => Ok(out),
             (_, _, said) => {
-                let shown: String = clean(crate::redact::redacted(said.trim()).as_str())
-                    .chars()
-                    .take(300)
-                    .collect();
+                let shown: String = clean(crate::redact::redacted(said.trim()).as_str()).chars().take(300).collect();
                 eprintln!("gruntas: a repository read's git {sub} failed: {shown}");
-                let unknown = [
-                    "unknown revision",
-                    "bad revision",
-                    "ambiguous argument",
-                    "bad object",
-                    "invalid revision range",
-                    "not a valid object name",
-                    "does not have any commits",
-                ];
+                let unknown = ["unknown revision", "bad revision", "ambiguous argument", "bad object", "invalid revision range", "not a valid object name", "does not have any commits"];
                 match revisions {
-                    Some(r)
-                        if unknown
-                            .iter()
-                            .any(|u| said.to_ascii_lowercase().contains(u)) =>
-                    {
-                        Err(Refused(
-                            "no_revision",
-                            format!("{:?} names no commit in the list's repository", clean(r)),
-                        ))
-                    }
-                    _ => Err(Refused(
-                        "git_failed",
-                        format!("git {sub} could not read the list's repository"),
-                    )),
+                    Some(r) if unknown.iter().any(|u| said.to_ascii_lowercase().contains(u)) => Err(Refused("no_revision", format!("{:?} names no commit in the list's repository", clean(r)))),
+                    _ => Err(Refused("git_failed", format!("git {sub} could not read the list's repository"))),
                 }
             }
         }
@@ -967,23 +687,15 @@ impl GitView {
 
     /// `git <sub> <args>`: its exit code, stdout and what it said on stderr,
     /// stopped after `GIT_TIME`.
-    fn run<A: AsRef<std::ffi::OsStr>>(
-        &self,
-        sub: &str,
-        args: &[A],
-    ) -> Result<(i32, Vec<u8>, String), Refused> {
+    fn run<A: AsRef<std::ffi::OsStr>>(&self, sub: &str, args: &[A]) -> Result<(i32, Vec<u8>, String), Refused> {
         let errors = self.dir.join("stderr");
-        let failed =
-            |e: std::io::Error| Refused("host_failed", format!("git could not run here: {e}"));
+        let failed = |e: std::io::Error| Refused("host_failed", format!("git could not run here: {e}"));
         let err_file = std::fs::File::create(&errors).map_err(failed)?;
         // Through the one place gruntas makes a git process (hooks and
         // fsmonitor off there too), its environment then cleared here.
         let mut c = gruntas_api::git::command(&self.worktree).map_err(failed)?;
         c.env_clear()
-            .env(
-                "PATH",
-                std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-            )
+            .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
             .env("HOME", &self.dir)
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.worktree)
@@ -997,19 +709,8 @@ impl GitView {
             .env("LC_ALL", "C")
             // check-ignore takes paths, not pathspecs, and refuses this;
             // what it is given starts `./`, which no magic does.
-            .env(
-                "GIT_LITERAL_PATHSPECS",
-                if sub == "check-ignore" { "0" } else { "1" },
-            )
-            .args([
-                "--no-pager",
-                "--no-replace-objects",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                sub,
-            ])
+            .env("GIT_LITERAL_PATHSPECS", if sub == "check-ignore" { "0" } else { "1" })
+            .args(["--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", sub])
             .args(args)
             .current_dir(&self.worktree)
             .stdin(Stdio::null())
@@ -1020,11 +721,7 @@ impl GitView {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
-            let fds: Vec<libc::c_int> = self
-                .held
-                .iter()
-                .map(std::os::fd::AsRawFd::as_raw_fd)
-                .collect();
+            let fds: Vec<libc::c_int> = self.held.iter().map(std::os::fd::AsRawFd::as_raw_fd).collect();
             // SAFETY: only fcntl(2), async-signal-safe, between fork and
             // exec, on descriptors this process holds open.
             unsafe {
@@ -1050,10 +747,7 @@ impl GitView {
             }
         });
         let mut out = Vec::new();
-        let read = child
-            .stdout
-            .take()
-            .map(|s| s.take(MAX_REPO_READ as u64 * 2 + 1).read_to_end(&mut out));
+        let read = child.stdout.take().map(|s| s.take(MAX_REPO_READ as u64 * 2 + 1).read_to_end(&mut out));
         let over = out.len() > MAX_REPO_READ * 2;
         if over {
             let _ = child.kill();
@@ -1062,38 +756,22 @@ impl GitView {
         let _ = watch.join();
         let status = child.wait().map_err(failed)?;
         if over {
-            return Err(Refused::limit(format!(
-                "git {sub}'s output is over the {} KB a read answers: name a narrower path or range",
-                MAX_REPO_READ / 1024
-            )));
+            return Err(Refused::limit(format!("git {sub}'s output is over the {} KB a read answers: name a narrower path or range", MAX_REPO_READ / 1024)));
         }
         read.transpose().map_err(failed)?;
         let mut said = Vec::new();
         let _ = std::fs::File::open(&errors).and_then(|f| f.take(64 * 1024).read_to_end(&mut said));
-        Ok((
-            status.code().unwrap_or(-1),
-            out,
-            String::from_utf8_lossy(&said).into_owned(),
-        ))
+        Ok((status.code().unwrap_or(-1), out, String::from_utf8_lossy(&said).into_owned()))
     }
 
     /// Whether git ignores `path`, which has no symlink in it (a tracked
     /// file is not ignored). One git can't judge (inside a submodule) is
     /// not read.
     fn ignored(&self, path: &str) -> Result<bool, Refused> {
-        match self
-            .run(
-                "check-ignore",
-                &["-q".to_string(), "--".into(), format!("./{path}")],
-            )?
-            .0
-        {
+        match self.run("check-ignore", &["-q".to_string(), "--".into(), format!("./{path}")])?.0 {
             0 => Ok(true),
             1 => Ok(false),
-            _ => Err(Refused::limit(format!(
-                "git can't say whether {:?} is ignored (inside a submodule?), so it is not read",
-                clean(path)
-            ))),
+            _ => Err(Refused::limit(format!("git can't say whether {:?} is ignored (inside a submodule?), so it is not read", clean(path)))),
         }
     }
 }
@@ -1106,52 +784,22 @@ impl Drop for GitView {
 
 /// The refs under the open directory `from` copied to `to`: directories
 /// and plain files only, each ref at most 4 KB, `budget` refs in all.
-fn copy_refs(
-    from: &std::fs::File,
-    to: &Path,
-    budget: &mut usize,
-    depth: usize,
-) -> Result<(), Refused> {
-    let odd = |e: std::io::Error| {
-        Refused(
-            UNAVAILABLE,
-            format!("the list's repository has refs this machine does not read: {e}"),
-        )
-    };
-    std::fs::create_dir(to).map_err(|e| {
-        Refused(
-            "host_failed",
-            format!("this machine could not prepare the read: {e}"),
-        )
-    })?;
+fn copy_refs(from: &std::fs::File, to: &Path, budget: &mut usize, depth: usize) -> Result<(), Refused> {
+    let odd = |e: std::io::Error| Refused(UNAVAILABLE, format!("the list's repository has refs this machine does not read: {e}"));
+    std::fs::create_dir(to).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
     if depth > 16 {
         return Ok(());
     }
     for (name, kind) in entries(from).map_err(odd)? {
         if *budget == 0 {
-            return Err(Refused(
-                UNAVAILABLE,
-                format!(
-                    "the list's repository has over {REFS_MOST} refs: it needs `git pack-refs`"
-                ),
-            ));
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {REFS_MOST} refs: it needs `git pack-refs`")));
         }
         match kind {
-            Kind::Dir => copy_refs(
-                &open_at(from, &name, DIR).map_err(odd)?,
-                &to.join(&name),
-                budget,
-                depth + 1,
-            )?,
+            Kind::Dir => copy_refs(&open_at(from, &name, DIR).map_err(odd)?, &to.join(&name), budget, depth + 1)?,
             Kind::File => {
                 *budget -= 1;
                 if let Some(bytes) = read_at(from, &name.to_string_lossy(), 4096).map_err(odd)? {
-                    std::fs::write(to.join(&name), bytes).map_err(|e| {
-                        Refused(
-                            "host_failed",
-                            format!("this machine could not prepare the read: {e}"),
-                        )
-                    })?;
+                    std::fs::write(to.join(&name), bytes).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
                 }
             }
             Kind::Other => {}
@@ -1167,12 +815,7 @@ fn copy_refs(
 /// worktree back, as `git worktree add` writes it: a `.git` file pointing
 /// at another repository is not followed.
 fn git_dirs(worktree: &Path) -> Result<(PathBuf, PathBuf), Refused> {
-    let gone = || {
-        Refused(
-            UNAVAILABLE,
-            "the list's worktree is no longer a git worktree this machine reads".into(),
-        )
-    };
+    let gone = || Refused(UNAVAILABLE, "the list's worktree is no longer a git worktree this machine reads".into());
     let dot = worktree.join(".git");
     let meta = std::fs::symlink_metadata(&dot).map_err(|_| gone())?;
     let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
@@ -1183,22 +826,10 @@ fn git_dirs(worktree: &Path) -> Result<(PathBuf, PathBuf), Refused> {
         let text = String::from_utf8_lossy(&text).to_string();
         let to = text.trim().strip_prefix("gitdir:").ok_or_else(gone)?.trim();
         let git_dir = worktree.join(to).canonicalize().map_err(|_| gone())?;
-        let commondir = git_file(&git_dir.join("commondir"), 4096)
-            .ok()
-            .flatten()
-            .ok_or_else(gone)?;
-        let common = git_dir
-            .join(String::from_utf8_lossy(&commondir).trim())
-            .canonicalize()
-            .map_err(|_| gone())?;
-        let back = git_file(&git_dir.join("gitdir"), 4096)
-            .ok()
-            .flatten()
-            .ok_or_else(gone)?;
-        let back = git_dir
-            .join(String::from_utf8_lossy(&back).trim())
-            .canonicalize()
-            .map_err(|_| gone())?;
+        let commondir = git_file(&git_dir.join("commondir"), 4096).ok().flatten().ok_or_else(gone)?;
+        let common = git_dir.join(String::from_utf8_lossy(&commondir).trim()).canonicalize().map_err(|_| gone())?;
+        let back = git_file(&git_dir.join("gitdir"), 4096).ok().flatten().ok_or_else(gone)?;
+        let back = git_dir.join(String::from_utf8_lossy(&back).trim()).canonicalize().map_err(|_| gone())?;
         if git_dir.parent() != Some(common.join("worktrees").as_path()) || back != dot {
             return Err(gone());
         }
@@ -1206,8 +837,7 @@ fn git_dirs(worktree: &Path) -> Result<(PathBuf, PathBuf), Refused> {
     } else {
         return Err(gone());
     };
-    if !real_dir(&git_dir) || !real_dir(&common.join("objects")) || !real_dir(&common.join("refs"))
-    {
+    if !real_dir(&git_dir) || !real_dir(&common.join("objects")) || !real_dir(&common.join("refs")) {
         return Err(gone());
     }
     Ok((git_dir, common))
@@ -1220,12 +850,8 @@ fn private_dir() -> std::io::Result<PathBuf> {
     let mut last = None;
     for _ in 0..8 {
         let mut b = [0u8; 8];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b)
-            .map_err(|_| std::io::Error::other("the operating system gave no random bytes"))?;
-        let dir = base.join(format!(
-            "gruntas-repo-read-{}",
-            b.iter().map(|x| format!("{x:02x}")).collect::<String>()
-        ));
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).map_err(|_| std::io::Error::other("the operating system gave no random bytes"))?;
+        let dir = base.join(format!("gruntas-repo-read-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) => last = Some(e),
@@ -1249,10 +875,7 @@ struct Asked {
 
 /// How the daemon asks a list's owning machine (`machine`, when the run
 /// named it) a host command, and its answer as that machine sealed it.
-pub type Ask<'a> = dyn Fn(Option<String>, HostCommand) -> BoxFuture<'static, Result<HostAnswer, String>>
-    + Send
-    + Sync
-    + 'a;
+pub type Ask<'a> = dyn Fn(Option<String>, HostCommand) -> BoxFuture<'static, Result<HostAnswer, String>> + Send + Sync + 'a;
 
 /// The daemon's side of `assistant_repository`: the run's read sent as a
 /// `repoRead` to the list's owning machine, its answer (already redacted
@@ -1264,31 +887,17 @@ pub struct Repository<'a> {
 impl Repository<'_> {
     async fn read(&self, arguments: &Value) -> Result<Value, String> {
         let a: Asked = serde_json::from_value(arguments.clone()).map_err(|e| format!("{} takes project, list and what (file with path; log or diff with revisions and paths): {e}", tool::REPOSITORY))?;
-        let command = HostCommand::RepoRead(RepoReadRequest {
-            project: a.project,
-            list: a.list,
-            read: a.read,
-        });
+        let command = HostCommand::RepoRead(RepoReadRequest { project: a.project, list: a.list, read: a.read });
         match (self.ask)(a.machine, command).await? {
             HostAnswer::Repository(t) => Ok(json!({"text": t.text})),
             HostAnswer::Refused { code, message } => Err(format!("{code}: {message}")),
-            other => Err(format!(
-                "the owning machine answered something else: {}",
-                clean(&format!("{other:?}"))
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
-            )),
+            other => Err(format!("the owning machine answered something else: {}", clean(&format!("{other:?}")).chars().take(200).collect::<String>())),
         }
     }
 }
 
 impl Tools for Repository<'_> {
-    fn call<'a>(
-        &'a self,
-        name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
+    fn call<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             match name {
                 tool::REPOSITORY => self.read(arguments).await,
@@ -1304,68 +913,20 @@ mod tests {
 
     #[test]
     fn each_secret_shape_and_its_near_misses() {
-        for s in [
-            ".env",
-            ".ENV",
-            ".env.local",
-            "cert.pem",
-            "tls.key",
-            "id_rsa",
-            "id_ed25519.pub",
-            "a.p12",
-            "b.pfx",
-            "credentials",
-            "credentials.json",
-            "my_secret.txt",
-            "SECRETS",
-            ".npmrc",
-            ".pypirc",
-            ".netrc",
-        ] {
+        for s in [".env", ".ENV", ".env.local", "cert.pem", "tls.key", "id_rsa", "id_ed25519.pub", "a.p12", "b.pfx", "credentials", "credentials.json", "my_secret.txt", "SECRETS", ".npmrc", ".pypirc", ".netrc"] {
             assert!(secret_shaped(s), "{s}");
         }
-        for s in [
-            "env",
-            ".envrc",
-            "keyboard.rs",
-            "pem.rs",
-            "ids.rs",
-            "creds",
-            "npmrc",
-            "README.md",
-        ] {
+        for s in ["env", ".envrc", "keyboard.rs", "pem.rs", "ids.rs", "creds", "npmrc", "README.md"] {
             assert!(!secret_shaped(s), "{s}");
         }
     }
 
     #[test]
     fn revisions_take_names_and_ranges_only() {
-        for ok in [
-            "HEAD",
-            "main",
-            "origin/main",
-            "main..HEAD",
-            "a1b2c3d",
-            "v1.2.0...HEAD~3",
-            "HEAD^",
-            "HEAD~12",
-        ] {
+        for ok in ["HEAD", "main", "origin/main", "main..HEAD", "a1b2c3d", "v1.2.0...HEAD~3", "HEAD^", "HEAD~12"] {
             assert_eq!(revisions_refused(ok), Ok(()), "{ok}");
         }
-        for bad in [
-            "-p",
-            "--output=/tmp/x",
-            "main..--all",
-            "HEAD@{1}",
-            "HEAD:src/lib.rs",
-            "a b",
-            "..",
-            "a..b..c",
-            "main.lock",
-            ":/fix",
-            "HEAD~x",
-            "/etc",
-        ] {
+        for bad in ["-p", "--output=/tmp/x", "main..--all", "HEAD@{1}", "HEAD:src/lib.rs", "a b", "..", "a..b..c", "main.lock", ":/fix", "HEAD~x", "/etc"] {
             assert!(revisions_refused(bad).is_err(), "{bad}");
         }
     }
@@ -1375,17 +936,7 @@ mod tests {
         for ok in ["src/lib.rs", "./README.md", "a/b/c"] {
             assert_eq!(path_refused(ok), Ok(()), "{ok}");
         }
-        for bad in [
-            "-rf",
-            "../x",
-            "/etc/passwd",
-            "a/../../b",
-            ".git/config",
-            "sub/.GIT/HEAD",
-            "config/.env",
-            "keys/secrets/a.txt",
-            "deploy/id_rsa",
-        ] {
+        for bad in ["-rf", "../x", "/etc/passwd", "a/../../b", ".git/config", "sub/.GIT/HEAD", "config/.env", "keys/secrets/a.txt", "deploy/id_rsa"] {
             assert_eq!(path_refused(bad).unwrap_err().0, REPO_LIMIT, "{bad}");
         }
     }

@@ -3,31 +3,20 @@
 //! and taking it off again. A model provider is not signed in to here but
 //! connected, with `gruntas connect`.
 
-use super::Ctx;
 use super::agent::new_client;
 use super::workspace::resolve_workspace;
+use super::Ctx;
 use crate::output::{self, Authorization, Login};
 use gruntas_api::creds::{self, Identity};
-use gruntas_api::login::{LoginPoll, Next, browsable_url};
-use gruntas_api::{CliAuthorization, Client, Error, fail};
+use gruntas_api::login::{browsable_url, LoginPoll, Next};
+use gruntas_api::{fail, CliAuthorization, Client, Error};
 use serde_json::json;
 use std::time::Instant;
 
 /// Words that name a model provider, or an instance of one, rather than
 /// anything `login` takes: somebody who types them wants `gruntas connect`.
-const PROVIDER_WORDS: &[&str] = &[
-    "anthropic",
-    "claude",
-    "openai",
-    "chatgpt",
-    "codex",
-    "gpt",
-    "xai",
-    "grok",
-    "supergrok",
-    "openrouter",
-    "openai-compatible",
-];
+const PROVIDER_WORDS: &[&str] =
+    &["anthropic", "claude", "openai", "chatgpt", "codex", "gpt", "xai", "grok", "supergrok", "openrouter", "openai-compatible"];
 
 /// Where a model provider is connected, in the words of an error that
 /// points there: the vendor and method a word means, in the one form every
@@ -45,10 +34,7 @@ fn connect_hint(word: &str) -> String {
             p => p,
         };
         let cmd = match connect::by_provider(&prefix, false) {
-            Some(m) => connect::connect_command(
-                &format!("{prefix}:{}", &word[word.find(':').unwrap_or(0) + 1..]),
-                m.kind,
-            ),
+            Some(m) => connect::connect_command(&format!("{prefix}:{}", &word[word.find(':').unwrap_or(0) + 1..]), m.kind),
             None => format!("gruntas connect {word}"),
         };
         return format!("to connect a model provider, run `{cmd}`");
@@ -78,32 +64,18 @@ pub(crate) fn login(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             ));
         }
         let word = first.trim().to_ascii_lowercase();
-        if PROVIDER_WORDS.contains(&word.as_str())
-            || PROVIDER_WORDS
-                .iter()
-                .any(|p| word.starts_with(&format!("{p}:")))
-        {
+        if PROVIDER_WORDS.contains(&word.as_str()) || PROVIDER_WORDS.iter().any(|p| word.starts_with(&format!("{p}:"))) {
             return Err(fail(
                 "unexpected_argument",
-                format!(
-                    "`login` is your gruntas account and takes no provider — {}",
-                    connect_hint(first.trim())
-                ),
+                format!("`login` is your gruntas account and takes no provider — {}", connect_hint(first.trim())),
             ));
         }
         return Err(fail(
             "unexpected_argument",
-            format!(
-                "`gruntas login` takes no arguments, and got `{}` — the key goes behind --token",
-                args[..args.len().min(2)].join(" ")
-            ),
+            format!("`gruntas login` takes no arguments, and got `{}` — the key goes behind --token", args[..args.len().min(2)].join(" ")),
         ));
     }
-    if ctx.f.token.is_empty() {
-        login_in_browser(ctx)
-    } else {
-        login_with_token(ctx)
-    }
+    if ctx.f.token.is_empty() { login_in_browser(ctx) } else { login_with_token(ctx) }
 }
 
 /// Stores a key once the registry has had the chance to reject it. A
@@ -112,8 +84,7 @@ pub(crate) fn login(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// about the key.
 fn login_with_token(ctx: &mut Ctx) -> Result<(), Error> {
     let token = ctx.f.token.clone();
-    let verified =
-        Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token).verify_key();
+    let verified = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token).verify_key();
     if let Err(e) = &verified
         && (e.status == 401 || e.status == 403)
     {
@@ -129,19 +100,10 @@ fn login_with_token(ctx: &mut Ctx) -> Result<(), Error> {
         workspace: k.workspace.clone(),
         workspace_name: k.workspace_name.clone(),
     });
-    let path = creds::save_credentials(&token, id.as_ref().unwrap_or(&Identity::default()))
-        .map_err(|e| {
-            fail(
-                "credentials_unwritable",
-                format!("could not write {}: {}", creds::credentials_text(), e.fix()),
-            )
-        })?;
-    let mut result = Login {
-        path,
-        confirmed: verified.is_ok(),
-        shadowed: !ctx.env("GRUNTAS_TOKEN").is_empty(),
-        ..Login::default()
-    };
+    let path = creds::save_credentials(&token, id.as_ref().unwrap_or(&Identity::default())).map_err(|e| {
+        fail("credentials_unwritable", format!("could not write {}: {}", creds::credentials_text(), e.fix()))
+    })?;
+    let mut result = Login { path, confirmed: verified.is_ok(), shadowed: !ctx.env("GRUNTAS_TOKEN").is_empty(), ..Login::default() };
     match &verified {
         Ok(k) => (result.key_id, result.workspace) = (k.key_id.clone(), k.workspace.clone()),
         Err(e) if e.status != 0 => result.reason = format!("{} (HTTP {})", e.code(), e.status),
@@ -174,10 +136,7 @@ fn login_in_browser(ctx: &mut Ctx) -> Result<(), Error> {
 /// saying what it is for. Returns the key itself beside what was
 /// stored, so a caller acts with the key just minted even where
 /// GRUNTAS_TOKEN would shadow it.
-pub(super) fn browser_login(
-    ctx: &mut Ctx,
-    action: gruntas_api::LoginAction,
-) -> Result<(String, Login), Error> {
+pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> Result<(String, Login), Error> {
     if in_ci(ctx) && !ctx.f.no_browser {
         return Err(fail(
             "no_one_to_approve",
@@ -204,15 +163,7 @@ pub(super) fn browser_login(
     // stderr: the code and the page are what a person needs during the
     // command, while stdout stays the one document a program parses.
     let colour = output::colour_for(ctx.io.err_tty, ctx.io.env);
-    let notice = output::authorizing(
-        &Authorization {
-            code: auth.code.clone(),
-            page,
-            opened,
-        },
-        ctx.format,
-        colour,
-    );
+    let notice = output::authorizing(&Authorization { code: auth.code.clone(), page, opened }, ctx.format, colour);
     let _ = write!(ctx.io.stderr, "{notice}");
 
     let granted = await_authorization(&client, &auth)?;
@@ -238,21 +189,14 @@ pub(super) fn browser_login(
         workspace: granted.workspace,
         confirmed,
         shadowed: !ctx.env("GRUNTAS_TOKEN").is_empty(),
-        reason: if confirmed {
-            String::new()
-        } else {
-            "the registry approved it without naming the key or its workspace".into()
-        },
+        reason: if confirmed { String::new() } else { "the registry approved it without naming the key or its workspace".into() },
     };
     Ok((granted.token, result))
 }
 
 /// Polls until somebody answers or the window closes, at the pace and on
 /// the terms `LoginPoll` keeps; here is only the sleeping and the reading.
-fn await_authorization(
-    client: &Client,
-    auth: &CliAuthorization,
-) -> Result<CliAuthorization, Error> {
+fn await_authorization(client: &Client, auth: &CliAuthorization) -> Result<CliAuthorization, Error> {
     let mut poll = LoginPoll::new(auth, Instant::now(), jiff::Timestamp::now());
     loop {
         match poll.next(Instant::now()) {
@@ -270,11 +214,7 @@ fn await_authorization(
 /// Nowhere to open a browser: over SSH, on CI, or on a unix session with no
 /// display server.
 pub(super) fn headless(ctx: &Ctx) -> bool {
-    if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-        .iter()
-        .any(|k| !ctx.env(k).is_empty())
-        || in_ci(ctx)
-    {
+    if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|k| !ctx.env(k).is_empty()) || in_ci(ctx) {
         return true;
     }
     if cfg!(any(target_os = "macos", windows)) {
@@ -319,10 +259,7 @@ pub(crate) fn token(ctx: &mut Ctx) -> Result<(), Error> {
         env_token
     };
     if token.is_empty() {
-        return Err(fail(
-            "not_authenticated",
-            "run `gruntas login --token krowk_sk_...`, or upload anonymously",
-        ));
+        return Err(fail("not_authenticated", "run `gruntas login --token krowk_sk_...`, or upload anonymously"));
     }
     let _ = writeln!(ctx.io.stdout, "{token}");
     Ok(())
@@ -338,40 +275,24 @@ pub(crate) fn logout(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // take cannot be shown again.
     if let Some(first) = args.first() {
         let word = first.trim().to_ascii_lowercase();
-        let fix = if PROVIDER_WORDS.contains(&word.as_str())
-            || PROVIDER_WORDS
-                .iter()
-                .any(|p| word.starts_with(&format!("{p}:")))
-        {
+        let fix = if PROVIDER_WORDS.contains(&word.as_str()) || PROVIDER_WORDS.iter().any(|p| word.starts_with(&format!("{p}:"))) {
             if cfg!(feature = "harness") {
-                format!(
-                    "`logout` is your gruntas account and takes no provider — to disconnect a model provider, run `gruntas disconnect {}`",
-                    first.trim()
-                )
+                format!("`logout` is your gruntas account and takes no provider — to disconnect a model provider, run `gruntas disconnect {}`", first.trim())
             } else {
                 "`logout` is your gruntas account and takes no provider — model providers are disconnected in the full build (a release, or `--features harness`), with its disconnect command".into()
             }
         } else {
-            format!(
-                "`gruntas logout` takes no arguments, and got `{}` — nothing was removed",
-                args[..args.len().min(2)].join(" ")
-            )
+            format!("`gruntas logout` takes no arguments, and got `{}` — nothing was removed", args[..args.len().min(2)].join(" "))
         };
         return Err(fail("unexpected_argument", fix));
     }
     let (ws, _) = resolve_workspace(ctx)?;
     let gone = creds::forget_credentials(&ws).map_err(|e| {
-        fail(
-            "credentials_unwritable",
-            format!("could not write {}: {}", creds::credentials_text(), e.fix()),
-        )
+        fail("credentials_unwritable", format!("could not write {}: {}", creds::credentials_text(), e.fix()))
     })?;
     let path = creds::credentials_text();
     let shadowed = !ctx.env("GRUNTAS_TOKEN").is_empty();
-    let left: Vec<String> = creds::stored_workspaces()
-        .into_iter()
-        .map(|k| k.name)
-        .collect();
+    let left: Vec<String> = creds::stored_workspaces().into_iter().map(|k| k.name).collect();
     if ctx.format != crate::output::Format::Human {
         let data = json!({
             "removed": gone.is_some(),
@@ -381,37 +302,18 @@ pub(crate) fn logout(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             "stored": left,
             "shadowed_by_env": shadowed,
         });
-        let rendered = if ctx.f.quiet {
-            output::encode(&data)
-        } else {
-            output::encode(
-                &json!({ "ok": true, "data": data, "summary": if gone.is_some() { "logged out" } else { "no key was stored" } }),
-            )
-        };
+        let rendered = if ctx.f.quiet { output::encode(&data) } else { output::encode(&json!({ "ok": true, "data": data, "summary": if gone.is_some() { "logged out" } else { "no key was stored" } })) };
         return ctx.emit(&rendered);
     }
     let mut lines = match &gone {
         Some((name, id)) => {
-            let key = if id.key_id.is_empty() {
-                "its key".to_string()
-            } else {
-                format!("key {}", id.key_id)
-            };
-            vec![
-                format!("logged out of {name}: {key} is removed from {path}"),
-                "  the key itself still works until it is revoked in the dashboard".to_string(),
-            ]
+            let key = if id.key_id.is_empty() { "its key".to_string() } else { format!("key {}", id.key_id) };
+            vec![format!("logged out of {name}: {key} is removed from {path}"), "  the key itself still works until it is revoked in the dashboard".to_string()]
         }
-        None => vec![
-            "no key is stored for the workspace that resolves here — nothing to log out of"
-                .to_string(),
-        ],
+        None => vec!["no key is stored for the workspace that resolves here — nothing to log out of".to_string()],
     };
     if !left.is_empty() && gone.is_some() {
-        lines.push(format!(
-            "  still stored: {} — `gruntas workspaces use <name>` makes one the default",
-            left.join(", ")
-        ));
+        lines.push(format!("  still stored: {} — `gruntas workspaces use <name>` makes one the default", left.join(", ")));
     }
     if shadowed {
         lines.push("  ! GRUNTAS_TOKEN is set and still wins — unset it too".into());
@@ -424,20 +326,13 @@ pub(crate) fn logout(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(crate) fn verify(ctx: &mut Ctx) -> Result<(), Error> {
     let client = new_client(ctx)?;
     if !client.authenticated() {
-        return Err(fail(
-            "not_authenticated",
-            "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously",
-        ));
+        return Err(fail("not_authenticated", "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously"));
     }
     let key = client.verify_key()?;
     if ctx.env("GRUNTAS_TOKEN").is_empty() {
         let _ = creds::adopt_identity(
             &client.token,
-            &Identity {
-                key_id: key.key_id.clone(),
-                workspace: key.workspace.clone(),
-                workspace_name: key.workspace_name.clone(),
-            },
+            &Identity { key_id: key.key_id.clone(), workspace: key.workspace.clone(), workspace_name: key.workspace_name.clone() },
         );
     }
     let rendered = output::key(&key, ctx.format, ctx.f.quiet, ctx.colour);

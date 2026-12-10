@@ -19,9 +19,7 @@ pub const AGENT_SLOTS: &str = "agent-slots";
 /// the cores alone when the memory cannot be read.
 pub fn max_host() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let memory = memory_bytes().map_or(usize::MAX, |b| {
-        usize::try_from(b / (1 << 30)).unwrap_or(usize::MAX)
-    });
+    let memory = memory_bytes().map_or(usize::MAX, |b| usize::try_from(b / (1 << 30)).unwrap_or(usize::MAX));
     (cores * 2).min(memory.saturating_mul(2)).clamp(4, 64)
 }
 
@@ -29,12 +27,7 @@ pub fn max_host() -> usize {
 #[cfg(unix)]
 fn memory_bytes() -> Option<u64> {
     // SAFETY: sysconf has no preconditions; -1 is its failure.
-    let (pages, size) = unsafe {
-        (
-            libc::sysconf(libc::_SC_PHYS_PAGES),
-            libc::sysconf(libc::_SC_PAGESIZE),
-        )
-    };
+    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
     (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
 }
 
@@ -58,17 +51,7 @@ fn memory_bytes() -> Option<u64> {
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     }
-    let mut status = MemoryStatusEx {
-        length: std::mem::size_of::<MemoryStatusEx>() as u32,
-        load: 0,
-        total_phys: 0,
-        avail_phys: 0,
-        total_page_file: 0,
-        avail_page_file: 0,
-        total_virtual: 0,
-        avail_virtual: 0,
-        avail_extended_virtual: 0,
-    };
+    let mut status = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, load: 0, total_phys: 0, avail_phys: 0, total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0 };
     // SAFETY: `status` is a MEMORYSTATUSEX with its length set, as the call asks.
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.total_phys)
 }
@@ -107,26 +90,14 @@ pub(crate) struct ChildWatch {
 
 impl ChildWatch {
     pub fn new(session_id: &str) -> ChildWatch {
-        ChildWatch {
-            session_id: session_id.into(),
-            named: HashMap::new(),
-            tools: Vec::new(),
-            waiting: Vec::new(),
-            asked: HashMap::new(),
-            last_event_ms: gruntas_store::now_ms(),
-            tokens: 0,
-            at_call: false,
-        }
+        ChildWatch { session_id: session_id.into(), named: HashMap::new(), tools: Vec::new(), waiting: Vec::new(), asked: HashMap::new(), last_event_ms: gruntas_store::now_ms(), tokens: 0, at_call: false }
     }
 
     /// The watch of a backend's agent (R-SUB-7), whose items come whole:
     /// a tool runs from its call, the only moment before its result, and
     /// its tokens are the backend's count (`EngineEvent::Progress`).
     pub fn backend(session_id: &str) -> ChildWatch {
-        ChildWatch {
-            at_call: true,
-            ..ChildWatch::new(session_id)
-        }
+        ChildWatch { at_call: true, ..ChildWatch::new(session_id) }
     }
 
     /// The tokens its frames say it has used.
@@ -141,58 +112,27 @@ impl ChildWatch {
     pub fn note(&mut self, ev: &EngineEvent, now: i64) -> bool {
         self.last_event_ms = now;
         match ev {
-            EngineEvent::ItemCompleted {
-                item: Item::ToolCall { call_id, name, .. },
-                ..
-            } if self.at_call => {
-                self.tools.push((
-                    call_id.clone(),
-                    ChildTool {
-                        name: name.clone(),
-                        started_ms: now,
-                    },
-                ));
+            EngineEvent::ItemCompleted { item: Item::ToolCall { call_id, name, .. }, .. } if self.at_call => {
+                self.tools.push((call_id.clone(), ChildTool { name: name.clone(), started_ms: now }));
                 true
             }
-            EngineEvent::ItemCompleted {
-                item: Item::ToolCall { call_id, name, .. },
-                ..
-            } => {
+            EngineEvent::ItemCompleted { item: Item::ToolCall { call_id, name, .. }, .. } => {
                 self.named.insert(call_id.clone(), name.clone());
                 false
             }
-            EngineEvent::ItemStarted {
-                kind: ItemKind::ToolResult { .. },
-                ..
-            } if self.at_call => false,
-            EngineEvent::ItemStarted {
-                kind: ItemKind::ToolResult { call_id },
-                ..
-            } => {
+            EngineEvent::ItemStarted { kind: ItemKind::ToolResult { .. }, .. } if self.at_call => false,
+            EngineEvent::ItemStarted { kind: ItemKind::ToolResult { call_id }, .. } => {
                 let name = self.named.remove(call_id).unwrap_or_default();
-                self.tools.push((
-                    call_id.clone(),
-                    ChildTool {
-                        name,
-                        started_ms: now,
-                    },
-                ));
+                self.tools.push((call_id.clone(), ChildTool { name, started_ms: now }));
                 true
             }
-            EngineEvent::ItemCompleted {
-                item: Item::ToolResult { call_id, .. },
-                ..
-            } => {
+            EngineEvent::ItemCompleted { item: Item::ToolResult { call_id, .. }, .. } => {
                 let before = self.tools.len();
                 self.tools.retain(|(c, _)| c != call_id);
                 self.tools.len() != before
             }
             EngineEvent::Approval(r) => {
-                let what = if r.questions.is_empty() {
-                    Waiting::Approval
-                } else {
-                    Waiting::Question
-                };
+                let what = if r.questions.is_empty() { Waiting::Approval } else { Waiting::Question };
                 self.waiting.push((r.request_id.clone(), what));
                 true
             }
@@ -213,10 +153,7 @@ impl ChildWatch {
                 }
                 answered
             }
-            EngineEvent::AskedFor {
-                request_id,
-                call_id,
-            } => {
+            EngineEvent::AskedFor { request_id, call_id } => {
                 self.asked.insert(request_id.clone(), call_id.clone());
                 false
             }
@@ -241,11 +178,7 @@ impl ChildWatch {
         LiveEvent::SubagentStatus {
             session_id: self.session_id.clone(),
             status,
-            tool: self
-                .tools
-                .first()
-                .filter(|_| running && self.waiting.is_empty())
-                .map(|(_, t)| t.clone()),
+            tool: self.tools.first().filter(|_| running && self.waiting.is_empty()).map(|(_, t)| t.clone()),
             last_event_ms: self.last_event_ms,
             waiting: self.waiting.first().filter(|_| running).map(|(_, w)| *w),
             tokens: self.tokens,
@@ -265,153 +198,40 @@ mod tests {
     fn r_sub_9_a_backend_agents_tool_runs_from_its_call_and_its_tokens_are_the_backends_count() {
         use crate::protocol::{ApprovalDecision, ApprovalRequest};
         let mut w = ChildWatch::backend("k");
-        let call = Item::ToolCall {
-            call_id: "c1".into(),
-            name: "Bash".into(),
-            input: serde_json::json!({}),
-        };
-        let result = Item::ToolResult {
-            call_id: "c1".into(),
-            output: "ok".into(),
-            is_error: false,
-            images: Vec::new(),
-        };
+        let call = Item::ToolCall { call_id: "c1".into(), name: "Bash".into(), input: serde_json::json!({}) };
+        let result = Item::ToolResult { call_id: "c1".into(), output: "ok".into(), is_error: false, images: Vec::new() };
         let frame = |w: &ChildWatch| match w.frame(ChildState::Running) {
-            LiveEvent::SubagentStatus {
-                tool,
-                waiting,
-                tokens,
-                ..
-            } => (tool.map(|t| (t.name, t.started_ms)), waiting, tokens),
+            LiveEvent::SubagentStatus { tool, waiting, tokens, .. } => (tool.map(|t| (t.name, t.started_ms)), waiting, tokens),
             other => panic!("{other:?}"),
         };
         assert!(w.note(&EngineEvent::Progress { tokens: 1200 }, 1));
-        assert!(w.note(
-            &EngineEvent::ItemCompleted {
-                item_id: "i1".into(),
-                item: call
-            },
-            2
-        ));
-        assert_eq!(
-            frame(&w),
-            (Some(("Bash".into(), 2)), None, 1200),
-            "running from its call"
-        );
-        let req = ApprovalRequest {
-            session_id: "k".into(),
-            turn_id: "t".into(),
-            request_id: "r1".into(),
-            tool: "Bash".into(),
-            input: serde_json::json!({}),
-            summary: "Bash `sleep 30`".into(),
-            reason: "x".into(),
-            remember: Vec::new(),
-            questions: Vec::new(),
-        };
+        assert!(w.note(&EngineEvent::ItemCompleted { item_id: "i1".into(), item: call }, 2));
+        assert_eq!(frame(&w), (Some(("Bash".into(), 2)), None, 1200), "running from its call");
+        let req = ApprovalRequest { session_id: "k".into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::json!({}), summary: "Bash `sleep 30`".into(), reason: "x".into(), remember: Vec::new(), questions: Vec::new() };
         assert!(w.note(&EngineEvent::Approval(req), 3));
-        assert_eq!(
-            frame(&w),
-            (None, Some(Waiting::Approval), 1200),
-            "waiting, in no call yet"
-        );
-        assert!(w.note(
-            &EngineEvent::ApprovalResolved {
-                request_id: "r1".into(),
-                decision: ApprovalDecision::Allow
-            },
-            9
-        ));
-        assert_eq!(
-            frame(&w),
-            (Some(("Bash".into(), 9)), None, 1200),
-            "its clock starts at the answer"
-        );
-        assert!(
-            !w.note(&EngineEvent::Progress { tokens: 1100 }, 10),
-            "a count never goes down"
-        );
+        assert_eq!(frame(&w), (None, Some(Waiting::Approval), 1200), "waiting, in no call yet");
+        assert!(w.note(&EngineEvent::ApprovalResolved { request_id: "r1".into(), decision: ApprovalDecision::Allow }, 9));
+        assert_eq!(frame(&w), (Some(("Bash".into(), 9)), None, 1200), "its clock starts at the answer");
+        assert!(!w.note(&EngineEvent::Progress { tokens: 1100 }, 10), "a count never goes down");
         assert!(w.note(&EngineEvent::Progress { tokens: 1300 }, 11));
-        assert!(
-            !w.note(
-                &EngineEvent::ItemStarted {
-                    item_id: "i2".into(),
-                    kind: ItemKind::ToolResult {
-                        call_id: "c1".into()
-                    }
-                },
-                20
-            ),
-            "its result's start ends nothing"
-        );
-        assert!(w.note(
-            &EngineEvent::ItemCompleted {
-                item_id: "i2".into(),
-                item: result
-            },
-            20
-        ));
+        assert!(!w.note(&EngineEvent::ItemStarted { item_id: "i2".into(), kind: ItemKind::ToolResult { call_id: "c1".into() } }, 20), "its result's start ends nothing");
+        assert!(w.note(&EngineEvent::ItemCompleted { item_id: "i2".into(), item: result }, 20));
         assert_eq!(frame(&w), (None, None, 1300));
-        assert!(matches!(
-            w.frame(ChildState::Done),
-            LiveEvent::SubagentStatus {
-                status: ChildState::Done,
-                tool: None,
-                waiting: None,
-                tokens: 1300,
-                ..
-            }
-        ));
+        assert!(matches!(w.frame(ChildState::Done), LiveEvent::SubagentStatus { status: ChildState::Done, tool: None, waiting: None, tokens: 1300, .. }));
         // Two calls in one message, the first asked about: its clock starts
         // again at the answer, the other's runs on.
         let mut w = ChildWatch::backend("k");
         for (c, at) in [("c1", 2), ("c2", 3)] {
-            w.note(
-                &EngineEvent::ItemCompleted {
-                    item_id: c.into(),
-                    item: Item::ToolCall {
-                        call_id: c.into(),
-                        name: "Bash".into(),
-                        input: serde_json::json!({}),
-                    },
-                },
-                at,
-            );
+            w.note(&EngineEvent::ItemCompleted { item_id: c.into(), item: Item::ToolCall { call_id: c.into(), name: "Bash".into(), input: serde_json::json!({}) } }, at);
         }
-        assert!(!w.note(
-            &EngineEvent::AskedFor {
-                request_id: "r2".into(),
-                call_id: "c1".into()
-            },
-            4
-        ));
+        assert!(!w.note(&EngineEvent::AskedFor { request_id: "r2".into(), call_id: "c1".into() }, 4));
         w.note(&EngineEvent::Approval(req_for("r2")), 4);
-        w.note(
-            &EngineEvent::ApprovalResolved {
-                request_id: "r2".into(),
-                decision: ApprovalDecision::Allow,
-            },
-            9,
-        );
-        let started: Vec<(&str, i64)> = w
-            .tools
-            .iter()
-            .map(|(c, t)| (c.as_str(), t.started_ms))
-            .collect();
+        w.note(&EngineEvent::ApprovalResolved { request_id: "r2".into(), decision: ApprovalDecision::Allow }, 9);
+        let started: Vec<(&str, i64)> = w.tools.iter().map(|(c, t)| (c.as_str(), t.started_ms)).collect();
         assert_eq!(started, [("c1", 9), ("c2", 3)]);
     }
 
     fn req_for(id: &str) -> crate::protocol::ApprovalRequest {
-        crate::protocol::ApprovalRequest {
-            session_id: "k".into(),
-            turn_id: "t".into(),
-            request_id: id.into(),
-            tool: "Bash".into(),
-            input: serde_json::json!({}),
-            summary: "Bash `x`".into(),
-            reason: "x".into(),
-            remember: Vec::new(),
-            questions: Vec::new(),
-        }
+        crate::protocol::ApprovalRequest { session_id: "k".into(), turn_id: "t".into(), request_id: id.into(), tool: "Bash".into(), input: serde_json::json!({}), summary: "Bash `x`".into(), reason: "x".into(), remember: Vec::new(), questions: Vec::new() }
     }
 }

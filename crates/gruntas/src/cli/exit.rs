@@ -16,27 +16,15 @@ pub const GONE: i32 = 8;
 /// Codes this client raises itself, whatever status rode along.
 fn client(code: &str) -> Option<i32> {
     Some(match code {
-        "network_unreachable"
-        | "storage_unreachable"
-        | "storage_rejected_upload"
-        | "import_locked"
-        | "store_unavailable" => UNREACHABLE,
-        "unsupported_os"
-        | "import_failed"
-        | "confirmation_required"
-        | "selection_cancelled"
-        | "ambiguous_session" => USAGE,
+        "network_unreachable" | "storage_unreachable" | "storage_rejected_upload" | "import_locked" | "store_unavailable" => {
+            UNREACHABLE
+        }
+        "unsupported_os" | "import_failed" | "confirmation_required" | "selection_cancelled" | "ambiguous_session" => USAGE,
         "no_session" => NOT_FOUND,
         "malformed_response" | "refused_verification_url" => SERVER,
-        "not_authenticated"
-        | "missing_claim"
-        | "no_key_for_workspace"
-        | "dangling_default"
-        | "authorization_denied"
+        "not_authenticated" | "missing_claim" | "no_key_for_workspace" | "dangling_default" | "authorization_denied"
         | "no_one_to_approve" => AUTH,
-        "private_needs_key" | "shared_needs_key" | "visibility_not_applied" | "budget_exceeded" => {
-            REFUSED
-        }
+        "private_needs_key" | "shared_needs_key" | "visibility_not_applied" | "budget_exceeded" => REFUSED,
         // `gruntas upgrade` and a release whose checksums its workflow did not
         // sign: refused, not retried.
         "unverified_release" => REFUSED,
@@ -70,11 +58,7 @@ fn client(code: &str) -> Option<i32> {
         #[cfg(feature = "harness")]
         "no_account" => NOT_FOUND,
         #[cfg(feature = "harness")]
-        "worktree_live"
-        | "worktree_has_changes"
-        | "worktree_conflicts"
-        | "worktree_submodules"
-        | "worktree_protected" => REFUSED,
+        "worktree_live" | "worktree_has_changes" | "worktree_conflicts" | "worktree_submodules" | "worktree_protected" => REFUSED,
         #[cfg(feature = "harness")]
         "worktree_other_repository" => USAGE,
         // `--resume` of a session whose gruntas worktree is gone (WT6).
@@ -116,15 +100,8 @@ fn registry(code: &str) -> Option<i32> {
     Some(match code {
         "not_found" | "no_such_endpoint" => NOT_FOUND,
         "unauthorized" => AUTH,
-        "already_finalized"
-        | "idempotency_key_reused"
-        | "upload_missing"
-        | "run_needs_key"
-        | "checksum_mismatch"
-        | "empty_upload"
-        | "invalid"
-        | "parameter_missing"
-        | "bad_request" => REFUSED,
+        "already_finalized" | "idempotency_key_reused" | "upload_missing" | "run_needs_key" | "checksum_mismatch"
+        | "empty_upload" | "invalid" | "parameter_missing" | "bad_request" => REFUSED,
         "too_many_requests" => RATE_LIMITED,
         "storage_unavailable" => UNREACHABLE,
         "expired" | "taken_down" | "spent" => GONE,
@@ -162,10 +139,7 @@ mod tests {
     fn a_code_this_client_raised_wins_and_a_status_decides_the_rest() {
         assert_eq!(code_for(&fail("not_authenticated", "")), AUTH);
         assert_eq!(code_for(&fail("bad_flag", "")), USAGE);
-        let answered = |code: &str, status| Error {
-            status,
-            ..fail(code, "")
-        };
+        let answered = |code: &str, status| Error { status, ..fail(code, "") };
         assert_eq!(code_for(&answered("taken_down", 410)), GONE);
         assert_eq!(code_for(&answered("whatever", 503)), SERVER);
         assert_eq!(code_for(&answered("whatever", 422)), REFUSED);

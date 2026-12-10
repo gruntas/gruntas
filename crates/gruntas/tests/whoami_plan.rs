@@ -26,11 +26,7 @@ impl Gruntas {
         // Piped, gruntas answers in JSON unless asked for the human form.
         cmd.args(["--format", if json { "json" } else { "human" }]);
         let out = cmd.output().unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "gruntas whoami failed:\n{text}");
         text
     }
@@ -38,25 +34,15 @@ impl Gruntas {
 
 #[test]
 fn r_bill_4_whoami_shows_the_plan_and_dates_only_to_who_manages_billing() {
-    let registry = gruntas_devregistry::start(
-        TcpListener::bind("127.0.0.1:0").unwrap(),
-        gruntas_devregistry::Config::default(),
-    )
-    .unwrap();
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
     let home = std::env::temp_dir().join(format!("gruntas-whoami-plan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let gruntas = Gruntas {
-        home: home.clone(),
-        api: format!("{}/v1", registry.url()),
-    };
+    let gruntas = Gruntas { home: home.clone(), api: format!("{}/v1", registry.url()) };
 
     let plan = |token: &str| {
         let out = gruntas.whoami(token, false);
-        out.lines()
-            .find(|l| l.trim_start().starts_with("Plan"))
-            .map(|l| l.trim_start()["Plan".len()..].trim().to_string())
-            .unwrap_or_else(|| panic!("no plan line:\n{out}"))
+        out.lines().find(|l| l.trim_start().starts_with("Plan")).map(|l| l.trim_start()["Plan".len()..].trim().to_string()).unwrap_or_else(|| panic!("no plan line:\n{out}"))
     };
     assert_eq!(plan("krowk_sk_free_owner"), "Free");
     assert!(plan("krowk_sk_pro_owner").starts_with("Pro · renews "));
@@ -65,46 +51,17 @@ fn r_bill_4_whoami_shows_the_plan_and_dates_only_to_who_manages_billing() {
     assert_eq!(plan("krowk_sk_pro_member"), "Pro");
     assert_eq!(plan("krowk_sk_business_member"), "Business");
 
-    let json = |token: &str| -> Value {
-        serde_json::from_str::<Value>(&gruntas.whoami(token, true)).unwrap()["data"].clone()
-    };
+    let json = |token: &str| -> Value { serde_json::from_str::<Value>(&gruntas.whoami(token, true)).unwrap()["data"].clone() };
     let owner = json("krowk_sk_pro_owner");
-    assert_eq!(
-        (
-            owner["plan"].as_str(),
-            owner["can_manage_billing"].as_bool()
-        ),
-        (Some("pro"), Some(true)),
-        "{owner}"
-    );
-    assert!(
-        owner["plan_renews_at"].is_string() && owner["plan_ends_at"].is_null(),
-        "{owner}"
-    );
+    assert_eq!((owner["plan"].as_str(), owner["can_manage_billing"].as_bool()), (Some("pro"), Some(true)), "{owner}");
+    assert!(owner["plan_renews_at"].is_string() && owner["plan_ends_at"].is_null(), "{owner}");
     let ending = json("krowk_sk_pro_ending_owner");
-    assert!(
-        ending["plan_ends_at"].is_string() && ending["plan_renews_at"].is_null(),
-        "{ending}"
-    );
+    assert!(ending["plan_ends_at"].is_string() && ending["plan_renews_at"].is_null(), "{ending}");
     let member = json("krowk_sk_pro_member");
-    assert_eq!(
-        (
-            member["plan"].as_str(),
-            member["can_manage_billing"].as_bool()
-        ),
-        (Some("pro"), Some(false)),
-        "{member}"
-    );
-    assert!(
-        member["plan_renews_at"].is_null() && member["plan_ends_at"].is_null(),
-        "{member}"
-    );
+    assert_eq!((member["plan"].as_str(), member["can_manage_billing"].as_bool()), (Some("pro"), Some(false)), "{member}");
+    assert!(member["plan_renews_at"].is_null() && member["plan_ends_at"].is_null(), "{member}");
     let free = json("krowk_sk_free_owner");
-    assert_eq!(
-        (free["plan"].as_str(), free["can_manage_billing"].as_bool()),
-        (Some("free"), Some(true)),
-        "{free}"
-    );
+    assert_eq!((free["plan"].as_str(), free["can_manage_billing"].as_bool()), (Some("free"), Some(true)), "{free}");
     assert!(free["plan_renews_at"].is_null(), "{free}");
 
     let _ = std::fs::remove_dir_all(&home);

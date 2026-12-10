@@ -15,15 +15,9 @@ use std::time::{Duration, Instant};
 /// after `window`; anything gruntas did in between is polling. gruntas's own
 /// process is measured, not the fake's.
 pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, String> {
-    std::fs::create_dir_all(home.join(".gruntas"))
-        .map_err(|e| format!("{}: {e}", home.display()))?;
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../gruntas-harness/tests/fixtures/claude/fake-claude");
-    let (account, scenario, log) = (
-        home.join("claude"),
-        home.join("silent.jsonl"),
-        home.join("fake.log"),
-    );
+    std::fs::create_dir_all(home.join(".gruntas")).map_err(|e| format!("{}: {e}", home.display()))?;
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude");
+    let (account, scenario, log) = (home.join("claude"), home.join("silent.jsonl"), home.join("fake.log"));
     std::fs::create_dir_all(&account).map_err(|e| e.to_string())?;
     std::fs::write(account.join("fake-login"), "").map_err(|e| e.to_string())?;
     std::fs::write(&scenario, "@await-interrupt\n").map_err(|e| e.to_string())?;
@@ -31,8 +25,7 @@ pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, St
         "defaultModel": "claude/sonnet",
         "instances": {"claude": {"kind": "claude-code", "binary": fake, "configDir": account, "env": {"FAKE_CLAUDE_SCENARIO": scenario, "FAKE_CLAUDE_LOG": log}}},
     });
-    std::fs::write(home.join(".gruntas/config.json"), config.to_string())
-        .map_err(|e| e.to_string())?;
+    std::fs::write(home.join(".gruntas/config.json"), config.to_string()).map_err(|e| e.to_string())?;
     let stderr = home.join("stderr");
     let mut child = sandboxed(bin, home)
         .args(["-p", "say hello", "--trust"])
@@ -44,17 +37,12 @@ pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, St
     let result = (|| {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if std::fs::read_to_string(&log)
-                .is_ok_and(|l| l.lines().any(|l| l.starts_with(r#"in {"type":"user""#)))
-            {
+            if std::fs::read_to_string(&log).is_ok_and(|l| l.lines().any(|l| l.starts_with(r#"in {"type":"user""#))) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
             if let Ok(Some(st)) = child.try_wait() {
-                return Err(format!(
-                    "`gruntas -p` exited {st} before its prompt reached claude: {}",
-                    std::fs::read_to_string(&stderr).unwrap_or_default().trim()
-                ));
+                return Err(format!("`gruntas -p` exited {st} before its prompt reached claude: {}", std::fs::read_to_string(&stderr).unwrap_or_default().trim()));
             }
             if Instant::now() > deadline {
                 return Err("`gruntas -p` sent claude no prompt within 30 s".into());
@@ -66,10 +54,7 @@ pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, St
         // once they have been idle its ten seconds — held to the same set
         // of threads for longer than that, then measured.
         let settle = Instant::now() + Duration::from_secs(40);
-        let (mut threads, mut since) = (
-            proc_switches(pid)?.into_keys().collect::<Vec<_>>(),
-            Instant::now(),
-        );
+        let (mut threads, mut since) = (proc_switches(pid)?.into_keys().collect::<Vec<_>>(), Instant::now());
         while since.elapsed() < Duration::from_secs(11) {
             if Instant::now() > settle {
                 return Err(format!("`gruntas -p`'s threads never settled: {threads:?}"));
@@ -85,18 +70,10 @@ pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, St
         let (t1, w1) = (proc_ticks(pid)?, proc_switches(pid)?);
         let rss_mb = proc_rss_kib(pid)? as f64 * 1024.0 / 1e6;
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!(
-                "`gruntas -p` exited {st} while it should have been waiting"
-            ));
+            return Err(format!("`gruntas -p` exited {st} while it should have been waiting"));
         }
-        let ticks = t1
-            .checked_sub(t0)
-            .ok_or_else(|| format!("CPU ticks went backwards ({t0} to {t1})"))?;
-        Ok(Idle {
-            ticks,
-            wakeups: wakeups_between(&w0, &w1)?,
-            rss_mb,
-        })
+        let ticks = t1.checked_sub(t0).ok_or_else(|| format!("CPU ticks went backwards ({t0} to {t1})"))?;
+        Ok(Idle { ticks, wakeups: wakeups_between(&w0, &w1)?, rss_mb })
     })();
     let _ = child.kill();
     let _ = child.wait();
@@ -107,8 +84,7 @@ pub fn engine_idle(bin: &Path, home: &Path, window: Duration) -> Result<Idle, St
 /// line sums them. The fields are counted after the command name's closing
 /// parenthesis, which may itself contain spaces.
 pub(crate) fn proc_ticks(pid: u32) -> Result<u64, String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map_err(|e| format!("/proc/{pid}/stat: {e}"))?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| format!("/proc/{pid}/stat: {e}"))?;
     parse_ticks(&stat).ok_or_else(|| format!("/proc/{pid}/stat: unreadable line {stat:?}"))
 }
 
@@ -121,17 +97,12 @@ fn parse_ticks(stat: &str) -> Option<u64> {
 
 /// Voluntary and involuntary context switches, per thread id.
 pub(crate) fn proc_switches(pid: u32) -> Result<Switches, String> {
-    let tasks = std::fs::read_dir(format!("/proc/{pid}/task"))
-        .map_err(|e| format!("/proc/{pid}/task: {e}"))?;
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|e| format!("/proc/{pid}/task: {e}"))?;
     let mut per = Switches::new();
     for t in tasks.flatten() {
-        let Some(tid) = t.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        let status = std::fs::read_to_string(t.path().join("status"))
-            .map_err(|e| format!("/proc/{pid}/task/{tid}/status: {e}"))?;
-        let n = status_field(&status, "voluntary_ctxt_switches:").unwrap_or(0)
-            + status_field(&status, "nonvoluntary_ctxt_switches:").unwrap_or(0);
+        let Some(tid) = t.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let status = std::fs::read_to_string(t.path().join("status")).map_err(|e| format!("/proc/{pid}/task/{tid}/status: {e}"))?;
+        let n = status_field(&status, "voluntary_ctxt_switches:").unwrap_or(0) + status_field(&status, "nonvoluntary_ctxt_switches:").unwrap_or(0);
         per.insert(tid, n);
     }
     Ok(per)
@@ -146,18 +117,12 @@ pub(crate) type Switches = std::collections::BTreeMap<u32, u64>;
 /// being started or reaped while idle is not idle anyway.
 pub(crate) fn wakeups_between(before: &Switches, after: &Switches) -> Result<u64, String> {
     if before.keys().ne(after.keys()) {
-        return Err(format!(
-            "the threads changed during the idle window ({:?} to {:?})",
-            before.keys().collect::<Vec<_>>(),
-            after.keys().collect::<Vec<_>>()
-        ));
+        return Err(format!("the threads changed during the idle window ({:?} to {:?})", before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>()));
     }
     let mut n = 0;
     for (tid, b) in before {
         let a = after[tid];
-        n += a.checked_sub(*b).ok_or_else(|| {
-            format!("thread {tid}'s context switches went backwards ({b} to {a})")
-        })?;
+        n += a.checked_sub(*b).ok_or_else(|| format!("thread {tid}'s context switches went backwards ({b} to {a})"))?;
     }
     Ok(n)
 }
@@ -168,16 +133,12 @@ pub(crate) fn proc_rss_kib(pid: u32) -> Result<u64, String> {
 
 /// A kB field of /proc/<pid>/status: `VmRSS:` now, `VmHWM:` at its peak.
 pub(crate) fn proc_status_kib(pid: u32, key: &str) -> Result<u64, String> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .map_err(|e| format!("/proc/{pid}/status: {e}"))?;
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).map_err(|e| format!("/proc/{pid}/status: {e}"))?;
     status_field(&status, key).ok_or_else(|| format!("/proc/{pid}/status has no {key}"))
 }
 
 fn status_field(status: &str, key: &str) -> Option<u64> {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix(key))
-        .and_then(|v| v.split_whitespace().next()?.parse().ok())
+    status.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse().ok())
 }
 
 #[cfg(test)]
@@ -201,10 +162,7 @@ mod tests {
     #[test]
     fn r_perf_2_wakeups_compare_the_same_threads_only() {
         let s = |xs: &[(u32, u64)]| xs.iter().copied().collect::<Switches>();
-        assert_eq!(
-            wakeups_between(&s(&[(1, 5), (2, 7)]), &s(&[(1, 5), (2, 9)])),
-            Ok(2)
-        );
+        assert_eq!(wakeups_between(&s(&[(1, 5), (2, 7)]), &s(&[(1, 5), (2, 9)])), Ok(2));
         // A thread that exits mid-window would lower the sum and hide the
         // wakeups of the rest; one that starts is not idle either.
         let exited = wakeups_between(&s(&[(1, 5), (2, 7)]), &s(&[(1, 9)])).unwrap_err();

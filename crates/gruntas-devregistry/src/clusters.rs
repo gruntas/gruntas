@@ -5,9 +5,12 @@
 //! (`people_list::link`), a record's workspace, cluster, machine and
 //! revision — and refuses a write that does not chain: `409
 //! people_list_conflict` with the head it holds, `409 record_conflict` with
-//! the revision it holds. It verifies no signature, as the registry does
-//! not have to: every reader verifies (`gruntas_client::people_list`,
-//! `cluster`). Every call is signed by a device (`sync::signed`); who is a
+//! the revision it holds. A people-list write must also pass the clients'
+//! verifier (`people_list::PeopleList::verify`) against the device lists it
+//! holds, or it is `422 people_list_refused` with the verifier's code in
+//! `details.code`: an entry every reader refuses would freeze the list.
+//! Cluster records are read by the machine they name, so it only chains
+//! them. Every call is signed by a device (`sync::signed`); who is a
 //! member is the registry's policy and not modelled here.
 //!
 //! - `GET  /v1/workspaces/:ws/people` → `{entries: [{bytes, signature}],
@@ -146,14 +149,14 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
             }
         };
         let mut s = app.lock();
-        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
-        let mut chain = w.people.clone();
+        let held = s.sync.workspaces.get(ws).map(|w| w.people.clone()).unwrap_or_default();
+        let mut chain = held.clone();
         for e in given {
             let (seq, prev) =
                 people_list::link(&e.bytes).map_err(|x| invalid("entries", &x.message))?;
             if seq != chain.len() as u64 || prev != chain.last().map_or([0; 32], |l| sha(&l.bytes))
             {
-                let details = Json::map([("head", head_of(&w.people))]);
+                let details = Json::map([("head", head_of(&held))]);
                 return Err(error(
                     409,
                     "people_list_conflict",
@@ -163,6 +166,16 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
             }
             chain.push(e);
         }
+        // The clients' own rules, run before the bytes are kept: one entry
+        // every reader refuses would freeze the list for good, and with it
+        // every removal after it (as for the device list, crypto.md).
+        let chains: Vec<_> = s.sync.people.values().filter_map(|p| p.verified().ok().flatten()).collect();
+        let entries = chain.iter().map(|e| people_list::SignedEntry::from_parts(e.bytes.clone(), &e.signature)).collect::<Result<Vec<_>, _>>().map_err(|x| invalid("entries", &x.message))?;
+        if let Err(x) = people_list::PeopleList::verify(&entries, None, &chains, ws) {
+            let details = Json::map([("code", Json::str(x.code()))]);
+            return Err(error(422, "people_list_refused", &x.message, Some(details)));
+        }
+        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
         w.people = chain;
         Ok(Resp::json(200, &Json::map([("head", head_of(&w.people))])))
     };

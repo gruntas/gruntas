@@ -110,27 +110,12 @@ impl KeyRef {
         // One line, whatever it is: a `!command` pasted over two lines would
         // be two commands to the shell, a `$VAR` no variable's name.
         if s.chars().any(char::is_control) {
-            return Err(
-                "a key or a reference to one is one line, with no control characters".into(),
-            );
+            return Err("a key or a reference to one is one line, with no control characters".into());
         }
         if let Some(var) = s.strip_prefix('$') {
-            let var = var
-                .strip_prefix('{')
-                .and_then(|v| v.strip_suffix('}'))
-                .unwrap_or(var);
-            let ok = var
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            return if ok {
-                Ok(KeyRef::Env(var.into()))
-            } else {
-                Err(format!(
-                    "`${var}` is not a variable's name — letters, digits and `_`, e.g. $ANTHROPIC_API_KEY"
-                ))
-            };
+            let var = var.strip_prefix('{').and_then(|v| v.strip_suffix('}')).unwrap_or(var);
+            let ok = var.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            return if ok { Ok(KeyRef::Env(var.into())) } else { Err(format!("`${var}` is not a variable's name — letters, digits and `_`, e.g. $ANTHROPIC_API_KEY")) };
         }
         if let Some(cmd) = s.strip_prefix('!') {
             return match cmd.trim() {
@@ -145,9 +130,7 @@ impl KeyRef {
     pub fn literal(s: &str) -> Result<KeyRef, String> {
         match s.trim() {
             "" => Err("the key is empty".into()),
-            k if k.chars().any(char::is_control) => {
-                Err("a key is one line, with no control characters".into())
-            }
+            k if k.chars().any(char::is_control) => Err("a key is one line, with no control characters".into()),
             k => Ok(KeyRef::Literal(k.into())),
         }
     }
@@ -168,23 +151,12 @@ impl KeyRef {
 /// `NAME=value` words (`KEY=sk-… pass …`) are skipped, and a program that
 /// still holds a `=`, or none at all, is shown as `…` alone.
 pub fn short(command: &str) -> String {
-    let assign = |w: &str| {
-        w.split_once('=').is_some_and(|(n, _)| {
-            n.chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-    };
+    let assign = |w: &str| w.split_once('=').is_some_and(|(n, _)| n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     let mut words = command.split_whitespace().skip_while(|w| assign(w));
     match words.next() {
         Some(p) if !p.contains('=') => {
             let p: String = p.chars().filter(|c| !c.is_control()).collect();
-            if words.next().is_some() {
-                format!("{p} …")
-            } else {
-                p
-            }
+            if words.next().is_some() { format!("{p} …") } else { p }
         }
         _ => "…".into(),
     }
@@ -199,10 +171,7 @@ pub enum Stored {
     Literal,
     Env(String),
     /// Run in `dir`, the credentials file's own directory.
-    Command {
-        command: String,
-        dir: PathBuf,
-    },
+    Command { command: String, dir: PathBuf },
     /// The credentials file could not be read, so whether a key is stored
     /// is not known: no key, rather than the environment's.
     Unreadable(String),
@@ -234,11 +203,7 @@ impl Stored {
 /// Claude Code or Codex account (one naming `apiKeyEnv`: an API key or a
 /// gateway turned into one) hands the harness its stored key, under the
 /// name it would have handed the variable's; one on its own login has none.
-pub(crate) fn apply(
-    instances: &mut BTreeMap<String, Resolved>,
-    credentials: &Path,
-    env: &dyn Fn(&str) -> String,
-) {
+pub(crate) fn apply(instances: &mut BTreeMap<String, Resolved>, credentials: &Path, env: &dyn Fn(&str) -> String) {
     let stored = crate::oauth::Store::new(credentials.to_path_buf()).keys();
     let dir = credentials.parent().unwrap_or(Path::new(".")).to_path_buf();
     let keyed = |r: &Resolved| match &r.backend {
@@ -253,10 +218,7 @@ pub(crate) fn apply(
             },
             // A hand-written keyed backend (a router naming `apiKeyEnv`)
             // never had a stored key, and reads its variable as before.
-            Err(e)
-                if (r.backend.is_none() && r.auth == Auth::ApiKey)
-                    || crate::connect::key_account(r) =>
-            {
+            Err(e) if (r.backend.is_none() && r.auth == Auth::ApiKey) || crate::connect::key_account(r) => {
                 (r.stored, r.api_key) = (Stored::Unreadable(e.message.clone()), String::new());
                 hand_over(r);
                 continue;
@@ -269,13 +231,7 @@ pub(crate) fn apply(
         (r.stored, r.api_key) = match k {
             KeyRef::Literal(v) => (Stored::Literal, v.trim().to_string()),
             KeyRef::Env(v) => (Stored::Env(v.clone()), env(v).trim().to_string()),
-            KeyRef::Command(c) => (
-                Stored::Command {
-                    command: c.clone(),
-                    dir: dir.clone(),
-                },
-                ran(c).unwrap_or_default(),
-            ),
+            KeyRef::Command(c) => (Stored::Command { command: c.clone(), dir: dir.clone() }, ran(c).unwrap_or_default()),
         };
         hand_over(r);
     }
@@ -307,24 +263,14 @@ struct Memo {
 static RUNS: Mutex<Option<HashMap<String, std::sync::Arc<Memo>>>> = Mutex::new(None);
 
 fn memo(command: &str) -> std::sync::Arc<Memo> {
-    RUNS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .entry(command.into())
-        .or_default()
-        .clone()
+    RUNS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(command.into()).or_default().clone()
 }
 
 /// The key a command already gave in this process — never waiting: a
 /// command still running, or one that failed, is `None`, left to
 /// `readiness::check`, which may block.
 pub fn ran(command: &str) -> Option<String> {
-    let m = RUNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()?
-        .get(command)?
-        .clone();
+    let m = RUNS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(command)?.clone();
     let last = m.last.try_lock().ok()?;
     last.as_ref().and_then(|r| r.as_ref().ok().cloned())
 }
@@ -339,16 +285,9 @@ pub fn forget() {
 /// or why there is none. Everything else is as it was resolved.
 pub fn materialise(inst: &Resolved) -> Result<Cow<'_, Resolved>, EngineError> {
     match &inst.stored {
-        Stored::Unreadable(why) => Err(EngineError::new(
-            "not_authenticated",
-            format!(
-                "{why} — so whether {} has a stored key is not known, and gruntas does not fall back to ${} for it",
-                inst.name, inst.api_key_env
-            ),
-        )),
+        Stored::Unreadable(why) => Err(EngineError::new("not_authenticated", format!("{why} — so whether {} has a stored key is not known, and gruntas does not fall back to ${} for it", inst.name, inst.api_key_env))),
         Stored::Command { command, dir } if inst.api_key.is_empty() => {
-            let key = run(&inst.name, command, dir, None)
-                .map_err(|why| EngineError::new("not_authenticated", no_fallback(inst, &why)))?;
+            let key = run(&inst.name, command, dir, None).map_err(|why| EngineError::new("not_authenticated", no_fallback(inst, &why)))?;
             let mut r = inst.clone();
             r.api_key = key;
             hand_over(&mut r);
@@ -362,30 +301,16 @@ pub fn materialise(inst: &Resolved) -> Result<Cow<'_, Resolved>, EngineError> {
 /// one, where there is one, else the variable.
 pub fn auth_fix(inst: &Resolved) -> String {
     match inst.stored.source() {
-        Some(s) => format!(
-            "check its key ({s} in gruntas's provider credentials file), or store another with `{}`",
-            crate::connect::connect_command(&inst.name, inst.kind)
-        ),
-        None if inst.api_key_env.is_empty() => {
-            "the server wants a key: give the instance an apiKeyEnv".into()
-        }
+        Some(s) => format!("check its key ({s} in gruntas's provider credentials file), or store another with `{}`", crate::connect::connect_command(&inst.name, inst.kind)),
+        None if inst.api_key_env.is_empty() => "the server wants a key: give the instance an apiKeyEnv".into(),
         None => format!("check {}", inst.api_key_env),
     }
 }
 
 /// A stored key that cannot be had, said with what is not done about it.
 fn no_fallback(inst: &Resolved, why: &str) -> String {
-    let var = if inst.api_key_env.is_empty() {
-        String::new()
-    } else {
-        format!(" to ${}", inst.api_key_env)
-    };
-    format!(
-        "{why} — the stored key is {}'s own, so gruntas does not fall back{var}; fix it, store another with `{}`, or `gruntas disconnect {}` to read the environment again",
-        inst.name,
-        crate::connect::connect_command(&inst.name, inst.kind),
-        inst.name
-    )
+    let var = if inst.api_key_env.is_empty() { String::new() } else { format!(" to ${}", inst.api_key_env) };
+    format!("{why} — the stored key is {}'s own, so gruntas does not fall back{var}; fix it, store another with `{}`, or `gruntas disconnect {}` to read the environment again", inst.name, crate::connect::connect_command(&inst.name, inst.kind), inst.name)
 }
 
 /// Runs a key's command (see the module's notes), once per process: a
@@ -399,12 +324,7 @@ fn no_fallback(inst: &Resolved, why: &str) -> String {
 /// made again, whatever was remembered. Otherwise it runs with no terminal
 /// at all (its own session, `GPG_TTY` taken away), so one that asks fails
 /// at once instead of drawing a prompt nobody can answer.
-pub fn run(
-    instance: &str,
-    command: &str,
-    dir: &Path,
-    at: Option<&mut dyn crate::connect::AuthInteraction>,
-) -> Result<String, String> {
+pub fn run(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate::connect::AuthInteraction>) -> Result<String, String> {
     use std::sync::atomic::Ordering;
     let m = memo(command);
     let seen = m.runs.load(Ordering::SeqCst);
@@ -412,9 +332,7 @@ pub fn run(
     match last.as_ref() {
         Some(Ok(k)) if at.is_none() => return Ok(k.clone()),
         // Failed while this call waited: that run's answer is this one's.
-        Some(Err(e)) if at.is_none() && m.runs.load(Ordering::SeqCst) > seen => {
-            return Err(e.clone());
-        }
+        Some(Err(e)) if at.is_none() && m.runs.load(Ordering::SeqCst) > seen => return Err(e.clone()),
         _ => {}
     }
     let r = run_once(instance, command, dir, at);
@@ -423,16 +341,8 @@ pub fn run(
     r
 }
 
-fn run_once(
-    instance: &str,
-    command: &str,
-    dir: &Path,
-    at: Option<&mut dyn crate::connect::AuthInteraction>,
-) -> Result<String, String> {
-    let what = format!(
-        "{instance}'s stored key comes from running `{}`, which",
-        short(command)
-    );
+fn run_once(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate::connect::AuthInteraction>) -> Result<String, String> {
+    let what = format!("{instance}'s stored key comes from running `{}`, which", short(command));
     #[cfg(unix)]
     let mut cmd = std::process::Command::new("sh");
     #[cfg(unix)]
@@ -445,66 +355,40 @@ fn run_once(
     let (status, stdout) = match at {
         Some(ui) => {
             let mut out = Vec::new();
-            let status = ui
-                .terminal(&mut || {
-                    use std::io::Read;
-                    let mut child = cmd
-                        .stdin(std::process::Stdio::inherit())
-                        .stderr(std::process::Stdio::inherit())
-                        .stdout(std::process::Stdio::piped())
-                        .spawn()
-                        .map_err(|e| e.to_string())?;
-                    let read = child.stdout.take().map(|o| {
-                        o.take(crate::readiness::OUTPUT_CAP as u64 + 1)
-                            .read_to_end(&mut out)
-                    });
-                    if read.is_some_and(|r| r.is_err()) || out.len() > crate::readiness::OUTPUT_CAP
-                    {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(format!(
-                            "it printed more than {} KiB",
-                            crate::readiness::OUTPUT_CAP / 1024
-                        ));
-                    }
-                    child.wait().map_err(|e| e.to_string())
-                })
-                .map_err(|e| format!("{what} failed: {e}"))?;
+            let status = ui.terminal(&mut || {
+                use std::io::Read;
+                let mut child = cmd.stdin(std::process::Stdio::inherit()).stderr(std::process::Stdio::inherit()).stdout(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+                let read = child.stdout.take().map(|o| o.take(crate::readiness::OUTPUT_CAP as u64 + 1).read_to_end(&mut out));
+                if read.is_some_and(|r| r.is_err()) || out.len() > crate::readiness::OUTPUT_CAP {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("it printed more than {} KiB", crate::readiness::OUTPUT_CAP / 1024));
+                }
+                child.wait().map_err(|e| e.to_string())
+            })
+            .map_err(|e| format!("{what} failed: {e}"))?;
             (status, out)
         }
         None => {
-            let probe = crate::readiness::Probe {
-                dir: dir.to_path_buf(),
-                within: COMMAND_TIMEOUT,
-            };
+            let probe = crate::readiness::Probe { dir: dir.to_path_buf(), within: COMMAND_TIMEOUT };
             cmd.env_remove("GPG_TTY");
             match crate::readiness::output_detached(&mut cmd, &probe) {
                 Err(e) => return Err(format!("{what} failed: {e}")),
-                Ok(None) => {
-                    return Err(format!(
-                        "{what} did not finish within {} seconds{UNLOCK}",
-                        COMMAND_TIMEOUT.as_secs()
-                    ));
-                }
+                Ok(None) => return Err(format!("{what} did not finish within {} seconds{UNLOCK}", COMMAND_TIMEOUT.as_secs())),
                 Ok(Some(o)) => (o.status, o.stdout),
             }
         }
     };
     if !status.success() {
-        return Err(format!(
-            "{what} stopped ({status}) — what it printed is not shown, since it may hold the key; run it yourself to see why{UNLOCK}"
-        ));
+        return Err(format!("{what} stopped ({status}) — what it printed is not shown, since it may hold the key; run it yourself to see why{UNLOCK}"));
     }
-    let key = String::from_utf8(stdout)
-        .map_err(|_| format!("{what} printed something that is not text"))?;
+    let key = String::from_utf8(stdout).map_err(|_| format!("{what} printed something that is not text"))?;
     let key = key.trim();
     if key.is_empty() {
         return Err(format!("{what} printed nothing"));
     }
     if key.chars().any(char::is_control) {
-        return Err(format!(
-            "{what} printed more than one line — a key is one line; keep the first with `… | head -n1`"
-        ));
+        return Err(format!("{what} printed more than one line — a key is one line; keep the first with `… | head -n1`"));
     }
     Ok(key.into())
 }
@@ -520,19 +404,10 @@ mod tests {
     // `!command` would run as two commands.
     #[test]
     fn a_reference_or_key_over_two_lines_is_refused() {
-        for s in [
-            "!pass show a\nrm -rf ~",
-            "$ANTHROPIC\r_KEY",
-            "sk-ant-a\nb",
-            "!cmd\x1b[2J",
-        ] {
+        for s in ["!pass show a\nrm -rf ~", "$ANTHROPIC\r_KEY", "sk-ant-a\nb", "!cmd\x1b[2J"] {
             assert!(KeyRef::parse(s).is_err(), "{s:?}");
         }
-        assert_eq!(
-            KeyRef::parse("  !pass show anthropic\n").unwrap(),
-            KeyRef::Command("pass show anthropic".into()),
-            "a trailing line break is trimmed"
-        );
+        assert_eq!(KeyRef::parse("  !pass show anthropic\n").unwrap(), KeyRef::Command("pass show anthropic".into()), "a trailing line break is trimmed");
     }
 
     // A command that fails (a locked password manager) is not remembered:
@@ -546,77 +421,30 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let (locked, runs) = (d.join("locked"), d.join("runs"));
         std::fs::write(&locked, "").unwrap();
-        let cmd = format!(
-            "echo run >> {}; [ -e {} ] && exit 1; echo sk-unlocked",
-            runs.display(),
-            locked.display()
-        );
-        assert!(
-            run("anthropic", &cmd, &d, None)
-                .unwrap_err()
-                .contains("stopped")
-        );
+        let cmd = format!("echo run >> {}; [ -e {} ] && exit 1; echo sk-unlocked", runs.display(), locked.display());
+        assert!(run("anthropic", &cmd, &d, None).unwrap_err().contains("stopped"));
         assert_eq!(ran(&cmd), None, "a failure is not kept");
         std::fs::remove_file(&locked).unwrap();
-        assert_eq!(
-            run("anthropic", &cmd, &d, None).unwrap(),
-            "sk-unlocked",
-            "fixed, the next call has the key"
-        );
+        assert_eq!(run("anthropic", &cmd, &d, None).unwrap(), "sk-unlocked", "fixed, the next call has the key");
         assert_eq!(run("anthropic", &cmd, &d, None).unwrap(), "sk-unlocked");
-        assert_eq!(
-            (
-                ran(&cmd).as_deref(),
-                std::fs::read_to_string(&runs).unwrap().lines().count()
-            ),
-            (Some("sk-unlocked"), 2),
-            "the key is kept: no third run"
-        );
+        assert_eq!((ran(&cmd).as_deref(), std::fs::read_to_string(&runs).unwrap().lines().count()), (Some("sk-unlocked"), 2), "the key is kept: no third run");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn r_cred_1_a_reference_is_parsed_and_never_shown_with_its_key() {
-        assert_eq!(
-            KeyRef::parse(" $ANTHROPIC_KEY "),
-            Ok(KeyRef::Env("ANTHROPIC_KEY".into()))
-        );
-        assert_eq!(
-            KeyRef::parse("${WORK_KEY}"),
-            Ok(KeyRef::Env("WORK_KEY".into()))
-        );
-        assert_eq!(
-            KeyRef::parse("!pass show anthropic"),
-            Ok(KeyRef::Command("pass show anthropic".into()))
-        );
-        assert_eq!(
-            KeyRef::parse("sk-ant-SENTINEL"),
-            Ok(KeyRef::Literal("sk-ant-SENTINEL".into()))
-        );
+        assert_eq!(KeyRef::parse(" $ANTHROPIC_KEY "), Ok(KeyRef::Env("ANTHROPIC_KEY".into())));
+        assert_eq!(KeyRef::parse("${WORK_KEY}"), Ok(KeyRef::Env("WORK_KEY".into())));
+        assert_eq!(KeyRef::parse("!pass show anthropic"), Ok(KeyRef::Command("pass show anthropic".into())));
+        assert_eq!(KeyRef::parse("sk-ant-SENTINEL"), Ok(KeyRef::Literal("sk-ant-SENTINEL".into())));
         for bad in ["$", "$1X", "$A-B", "!", "", "sk\nx"] {
             assert!(KeyRef::parse(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(
-            format!("{:?}", KeyRef::Literal("sk-ant-SENTINEL".into())),
-            "stored"
-        );
-        assert_eq!(
-            KeyRef::Command("pass show anthropic".into()).source(),
-            "stored (!pass …)"
-        );
-        assert_eq!(
-            KeyRef::Command("echo sk-inline".into()).source(),
-            "stored (!echo …)",
-            "a key written into the command stays out"
-        );
+        assert_eq!(format!("{:?}", KeyRef::Literal("sk-ant-SENTINEL".into())), "stored");
+        assert_eq!(KeyRef::Command("pass show anthropic".into()).source(), "stored (!pass …)");
+        assert_eq!(KeyRef::Command("echo sk-inline".into()).source(), "stored (!echo …)", "a key written into the command stays out");
         assert_eq!(KeyRef::Env("K".into()).source(), "stored ($K)");
-        for (cmd, shown) in [
-            ("FOO=sk-x pass show a", "pass …"),
-            ("KEY=sk-x", "…"),
-            ("a=b", "…"),
-            ("pass", "pass"),
-            ("--key=sk-x x", "…"),
-        ] {
+        for (cmd, shown) in [("FOO=sk-x pass show a", "pass …"), ("KEY=sk-x", "…"), ("a=b", "…"), ("pass", "pass"), ("--key=sk-x x", "…")] {
             assert_eq!(short(cmd), shown, "{cmd}");
         }
     }

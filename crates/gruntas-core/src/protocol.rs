@@ -30,8 +30,7 @@ use serde_json::Value;
 pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A canonical lowercase UUIDv7, as the schema pins every event id.
-pub const UUID7_PATTERN: &str =
-    "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+pub const UUID7_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
 /// A model, named as the instance that serves it and the provider's own id
 /// for it: `{"instance": "anthropic", "model": "claude-opus-5-5"}`.
@@ -90,9 +89,7 @@ impl WireApi {
 /// How hard a model thinks, on one ladder for every provider (R-PROV-2).
 /// Each model takes some of these rungs under its own names; the rung asked
 /// for is mapped onto the nearest one the model takes (`crate::effort`).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     None,
@@ -105,15 +102,7 @@ pub enum Effort {
 }
 
 /// Every rung, lowest first.
-pub const LADDER: [Effort; 7] = [
-    Effort::None,
-    Effort::Minimal,
-    Effort::Low,
-    Effort::Medium,
-    Effort::High,
-    Effort::Xhigh,
-    Effort::Max,
-];
+pub const LADDER: [Effort; 7] = [Effort::None, Effort::Minimal, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
 
 impl Effort {
     /// The name on the ladder, which is also the wire value every provider
@@ -131,9 +120,7 @@ impl Effort {
     }
 
     pub fn parse(s: &str) -> Option<Effort> {
-        LADDER
-            .into_iter()
-            .find(|e| e.name() == s.trim().to_ascii_lowercase())
+        LADDER.into_iter().find(|e| e.name() == s.trim().to_ascii_lowercase())
     }
 
     pub fn names() -> Vec<&'static str> {
@@ -159,11 +146,7 @@ pub struct ProviderBlob {
 /// One thing inside a turn, provider-neutral. `reasoning` carries what can
 /// be shown, and the provider's own state in `blob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Item {
     /// What the person asked, and the images they attached to it: each one
     /// named in `text` by its `[Image #N]`.
@@ -187,11 +170,7 @@ pub enum Item {
     },
     /// A tool the model asked gruntas to run. `callId` is the provider's id,
     /// which the matching result repeats.
-    ToolCall {
-        call_id: String,
-        name: String,
-        input: Value,
-    },
+    ToolCall { call_id: String, name: String, input: Value },
     /// What running it produced. A refusal or a failure is a result too,
     /// with `isError`, so the model can read why. `images` are the pictures
     /// it carries, each kept in the session's `images/` directory; a client
@@ -242,21 +221,13 @@ pub struct ImageRef {
 impl Item {
     /// The person's text, with no images.
     pub fn user(text: impl Into<String>) -> Item {
-        Item::UserText {
-            text: text.into(),
-            images: Vec::new(),
-            origin: None,
-        }
+        Item::UserText { text: text.into(), images: Vec::new(), origin: None }
     }
 }
 
 /// What an item is, before any of it has arrived.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ItemKind {
     UserText,
     AssistantText,
@@ -271,24 +242,15 @@ impl Item {
             Item::UserText { .. } => ItemKind::UserText,
             Item::AssistantText { .. } => ItemKind::AssistantText,
             Item::Reasoning { .. } => ItemKind::Reasoning,
-            Item::ToolCall { call_id, name, .. } => ItemKind::ToolCall {
-                call_id: call_id.clone(),
-                name: name.clone(),
-            },
-            Item::ToolResult { call_id, .. } => ItemKind::ToolResult {
-                call_id: call_id.clone(),
-            },
+            Item::ToolCall { call_id, name, .. } => ItemKind::ToolCall { call_id: call_id.clone(), name: name.clone() },
+            Item::ToolResult { call_id, .. } => ItemKind::ToolResult { call_id: call_id.clone() },
         }
     }
 }
 
 /// A piece of an item as it streams.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Delta {
     /// More text, for assistant text and reasoning alike.
     Text { text: String },
@@ -322,11 +284,7 @@ impl std::ops::AddAssign for Usage {
 
 impl Usage {
     pub fn total(&self) -> i64 {
-        self.input_tokens
-            + self.output_tokens
-            + self.cache_read_tokens
-            + self.cache_write_tokens
-            + self.reasoning_tokens
+        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens + self.reasoning_tokens
     }
 }
 
@@ -424,10 +382,7 @@ impl Rollover {
             "auto" => Ok(Rollover::Auto),
             "offer" => Ok(Rollover::Offer),
             "off" => Ok(Rollover::Off),
-            other => Err(format!(
-                "rollover {other:?} is not a value — one of {}",
-                Self::NAMES.join(", ")
-            )),
+            other => Err(format!("rollover {other:?} is not a value — one of {}", Self::NAMES.join(", "))),
         }
     }
 }
@@ -450,13 +405,7 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    pub const NAMES: [&'static str; 5] = [
-        "default",
-        "acceptEdits",
-        "plan",
-        "bypassPermissions",
-        "unhinged",
-    ];
+    pub const NAMES: [&'static str; 5] = ["default", "acceptEdits", "plan", "bypassPermissions", "unhinged"];
 
     /// The mode as it is written: on the command line, in settings, on the
     /// wire.
@@ -473,10 +422,7 @@ impl PermissionMode {
     /// Whether the mode asks a person before nothing: a backend runs in
     /// its loosest setting, and gruntas's evaluator answers what it asks.
     pub fn asks_nothing(self) -> bool {
-        matches!(
-            self,
-            PermissionMode::BypassPermissions | PermissionMode::Unhinged
-        )
+        matches!(self, PermissionMode::BypassPermissions | PermissionMode::Unhinged)
     }
 
     pub fn parse(s: &str) -> Option<PermissionMode> {
@@ -664,11 +610,7 @@ pub enum OriginRole {
 /// every client is written against the whole vocabulary, and are refused
 /// with `not_implemented` until their tickets land.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     /// Start a turn: in `sessionId` when given, else in a new session.
     Prompt {
@@ -781,10 +723,7 @@ pub enum Command {
     },
     /// Branch the session at an event: the new branch's first event names
     /// it as its parent.
-    Fork {
-        session_id: String,
-        from_event_id: String,
-    },
+    Fork { session_id: String, from_event_id: String },
     /// Run the turn a backend began by itself (`turn.unprompted`) — Claude
     /// Code answering a background agent that finished — as a turn of the
     /// session, logged like any other. Refused with `nothing_pending` when
@@ -981,11 +920,7 @@ pub enum LogBody {
     },
     /// One item, whole. `itemId` is the id its live frames carried.
     #[serde(rename = "item.completed")]
-    ItemCompleted {
-        turn_id: String,
-        item_id: String,
-        item: Item,
-    },
+    ItemCompleted { turn_id: String, item_id: String, item: Item },
     /// One model call finished: what it cost, and which items it produced,
     /// in order — the items that were one message on the provider's wire.
     #[serde(rename = "response.completed")]
@@ -1199,19 +1134,9 @@ pub enum TodoStatus {
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum LiveEvent {
     #[serde(rename = "item.started")]
-    ItemStarted {
-        session_id: String,
-        turn_id: String,
-        item_id: String,
-        item: ItemKind,
-    },
+    ItemStarted { session_id: String, turn_id: String, item_id: String, item: ItemKind },
     #[serde(rename = "item.delta")]
-    ItemDelta {
-        session_id: String,
-        turn_id: String,
-        item_id: String,
-        delta: Delta,
-    },
+    ItemDelta { session_id: String, turn_id: String, item_id: String, delta: Delta },
     /// What the session has spent so far, after each metered model call:
     /// what the status bar shows (R-BUDGET-2). `costUsd` counts the session
     /// and its subagents; null when any of it has no price.
@@ -1232,32 +1157,18 @@ pub enum LiveEvent {
     /// and leaves it out of `stream-json`. One sent between turns (a
     /// backend let go with its agents) has an empty `turnId`.
     #[serde(rename = "notice")]
-    Notice {
-        session_id: String,
-        turn_id: String,
-        text: String,
-    },
+    Notice { session_id: String, turn_id: String, text: String },
     /// How close an instance is to its rate or usage limit, whenever its
     /// provider says (R-INST-6).
     #[serde(rename = "limits")]
-    Limits {
-        session_id: String,
-        turn_id: String,
-        instance: String,
-        limit: LimitStatus,
-    },
+    Limits { session_id: String, turn_id: String, instance: String, limit: LimitStatus },
     /// A tool call waits for a person's say.
     #[serde(rename = "approval.requested")]
     ApprovalRequested(ApprovalRequest),
     /// A request was answered — by any client, or by an interrupt (`deny`):
     /// every other client that shows it can put it away.
     #[serde(rename = "approval.resolved")]
-    ApprovalResolved {
-        session_id: String,
-        turn_id: String,
-        request_id: String,
-        decision: ApprovalDecision,
-    },
+    ApprovalResolved { session_id: String, turn_id: String, request_id: String, decision: ApprovalDecision },
     /// How a `prompt` came out: the last thing a headless run prints.
     #[serde(rename = "result")]
     Result(RunResult),
@@ -1273,10 +1184,7 @@ pub enum LiveEvent {
     /// Still sent for clients older than those; a client that reads them
     /// counts and shows the child, not this frame's entry for it.
     #[serde(rename = "backend.agents")]
-    BackendAgents {
-        session_id: String,
-        agents: Vec<BackendAgent>,
-    },
+    BackendAgents { session_id: String, agents: Vec<BackendAgent> },
     /// How many background jobs and background children the session had
     /// running, from gruntas's own engine (R-STEER-2, R-STEER-3). Nothing
     /// sends it since that engine went; kept so a client that reads it
@@ -1395,20 +1303,9 @@ impl StreamLine {
     pub fn session_id(&self) -> &str {
         match self {
             StreamLine::Log(ev) => &ev.session_id,
-            StreamLine::Live(
-                LiveEvent::ItemStarted { session_id, .. } | LiveEvent::ItemDelta { session_id, .. },
-            ) => session_id,
-            StreamLine::Live(
-                LiveEvent::Cost { session_id, .. }
-                | LiveEvent::Notice { session_id, .. }
-                | LiveEvent::Limits { session_id, .. },
-            ) => session_id,
-            StreamLine::Live(
-                LiveEvent::BackendAgents { session_id, .. }
-                | LiveEvent::TurnUnprompted { session_id, .. }
-                | LiveEvent::Background { session_id, .. }
-                | LiveEvent::SubagentStatus { session_id, .. },
-            ) => session_id,
+            StreamLine::Live(LiveEvent::ItemStarted { session_id, .. } | LiveEvent::ItemDelta { session_id, .. }) => session_id,
+            StreamLine::Live(LiveEvent::Cost { session_id, .. } | LiveEvent::Notice { session_id, .. } | LiveEvent::Limits { session_id, .. }) => session_id,
+            StreamLine::Live(LiveEvent::BackendAgents { session_id, .. } | LiveEvent::TurnUnprompted { session_id, .. } | LiveEvent::Background { session_id, .. } | LiveEvent::SubagentStatus { session_id, .. }) => session_id,
             StreamLine::Live(LiveEvent::ApprovalRequested(r)) => &r.session_id,
             StreamLine::Live(LiveEvent::ApprovalResolved { session_id, .. }) => session_id,
             StreamLine::Live(LiveEvent::Result(r)) => &r.session_id,
@@ -1477,11 +1374,7 @@ pub struct ContextRecord {
 /// everything after it wraps the same `Command` the in-process client
 /// hands `Host::execute`, so a client is written once for both.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ClientFrame {
     /// Names the protocol the client speaks, and the directory a new
     /// session it starts runs in: the daemon serves every directory at once.
@@ -1489,11 +1382,7 @@ pub enum ClientFrame {
         protocol_version: u32,
         cwd: String,
         /// The client's own version, for the daemon's log.
-        #[serde(
-            rename = "krowkVersion",
-            default,
-            skip_serializing_if = "String::is_empty"
-        )]
+        #[serde(rename = "krowkVersion", default, skip_serializing_if = "String::is_empty")]
         gruntas_version: String,
         /// Whether the client answers `approval.requested` (an interactive client). A turn
         /// it runs asks it, and a request left with no such client
@@ -1574,37 +1463,20 @@ pub enum ClientFrame {
     /// Starts one of a session's MCP servers again at once; answered by
     /// `done`, with `no_such_server` when the session has no such server. It
     /// connects in the background: ask `mcpStatus` to see. Protocol 3.
-    McpReconnect {
-        id: u64,
-        session_id: String,
-        server: String,
-    },
+    McpReconnect { id: u64, session_id: String, server: String },
     /// Begins signing in to one of a session's MCP servers, on the host that
     /// holds its connections (so the tokens land where calls are made);
     /// answered by `mcpSignIn`, or `done` with the reason it could not begin.
     /// Protocol 3.
-    McpSignInStart {
-        id: u64,
-        session_id: String,
-        server: String,
-    },
+    McpSignInStart { id: u64, session_id: String, server: String },
     /// Finishes the sign-in `mcpSignInStart` began, with the address the
     /// browser landed on: a secret, never logged. Answered by `done`.
     /// Protocol 3.
-    McpSignInFinish {
-        id: u64,
-        session_id: String,
-        server: String,
-        landing: String,
-    },
+    McpSignInFinish { id: u64, session_id: String, server: String, landing: String },
     /// Signs one of a session's MCP servers out: its tokens are removed and
     /// its connection closed. Answered by `done`, with `no_such_server` when
     /// the session has no such server. Protocol 3.
-    McpSignOut {
-        id: u64,
-        session_id: String,
-        server: String,
-    },
+    McpSignOut { id: u64, session_id: String, server: String },
     /// Something a session of a harness gruntas does not run itself (Claude
     /// Code, Codex) did, as its plugin's hook (`gruntas hook`) tells it:
     /// answered by `activity`. Taken only on the unix socket. Protocol 3: a
@@ -1614,10 +1486,7 @@ pub enum ClientFrame {
     /// (lists-and-decisions spec): answered by `lists`. Taken only on the
     /// unix socket. A daemon that does not know it skips the line and
     /// answers nothing.
-    Lists {
-        id: u64,
-        call: crate::lists::LocalCall,
-    },
+    Lists { id: u64, call: crate::lists::LocalCall },
     /// Reads the instances again — config.json and the credentials file —
     /// for every host, after a client connected or signed one out
     /// (`gruntas connect`): `changed` is that instance, whose backend processes are
@@ -1666,11 +1535,7 @@ pub enum ClientFrame {
 
 /// What the host daemon sends a client, one JSON object a line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ServerFrame {
     /// The answer to a `hello` the daemon can serve.
     Welcome {
@@ -1686,11 +1551,7 @@ pub enum ServerFrame {
     },
     /// The answer to one it cannot: a client of another protocol version.
     /// The connection closes after it.
-    Refused {
-        code: String,
-        message: String,
-        fix: String,
-    },
+    Refused { code: String, message: String, fix: String },
     /// A frame of a session the client follows, exactly as the in-process
     /// transport streams it. `session` is the followed session it belongs
     /// to — the line's own, or its parent's for a subagent's — so a client
@@ -1730,36 +1591,21 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorInfo>,
     },
-    Status {
-        id: u64,
-        status: HostStatus,
-    },
+    Status { id: u64, status: HostStatus },
     /// The answer to `pairingOffer`.
-    PairingOffer {
-        id: u64,
-        offer: Option<PairingOffer>,
-    },
+    PairingOffer { id: u64, offer: Option<PairingOffer> },
     /// The answer to `mcpStatus`: each server of the session, in the order
     /// it is configured.
-    Mcp {
-        id: u64,
-        servers: Vec<McpServer>,
-    },
+    Mcp { id: u64, servers: Vec<McpServer> },
     /// The answer to `mcpSignInStart`: the page to open, and whether the host
     /// is listening for the browser's redirect itself (a host on the person's
     /// own machine) so that nothing needs pasting.
-    McpSignIn {
-        id: u64,
-        url: String,
-        loopback: bool,
-    },
+    McpSignIn { id: u64, url: String, loopback: bool },
     /// A followed session has no command streaming in it any more: its
     /// turn is over (its `result` came first), or the command was refused
     /// before a turn began. A client following it, not running it, stops
     /// waiting here.
-    Settled {
-        session: String,
-    },
+    Settled { session: String },
     /// The answer to `activity`: taken, or why not.
     Activity {
         id: u64,
@@ -1820,11 +1666,7 @@ pub enum PluginHarness {
 /// and ending, a turn's end, a permission prompt and other activity, and
 /// its account's usage windows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Activity {
     /// A session started (or resumed): the daemon keeps it until it ends or
     /// its harness process is gone.
@@ -1832,10 +1674,7 @@ pub enum Activity {
     /// A session ended.
     Deregister { session_id: String },
     /// A command on the heavy list started, as tool call `toolCallId`.
-    HeavyStart {
-        session_id: String,
-        tool_call_id: String,
-    },
+    HeavyStart { session_id: String, tool_call_id: String },
     /// And ended.
     HeavyEnd {
         session_id: String,

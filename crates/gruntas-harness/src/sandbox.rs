@@ -166,16 +166,7 @@ pub const HOME: &str = "/tmp/home";
 
 /// Directories under the home holding what signs, logs in or decrypts as
 /// the person: hidden in every profile.
-const CREDENTIALS: [&str; 8] = [
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".azure",
-    ".kube",
-    ".docker",
-    ".config/gcloud",
-    ".config/gh",
-];
+const CREDENTIALS: [&str; 8] = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh"];
 
 /// The directories inside a writable one that stay read-only: what git,
 /// Claude Code, Codex and gruntas run what they name from.
@@ -264,93 +255,26 @@ impl Plan {
     /// directory and added directories (`roots`), the skills it reads
     /// (`readable`), the settings directories it keeps (`protected`) and
     /// gruntas's home (`secrets`).
-    pub fn new(
-        sandbox: Sandbox,
-        cwd: &Path,
-        roots: &[PathBuf],
-        readable: &[PathBuf],
-        protected: &[PathBuf],
-        secrets: &[PathBuf],
-        home: Option<&Path>,
-    ) -> Plan {
-        Plan::new_in(
-            sandbox,
-            cwd,
-            roots,
-            readable,
-            protected,
-            secrets,
-            home,
-            &|k| std::env::var_os(k),
-        )
+    pub fn new(sandbox: Sandbox, cwd: &Path, roots: &[PathBuf], readable: &[PathBuf], protected: &[PathBuf], secrets: &[PathBuf], home: Option<&Path>) -> Plan {
+        Plan::new_in(sandbox, cwd, roots, readable, protected, secrets, home, &|k| std::env::var_os(k))
     }
 
     /// `new`, sharing `walk`, the workspace search of the turn the plan is
     /// for: its first call searches the workspace, and each later one
     /// sweeps what the first found for changes.
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with(
-        sandbox: Sandbox,
-        cwd: &Path,
-        roots: &[PathBuf],
-        readable: &[PathBuf],
-        protected: &[PathBuf],
-        secrets: &[PathBuf],
-        home: Option<&Path>,
-        walk: Walk,
-    ) -> Plan {
+    pub fn new_with(sandbox: Sandbox, cwd: &Path, roots: &[PathBuf], readable: &[PathBuf], protected: &[PathBuf], secrets: &[PathBuf], home: Option<&Path>, walk: Walk) -> Plan {
         let env = |k: &str| std::env::var_os(k);
-        let (toolchains, worktrees, config_env) = (
-            toolchains(home, &env),
-            worktrees_root(&env),
-            GIT_CONFIG_ENV.map(|k| (k, env(k))).to_vec(),
-        );
-        Plan::build(Inputs {
-            sandbox,
-            cwd: cwd.into(),
-            roots: roots.into(),
-            readable: readable.into(),
-            protected: protected.into(),
-            secrets: secrets.into(),
-            home: home.map(Into::into),
-            toolchains,
-            worktrees,
-            config_env,
-            walk,
-        })
+        let (toolchains, worktrees, config_env) = (toolchains(home, &env), worktrees_root(&env), GIT_CONFIG_ENV.map(|k| (k, env(k))).to_vec());
+        Plan::build(Inputs { sandbox, cwd: cwd.into(), roots: roots.into(), readable: readable.into(), protected: protected.into(), secrets: secrets.into(), home: home.map(Into::into), toolchains, worktrees, config_env, walk })
     }
 
     /// `new`, reading `RUSTUP_HOME`, `CARGO_HOME`, the worktrees root's
     /// variables and where git's own config is from `env`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_in(
-        sandbox: Sandbox,
-        cwd: &Path,
-        roots: &[PathBuf],
-        readable: &[PathBuf],
-        protected: &[PathBuf],
-        secrets: &[PathBuf],
-        home: Option<&Path>,
-        env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-    ) -> Plan {
-        let (toolchains, worktrees, config_env) = (
-            toolchains(home, env),
-            worktrees_root(env),
-            GIT_CONFIG_ENV.map(|k| (k, env(k))).to_vec(),
-        );
-        Plan::build(Inputs {
-            sandbox,
-            cwd: cwd.into(),
-            roots: roots.into(),
-            readable: readable.into(),
-            protected: protected.into(),
-            secrets: secrets.into(),
-            home: home.map(Into::into),
-            toolchains,
-            worktrees,
-            config_env,
-            walk: Walk::default(),
-        })
+    pub(crate) fn new_in(sandbox: Sandbox, cwd: &Path, roots: &[PathBuf], readable: &[PathBuf], protected: &[PathBuf], secrets: &[PathBuf], home: Option<&Path>, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Plan {
+        let (toolchains, worktrees, config_env) = (toolchains(home, env), worktrees_root(env), GIT_CONFIG_ENV.map(|k| (k, env(k))).to_vec());
+        Plan::build(Inputs { sandbox, cwd: cwd.into(), roots: roots.into(), readable: readable.into(), protected: protected.into(), secrets: secrets.into(), home: home.map(Into::into), toolchains, worktrees, config_env, walk: Walk::default() })
     }
 
     /// The plan laid out again, as the workspace and the home are now: a
@@ -362,45 +286,23 @@ impl Plan {
     }
 
     fn build(inputs: Inputs) -> Plan {
-        let Inputs {
-            sandbox,
-            ref cwd,
-            ref roots,
-            ref readable,
-            ref protected,
-            ref secrets,
-            ref home,
-            ref toolchains,
-            ref worktrees,
-            ref config_env,
-            ref walk,
-        } = inputs;
+        let Inputs { sandbox, ref cwd, ref roots, ref readable, ref protected, ref secrets, ref home, ref toolchains, ref worktrees, ref config_env, ref walk } = inputs;
         let (cwd, home) = (cwd.as_path(), home.as_deref());
         // As they lead: a bind mount is of the real directory, and a
         // symlinked working directory would otherwise leave `.git` where
         // the mount never reaches.
         let canon = |d: &Path| d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
         let mut writable: Vec<PathBuf> = Vec::new();
-        for d in std::iter::once(cwd)
-            .chain(roots.iter().map(PathBuf::as_path))
-            .map(canon)
-        {
+        for d in std::iter::once(cwd).chain(roots.iter().map(PathBuf::as_path)).map(canon) {
             if !writable.contains(&d) {
                 writable.push(d);
             }
         }
-        let mut read_only: Vec<PathBuf> = writable
-            .iter()
-            .flat_map(|w| FENCED.iter().map(move |f| w.join(f)))
-            .collect();
+        let mut read_only: Vec<PathBuf> = writable.iter().flat_map(|w| FENCED.iter().map(move |f| w.join(f))).collect();
         // Every repository in the workspace, nested ones too, and the hooks
         // directory each names: bound read-only, and fenced from the file
         // tools alike.
-        let (fences, refused) = match walk
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .repositories(&writable, home, None)
-        {
+        let (fences, refused) = match walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, home, None) {
             Ok(r) => (r, None),
             Err(why) => (Fences::default(), Some(why)),
         };
@@ -410,10 +312,7 @@ impl Plan {
         // parts a commit writes, the fences on top of them, and who the
         // commit is by.
         let (mut git, mut swept, mut identity) = (Vec::new(), Vec::new(), None);
-        if let Some(w) = worktrees
-            .as_deref()
-            .and_then(|r| managed_worktree(&writable[0], r))
-        {
+        if let Some(w) = worktrees.as_deref().and_then(|r| managed_worktree(&writable[0], r)) {
             // A link a call left there (one that crashed, or ran before
             // the sweep after it) goes before this one binds anything.
             swept = w.swept();
@@ -427,31 +326,15 @@ impl Plan {
         // A settings directory outside the workspace is read-only already
         // (the root is bound read-only, the home is hidden); one inside it
         // is bound back read-only over the writable bind.
-        read_only.extend(
-            protected
-                .iter()
-                .map(|d| canon(d))
-                .filter(|d| writable.iter().any(|w| d.starts_with(w))),
-        );
+        read_only.extend(protected.iter().map(|d| canon(d)).filter(|d| writable.iter().any(|w| d.starts_with(w))));
         read_only.sort();
         read_only.dedup();
-        let mut hidden: Vec<PathBuf> = home
-            .map(|h| CREDENTIALS.iter().map(|c| canon(&h.join(c))).collect())
-            .unwrap_or_default();
+        let mut hidden: Vec<PathBuf> = home.map(|h| CREDENTIALS.iter().map(|c| canon(&h.join(c))).collect()).unwrap_or_default();
         let toolchains = toolchains.clone();
         // Cargo's registry credentials, in the cargo home in use and in the
         // default one (`credentials` is the older name of the same file).
-        let cargo_homes: Vec<PathBuf> = toolchains
-            .iter()
-            .filter(|(k, _)| *k == "CARGO_HOME")
-            .map(|(_, d)| d.clone())
-            .chain(home.map(|h| canon(&h.join(".cargo"))))
-            .collect();
-        hidden.extend(
-            cargo_homes
-                .iter()
-                .flat_map(|d| ["credentials.toml", "credentials"].map(|f| d.join(f))),
-        );
+        let cargo_homes: Vec<PathBuf> = toolchains.iter().filter(|(k, _)| *k == "CARGO_HOME").map(|(_, d)| d.clone()).chain(home.map(|h| canon(&h.join(".cargo")))).collect();
+        hidden.extend(cargo_homes.iter().flat_map(|d| ["credentials.toml", "credentials"].map(|f| d.join(f))));
         hidden.extend(secrets.iter().map(|d| canon(d)));
         hidden.dedup();
         let profile = sandbox.profile;
@@ -468,11 +351,7 @@ impl Plan {
             read_only,
             hidden,
             home,
-            readable: readable
-                .iter()
-                .map(|d| canon(d))
-                .chain(toolchains.iter().map(|(_, d)| d.clone()))
-                .collect(),
+            readable: readable.iter().map(|d| canon(d)).chain(toolchains.iter().map(|(_, d)| d.clone())).collect(),
             refused,
             repos,
             toolchains,
@@ -487,14 +366,7 @@ impl Plan {
             return true;
         }
         match &self.home {
-            Some(home) => {
-                real.starts_with(home)
-                    && !self
-                        .writable
-                        .iter()
-                        .chain(&self.readable)
-                        .any(|w| real.starts_with(w))
-            }
+            Some(home) => real.starts_with(home) && !self.writable.iter().chain(&self.readable).any(|w| real.starts_with(w)),
             None => false,
         }
     }
@@ -513,30 +385,12 @@ impl Plan {
     /// hidden directories after both.
     pub fn bwrap_args(&self) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        let mut a: Vec<String> = [
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--tmpfs",
-            "/run",
-        ]
-        .map(String::from)
-        .to_vec();
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"].map(String::from).to_vec();
         if self.profile.network() {
             // The resolver `/etc/resolv.conf` leads to, where systemd or
             // NetworkManager keep it; nothing else of `/run` comes back.
             // `workspace` means the network is on.
-            for r in [
-                "/run/systemd/resolve",
-                "/run/NetworkManager",
-                "/run/resolvconf",
-            ] {
+            for r in ["/run/systemd/resolve", "/run/NetworkManager", "/run/resolvconf"] {
                 a.extend(["--ro-bind-try".into(), r.into(), r.into()]);
             }
         } else if std::fs::symlink_metadata("/etc/resolv.conf").is_ok_and(|m| m.is_file()) {
@@ -551,21 +405,13 @@ impl Plan {
                 a.extend(["--ro-bind-try".into(), s(r), s(r)]);
             }
         }
-        let bind = if self.profile.writes() {
-            "--bind"
-        } else {
-            "--ro-bind"
-        };
+        let bind = if self.profile.writes() { "--bind" } else { "--ro-bind" };
         for w in &self.writable {
             a.extend([bind.into(), s(w), s(w)]);
         }
         // `-try`: a repository never logging refs has no `logs`.
         for (g, writes) in &self.git {
-            let bind = if *writes && self.profile.writes() {
-                "--bind-try"
-            } else {
-                "--ro-bind-try"
-            };
+            let bind = if *writes && self.profile.writes() { "--bind-try" } else { "--ro-bind-try" };
             a.extend([bind.into(), s(g), s(g)]);
         }
         // `-try`: a fence that does not exist is not there to protect (and
@@ -604,15 +450,7 @@ impl Plan {
         // A session of its own, so it cannot push keystrokes into the
         // terminal gruntas runs in (TIOCSTI); its own IPC, host name and
         // cgroup view.
-        a.extend(
-            [
-                "--new-session",
-                "--unshare-ipc",
-                "--unshare-uts",
-                "--unshare-cgroup-try",
-            ]
-            .map(String::from),
-        );
+        a.extend(["--new-session", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"].map(String::from));
         a.extend(["--unshare-pid", "--die-with-parent", "--chdir"].map(String::from));
         a.push(s(&self.cwd));
         a
@@ -651,9 +489,7 @@ fn identity(p: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(p)
-            .ok()
-            .map(|m| (m.dev(), m.ino()))
+        std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
     {
@@ -664,28 +500,13 @@ fn identity(p: &Path) -> Option<(u64, u64)> {
 
 impl Unfenced {
     pub fn before(plan: &Plan) -> Unfenced {
-        let missing = plan
-            .read_only
-            .iter()
-            .filter(|p| std::fs::symlink_metadata(p).is_err())
-            .cloned()
-            .collect();
+        let missing = plan.read_only.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect();
         let repos = plan.repos.iter().filter_map(|r| identity(r)).collect();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         // A second early: a file system's change times may be coarser than
         // the clock read here.
         let since = (now.as_secs() as i64 - 1, now.subsec_nanos() as i64);
-        Unfenced {
-            since,
-            missing,
-            swept: plan.swept.clone(),
-            writable: plan.writable.clone(),
-            home: plan.home.clone(),
-            repos,
-            walk: plan.inputs.walk.clone(),
-        }
+        Unfenced { since, missing, swept: plan.swept.clone(), writable: plan.writable.clone(), home: plan.home.clone(), repos, walk: plan.inputs.walk.clone() }
     }
 
     /// Removes what appeared and says so; empty when nothing did.
@@ -695,26 +516,11 @@ impl Unfenced {
             sweep(&d, deep, &mut out);
         }
         let mut gone = std::mem::take(&mut self.missing);
-        if let Ok(now) = self
-            .walk
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .repositories(
-                &std::mem::take(&mut self.writable),
-                self.home.as_deref(),
-                Some(self.since),
-            )
-        {
-            gone.extend(
-                now.repos
-                    .into_iter()
-                    .filter(|r| identity(r).is_none_or(|id| !self.repos.contains(&id))),
-            );
+        if let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&std::mem::take(&mut self.writable), self.home.as_deref(), Some(self.since)) {
+            gone.extend(now.repos.into_iter().filter(|r| identity(r).is_none_or(|id| !self.repos.contains(&id))));
         }
         for p in gone {
-            let Ok(m) = std::fs::symlink_metadata(&p) else {
-                continue;
-            };
+            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
             // A call may have made it hard to remove: its directory or itself
             // read-only, or locked. What it made is the call's, so its bits
             // come back — the parent's too — before it goes.
@@ -726,16 +532,9 @@ impl Unfenced {
             }
             // Not followed: a symlink is removed as a link, and a directory's
             // contents are removed without following the links in it.
-            match if m.is_dir() {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            } {
+            match if m.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) } {
                 Ok(()) => out.push(p),
-                Err(e) => eprintln!(
-                    "gruntas: a sandboxed command left {} and it could not be removed ({e}) — it may hold hooks git would run: remove it yourself before running git there",
-                    p.display()
-                ),
+                Err(e) => eprintln!("gruntas: a sandboxed command left {} and it could not be removed ({e}) — it may hold hooks git would run: remove it yourself before running git there", p.display()),
             }
         }
         out
@@ -800,11 +599,7 @@ fn stamp_of(m: &std::fs::Metadata) -> Option<Stamp> {
     }
     #[cfg(not(unix))]
     {
-        let t = m
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
+        let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some((0, 0, t.as_secs() as i64, t.subsec_nanos() as i64))
     }
 }
@@ -824,17 +619,8 @@ impl WalkCache {
     /// case-folded, with Windows' trailing dots and spaces dropped).
     /// `since`, after a call: a directory of the user's own that the call
     /// changed and left unreadable or unsearchable is opened again first.
-    fn repositories(
-        &mut self,
-        roots: &[PathBuf],
-        home: Option<&Path>,
-        since: Option<(i64, i64)>,
-    ) -> Result<Fences, String> {
-        let is_git = |n: &std::ffi::OsStr| {
-            n.to_string_lossy()
-                .trim_end_matches(['.', ' '])
-                .eq_ignore_ascii_case(".git")
-        };
+    fn repositories(&mut self, roots: &[PathBuf], home: Option<&Path>, since: Option<(i64, i64)>) -> Result<Fences, String> {
+        let is_git = |n: &std::ffi::OsStr| n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git");
         let within = |p: &Path| roots.iter().any(|r| p.starts_with(r));
         let mut f = Fences::default();
         let mut seen = 0usize;
@@ -842,25 +628,11 @@ impl WalkCache {
         for root in roots {
             let mut stack = vec![root.clone()];
             while let Some(dir) = stack.pop() {
-                let Some(m) = std::fs::symlink_metadata(&dir)
-                    .ok()
-                    .filter(std::fs::Metadata::is_dir)
-                else {
-                    continue;
-                };
-                let Some(st) = searchable(&dir, m, since).and_then(|m| stamp_of(&m)) else {
-                    continue;
-                };
+                let Some(m) = std::fs::symlink_metadata(&dir).ok().filter(std::fs::Metadata::is_dir) else { continue };
+                let Some(st) = searchable(&dir, m, since).and_then(|m| stamp_of(&m)) else { continue };
                 if !self.dirs.get(&dir).is_some_and(|s| s.stamp == st) {
-                    let Ok(rd) = std::fs::read_dir(&dir) else {
-                        continue;
-                    };
-                    let mut s = Seen {
-                        stamp: st,
-                        entries: 0,
-                        subdirs: Vec::new(),
-                        gits: Vec::new(),
-                    };
+                    let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                    let mut s = Seen { stamp: st, entries: 0, subdirs: Vec::new(), gits: Vec::new() };
                     // A bare repository's layout, which git finds as one
                     // when run inside it: `HEAD`, `objects` and `refs`.
                     let mut bare = 0;
@@ -868,9 +640,7 @@ impl WalkCache {
                         s.entries += 1;
                         let Ok(t) = e.file_type() else { continue };
                         let name = e.file_name();
-                        if (name == "HEAD" && t.is_file())
-                            || ((name == "objects" || name == "refs") && t.is_dir())
-                        {
+                        if (name == "HEAD" && t.is_file()) || ((name == "objects" || name == "refs") && t.is_dir()) {
                             bare += 1;
                         }
                         if is_git(&name) {
@@ -902,18 +672,12 @@ impl WalkCache {
                     let fresh = self.gits.get(&p).is_some_and(|(s, _, _)| *s == st);
                     if !fresh {
                         let repo = dir.clone();
-                        let gitdir = if is_dir {
-                            Some(p.clone())
-                        } else {
-                            git_file_target(&p, &repo)
-                        };
+                        let gitdir = if is_dir { Some(p.clone()) } else { git_file_target(&p, &repo) };
                         let hooks = gitdir.as_deref().and_then(|g| hooks_path(g, &repo, home));
-                        self.gits
-                            .insert(p.clone(), (st, gitdir.filter(|g| g != &p), hooks));
+                        self.gits.insert(p.clone(), (st, gitdir.filter(|g| g != &p), hooks));
                     }
                     let (_, gitdir, hooks) = &self.gits[&p];
-                    f.extra
-                        .extend(gitdir.iter().chain(hooks).filter(|g| within(g)).cloned());
+                    f.extra.extend(gitdir.iter().chain(hooks).filter(|g| within(g)).cloned());
                     f.repos.push(p);
                 }
             }
@@ -934,11 +698,7 @@ impl WalkCache {
 /// search and from the removal after the call — gets its owner's read and
 /// search bits back first. One the person locked before the call, or
 /// another user's, is left as it is.
-fn searchable(
-    dir: &Path,
-    m: std::fs::Metadata,
-    since: Option<(i64, i64)>,
-) -> Option<std::fs::Metadata> {
+fn searchable(dir: &Path, m: std::fs::Metadata, since: Option<(i64, i64)>) -> Option<std::fs::Metadata> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
@@ -959,24 +719,15 @@ fn grant(dir: &Path, bits: u32) -> Option<std::fs::Metadata> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(dir)
-            .ok()?;
+        let held = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir).ok()?;
         let now = held.metadata().ok()?;
         // SAFETY: geteuid(2) has no failure and reads nothing.
         if !now.is_dir() || now.uid() != unsafe { libc::geteuid() } {
             return None;
         }
         if now.mode() & bits != bits {
-            let at =
-                Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&held).to_string());
-            std::fs::set_permissions(
-                &at,
-                std::fs::Permissions::from_mode((now.mode() & 0o7777) | bits),
-            )
-            .ok()?;
+            let at = Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&held).to_string());
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode((now.mode() & 0o7777) | bits)).ok()?;
         }
         held.metadata().ok()
     }
@@ -1031,11 +782,7 @@ fn read_small(p: &Path) -> Option<String> {
 fn git_file_target(file: &Path, repo: &Path) -> Option<PathBuf> {
     let text = read_small(file)?;
     let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let p = if Path::new(target).is_absolute() {
-        PathBuf::from(target)
-    } else {
-        repo.join(target)
-    };
+    let p = if Path::new(target).is_absolute() { PathBuf::from(target) } else { repo.join(target) };
     Some(p.canonicalize().unwrap_or(p))
 }
 
@@ -1049,11 +796,7 @@ fn hooks_path(gitdir: &Path, repo: &Path, home: Option<&Path>) -> Option<PathBuf
     let mut found = None;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            core = line
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim()
-                .eq_ignore_ascii_case("core");
+            core = line.trim_start_matches('[').trim_end_matches(']').trim().eq_ignore_ascii_case("core");
             continue;
         }
         if let Some((k, v)) = line.split_once('=')
@@ -1074,11 +817,7 @@ fn hooks_path(gitdir: &Path, repo: &Path, home: Option<&Path>) -> Option<PathBuf
 
 /// `gruntas_api::home::worktrees_root`, read from `env`.
 fn worktrees_root(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    gruntas_api::home::worktrees_root(&|k| {
-        env(k)
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    })
+    gruntas_api::home::worktrees_root(&|k| env(k).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
 /// A worktree gruntas made for an agent, as the sandbox opens it to a
@@ -1107,38 +846,23 @@ pub fn managed_worktree(top: &Path, root: &Path) -> Option<ManagedWorktree> {
         return None;
     }
     let admin = git_file_target(&top.join(".git"), &top).filter(|a| a.is_dir())?;
-    let parent = admin
-        .parent()
-        .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
+    let parent = admin.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
     let common = parent.parent()?.canonicalize().ok()?;
     if common.starts_with(&root) || top.starts_with(&common) {
         return None;
     }
-    let real = common.join("objects").is_dir()
-        && common.join("refs").is_dir()
-        && read_small(&common.join("HEAD")).is_some();
+    let real = common.join("objects").is_dir() && common.join("refs").is_dir() && read_small(&common.join("HEAD")).is_some();
     let leads = |file: &str, to: &Path| {
         let text = read_small(&admin.join(file))?;
         let p = admin.join(text.trim());
         p.canonicalize().ok().filter(|p| p == to)
     };
-    if !real
-        || leads("commondir", &common).is_none()
-        || leads("gitdir", &top.join(".git")).is_none()
-    {
+    if !real || leads("commondir", &common).is_none() || leads("gitdir", &top.join(".git")).is_none() {
         return None;
     }
     let branch = branch_of(&admin)?;
     let hex = branch.strip_prefix("refs/heads/gruntas/")?;
-    (hex.len() == 8
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then(|| ManagedWorktree {
-        common,
-        admin,
-        hex: hex.to_string(),
-    })
+    (hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| ManagedWorktree { common, admin, hex: hex.to_string() })
 }
 
 /// The branch a git directory has checked out (`ref: refs/heads/…` in its
@@ -1146,10 +870,7 @@ pub fn managed_worktree(top: &Path, root: &Path) -> Option<ManagedWorktree> {
 fn branch_of(gitdir: &Path) -> Option<String> {
     let text = read_small(&gitdir.join("HEAD"))?;
     let r = text.trim().strip_prefix("ref:")?.trim();
-    let plain = r.starts_with("refs/heads/")
-        && Path::new(r)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let plain = r.starts_with("refs/heads/") && Path::new(r).components().all(|c| matches!(c, std::path::Component::Normal(_)));
     plain.then(|| r.to_string())
 }
 
@@ -1166,12 +887,7 @@ impl ManagedWorktree {
     fn binds(&self) -> Vec<(PathBuf, bool)> {
         let c = &self.common;
         let mut out = vec![(c.clone(), false), (c.join("objects"), true)];
-        out.extend(
-            ["refs/heads/gruntas", "logs/refs/heads/gruntas"]
-                .into_iter()
-                .filter_map(|d| own_dir(c, d))
-                .map(|d| (d, true)),
-        );
+        out.extend(["refs/heads/gruntas", "logs/refs/heads/gruntas"].into_iter().filter_map(|d| own_dir(c, d)).map(|d| (d, true)));
         out.push((self.admin.clone(), true));
         out
     }
@@ -1182,16 +898,9 @@ impl ManagedWorktree {
     /// directories git writes new objects into — `pack` and `info`.
     fn swept(&self) -> Vec<(PathBuf, bool)> {
         let c = &self.common;
-        let mut out: Vec<(PathBuf, bool)> = ["refs/heads/gruntas", "logs/refs/heads/gruntas"]
-            .iter()
-            .map(|d| (c.join(d), true))
-            .collect();
+        let mut out: Vec<(PathBuf, bool)> = ["refs/heads/gruntas", "logs/refs/heads/gruntas"].iter().map(|d| (c.join(d), true)).collect();
         out.push((self.admin.clone(), true));
-        out.extend(
-            ["objects", "objects/pack", "objects/info"]
-                .iter()
-                .map(|d| (c.join(d), false)),
-        );
+        out.extend(["objects", "objects/pack", "objects/info"].iter().map(|d| (c.join(d), false)));
         out
     }
 
@@ -1204,44 +913,13 @@ impl ManagedWorktree {
     /// removed after the call, as a missing `.git` is (`Unfenced`).
     fn read_only(&self, top: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         let c = &self.common;
-        let mut out: Vec<PathBuf> = [
-            "config",
-            "hooks",
-            "info",
-            "HEAD",
-            "modules",
-            "shallow",
-            "packed-refs",
-        ]
-        .iter()
-        .map(|f| c.join(f))
-        .collect();
+        let mut out: Vec<PathBuf> = ["config", "hooks", "info", "HEAD", "modules", "shallow", "packed-refs"].iter().map(|f| c.join(f)).collect();
         out.extend(hooks_path(c, top, home));
-        out.extend(
-            ["config.worktree", "commondir", "gitdir", "modules"]
-                .iter()
-                .map(|f| self.admin.join(f)),
-        );
+        out.extend(["config.worktree", "commondir", "gitdir", "modules"].iter().map(|f| self.admin.join(f)));
         out.push(top.join(".git"));
         let own = std::ffi::OsString::from(&self.hex);
-        out.extend(
-            std::fs::read_dir(c.join("refs/heads/gruntas"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| {
-                    e.file_name() != own && e.file_type().is_ok_and(|t| t.is_file() || t.is_dir())
-                })
-                .map(|e| e.path()),
-        );
-        out.extend(
-            std::fs::read_dir(c.join("worktrees"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.file_name() != self.admin.file_name()),
-        );
+        out.extend(std::fs::read_dir(c.join("refs/heads/gruntas")).into_iter().flatten().flatten().filter(|e| e.file_name() != own && e.file_type().is_ok_and(|t| t.is_file() || t.is_dir())).map(|e| e.path()));
+        out.extend(std::fs::read_dir(c.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name() != self.admin.file_name()));
         out
     }
 }
@@ -1279,21 +957,10 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
     let open = |at: libc::c_int, name: &std::ffi::CStr| {
         // SAFETY: openat(2) on a NUL-terminated name; the descriptor it
         // returns is owned from here on.
-        let fd = unsafe {
-            libc::openat(
-                at,
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
+        let fd = unsafe { libc::openat(at, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
         (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
     };
-    let Some(root) = std::ffi::CString::new(dir.as_os_str().as_bytes())
-        .ok()
-        .and_then(|c| open(libc::AT_FDCWD, &c))
-    else {
-        return;
-    };
+    let Some(root) = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok().and_then(|c| open(libc::AT_FDCWD, &c)) else { return };
     let mut stack = vec![(root, dir.to_path_buf())];
     let mut seen = 0usize;
     while let Some((fd, path)) = stack.pop() {
@@ -1306,15 +973,7 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
             // SAFETY: fstatat(2) into a zeroed stat, relative to the open
             // directory, not following a link.
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe {
-                libc::fstatat(
-                    fd.as_raw_fd(),
-                    name.as_ptr(),
-                    &mut st,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } != 0
-            {
+            if unsafe { libc::fstatat(fd.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
                 continue;
             }
             match st.st_mode & libc::S_IFMT {
@@ -1376,13 +1035,9 @@ fn entries(fd: &std::os::fd::OwnedFd) -> Vec<std::ffi::CString> {
 /// `config_env` saying where the person's own config is; none unless both
 /// are set. Read by git outside the sandbox, through gruntas's git (hooks
 /// and fsmonitor off): `git config` reads config and runs nothing.
-fn git_identity(
-    top: &Path,
-    config_env: &[(&'static str, Option<std::ffi::OsString>)],
-) -> Option<(String, String)> {
+fn git_identity(top: &Path, config_env: &[(&'static str, Option<std::ffi::OsString>)]) -> Option<(String, String)> {
     let mut c = gruntas_api::git::query(top).ok()?;
-    c.args(["config", "--get-regexp", r"^user\.(name|email)$"])
-        .stderr(std::process::Stdio::null());
+    c.args(["config", "--get-regexp", r"^user\.(name|email)$"]).stderr(std::process::Stdio::null());
     for (k, v) in config_env {
         match v {
             Some(v) => c.env(k, v),
@@ -1400,32 +1055,19 @@ fn git_identity(
             _ => {}
         }
     }
-    Some((
-        name.filter(|n| !n.is_empty())?,
-        email.filter(|e| !e.is_empty())?,
-    ))
+    Some((name.filter(|n| !n.is_empty())?, email.filter(|e| !e.is_empty())?))
 }
 
 /// The Rust toolchain's homes that exist: `RUSTUP_HOME` and `CARGO_HOME`
 /// as gruntas's environment names them, else `~/.rustup` and `~/.cargo`, as
 /// they lead. rustup finds its toolchains only there, so a sandbox with a
 /// private `HOME` and without them cannot run `cargo`.
-fn toolchains(
-    home: Option<&Path>,
-    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Vec<(&'static str, PathBuf)> {
+fn toolchains(home: Option<&Path>, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(&'static str, PathBuf)> {
     [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")]
         .into_iter()
         .filter_map(|(k, d)| {
-            let named = env(k)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.map(|h| h.join(d)))?;
-            named
-                .canonicalize()
-                .ok()
-                .filter(|p| p.is_dir())
-                .map(|p| (k, p))
+            let named = env(k).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| h.join(d)))?;
+            named.canonicalize().ok().filter(|p| p.is_dir()).map(|p| (k, p))
         })
         .collect()
 }
@@ -1437,9 +1079,7 @@ fn toolchains(
 /// left out, allowlisted rather than denylisted, so a variable gruntas has
 /// never heard of is left out too.
 pub fn env() -> Vec<(String, String)> {
-    let keep = |k: &str| {
-        matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME") || k.starts_with("LC_")
-    };
+    let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME") || k.starts_with("LC_");
     let mut out: Vec<(String, String)> = std::env::vars().filter(|(k, _)| keep(k)).collect();
     if !out.iter().any(|(k, _)| k == "PATH") {
         out.push(("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()));
@@ -1454,11 +1094,7 @@ pub fn env() -> Vec<(String, String)> {
 /// sandboxed run refuses with. Probed once per process.
 pub fn enforcer() -> Result<&'static Path, String> {
     static PROBED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
-    PROBED
-        .get_or_init(probe)
-        .as_ref()
-        .map(PathBuf::as_path)
-        .map_err(Clone::clone)
+    PROBED.get_or_init(probe).as_ref().map(PathBuf::as_path).map_err(Clone::clone)
 }
 
 #[cfg(target_os = "linux")]
@@ -1475,27 +1111,7 @@ fn probe_in(path: &str) -> Result<PathBuf, String> {
     // The flags every profile uses, so a kernel that forbids one (a user
     // or network namespace) is found here and not on the first call.
     let out = std::process::Command::new(&bwrap)
-        .args([
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--unshare-net",
-            "--unshare-pid",
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-cgroup-try",
-            "--clearenv",
-            "--",
-            "true",
-        ])
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--clearenv", "--", "true"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -1507,10 +1123,7 @@ fn probe_in(path: &str) -> Result<PathBuf, String> {
             bwrap.display(),
             String::from_utf8_lossy(&o.stderr).trim()
         )),
-        Err(e) => Err(format!(
-            "bubblewrap ({}) could not be run: {e} — reinstall it, or run without --sandbox",
-            bwrap.display()
-        )),
+        Err(e) => Err(format!("bubblewrap ({}) could not be run: {e} — reinstall it, or run without --sandbox", bwrap.display())),
     }
 }
 
@@ -1527,11 +1140,7 @@ fn probe() -> Result<PathBuf, String> {
 /// The program and arguments that run `bash -c <command>` inside `plan`,
 /// with `env` set beside the allowlist (`CARGO_BUILD_JOBS` for a build), or
 /// why it cannot run at all.
-pub fn bash(
-    plan: &Plan,
-    command: &str,
-    env: &[(String, String)],
-) -> Result<(PathBuf, Vec<String>), String> {
+pub fn bash(plan: &Plan, command: &str, env: &[(String, String)]) -> Result<(PathBuf, Vec<String>), String> {
     let bwrap = enforcer()?;
     let mut args = plan.bwrap_args();
     for (k, v) in env {
@@ -1557,13 +1166,7 @@ pub(crate) fn cloexec_past_stdio() {
     // SAFETY: both calls only change descriptor flags; neither touches
     // memory.
     unsafe {
-        if libc::syscall(
-            libc::SYS_close_range,
-            3 as libc::c_uint,
-            libc::c_uint::MAX,
-            CLOSE_RANGE_CLOEXEC,
-        ) != 0
-        {
+        if libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) != 0 {
             let max = libc::sysconf(libc::_SC_OPEN_MAX).clamp(1024, 1 << 20) as libc::c_int;
             for fd in 3..max {
                 libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -1575,8 +1178,7 @@ pub(crate) fn cloexec_past_stdio() {
 /// Whether gruntas runs inside a container, which is a sandbox of its own:
 /// Docker's and Podman's markers, which only the container's root writes.
 pub fn in_container() -> bool {
-    cfg!(target_os = "linux")
-        && (Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists())
+    cfg!(target_os = "linux") && (Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists())
 }
 
 #[cfg(test)]
@@ -1585,10 +1187,7 @@ mod tests {
 
     /// A fresh scratch directory for one test.
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "gruntas-harness-tools-{name}-{}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("gruntas-harness-tools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1596,18 +1195,7 @@ mod tests {
 
     fn plan(profile: Profile, base: &Path) -> Plan {
         let home = base.join("home");
-        Plan::new(
-            Sandbox {
-                profile,
-                by: By::Bubblewrap,
-            },
-            &base.join("ws"),
-            &[],
-            &[],
-            &[home.join(".claude")],
-            &[home.join(".gruntas")],
-            Some(&home),
-        )
+        Plan::new(Sandbox { profile, by: By::Bubblewrap }, &base.join("ws"), &[], &[], &[home.join(".claude")], &[home.join(".gruntas")], Some(&home))
     }
 
     /// R-PERM-3: `.git` and its kind, the settings directories and the
@@ -1626,93 +1214,36 @@ mod tests {
         // A nested repository naming its own hooks directory, and one that
         // is a gitdir file (a worktree's, a submodule's).
         std::fs::create_dir_all(base.join("ws/sub/.git")).unwrap();
-        std::fs::write(
-            base.join("ws/sub/.git/config"),
-            "[core]\n\tbare = false\n[Core]\n\thooksPath = \"tools/hooks\"\n",
-        )
-        .unwrap();
+        std::fs::write(base.join("ws/sub/.git/config"), "[core]\n\tbare = false\n[Core]\n\thooksPath = \"tools/hooks\"\n").unwrap();
         std::fs::create_dir_all(base.join("ws/wt")).unwrap();
         std::fs::write(base.join("ws/wt/.git"), "gitdir: ../sub/.git\n").unwrap();
         let base = base.canonicalize().unwrap();
         let p = plan(Profile::Workspace, &base);
         for fenced in ["ws/sub/.git", "ws/sub/tools/hooks", "ws/wt/.git"] {
-            assert!(
-                p.fences(&base.join(fenced).join("x")),
-                "{fenced}: {:?}",
-                p.read_only
-            );
+            assert!(p.fences(&base.join(fenced).join("x")), "{fenced}: {:?}", p.read_only);
         }
         assert_eq!(p.writable, [base.join("ws")]);
         for d in [".git", ".claude", ".codex", ".gruntas"] {
             assert!(p.read_only.contains(&base.join("ws").join(d)), "{d}");
         }
-        assert!(
-            p.hides(&base.join("home/.claude/settings.json"))
-                && !p.fences(&base.join("home/.claude")),
-            "outside the workspace a settings directory is hidden with the home, not bound back"
-        );
-        assert!(
-            p.hidden.contains(&base.join("home/.ssh"))
-                && p.hidden.contains(&base.join("home/.gruntas"))
-        );
+        assert!(p.hides(&base.join("home/.claude/settings.json")) && !p.fences(&base.join("home/.claude")), "outside the workspace a settings directory is hidden with the home, not bound back");
+        assert!(p.hidden.contains(&base.join("home/.ssh")) && p.hidden.contains(&base.join("home/.gruntas")));
         let args = p.bwrap_args();
-        let at = |x: &str, v: &Path| {
-            args.windows(3)
-                .position(|w| w[0] == x && w[1] == v.to_string_lossy())
-                .unwrap_or_else(|| panic!("{x} {}", v.display()))
-        };
+        let at = |x: &str, v: &Path| args.windows(3).position(|w| w[0] == x && w[1] == v.to_string_lossy()).unwrap_or_else(|| panic!("{x} {}", v.display()));
         assert!(at("--bind", &base.join("ws")) < at("--ro-bind-try", &base.join("ws/.git")));
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--tmpfs" && w[1] == base.join("home/.ssh").to_string_lossy())
-        );
-        assert!(
-            !args.contains(&"--unshare-net".to_string()),
-            "workspace keeps the network"
-        );
-        assert!(
-            args.contains(&"/run/systemd/resolve".to_string()),
-            "and its resolver"
-        );
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--tmpfs" && w[1] == base.join("home").to_string_lossy()),
-            "the home is hidden"
-        );
-        assert!(
-            !args
-                .iter()
-                .any(|a| a.starts_with(&*base.join("home/src").to_string_lossy())
-                    || a.starts_with(&*base.join("home/keys").to_string_lossy())),
-            "and nothing of it comes back"
-        );
-        assert!(
-            p.hides(&base.join("home/.ssh/id_ed25519"))
-                && p.hides(&base.join("home/src/notes.txt")),
-            "every profile hides the whole home"
-        );
+        assert!(args.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == base.join("home/.ssh").to_string_lossy()));
+        assert!(!args.contains(&"--unshare-net".to_string()), "workspace keeps the network");
+        assert!(args.contains(&"/run/systemd/resolve".to_string()), "and its resolver");
+        assert!(args.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == base.join("home").to_string_lossy()), "the home is hidden");
+        assert!(!args.iter().any(|a| a.starts_with(&*base.join("home/src").to_string_lossy()) || a.starts_with(&*base.join("home/keys").to_string_lossy())), "and nothing of it comes back");
+        assert!(p.hides(&base.join("home/.ssh/id_ed25519")) && p.hides(&base.join("home/src/notes.txt")), "every profile hides the whole home");
         let strict = plan(Profile::Strict, &base);
         assert!(strict.bwrap_args().contains(&"--unshare-net".to_string()));
-        assert!(
-            !strict.bwrap_args().iter().any(|a| a.starts_with("/run/")),
-            "strict mounts no resolver"
-        );
-        assert!(
-            strict.hides(&base.join("home/src")) && !strict.hides(&base.join("ws/a.rs")),
-            "strict hides the home outside the workspace"
-        );
+        assert!(!strict.bwrap_args().iter().any(|a| a.starts_with("/run/")), "strict mounts no resolver");
+        assert!(strict.hides(&base.join("home/src")) && !strict.hides(&base.join("ws/a.rs")), "strict hides the home outside the workspace");
         let ro = plan(Profile::ReadOnly, &base);
-        assert!(
-            ro.bwrap_args()
-                .windows(2)
-                .any(|w| w[0] == "--ro-bind" && w[1] == base.join("ws").to_string_lossy()),
-            "read-only binds the workspace read-only"
-        );
-        assert!(
-            Profile::NAMES
-                .iter()
-                .all(|n| Profile::parse(n).map(Profile::name) == Some(n))
-        );
+        assert!(ro.bwrap_args().windows(2).any(|w| w[0] == "--ro-bind" && w[1] == base.join("ws").to_string_lossy()), "read-only binds the workspace read-only");
+        assert!(Profile::NAMES.iter().all(|n| Profile::parse(n).map(Profile::name) == Some(n)));
     }
 
     /// The workspace search's cost, first and cached, over trees of 60k
@@ -1722,8 +1253,7 @@ mod tests {
     #[ignore]
     fn workspace_search_cost() {
         for total in [60_000usize, 399_000] {
-            let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("../../target/tmp/walk-cost-{total}"));
+            let base = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/tmp/walk-cost-{total}"));
             if !base.exists() {
                 for d in 0..total / 101 {
                     let dir = base.join(format!("d{:03}/e{d}", d % 100));
@@ -1736,19 +1266,12 @@ mod tests {
             let base = base.canonicalize().unwrap();
             let mut cache = WalkCache::default();
             let t = std::time::Instant::now();
-            cache
-                .repositories(std::slice::from_ref(&base), None, None)
-                .unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
             let first = t.elapsed();
             let t = std::time::Instant::now();
-            cache
-                .repositories(std::slice::from_ref(&base), None, None)
-                .unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
             let cached = t.elapsed();
-            eprintln!(
-                "walk {total} entries ({} directories): first {first:?}, cached {cached:?}",
-                cache.dirs.len()
-            );
+            eprintln!("walk {total} entries ({} directories): first {first:?}, cached {cached:?}", cache.dirs.len());
         }
     }
 
@@ -1768,10 +1291,7 @@ mod tests {
     fn r_perm_3_a_platform_without_a_sandbox_refuses_with_a_fix() {
         let base = dir("sandbox-none");
         let e = bash(&plan(Profile::Workspace, &base), "true", &[]).unwrap_err();
-        assert!(
-            e.contains("not built yet") || e.contains("no sandbox"),
-            "{e}"
-        );
+        assert!(e.contains("not built yet") || e.contains("no sandbox"), "{e}");
     }
 }
 

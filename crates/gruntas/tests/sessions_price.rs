@@ -39,103 +39,36 @@ fn the_zen_demo_prices_per_turn_and_an_unknown_model_reads_as_a_dash() {
     let cache = home.join(".gruntas/cache");
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join("models.json"), RATES).unwrap();
-    std::fs::write(
-        cache.join("models.meta.json"),
-        r#"{"etag":"","fetched_at_ms":1789031459675}"#,
-    )
-    .unwrap();
+    std::fs::write(cache.join("models.meta.json"), r#"{"etag":"","fetched_at_ms":1789031459675}"#).unwrap();
 
     let imported = gruntas(&home, &["sessions", "import", "--from", "ledger"]);
-    assert_eq!(
-        imported["data"]["unpriced_models"],
-        serde_json::json!(["opencode/mystery-model"]),
-        "{imported}"
-    );
+    assert_eq!(imported["data"]["unpriced_models"], serde_json::json!(["opencode/mystery-model"]), "{imported}");
 
     let listed = gruntas(&home, &["sessions"]);
     let sessions = listed["data"]["sessions"].as_array().unwrap();
-    let by_title = |t: &str| {
-        sessions
-            .iter()
-            .find(|s| s["title"].as_str().unwrap().contains(t))
-            .unwrap()
-            .clone()
-    };
+    let by_title = |t: &str| sessions.iter().find(|s| s["title"].as_str().unwrap().contains(t)).unwrap().clone();
     let (zen, mystery) = (by_title("(zen)"), by_title("(mystery)"));
     // opencode writes cost 0 for a model it cannot price; a stated 0 is no price.
-    assert_eq!(
-        (
-            mystery["cost_usd"].clone(),
-            mystery["cost_display"].as_str()
-        ),
-        (Value::Null, Some("—")),
-        "a missing price is missing, not free"
-    );
-    assert_eq!(
-        mystery["unpriced"],
-        serde_json::json!(["opencode/mystery-model"])
-    );
-    assert_eq!(
-        listed["data"]["priced_with"],
-        "priced at current rates (models.dev prices fetched 2026-09-10), not the rates in force at the time"
-    );
-    close(
-        zen["cost_usd"].as_f64().unwrap(),
-        0.000_123_284 + 0.001_195 + 0.006_422_8 + 0.0041,
-    );
+    assert_eq!((mystery["cost_usd"].clone(), mystery["cost_display"].as_str()), (Value::Null, Some("—")), "a missing price is missing, not free");
+    assert_eq!(mystery["unpriced"], serde_json::json!(["opencode/mystery-model"]));
+    assert_eq!(listed["data"]["priced_with"], "priced at current rates (models.dev prices fetched 2026-09-10), not the rates in force at the time");
+    close(zen["cost_usd"].as_f64().unwrap(), 0.000_123_284 + 0.001_195 + 0.006_422_8 + 0.0041);
 
     let shown = gruntas(&home, &["sessions", "show", zen["id"].as_str().unwrap()]);
     let d = &shown["data"];
     let by_model = &d["cost_by_model"];
-    close(
-        by_model["opencode/deepseek-v4-flash"].as_f64().unwrap(),
-        0.000_123_284,
-    );
-    close(
-        by_model["opencode/glm-5.3-flash"].as_f64().unwrap(),
-        0.001_195,
-    );
-    close(
-        by_model["opencode/qwen3.5-plus"].as_f64().unwrap(),
-        0.006_422_8 + 0.0041,
-    );
+    close(by_model["opencode/deepseek-v4-flash"].as_f64().unwrap(), 0.000_123_284);
+    close(by_model["opencode/glm-5.3-flash"].as_f64().unwrap(), 0.001_195);
+    close(by_model["opencode/qwen3.5-plus"].as_f64().unwrap(), 0.006_422_8 + 0.0041);
     let turns = d["turns"].as_array().unwrap();
     // Unrounded all the way to the JSON: 18 × $0.14/M + 77 × $0.28/M.
     close(turns[0]["cost_usd"].as_f64().unwrap(), 0.000_024_08);
-    assert_eq!(
-        (turns[0]["model"].as_str(), turns[0]["cost_source"].as_str()),
-        (Some("deepseek-v4-flash"), Some("priced"))
-    );
-    assert_eq!(
-        (
-            turns[9]["cost_usd"].as_f64(),
-            turns[9]["cost_source"].as_str()
-        ),
-        (Some(0.0041), Some("reported")),
-        "the provider's own figure wins"
-    );
-    assert_eq!(
-        turns[2]["reasoning_tokens"], 96,
-        "the reasoning split survives into show"
-    );
+    assert_eq!((turns[0]["model"].as_str(), turns[0]["cost_source"].as_str()), (Some("deepseek-v4-flash"), Some("priced")));
+    assert_eq!((turns[9]["cost_usd"].as_f64(), turns[9]["cost_source"].as_str()), (Some(0.0041), Some("reported")), "the provider's own figure wins");
+    assert_eq!(turns[2]["reasoning_tokens"], 96, "the reasoning split survives into show");
 
-    let human = run(
-        &home,
-        &[
-            "sessions",
-            "show",
-            zen["id"].as_str().unwrap(),
-            "--format",
-            "human",
-        ],
-    );
-    for want in [
-        "turn 0  unobserved  95 tokens  $0.0000241",
-        "glm-5.3-flash  1880 tokens  $0.000931",
-        "3506 tokens  $0.00410 reported",
-        "by model  opencode/deepseek-v4-flash $0.000123",
-        "models.dev prices fetched 2026-09-10",
-    ] {
+    let human = run(&home, &["sessions", "show", zen["id"].as_str().unwrap(), "--format", "human"]);
+    for want in ["turn 0  unobserved  95 tokens  $0.0000241", "glm-5.3-flash  1880 tokens  $0.000931", "3506 tokens  $0.00410 reported", "by model  opencode/deepseek-v4-flash $0.000123", "models.dev prices fetched 2026-09-10"] {
         assert!(human.contains(want), "missing {want:?} in:\n{human}");
     }
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -164,11 +97,7 @@ fn run(home: &Path, args: &[&str]) -> String {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        out.status.success(),
-        "gruntas {args:?}: {stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "gruntas {args:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
     stdout
 }
 

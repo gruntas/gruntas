@@ -48,11 +48,7 @@ pub struct Upload {
 pub struct ArtifactRun {
     #[serde(default, deserialize_with = "nullable")]
     pub slug: String,
-    #[serde(
-        default,
-        deserialize_with = "raw::keep",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "raw::keep", skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub created_at: String,
@@ -75,11 +71,7 @@ pub struct Artifact {
     pub checksum: String,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub region: String,
-    #[serde(
-        default,
-        deserialize_with = "nullable",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub run: Option<ArtifactRun>,
     /// Who may read this artifact. Empty where a registry predating the field
     /// answered, which `public()` reads as the behaviour every artifact had then.
@@ -95,29 +87,17 @@ pub struct Artifact {
     pub markdown: String,
     #[serde(default, skip_serializing_if = "empty", deserialize_with = "nullable")]
     pub share_url: String,
-    #[serde(
-        default,
-        deserialize_with = "nullable",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub paste: Option<Paste>,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub expires_at: String,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub created_at: String,
     /// The artifact's own production record. Public: the card page is keyless.
-    #[serde(
-        default,
-        deserialize_with = "raw::keep",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "raw::keep", skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
     /// Only on the create response.
-    #[serde(
-        default,
-        deserialize_with = "nullable",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub upload: Option<Upload>,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub next_step: String,
@@ -125,6 +105,7 @@ pub struct Artifact {
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub claim_token: String,
 }
+
 
 impl Artifact {
     /// Whether this is the open kind. An unset visibility — an older registry —
@@ -157,13 +138,10 @@ pub struct Paste {
     pub markdown: String,
     #[serde(default, deserialize_with = "nullable")]
     pub url: String,
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "nullable"
-    )]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "nullable")]
     pub destinations: BTreeMap<String, String>,
 }
+
 
 impl Paste {
     /// The form this destination wants, "" when nothing was served to answer
@@ -190,11 +168,7 @@ pub struct Run {
     pub started_at: String,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub finished_at: String,
-    #[serde(
-        default,
-        deserialize_with = "raw::keep",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "raw::keep", skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
 }
 
@@ -240,11 +214,7 @@ pub struct Key {
     pub plan_ends_at: String,
     /// For a member, who to ask about billing: the owners' and admins'
     /// email addresses.
-    #[serde(
-        default,
-        deserialize_with = "nullable",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Vec::is_empty")]
     pub billing_contacts: Vec<String>,
     /// The HTTP status the read answered with. Transport detail, never rendered.
     #[serde(skip)]
@@ -267,11 +237,7 @@ pub struct CliAuthorization {
     pub code: String,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub verification_url: String,
-    #[serde(
-        default,
-        deserialize_with = "nullable",
-        skip_serializing_if = "is_zero"
-    )]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "is_zero")]
     pub interval: i64,
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub expires_at: String,
@@ -327,6 +293,7 @@ pub struct RunPage {
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub next: String,
 }
+
 
 /// The descriptor at the API root.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

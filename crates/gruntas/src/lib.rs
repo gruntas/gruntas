@@ -20,13 +20,11 @@ pub mod termclean;
 /// `~/…` for a directory under the home directory.
 pub fn home_relative(dir: &std::path::Path) -> String {
     match std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        Some(home) if !home.as_os_str().is_empty() && dir.starts_with(&home) => {
-            match dir.strip_prefix(&home) {
-                Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-                Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => dir.display().to_string(),
-            }
-        }
+        Some(home) if !home.as_os_str().is_empty() && dir.starts_with(&home) => match dir.strip_prefix(&home) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => dir.display().to_string(),
+        },
         _ => dir.display().to_string(),
     }
 }

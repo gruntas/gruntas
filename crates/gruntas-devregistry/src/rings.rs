@@ -35,28 +35,17 @@ pub struct Ring {
     pub at: Timestamp,
 }
 
-const FIELDS: [&str; 6] = [
-    "class",
-    "count",
-    "machine",
-    "fingerprint",
-    "nonce",
-    "digest",
-];
+const FIELDS: [&str; 6] = ["class", "count", "machine", "fingerprint", "nonce", "digest"];
 
 fn hex_of(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// POST /v1/users/:user_id/rings: one ring, kept once per digest. Anything
 /// beside the six fields is refused, so no text rides along.
 pub fn create(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 14)
-            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let body = req.read_body(1 << 14).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -67,70 +56,27 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
             return Err(invalid("ring", "must be an object"));
         };
         if let Some(m) = given.iter().find(|m| !FIELDS.contains(&m.key.as_str())) {
-            return Err(invalid(
-                "ring",
-                &format!("{} is not a field it takes", m.key.escape_debug()),
-            ));
+            return Err(invalid("ring", &format!("{} is not a field it takes", m.key.escape_debug())));
         }
         let str_of = |k: &str| match given.iter().find(|m| m.key == k).map(|m| &m.value) {
             Some(Value::Str(x)) => Some(x.clone()),
             _ => None,
         };
-        let class = str_of("class")
-            .filter(|c| Class::ALL.iter().any(|k| k.as_str() == c))
-            .ok_or_else(|| invalid("class", "must be one of the ring classes"))?;
+        let class = str_of("class").filter(|c| Class::ALL.iter().any(|k| k.as_str() == c)).ok_or_else(|| invalid("class", "must be one of the ring classes"))?;
         let count = match given.iter().find(|m| m.key == "count").map(|m| &m.value) {
             Some(Value::Num(n)) => n.parse::<u64>().ok().filter(|n| (1..=10_000).contains(n)),
             _ => None,
         }
         .ok_or_else(|| invalid("count", "must be a whole number from 1"))?;
-        let machine = str_of("machine")
-            .filter(|m| {
-                !m.is_empty()
-                    && m.len() <= ring::MAX_MACHINE_NAME
-                    && m.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-            })
-            .ok_or_else(|| {
-                invalid(
-                    "machine",
-                    "must be 1 to 32 letters, digits, '.', '_' or '-'",
-                )
-            })?;
-        let fingerprint = str_of("fingerprint")
-            .filter(|f| hex_of(f, 32))
-            .ok_or_else(|| invalid("fingerprint", "must be 32 lower-case hex digits"))?;
-        let nonce = str_of("nonce")
-            .filter(|n| hex_of(n, 32))
-            .ok_or_else(|| invalid("nonce", "must be 32 lower-case hex digits"))?;
-        let digest = str_of("digest")
-            .filter(|d| hex_of(d, 64))
-            .ok_or_else(|| invalid("digest", "must be 64 lower-case hex digits"))?;
-        let repeated = s
-            .sync
-            .rings
-            .iter()
-            .any(|r| r.person == who.person && r.digest == digest);
+        let machine = str_of("machine").filter(|m| !m.is_empty() && m.len() <= ring::MAX_MACHINE_NAME && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))).ok_or_else(|| invalid("machine", "must be 1 to 32 letters, digits, '.', '_' or '-'"))?;
+        let fingerprint = str_of("fingerprint").filter(|f| hex_of(f, 32)).ok_or_else(|| invalid("fingerprint", "must be 32 lower-case hex digits"))?;
+        let nonce = str_of("nonce").filter(|n| hex_of(n, 32)).ok_or_else(|| invalid("nonce", "must be 32 lower-case hex digits"))?;
+        let digest = str_of("digest").filter(|d| hex_of(d, 64)).ok_or_else(|| invalid("digest", "must be 64 lower-case hex digits"))?;
+        let repeated = s.sync.rings.iter().any(|r| r.person == who.person && r.digest == digest);
         if !repeated {
-            s.sync.rings.push(Ring {
-                person: who.person.clone(),
-                device,
-                class,
-                count,
-                machine,
-                fingerprint,
-                nonce,
-                digest,
-                at: now,
-            });
+            s.sync.rings.push(Ring { person: who.person.clone(), device, class, count, machine, fingerprint, nonce, digest, at: now });
         }
-        Ok(Resp::json(
-            200,
-            &Json::map([(
-                "ring",
-                Json::map([("deduplicated", Json::Raw(repeated.to_string()))]),
-            )]),
-        ))
+        Ok(Resp::json(200, &Json::map([("ring", Json::map([("deduplicated", Json::Raw(repeated.to_string()))]))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -162,18 +108,13 @@ pub fn seen(app: &App) -> Resp {
 /// checked and kept, answered as kept.
 pub fn put_preferences(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 14)
-            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let body = req.read_body(1 << 14).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
         let prefs = ring::Preferences::from_body(&body).map_err(|e| invalid("preferences", &e))?;
         let json = prefs.to_json();
         let mut s = app.lock();
         let who = caller_of(&s.sync, req)?;
         s.sync.ring_preferences.insert(who.person, json.clone());
-        Ok(Resp::json(
-            200,
-            &Json::map([("preferences", Json::Raw(json))]),
-        ))
+        Ok(Resp::json(200, &Json::map([("preferences", Json::Raw(json))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -186,11 +127,6 @@ pub fn show_preferences(app: &App, req: &Req) -> Resp {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let json = s
-        .sync
-        .ring_preferences
-        .get(&who.person)
-        .cloned()
-        .unwrap_or_else(|| ring::Preferences::defaults("UTC").to_json());
+    let json = s.sync.ring_preferences.get(&who.person).cloned().unwrap_or_else(|| ring::Preferences::defaults("UTC").to_json());
     Resp::json(200, &Json::map([("preferences", Json::Raw(json))]))
 }

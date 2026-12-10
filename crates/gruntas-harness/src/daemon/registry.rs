@@ -17,10 +17,7 @@
 
 use crate::protocol::{Activity, PluginHarness, Registration};
 use gruntas_client::presence::normalise_origin;
-use gruntas_client::status::{
-    self, Field, Health, Message, MessageMetadata, Provenance, Report, Task, TaskMetadata,
-    TaskState, TaskStatus,
-};
+use gruntas_client::status::{self, Field, Health, Message, MessageMetadata, Provenance, Report, Task, TaskMetadata, TaskState, TaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -90,10 +87,7 @@ impl Registry {
         let mut r = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 if say {
-                    eprintln!(
-                        "{} cannot be read ({e}): starting with no registrations",
-                        path.display()
-                    );
+                    eprintln!("{} cannot be read ({e}): starting with no registrations", path.display());
                 }
                 Registry::default()
             }),
@@ -121,10 +115,7 @@ impl Registry {
     /// Writes it to `dir`, whole, in place of what was there.
     // blocking: the caller runs it off the daemon's thread.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        save_json(
-            dir,
-            &serde_json::to_vec(self).expect("a registry serializes"),
-        )
+        save_json(dir, &serde_json::to_vec(self).expect("a registry serializes"))
     }
 
     /// What it would write: for a caller that saves elsewhere than here.
@@ -147,30 +138,15 @@ impl Registry {
                         self.forget(&k);
                     }
                 }
-                self.registered_at
-                    .entry(r.session_id.clone())
-                    .or_insert_with(|| jiff::Timestamp::now().to_string());
+                self.registered_at.entry(r.session_id.clone()).or_insert_with(|| jiff::Timestamp::now().to_string());
                 self.sessions.insert(r.session_id.clone(), r.clone());
                 true
             }
             Activity::Deregister { session_id } => self.forget(session_id),
-            Activity::ToolEnd { session_id, .. } | Activity::HeavyEnd { session_id, .. } => {
-                self.sessions.contains_key(session_id) && self.unreported.insert(session_id.clone())
-            }
+            Activity::ToolEnd { session_id, .. } | Activity::HeavyEnd { session_id, .. } => self.sessions.contains_key(session_id) && self.unreported.insert(session_id.clone()),
             Activity::TurnEnd { session_id } => self.unreported.remove(session_id),
-            Activity::Report {
-                session_id,
-                summary,
-                report,
-            } => self.report(session_id, summary, report, jiff::Timestamp::now()),
-            Activity::HeavyStart { .. }
-            | Activity::PermissionRequest { .. }
-            | Activity::Active { .. }
-            | Activity::Launched { .. }
-            | Activity::Continued { .. }
-            | Activity::Usage { .. }
-            | Activity::List { .. }
-            | Activity::ListTask { .. } => false,
+            Activity::Report { session_id, summary, report } => self.report(session_id, summary, report, jiff::Timestamp::now()),
+            Activity::HeavyStart { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
         }
     }
 
@@ -189,58 +165,27 @@ impl Registry {
     /// oldest past `status::MAX_HISTORY` dropped, and its work reported.
     /// Every word is capped as it comes in. Whether it changed anything:
     /// nothing for a session not registered.
-    pub fn report(
-        &mut self,
-        session_id: &str,
-        summary: &str,
-        report: &Report,
-        now: jiff::Timestamp,
-    ) -> bool {
+    pub fn report(&mut self, session_id: &str, summary: &str, report: &Report, now: jiff::Timestamp) -> bool {
         if !self.sessions.contains_key(session_id) {
             return false;
         }
         let at = now.to_string();
-        let word = |s: &Option<String>, most: usize| {
-            s.as_deref().map(|s| cap(s, most)).filter(|s| !s.is_empty())
-        };
+        let word = |s: &Option<String>, most: usize| s.as_deref().map(|s| cap(s, most)).filter(|s| !s.is_empty());
         // A state this build does not know is no state; a PR is a web link
         // or nothing, as a reader may open it.
         let state = report.state.filter(|s| *s != TaskState::Unspecified);
         // Never cut: a shortened link opens another page.
-        let pr = report
-            .pr
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| p.chars().count() <= PR_MOST && is_web_link(p))
-            .map(String::from);
-        let report = Report {
-            state,
-            phase: word(&report.phase, WORD_MOST),
-            blocked_on: word(&report.blocked_on, WORD_MOST),
-            pr,
-            next: word(&report.next, WORD_MOST),
-            timestamp: at.clone(),
-        };
+        let pr = report.pr.as_deref().map(str::trim).filter(|p| p.chars().count() <= PR_MOST && is_web_link(p)).map(String::from);
+        let report = Report { state, phase: word(&report.phase, WORD_MOST), blocked_on: word(&report.blocked_on, WORD_MOST), pr, next: word(&report.next, WORD_MOST), timestamp: at.clone() };
         let id = format!("report-{}", now.as_nanosecond());
         let summary = cap(summary, SUMMARY_MOST);
-        let task = self
-            .tasks
-            .entry(session_id.to_string())
-            .or_insert_with(|| Task {
-                id: session_id.to_string(),
-                status: TaskStatus {
-                    state: TaskState::Working,
-                    message: None,
-                    timestamp: at.clone(),
-                },
-                history: Vec::new(),
-                metadata: TaskMetadata::default(),
-            });
-        task.status = TaskStatus {
-            state: report.state.unwrap_or(task.status.state),
-            message: Some(Message::text(id.clone(), summary.clone())),
-            timestamp: at.clone(),
-        };
+        let task = self.tasks.entry(session_id.to_string()).or_insert_with(|| Task {
+            id: session_id.to_string(),
+            status: TaskStatus { state: TaskState::Working, message: None, timestamp: at.clone() },
+            history: Vec::new(),
+            metadata: TaskMetadata::default(),
+        });
+        task.status = TaskStatus { state: report.state.unwrap_or(task.status.state), message: Some(Message::text(id.clone(), summary.clone())), timestamp: at.clone() };
         let g = &mut task.metadata.gruntas;
         g.state_source = Some(Provenance::Agent);
         if let Some(p) = &report.phase {
@@ -280,22 +225,9 @@ impl Registry {
     pub fn board_tasks(&self) -> Vec<Task> {
         self.sessions()
             .map(|r| {
-                let at = self
-                    .registered_at
-                    .get(&r.session_id)
-                    .cloned()
-                    .unwrap_or_else(|| jiff::Timestamp::UNIX_EPOCH.to_string());
+                let at = self.registered_at.get(&r.session_id).cloned().unwrap_or_else(|| jiff::Timestamp::UNIX_EPOCH.to_string());
                 let reported = self.tasks.get(&r.session_id).cloned();
-                let mut t = reported.clone().unwrap_or_else(|| Task {
-                    id: r.session_id.clone(),
-                    status: TaskStatus {
-                        state: TaskState::Working,
-                        message: None,
-                        timestamp: at.clone(),
-                    },
-                    history: Vec::new(),
-                    metadata: TaskMetadata::default(),
-                });
+                let mut t = reported.clone().unwrap_or_else(|| Task { id: r.session_id.clone(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: at.clone() }, history: Vec::new(), metadata: TaskMetadata::default() });
                 let g = &mut t.metadata.gruntas;
                 if reported.is_none() {
                     g.state_source = Some(Provenance::Harness);
@@ -307,11 +239,7 @@ impl Registry {
                     PluginHarness::Codex => "codex".into(),
                     PluginHarness::Pi => "pi".into(),
                 }));
-                g.project = r
-                    .repository
-                    .as_deref()
-                    .and_then(normalise_origin)
-                    .map(Field::harness);
+                g.project = r.repository.as_deref().and_then(normalise_origin).map(Field::harness);
                 t
             })
             .collect()
@@ -322,8 +250,7 @@ impl Registry {
     /// ends.
     pub fn prune(&mut self, alive: impl Fn(u32) -> bool) -> bool {
         let before = self.sessions.len();
-        self.sessions
-            .retain(|_, r| r.harness_pid.is_none_or(&alive));
+        self.sessions.retain(|_, r| r.harness_pid.is_none_or(&alive));
         let sessions = &self.sessions;
         self.registered_at.retain(|id, _| sessions.contains_key(id));
         self.tasks.retain(|id, _| sessions.contains_key(id));
@@ -334,25 +261,19 @@ impl Registry {
     /// A session, unless its harness process is gone: what is read is
     /// never staler than the read, however long since the last prune.
     pub fn get(&self, session_id: &str) -> Option<&Registration> {
-        self.sessions
-            .get(session_id)
-            .filter(|r| r.harness_pid.is_none_or(alive))
+        self.sessions.get(session_id).filter(|r| r.harness_pid.is_none_or(alive))
     }
 
     /// Every session whose harness process is still there.
     pub fn sessions(&self) -> impl Iterator<Item = &Registration> {
-        self.sessions
-            .values()
-            .filter(|r| r.harness_pid.is_none_or(alive))
+        self.sessions.values().filter(|r| r.harness_pid.is_none_or(alive))
     }
 }
 
 /// Whether `s` is an `http` or `https` link, with nothing in it a parser
 /// would quietly drop (white space, control characters).
 pub fn is_web_link(s: &str) -> bool {
-    !s.chars().any(|c| c.is_whitespace() || c.is_control())
-        && url::Url::parse(s)
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+    !s.chars().any(|c| c.is_whitespace() || c.is_control()) && url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
 }
 
 /// `s` cut to at most `most` characters, an ellipsis last when cut, and
@@ -389,12 +310,7 @@ fn write_private_as(dir: &Path, file: &str, bytes: &[u8], synced: bool) -> std::
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
     if synced {
         f.sync_all()?;
@@ -410,17 +326,12 @@ fn write_private_as(dir: &Path, file: &str, bytes: &[u8], synced: bool) -> std::
 /// Whether process `pid` is still there: one that exists but is another
 /// user's still counts.
 pub fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     if pid <= 0 {
         return false;
     }
     // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
-    unsafe {
-        libc::kill(pid, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
 #[cfg(test)]
@@ -429,21 +340,11 @@ mod tests {
     use crate::protocol::UsageWindow;
 
     fn reg(id: &str, pid: Option<u32>) -> Registration {
-        Registration {
-            session_id: id.into(),
-            harness: PluginHarness::Claude,
-            harness_pid: pid,
-            config_home: None,
-            cwd: Some("/r".into()),
-            repository: None,
-            transcript_path: None,
-            attendance: None,
-        }
+        Registration { session_id: id.into(), harness: PluginHarness::Claude, harness_pid: pid, config_home: None, cwd: Some("/r".into()), repository: None, transcript_path: None, attendance: None }
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("gruntas-registry-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("gruntas-registry-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -453,29 +354,12 @@ mod tests {
     fn kt01_register_and_deregister_change_it_and_the_rest_do_not() {
         let mut r = Registry::default();
         assert!(r.apply(&Activity::Register(reg("a", None))));
-        assert!(
-            !r.apply(&Activity::Register(reg("a", None))),
-            "the same registration again changes nothing"
-        );
-        assert!(!r.apply(&Activity::HeavyStart {
-            session_id: "a".into(),
-            tool_call_id: "t".into()
-        }));
-        assert!(!r.apply(&Activity::Usage {
-            config_home: "/h".into(),
-            windows: vec![UsageWindow {
-                kind: "fiveHour".into(),
-                used_percent: 1.0,
-                resets_at_ms: None
-            }]
-        }));
+        assert!(!r.apply(&Activity::Register(reg("a", None))), "the same registration again changes nothing");
+        assert!(!r.apply(&Activity::HeavyStart { session_id: "a".into(), tool_call_id: "t".into() }));
+        assert!(!r.apply(&Activity::Usage { config_home: "/h".into(), windows: vec![UsageWindow { kind: "fiveHour".into(), used_percent: 1.0, resets_at_ms: None }] }));
         assert_eq!(r.get("a"), Some(&reg("a", None)));
-        assert!(r.apply(&Activity::Deregister {
-            session_id: "a".into()
-        }));
-        assert!(!r.apply(&Activity::Deregister {
-            session_id: "a".into()
-        }));
+        assert!(r.apply(&Activity::Deregister { session_id: "a".into() }));
+        assert!(!r.apply(&Activity::Deregister { session_id: "a".into() }));
         assert_eq!(r.sessions().count(), 0);
     }
 
@@ -492,14 +376,7 @@ mod tests {
         r.apply(&Activity::Register(reg("dead", Some(dead))));
         r.save(&dir).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(dir.join(FILE))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
         let back = Registry::load(&dir);
         let ids: Vec<&str> = back.sessions().map(|r| r.session_id.as_str()).collect();
         assert_eq!(ids, ["live", "unnamed"]);
@@ -549,49 +426,23 @@ mod tests {
         r.apply(&Activity::Register(a.clone()));
         r.apply(&Activity::Register(reg("b", Some(u32::MAX))));
         let tasks = r.board_tasks();
-        assert_eq!(
-            tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["a"],
-            "a session whose harness is gone is not on it"
-        );
+        assert_eq!(tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a"], "a session whose harness is gone is not on it");
         let (t, g) = (&tasks[0], &tasks[0].metadata.gruntas);
-        assert_eq!(
-            (t.status.state, g.state_source),
-            (TaskState::Working, Some(Provenance::Harness))
-        );
-        assert_eq!(
-            (
-                g.harness.as_ref().map(|f| f.value.as_str()),
-                g.project.as_ref().map(|f| f.value.as_str())
-            ),
-            (Some("claude"), Some("github.com/acme/app"))
-        );
+        assert_eq!((t.status.state, g.state_source), (TaskState::Working, Some(Provenance::Harness)));
+        assert_eq!((g.harness.as_ref().map(|f| f.value.as_str()), g.project.as_ref().map(|f| f.value.as_str())), (Some("claude"), Some("github.com/acme/app")));
         assert_eq!(g.health, Some(Field::harness(Health::Serving)));
-        assert_eq!(
-            g.last_activity.as_ref().map(|f| &f.value),
-            Some(&t.status.timestamp)
-        );
+        assert_eq!(g.last_activity.as_ref().map(|f| &f.value), Some(&t.status.timestamp));
         r.apply(&Activity::Register(a));
-        assert_eq!(
-            r.board_tasks(),
-            tasks,
-            "the same registration again changes nothing"
-        );
+        assert_eq!(r.board_tasks(), tasks, "the same registration again changes nothing");
         assert!(!r.stamp(), "every registration is timed already");
         r.registered_at.clear();
         assert!(r.stamp() && !r.stamp(), "one kept untimed is timed once");
-        r.apply(&Activity::Deregister {
-            session_id: "a".into(),
-        });
+        r.apply(&Activity::Deregister { session_id: "a".into() });
         assert!(r.board_tasks().is_empty() && !r.registered_at.contains_key("a"));
     }
 
     fn report(state: Option<TaskState>) -> Report {
-        Report {
-            state,
-            timestamp: "1999-01-01T00:00:00Z".into(),
-            ..Report::default()
-        }
+        Report { state, timestamp: "1999-01-01T00:00:00Z".into(), ..Report::default() }
     }
 
     #[test]
@@ -602,65 +453,25 @@ mod tests {
         assert_eq!(r.task("a"), None);
         r.apply(&Activity::Register(reg("a", None)));
         assert!(r.report("a", "first", &report(None), at(0)));
-        assert_eq!(
-            r.task("a").unwrap().status.state,
-            TaskState::Working,
-            "working when the first names no state"
-        );
-        let full = Report {
-            state: Some(TaskState::InputRequired),
-            phase: Some(" review ".into()),
-            blocked_on: Some("a decision".into()),
-            pr: Some("https://github.com/o/r/pull/1".into()),
-            next: Some("merge".into()),
-            timestamp: "ignored".into(),
-        };
+        assert_eq!(r.task("a").unwrap().status.state, TaskState::Working, "working when the first names no state");
+        let full = Report { state: Some(TaskState::InputRequired), phase: Some(" review ".into()), blocked_on: Some("a decision".into()), pr: Some("https://github.com/o/r/pull/1".into()), next: Some("merge".into()), timestamp: "ignored".into() };
         r.report("a", "waiting on you", &full, at(1));
         r.report("a", "still", &report(None), at(2));
         let t = r.task("a").unwrap();
-        assert_eq!(
-            (
-                t.status.state,
-                t.status.message.as_ref().unwrap().summary().as_str()
-            ),
-            (TaskState::InputRequired, "still"),
-            "the state stays when a report names none"
-        );
-        assert_eq!(
-            t.status.timestamp,
-            at(2).to_string(),
-            "this machine's clock"
-        );
+        assert_eq!((t.status.state, t.status.message.as_ref().unwrap().summary().as_str()), (TaskState::InputRequired, "still"), "the state stays when a report names none");
+        assert_eq!(t.status.timestamp, at(2).to_string(), "this machine's clock");
         let g = &t.metadata.gruntas;
         assert_eq!(g.state_source, Some(Provenance::Agent));
         assert_eq!(g.phase, Some(Field::agent("review".to_string())));
-        assert_eq!(
-            g.pr,
-            Some(Field::agent("https://github.com/o/r/pull/1".to_string()))
-        );
+        assert_eq!(g.pr, Some(Field::agent("https://github.com/o/r/pull/1".to_string())));
         let second = t.history[1].metadata.as_ref().unwrap();
-        assert_eq!(
-            (
-                second.report.blocked_on.as_deref(),
-                second.report.next.as_deref(),
-                second.report.timestamp.as_str()
-            ),
-            (
-                Some("a decision"),
-                Some("merge"),
-                at(1).to_string().as_str()
-            )
-        );
+        assert_eq!((second.report.blocked_on.as_deref(), second.report.next.as_deref(), second.report.timestamp.as_str()), (Some("a decision"), Some("merge"), at(1).to_string().as_str()));
         for n in 3..12 {
             r.report("a", &format!("r{n}"), &report(None), at(n));
         }
         let t = r.task("a").unwrap();
         assert_eq!(t.history.len(), status::MAX_HISTORY);
-        assert_eq!(
-            t.history[0].summary(),
-            "still",
-            "twelve reports: the oldest two went"
-        );
+        assert_eq!(t.history[0].summary(), "still", "twelve reports: the oldest two went");
         assert_eq!(t.history[9].summary(), "r11");
     }
 
@@ -669,79 +480,29 @@ mod tests {
         let mut r = Registry::default();
         r.apply(&Activity::Register(reg("a", None)));
         let long = "x".repeat(10_000);
-        r.report(
-            "a",
-            &long,
-            &Report {
-                phase: Some(long.clone()),
-                timestamp: String::new(),
-                ..Report::default()
-            },
-            jiff::Timestamp::now(),
-        );
+        r.report("a", &long, &Report { phase: Some(long.clone()), timestamp: String::new(), ..Report::default() }, jiff::Timestamp::now());
         let t = r.task("a").unwrap();
-        assert_eq!(
-            t.status.message.as_ref().unwrap().summary().chars().count(),
-            SUMMARY_MOST
-        );
-        assert_eq!(
-            t.metadata
-                .gruntas
-                .phase
-                .as_ref()
-                .unwrap()
-                .value
-                .chars()
-                .count(),
-            WORD_MOST
-        );
+        assert_eq!(t.status.message.as_ref().unwrap().summary().chars().count(), SUMMARY_MOST);
+        assert_eq!(t.metadata.gruntas.phase.as_ref().unwrap().value.chars().count(), WORD_MOST);
     }
 
     #[test]
     fn sl03_work_is_due_until_reported_or_reminded_and_goes_with_its_session() {
         let mut r = Registry::default();
-        assert!(
-            !r.apply(&Activity::ToolEnd {
-                session_id: "a".into(),
-                prompt: None
-            }),
-            "not registered"
-        );
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "not registered");
         r.apply(&Activity::Register(reg("a", None)));
         assert!(!r.report_due("a"));
-        assert!(r.apply(&Activity::ToolEnd {
-            session_id: "a".into(),
-            prompt: None
-        }));
-        assert!(
-            !r.apply(&Activity::ToolEnd {
-                session_id: "a".into(),
-                prompt: None
-            }),
-            "already due"
-        );
+        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }));
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "already due");
         assert!(r.report_due("a"));
         r.report("a", "done", &report(None), jiff::Timestamp::now());
         assert!(!r.report_due("a"), "reported");
-        r.apply(&Activity::ToolEnd {
-            session_id: "a".into(),
-            prompt: None,
-        });
-        assert!(r.apply(&Activity::TurnEnd {
-            session_id: "a".into()
-        }));
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        assert!(r.apply(&Activity::TurnEnd { session_id: "a".into() }));
         assert!(!r.report_due("a"), "reminded once");
-        r.apply(&Activity::ToolEnd {
-            session_id: "a".into(),
-            prompt: None,
-        });
-        r.apply(&Activity::Deregister {
-            session_id: "a".into(),
-        });
-        assert!(
-            !r.report_due("a") && r.task("a").is_none(),
-            "gone with its session"
-        );
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        r.apply(&Activity::Deregister { session_id: "a".into() });
+        assert!(!r.report_due("a") && r.task("a").is_none(), "gone with its session");
         // And with a harness that went.
         r.apply(&Activity::Register(reg("b", Some(1))));
         r.report("b", "x", &report(None), jiff::Timestamp::now());
@@ -753,71 +514,27 @@ mod tests {
     fn sl03_a_heavy_commands_end_is_work_and_a_bad_state_or_link_is_dropped() {
         let mut r = Registry::default();
         r.apply(&Activity::Register(reg("a", None)));
-        assert!(r.apply(&Activity::HeavyEnd {
-            session_id: "a".into(),
-            tool_call_id: "t".into(),
-            prompt: None
-        }));
+        assert!(r.apply(&Activity::HeavyEnd { session_id: "a".into(), tool_call_id: "t".into(), prompt: None }));
         assert!(r.report_due("a"));
-        let odd = Report {
-            state: Some(TaskState::Unspecified),
-            pr: Some("javascript:alert(1)".into()),
-            timestamp: String::new(),
-            ..Report::default()
-        };
+        let odd = Report { state: Some(TaskState::Unspecified), pr: Some("javascript:alert(1)".into()), timestamp: String::new(), ..Report::default() };
         r.report("a", "x", &odd, jiff::Timestamp::now());
         let t = r.task("a").unwrap();
-        assert_eq!(
-            (t.status.state, &t.metadata.gruntas.pr),
-            (TaskState::Working, &None)
-        );
-        assert!(
-            is_web_link("https://github.com/o/r/pull/1")
-                && !is_web_link("file:///etc/passwd")
-                && !is_web_link("github.com/o/r")
-                && !is_web_link("https://git\nhub.com/o/r")
-        );
-        let long = Report {
-            pr: Some(format!("https://x.example/{}", "y".repeat(PR_MOST))),
-            timestamp: String::new(),
-            ..Report::default()
-        };
+        assert_eq!((t.status.state, &t.metadata.gruntas.pr), (TaskState::Working, &None));
+        assert!(is_web_link("https://github.com/o/r/pull/1") && !is_web_link("file:///etc/passwd") && !is_web_link("github.com/o/r") && !is_web_link("https://git\nhub.com/o/r"));
+        let long = Report { pr: Some(format!("https://x.example/{}", "y".repeat(PR_MOST))), timestamp: String::new(), ..Report::default() };
         r.report("a", "x", &long, jiff::Timestamp::now());
-        assert_eq!(
-            r.task("a").unwrap().metadata.gruntas.pr,
-            None,
-            "too long is dropped, never cut"
-        );
+        assert_eq!(r.task("a").unwrap().metadata.gruntas.pr, None, "too long is dropped, never cut");
     }
 
     #[test]
     fn sl03_a_reported_session_is_on_the_board_as_its_agent_reported_it() {
         let mut r = Registry::default();
         r.apply(&Activity::Register(reg("a", None)));
-        r.report(
-            "a",
-            "halfway",
-            &report(Some(TaskState::InputRequired)),
-            jiff::Timestamp::now(),
-        );
+        r.report("a", "halfway", &report(Some(TaskState::InputRequired)), jiff::Timestamp::now());
         let t = &r.board_tasks()[0];
-        assert_eq!(
-            (
-                t.status.state,
-                t.metadata.gruntas.state_source,
-                t.history.len()
-            ),
-            (TaskState::InputRequired, Some(Provenance::Agent), 1)
-        );
-        assert_eq!(
-            t.metadata.gruntas.health,
-            Some(Field::harness(Health::Serving)),
-            "with what the harness observed"
-        );
-        assert_eq!(
-            &t.metadata.gruntas.last_activity,
-            &r.task("a").unwrap().metadata.gruntas.last_activity
-        );
+        assert_eq!((t.status.state, t.metadata.gruntas.state_source, t.history.len()), (TaskState::InputRequired, Some(Provenance::Agent), 1));
+        assert_eq!(t.metadata.gruntas.health, Some(Field::harness(Health::Serving)), "with what the harness observed");
+        assert_eq!(&t.metadata.gruntas.last_activity, &r.task("a").unwrap().metadata.gruntas.last_activity);
     }
 
     #[test]

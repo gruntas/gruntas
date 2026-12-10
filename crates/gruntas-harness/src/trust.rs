@@ -47,10 +47,7 @@ pub fn allow_all() -> Gate {
 /// granted to.
 pub fn root(cwd: &Path) -> PathBuf {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    cwd.ancestors()
-        .find(|d| d.join(".git").symlink_metadata().is_ok())
-        .map(Path::to_path_buf)
-        .unwrap_or(cwd)
+    cwd.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()).map(Path::to_path_buf).unwrap_or(cwd)
 }
 
 /// The paths of a repository that can run code as the person, fingerprinted
@@ -65,16 +62,7 @@ pub fn root(cwd: &Path) -> PathBuf {
 /// `.mcp.json` is covered by its own servers digest (`Listed::mcp`).
 /// `.claude/settings.local.json` is left out: it is not in git, so a pull
 /// cannot change it, and the person edits it themselves.
-pub const FINGERPRINTED: &[&str] = &[
-    ".claude/settings.json",
-    ".claude/hooks",
-    ".claude/commands",
-    ".claude/agents",
-    ".claude/skills",
-    ".gruntas/agents",
-    ".gruntas/config.json",
-    ".codex",
-];
+pub const FINGERPRINTED: &[&str] = &[".claude/settings.json", ".claude/hooks", ".claude/commands", ".claude/agents", ".claude/skills", ".gruntas/agents", ".gruntas/config.json", ".codex"];
 
 /// What a backend would run of the repository's own, found in it: the
 /// reason the question is asked, shown with it.
@@ -82,10 +70,7 @@ pub fn what_runs(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for (file, what) in [
         (".claude/settings.json", "its hooks and settings"),
-        (
-            ".claude/settings.local.json",
-            "its local hooks and settings",
-        ),
+        (".claude/settings.local.json", "its local hooks and settings"),
         (".mcp.json", "its MCP servers"),
         (".claude/hooks", "its hook scripts"),
         (".claude/commands", "its commands"),
@@ -104,11 +89,7 @@ pub fn what_runs(root: &Path) -> Vec<String> {
 /// The refusal a gate reports for a repository nobody trusted.
 pub fn untrusted(root: &Path, how: &str) -> EngineError {
     let runs = what_runs(root);
-    let found = if runs.is_empty() {
-        String::new()
-    } else {
-        format!(" — it has {}", runs.join(", "))
-    };
+    let found = if runs.is_empty() { String::new() } else { format!(" — it has {}", runs.join(", ")) };
     EngineError::new(
         "untrusted_directory",
         format!(
@@ -160,20 +141,7 @@ const TRUNCATED: &str = "(too many files to fingerprint)";
 /// nested settings. One is skipped only while git tracks nothing in it: a
 /// committed `venv/.claude/settings.json` is the repository's like any other,
 /// and a session started in that folder would read it.
-const DEPENDENCY_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".tox",
-    ".next",
-    ".gradle",
-    ".terraform",
-    ".cache",
-];
+const DEPENDENCY_DIRS: &[&str] = &["node_modules", "target", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox", ".next", ".gradle", ".terraform", ".cache"];
 
 /// Every directory of `root` that holds a file git tracks, at any depth, from
 /// one listing: no pathspec the repository's names could bend, and one git
@@ -182,11 +150,7 @@ const DEPENDENCY_DIRS: &[&str] = &[
 /// git, nothing is tracked.
 fn tracked_dirs(root: &Path) -> std::collections::HashSet<String> {
     let mut dirs = std::collections::HashSet::new();
-    let Ok(out) = gruntas_api::git::query(root).and_then(|mut c| {
-        c.args(["ls-files", "-z", "--cached"])
-            .stderr(std::process::Stdio::null())
-            .output()
-    }) else {
+    let Ok(out) = gruntas_api::git::query(root).and_then(|mut c| c.args(["ls-files", "-z", "--cached"]).stderr(std::process::Stdio::null()).output()) else {
         return dirs;
     };
     if !out.status.success() {
@@ -220,34 +184,16 @@ fn roots_of_prints(root: &Path) -> (Vec<String>, bool) {
     // the same every time and a limit leaves out the deepest, not a branch.
     let mut queue = std::collections::VecDeque::from([(String::new(), 0usize)]);
     while let Some((rel, depth)) = queue.pop_front() {
-        let dir = if rel.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(&rel)
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
+        let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(&rel) };
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut names: Vec<String> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         for name in names {
             if matches!(name.as_str(), ".git" | ".claude" | ".codex" | ".gruntas") {
                 continue;
             }
-            let sub = if rel.is_empty() {
-                name.clone()
-            } else {
-                format!("{rel}/{name}")
-            };
-            if DEPENDENCY_DIRS.contains(&name.as_str())
-                && !tracked
-                    .get_or_insert_with(|| tracked_dirs(root))
-                    .contains(&sub)
-            {
+            let sub = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if DEPENDENCY_DIRS.contains(&name.as_str()) && !tracked.get_or_insert_with(|| tracked_dirs(root)).contains(&sub) {
                 continue;
             }
             if root.join(&sub).join(".git").symlink_metadata().is_ok() {
@@ -264,12 +210,7 @@ fn roots_of_prints(root: &Path) -> (Vec<String>, bool) {
                 cut = true;
                 continue;
             }
-            for f in [
-                ".claude/settings.json",
-                ".claude/hooks",
-                ".codex",
-                ".gruntas/config.json",
-            ] {
+            for f in [".claude/settings.json", ".claude/hooks", ".codex", ".gruntas/config.json"] {
                 paths.push(format!("{sub}/{f}"));
             }
             queue.push_back((sub, depth + 1));
@@ -285,40 +226,22 @@ fn roots_of_prints(root: &Path) -> (Vec<String>, bool) {
 /// in count, depth and size (every path looked at, links included); a limit hit is recorded as a change, and bytes read are bounded overall.
 fn fingerprints(root: &Path) -> Prints {
     use sha2::Digest;
-    fn walk(
-        root: &Path,
-        canon_root: &Path,
-        rel: &str,
-        depth: usize,
-        budget: &mut (usize, u64),
-        out: &mut Prints,
-    ) {
+    fn walk(root: &Path, canon_root: &Path, rel: &str, depth: usize, budget: &mut (usize, u64), out: &mut Prints) {
         if out.len() >= MAX_FILES || budget.0 > MAX_VISITS {
             out.insert(TRUNCATED.into(), (nonce(), None));
             return;
         }
         let path = root.join(rel);
-        let Ok(mut meta) = path.symlink_metadata() else {
-            return;
-        };
+        let Ok(mut meta) = path.symlink_metadata() else { return };
         // Every path that exists counts, so a directory link back up the
         // tree ends in the limit rather than in a walk of every route.
         budget.0 += 1;
         let mut link = None;
         if meta.file_type().is_symlink() {
-            let inside = path
-                .canonicalize()
-                .ok()
-                .filter(|c| c.starts_with(canon_root));
+            let inside = path.canonicalize().ok().filter(|c| c.starts_with(canon_root));
             match inside.and_then(|_| path.metadata().ok()) {
                 Some(m) => meta = m,
-                None => {
-                    link = Some(
-                        std::fs::read_link(&path)
-                            .map(|t| t.display().to_string())
-                            .unwrap_or_default(),
-                    )
-                }
+                None => link = Some(std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default()),
             }
         }
         let digest = if let Some(target) = link {
@@ -327,20 +250,10 @@ fn fingerprints(root: &Path) -> Prints {
             if depth >= MAX_DEPTH {
                 out.insert(TRUNCATED.into(), (nonce(), None));
             } else if let Ok(entries) = std::fs::read_dir(&path) {
-                let mut names: Vec<_> = entries
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
+                let mut names: Vec<_> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
                 names.sort();
                 for n in names {
-                    walk(
-                        root,
-                        canon_root,
-                        &format!("{rel}/{n}"),
-                        depth + 1,
-                        budget,
-                        out,
-                    );
+                    walk(root, canon_root, &format!("{rel}/{n}"), depth + 1, budget, out);
                 }
             }
             return;
@@ -354,9 +267,7 @@ fn fingerprints(root: &Path) -> Prints {
                 out.insert(TRUNCATED.into(), (nonce(), None));
             }
             budget.1 += meta.len().min(allowed);
-            let mut f = std::fs::File::open(&path)
-                .ok()
-                .map(|f| std::io::BufReader::new(std::io::Read::take(f, allowed)));
+            let mut f = std::fs::File::open(&path).ok().map(|f| std::io::BufReader::new(std::io::Read::take(f, allowed)));
             let mut buf = [0u8; 64 * 1024];
             while let Some(r) = f.as_mut() {
                 match std::io::Read::read(r, &mut buf) {
@@ -370,22 +281,10 @@ fn fingerprints(root: &Path) -> Prints {
         } else {
             return;
         };
-        out.insert(
-            rel.to_string(),
-            (
-                digest.iter().map(|b| format!("{b:02x}")).collect(),
-                meta.modified().ok(),
-            ),
-        );
+        out.insert(rel.to_string(), (digest.iter().map(|b| format!("{b:02x}")).collect(), meta.modified().ok()));
     }
     fn nonce() -> String {
-        format!(
-            "{:?}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        )
+        format!("{:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default())
     }
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut out = Prints::new();
@@ -408,14 +307,8 @@ pub fn unrecordable(root: &Path, home: Option<&Path>) -> Option<String> {
     if root.parent().is_none() {
         return Some("/ is every directory on the machine".into());
     }
-    if home
-        .filter(|h| !h.as_os_str().is_empty())
-        .is_some_and(|h| canon(h) == root)
-    {
-        return Some(format!(
-            "{} is your home directory, and trusting it would trust every directory under it that is not a repository of its own",
-            root.display()
-        ));
+    if home.filter(|h| !h.as_os_str().is_empty()).is_some_and(|h| canon(h) == root) {
+        return Some(format!("{} is your home directory, and trusting it would trust every directory under it that is not a repository of its own", root.display()));
     }
     None
 }
@@ -435,12 +328,9 @@ impl Store {
     }
 
     fn read(&self) -> Result<Listed, String> {
-        let Some(path) = &self.path else {
-            return Ok(Listed::default());
-        };
+        let Some(path) = &self.path else { return Ok(Listed::default()) };
         match std::fs::read(path) {
-            Ok(raw) => serde_json::from_slice(&raw)
-                .map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
+            Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Listed::default()),
             Err(e) => Err(format!("reading {}: {e}", path.display())),
         }
@@ -450,9 +340,7 @@ impl Store {
     /// that cannot be read trusts nothing, and neither does an entry for
     /// the home directory or `/`, however it got there.
     pub fn trusts(&self, root: &Path) -> bool {
-        let Ok(listed) = self.read() else {
-            return false;
-        };
+        let Ok(listed) = self.read() else { return false };
         unrecordable(root, self.home.as_deref()).is_none()
             && listed.directories.iter().any(|d| Path::new(d) == root)
             && self.changes_in(&listed, root).is_empty()
@@ -464,17 +352,12 @@ impl Store {
     /// not read.
     pub fn directories(&self) -> Vec<PathBuf> {
         // One read of the file for all of them, as `trusts` reads it.
-        let Ok(listed) = self.read() else {
-            return Vec::new();
-        };
+        let Ok(listed) = self.read() else { return Vec::new() };
         listed
             .directories
             .iter()
             .map(PathBuf::from)
-            .filter(|d| {
-                unrecordable(d, self.home.as_deref()).is_none()
-                    && self.changes_in(&listed, d).is_empty()
-            })
+            .filter(|d| unrecordable(d, self.home.as_deref()).is_none() && self.changes_in(&listed, d).is_empty())
             .collect()
     }
 
@@ -484,9 +367,7 @@ impl Store {
     /// when `root` is not listed (nothing was trusted to change) or nothing
     /// changed. Local-only files are never among them.
     pub fn changes(&self, root: &Path) -> Vec<String> {
-        let Ok(listed) = self.read() else {
-            return Vec::new();
-        };
+        let Ok(listed) = self.read() else { return Vec::new() };
         if !listed.directories.iter().any(|d| Path::new(d) == root) {
             return Vec::new();
         }
@@ -501,25 +382,13 @@ impl Store {
         }
         let now = fingerprints(root);
         match listed.files.get(&key) {
-            Some(was) => changed.extend(
-                now.into_iter()
-                    .filter(|(p, (d, _))| was.get(p) != Some(d))
-                    .map(|(p, _)| p),
-            ),
+            Some(was) => changed.extend(now.into_iter().filter(|(p, (d, _))| was.get(p) != Some(d)).map(|(p, _)| p)),
             None => {
                 // Trusted before files were fingerprinted: a file counts as
                 // unchanged when it is older than the record, which is
                 // as old as the list was last written.
-                let since = self
-                    .path
-                    .as_ref()
-                    .and_then(|p| std::fs::metadata(p).ok())
-                    .and_then(|m| m.modified().ok());
-                changed.extend(
-                    now.into_iter()
-                        .filter(|(_, (_, m))| !matches!((m, since), (Some(m), Some(s)) if *m < s))
-                        .map(|(p, _)| p),
-                );
+                let since = self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+                changed.extend(now.into_iter().filter(|(_, (_, m))| !matches!((m, since), (Some(m), Some(s)) if *m < s)).map(|(p, _)| p));
             }
         }
         changed
@@ -533,21 +402,8 @@ impl Store {
         if changed.is_empty() {
             return untrusted(root, how);
         }
-        let named: Vec<String> = changed
-            .iter()
-            .map(|p| {
-                p.chars()
-                    .map(|c| if c.is_control() { '?' } else { c })
-                    .collect()
-            })
-            .collect();
-        untrusted(
-            root,
-            &format!(
-                "It was trusted before, but {} changed since. {how}",
-                named.join(", ")
-            ),
-        )
+        let named: Vec<String> = changed.iter().map(|p| p.chars().map(|c| if c.is_control() { '?' } else { c }).collect()).collect();
+        untrusted(root, &format!("It was trusted before, but {} changed since. {how}", named.join(", ")))
     }
 
     /// What the list says of `root`'s MCP servers: `None` when `root` is not
@@ -556,10 +412,7 @@ impl Store {
     pub fn recorded_mcp(&self, root: &Path) -> Option<Option<String>> {
         let listed = self.read().ok()?;
         let key = root.display().to_string();
-        listed
-            .directories
-            .contains(&key)
-            .then(|| listed.mcp.get(&key).cloned())
+        listed.directories.contains(&key).then(|| listed.mcp.get(&key).cloned())
     }
 
     /// Why `root` cannot be remembered, if it cannot.
@@ -573,26 +426,11 @@ impl Store {
     /// written, since writing moves the age the others are held to. True when
     /// it changed anything.
     fn upgrade(&self, listed: &mut Listed, except: &str) -> bool {
-        let legacy: Vec<String> = listed
-            .directories
-            .iter()
-            .filter(|d| d.as_str() != except && !listed.files.contains_key(*d))
-            .cloned()
-            .collect();
+        let legacy: Vec<String> = listed.directories.iter().filter(|d| d.as_str() != except && !listed.files.contains_key(*d)).cloned().collect();
         let mut any = false;
         for d in legacy {
             let was = self.changes_in(listed, Path::new(&d));
-            let held: std::collections::BTreeMap<String, String> = fingerprints(Path::new(&d))
-                .into_iter()
-                .map(|(p, (dg, _))| {
-                    let dg = if was.contains(&p) {
-                        STALE.to_string()
-                    } else {
-                        dg
-                    };
-                    (p, dg)
-                })
-                .collect();
+            let held: std::collections::BTreeMap<String, String> = fingerprints(Path::new(&d)).into_iter().map(|(p, (dg, _))| { let dg = if was.contains(&p) { STALE.to_string() } else { dg }; (p, dg) }).collect();
             listed.files.insert(d, held);
             any = true;
         }
@@ -602,25 +440,15 @@ impl Store {
     /// Remembers `root` as trusted.
     pub fn trust(&self, root: &Path) -> Result<(), String> {
         if let Some(why) = self.refuses(root) {
-            return Err(format!(
-                "{} is not remembered as trusted: {why}",
-                root.display()
-            ));
+            return Err(format!("{} is not remembered as trusted: {why}", root.display()));
         }
         let mut listed = self.read()?;
         let digest = crate::mcp::project_digest(root);
-        let current: std::collections::BTreeMap<String, String> = fingerprints(root)
-            .into_iter()
-            .map(|(p, (d, _))| (p, d))
-            .collect();
+        let current: std::collections::BTreeMap<String, String> = fingerprints(root).into_iter().map(|(p, (d, _))| (p, d)).collect();
         let key = root.display().to_string();
         let others = self.upgrade(&mut listed, &key);
         let root = key;
-        if !others
-            && listed.directories.contains(&root)
-            && listed.mcp.get(&root) == digest.as_ref()
-            && listed.files.get(&root) == Some(&current)
-        {
+        if !others && listed.directories.contains(&root) && listed.mcp.get(&root) == digest.as_ref() && listed.files.get(&root) == Some(&current) {
             return Ok(());
         }
         listed.files.insert(root.clone(), current);
@@ -657,19 +485,12 @@ impl Store {
     /// Every directory the file lists, as written: `directories` holds only
     /// those trust still stands for.
     pub fn recorded(&self) -> Result<Vec<PathBuf>, String> {
-        Ok(self
-            .read()?
-            .directories
-            .into_iter()
-            .map(PathBuf::from)
-            .collect())
+        Ok(self.read()?.directories.into_iter().map(PathBuf::from).collect())
     }
 
     fn write(&self, listed: &Listed) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("there is no home directory to remember it in — set HOME, or GRUNTAS_HOME to an absolute path")?;
-        let dir = path
-            .parent()
-            .ok_or_else(|| format!("{} has no directory", path.display()))?;
+        let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
         crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let tmp = path.with_extension("json.tmp");
         let mut o = std::fs::OpenOptions::new();
@@ -677,13 +498,7 @@ impl Store {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         let body = serde_json::to_vec_pretty(listed).expect("the list serializes");
-        std::io::Write::write_all(
-            &mut o
-                .open(&tmp)
-                .map_err(|e| format!("write {}: {e}", tmp.display()))?,
-            &body,
-        )
-        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        std::io::Write::write_all(&mut o.open(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
     }
 }
@@ -703,27 +518,12 @@ mod tests {
         std::fs::write(base.join("repo/.mcp.json"), "{}").unwrap();
         std::fs::write(base.join("repo/.claude/settings.json"), "{}").unwrap();
         let repo = base.join("repo").canonicalize().unwrap();
-        assert_eq!(
-            root(&base.join("repo/src/deep")),
-            repo,
-            "the repository, not the subdirectory"
-        );
+        assert_eq!(root(&base.join("repo/src/deep")), repo, "the repository, not the subdirectory");
         let runs = what_runs(&repo);
-        assert!(
-            runs.iter().any(|r| r.starts_with(".mcp.json"))
-                && runs.iter().any(|r| r.starts_with(".claude/settings.json"))
-                && runs.iter().any(|r| r.starts_with(".codex")),
-            "{runs:?}"
-        );
+        assert!(runs.iter().any(|r| r.starts_with(".mcp.json")) && runs.iter().any(|r| r.starts_with(".claude/settings.json")) && runs.iter().any(|r| r.starts_with(".codex")), "{runs:?}");
         let e = untrusted(&repo, "Pass --trust.");
         assert_eq!(e.code, "untrusted_directory");
-        assert!(
-            e.message.contains("hooks, MCP servers")
-                && e.message.contains(".mcp.json")
-                && e.message.ends_with("Pass --trust."),
-            "{}",
-            e.message
-        );
+        assert!(e.message.contains("hooks, MCP servers") && e.message.contains(".mcp.json") && e.message.ends_with("Pass --trust."), "{}", e.message);
 
         let home = base.join("home");
         std::fs::create_dir_all(home.join(".git")).unwrap();
@@ -733,22 +533,13 @@ mod tests {
         assert!(!store.trusts(&repo));
         store.trust(&repo).unwrap();
         store.trust(&repo).unwrap();
-        assert!(
-            store.trusts(&repo) && store.trusts(&root(&repo.join("src"))),
-            "the repository, from anywhere in it"
-        );
-        assert!(
-            !store.trusts(&repo.join("src")) && !store.trusts(&base),
-            "exactly that directory: not one under it spelled as a root, nor one above"
-        );
+        assert!(store.trusts(&repo) && store.trusts(&root(&repo.join("src"))), "the repository, from anywhere in it");
+        assert!(!store.trusts(&repo.join("src")) && !store.trusts(&base), "exactly that directory: not one under it spelled as a root, nor one above");
         // A repository inside a trusted one is its own.
         std::fs::create_dir_all(base.join("repo/vendor/lib/.git")).unwrap();
         let nested = root(&base.join("repo/vendor/lib"));
         assert_eq!(nested, repo.join("vendor/lib"));
-        assert!(
-            !store.trusts(&nested),
-            "a nested repository is asked about on its own"
-        );
+        assert!(!store.trusts(&nested), "a nested repository is asked about on its own");
         // A home kept in git for its dotfiles: every plain directory in it
         // resolves to the home, which is never recorded, nor is /.
         assert_eq!(root(&home.join("notes")), home);
@@ -756,24 +547,13 @@ mod tests {
         assert!(store.trust(Path::new("/")).is_err() && store.refuses(Path::new("/")).is_some());
         assert!(!store.trusts(&home));
         // Even an entry for the home written by hand trusts nothing.
-        std::fs::write(
-            base.join("config/trusted.json"),
-            serde_json::json!({"directories": [home, "/"]}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(base.join("config/trusted.json"), serde_json::json!({"directories": [home, "/"]}).to_string()).unwrap();
         assert!(!store.trusts(&home) && !store.trusts(Path::new("/")));
         store.trust(&repo).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(base.join("config/trusted.json"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(std::fs::metadata(base.join("config/trusted.json")).unwrap().permissions().mode() & 0o777, 0o600);
         }
         // R-TOOL-3: trust covers the MCP servers the repository named when
         // it was trusted; one added or changed later is asked about again.
@@ -781,59 +561,31 @@ mod tests {
         std::fs::remove_file(repo.join(".mcp.json")).unwrap();
         store.trust(&repo).unwrap();
         assert!(store.trusts(&repo));
-        std::fs::write(
-            repo.join(".mcp.json"),
-            r#"{"mcpServers": {"x": {"command": "x"}}}"#,
-        )
-        .unwrap();
-        assert!(
-            !store.trusts(&repo),
-            "r_tool_3: a .mcp.json that appeared after trust is asked about"
-        );
+        std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers": {"x": {"command": "x"}}}"#).unwrap();
+        assert!(!store.trusts(&repo), "r_tool_3: a .mcp.json that appeared after trust is asked about");
         store.trust(&repo).unwrap();
         assert!(store.trusts(&repo));
-        std::fs::write(
-            repo.join(".mcp.json"),
-            r#"{"mcpServers": {"x": {"command": "y"}}}"#,
-        )
-        .unwrap();
-        assert!(
-            !store.trusts(&repo),
-            "r_tool_3: a changed .mcp.json is asked about"
-        );
+        std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers": {"x": {"command": "y"}}}"#).unwrap();
+        assert!(!store.trusts(&repo), "r_tool_3: a changed .mcp.json is asked about");
         // Revoking drops the entry and its digest; a second revoke finds nothing.
         store.trust(&repo).unwrap();
         assert_eq!(store.recorded().unwrap(), std::slice::from_ref(&repo));
-        assert!(
-            store.revoke(&repo).unwrap()
-                && !store.trusts(&repo)
-                && store.recorded().unwrap().is_empty()
-        );
+        assert!(store.revoke(&repo).unwrap() && !store.trusts(&repo) && store.recorded().unwrap().is_empty());
         assert!(store.recorded_mcp(&repo).is_none() && !store.revoke(&repo).unwrap());
         let raw = std::fs::read_to_string(base.join("config/trusted.json")).unwrap();
-        assert!(
-            !raw.contains("mcp\"") && !raw.contains(&repo.display().to_string()),
-            "the digest and the fingerprints went with it"
-        );
+        assert!(!raw.contains("mcp\"") && !raw.contains(&repo.display().to_string()), "the digest and the fingerprints went with it");
         std::fs::write(base.join("config/trusted.json"), "not json").unwrap();
-        assert!(
-            !store.trusts(&repo),
-            "a file that cannot be read trusts nothing"
-        );
+        assert!(!store.trusts(&repo), "a file that cannot be read trusts nothing");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     fn repo(name: &str) -> (PathBuf, PathBuf, Store) {
-        let base =
-            std::env::temp_dir().join(format!("gruntas-trust-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("gruntas-trust-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("repo/.git")).unwrap();
         std::fs::create_dir_all(base.join("home")).unwrap();
         let repo = base.join("repo").canonicalize().unwrap();
-        let store = Store::new(
-            Some(base.join("config/trusted.json")),
-            Some(base.join("home").canonicalize().unwrap()),
-        );
+        let store = Store::new(Some(base.join("config/trusted.json")), Some(base.join("home").canonicalize().unwrap()));
         (base, repo, store)
     }
 
@@ -876,26 +628,11 @@ mod tests {
             assert!(store.trusts(&repo), "an unrelated file does not ask again");
             put(&repo, file, "two");
             assert!(!store.trusts(&repo), "{file}: changed, so asked again");
-            assert_eq!(
-                store.changes(&repo),
-                [file],
-                "{file} is named, and nothing else"
-            );
-            assert!(
-                store
-                    .untrusted(&repo, "Pass --trust.")
-                    .message
-                    .contains(file)
-            );
-            assert!(
-                store.directories().is_empty(),
-                "{file}: no longer announced as trusted"
-            );
+            assert_eq!(store.changes(&repo), [file], "{file} is named, and nothing else");
+            assert!(store.untrusted(&repo, "Pass --trust.").message.contains(file));
+            assert!(store.directories().is_empty(), "{file}: no longer announced as trusted");
             store.trust(&repo).unwrap();
-            assert!(
-                store.trusts(&repo),
-                "{file}: trusting again takes the new version"
-            );
+            assert!(store.trusts(&repo), "{file}: trusting again takes the new version");
             let _ = std::fs::remove_dir_all(&base);
         }
     }
@@ -906,31 +643,16 @@ mod tests {
     fn r_ease_7_a_dependency_folder_is_skipped_unless_git_tracks_a_file_in_it() {
         let (base, repo, store) = repo("deps");
         std::fs::remove_dir_all(repo.join(".git")).unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                std::process::Command::new("git")
-                    .args(args)
-                    .current_dir(&repo)
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
         git(&["init", "-q"]);
         put(&repo, "venv/.claude/settings.json", "one");
         put(&repo, "node_modules/x/.claude/settings.json", "one");
         store.trust(&repo).unwrap();
         put(&repo, "venv/.claude/settings.json", "two");
         put(&repo, "node_modules/x/.claude/settings.json", "two");
-        assert!(
-            store.trusts(&repo),
-            "untracked dependency folders are not looked into"
-        );
+        assert!(store.trusts(&repo), "untracked dependency folders are not looked into");
         git(&["add", "venv/.claude/settings.json"]);
-        assert!(
-            !store.trusts(&repo),
-            "a tracked file in one is fingerprinted"
-        );
+        assert!(!store.trusts(&repo), "a tracked file in one is fingerprinted");
         store.trust(&repo).unwrap();
         put(&repo, "venv/.claude/settings.json", "three");
         assert_eq!(store.changes(&repo), ["venv/.claude/settings.json"]);
@@ -967,31 +689,19 @@ mod tests {
         {
             std::fs::create_dir_all(repo.join(".claude")).unwrap();
             std::os::unix::fs::symlink(repo.join("tools/codex"), repo.join(".codex")).unwrap();
-            std::os::unix::fs::symlink(
-                repo.join("tools/hook.sh"),
-                repo.join(".claude/settings.json"),
-            )
-            .unwrap();
+            std::os::unix::fs::symlink(repo.join("tools/hook.sh"), repo.join(".claude/settings.json")).unwrap();
             put(&base, "outside.sh", "a");
-            std::os::unix::fs::symlink(base.join("outside.sh"), repo.join(".claude/hooks"))
-                .unwrap();
+            std::os::unix::fs::symlink(base.join("outside.sh"), repo.join(".claude/hooks")).unwrap();
             store.trust(&repo).unwrap();
             assert!(store.trusts(&repo));
             put(&repo, "tools/codex/config.toml", "b");
-            assert_eq!(
-                store.changes(&repo),
-                [".codex/config.toml"],
-                "the target's file changed"
-            );
+            assert_eq!(store.changes(&repo), [".codex/config.toml"], "the target's file changed");
             store.trust(&repo).unwrap();
             put(&repo, "tools/hook.sh", "b");
             assert_eq!(store.changes(&repo), [".claude/settings.json"]);
             store.trust(&repo).unwrap();
             put(&base, "outside.sh", "b");
-            assert!(
-                store.trusts(&repo),
-                "a target outside the repository is not read"
-            );
+            assert!(store.trusts(&repo), "a target outside the repository is not read");
         }
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1001,30 +711,19 @@ mod tests {
     #[test]
     fn r_ease_7_a_deep_tree_stays_trusted_and_a_link_loop_ends() {
         let (base, repo, store) = repo("deep");
-        put(
-            &repo,
-            "src/main/java/com/example/app/service/deeper/X.java",
-            "x",
-        );
+        put(&repo, "src/main/java/com/example/app/service/deeper/X.java", "x");
         store.trust(&repo).unwrap();
         assert!(store.trusts(&repo), "a deep tree is not a change");
         #[cfg(unix)]
         {
             std::fs::create_dir_all(repo.join(".claude/skills")).unwrap();
             for n in 0..10 {
-                std::os::unix::fs::symlink(&repo, repo.join(format!(".claude/skills/s{n}")))
-                    .unwrap();
+                std::os::unix::fs::symlink(&repo, repo.join(format!(".claude/skills/s{n}"))).unwrap();
             }
             let started = std::time::Instant::now();
             let _ = store.trusts(&repo);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(20),
-                "the loop ended"
-            );
-            assert!(
-                store.changes(&repo).iter().any(|c| c == TRUNCATED),
-                "and is not taken as unchanged"
-            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "the loop ended");
+            assert!(store.changes(&repo).iter().any(|c| c == TRUNCATED), "and is not taken as unchanged");
         }
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1049,17 +748,9 @@ mod tests {
         let (base, repo, store) = repo("local");
         put(&repo, ".claude/settings.json", "{}");
         store.trust(&repo).unwrap();
-        put(
-            &repo,
-            ".claude/settings.local.json",
-            r#"{"hooks": {"x": 1}}"#,
-        );
+        put(&repo, ".claude/settings.local.json", r#"{"hooks": {"x": 1}}"#);
         assert!(store.trusts(&repo));
-        put(
-            &repo,
-            ".claude/settings.local.json",
-            r#"{"hooks": {"x": 2}}"#,
-        );
+        put(&repo, ".claude/settings.local.json", r#"{"hooks": {"x": 2}}"#);
         assert!(store.trusts(&repo) && store.changes(&repo).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1072,13 +763,7 @@ mod tests {
         store.trust(&repo).unwrap();
         put(&repo, ".claude/commands/\x1b]52;c;x\x07.md", "run");
         let e = store.untrusted(&repo, "Pass --trust.");
-        assert!(
-            e.message
-                .contains(".claude/commands/?]52;c;x?.md changed since")
-                && !e.message.chars().any(|c| c.is_control()),
-            "{}",
-            e.message
-        );
+        assert!(e.message.contains(".claude/commands/?]52;c;x?.md changed since") && !e.message.chars().any(|c| c.is_control()), "{}", e.message);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1092,66 +777,34 @@ mod tests {
         put(&repo, ".codex/config.toml", "a");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         for f in [".claude/settings.json", ".codex/config.toml"] {
-            std::fs::File::options()
-                .write(true)
-                .open(repo.join(f))
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
+            std::fs::File::options().write(true).open(repo.join(f)).unwrap().set_modified(old).unwrap();
         }
         // The record as an older gruntas wrote it: no `files`.
         let legacy = || {
             std::fs::create_dir_all(base.join("config")).unwrap();
-            std::fs::write(
-                base.join("config/trusted.json"),
-                serde_json::json!({"directories": [repo]}).to_string(),
-            )
-            .unwrap();
+            std::fs::write(base.join("config/trusted.json"), serde_json::json!({"directories": [repo]}).to_string()).unwrap();
         };
         legacy();
-        assert!(
-            store.trusts(&repo),
-            "nothing changed since the record was made"
-        );
+        assert!(store.trusts(&repo), "nothing changed since the record was made");
         // Nor does trusting something else (which rewrites the list) change that.
         std::fs::create_dir_all(base.join("other/.git")).unwrap();
-        store
-            .trust(&base.join("other").canonicalize().unwrap())
-            .unwrap();
+        store.trust(&base.join("other").canonicalize().unwrap()).unwrap();
         assert!(store.trusts(&repo) && store.changes(&repo).is_empty());
         let raw = std::fs::read_to_string(base.join("config/trusted.json")).unwrap();
-        assert!(
-            raw.contains(".codex/config.toml"),
-            "the record now carries fingerprints: {raw}"
-        );
+        assert!(raw.contains(".codex/config.toml"), "the record now carries fingerprints: {raw}");
         put(&repo, ".codex/config.toml", "b");
-        assert_eq!(
-            store.changes(&repo),
-            [".codex/config.toml"],
-            "a later change is caught by the fingerprint"
-        );
+        assert_eq!(store.changes(&repo), [".codex/config.toml"], "a later change is caught by the fingerprint");
 
         // A file changed after the record was made, before anything upgraded it.
         // `.codex/config.toml` is older than that record: written in the same
         // timestamp tick as the record, it would count as changed.
-        std::fs::File::options()
-            .write(true)
-            .open(repo.join(".codex/config.toml"))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        std::fs::File::options().write(true).open(repo.join(".codex/config.toml")).unwrap().set_modified(old).unwrap();
         legacy();
         std::fs::write(repo.join(".claude/settings.json"), r#"{"hooks": {}}"#).unwrap();
         assert!(!store.trusts(&repo));
-        assert_eq!(
-            store.changes(&repo),
-            [".claude/settings.json"],
-            "only the file that changed since, not .codex/config.toml"
-        );
+        assert_eq!(store.changes(&repo), [".claude/settings.json"], "only the file that changed since, not .codex/config.toml");
         // The same when another repository's trust rewrites the list first.
-        store
-            .trust(&base.join("other").canonicalize().unwrap())
-            .unwrap();
+        store.trust(&base.join("other").canonicalize().unwrap()).unwrap();
         assert_eq!(store.changes(&repo), [".claude/settings.json"]);
         store.trust(&repo).unwrap();
         assert!(store.trusts(&repo));
@@ -1168,31 +821,15 @@ mod tests {
         for d in ["a/.git", "b/.git", "home"] {
             std::fs::create_dir_all(base.join(d)).unwrap();
         }
-        let (a, b, home) = (
-            base.join("a").canonicalize().unwrap(),
-            base.join("b").canonicalize().unwrap(),
-            base.join("home").canonicalize().unwrap(),
-        );
+        let (a, b, home) = (base.join("a").canonicalize().unwrap(), base.join("b").canonicalize().unwrap(), base.join("home").canonicalize().unwrap());
         let store = Store::new(Some(base.join("config/trusted.json")), Some(home.clone()));
         assert!(store.directories().is_empty(), "no file, nothing");
         store.trust(&a).unwrap();
         store.trust(&b).unwrap();
         assert_eq!(store.directories(), [a.clone(), b.clone()]);
-        std::fs::write(
-            b.join(".mcp.json"),
-            r#"{"mcpServers": {"x": {"command": "x"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            store.directories(),
-            std::slice::from_ref(&a),
-            "b's servers changed since it was trusted"
-        );
-        std::fs::write(
-            base.join("config/trusted.json"),
-            serde_json::json!({"directories": [home, "/", a]}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(b.join(".mcp.json"), r#"{"mcpServers": {"x": {"command": "x"}}}"#).unwrap();
+        assert_eq!(store.directories(), std::slice::from_ref(&a), "b's servers changed since it was trusted");
+        std::fs::write(base.join("config/trusted.json"), serde_json::json!({"directories": [home, "/", a]}).to_string()).unwrap();
         assert_eq!(store.directories(), [a], "home and / never count");
         std::fs::write(base.join("config/trusted.json"), "not json").unwrap();
         assert!(store.directories().is_empty());

@@ -14,7 +14,7 @@
 //! Pure code: the endpoint that carries it and the daemon that publishes
 //! it are elsewhere.
 
-use crate::device_chain::{Chain, Kind, refused_in_name};
+use crate::device_chain::{refused_in_name, Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
 use crate::pairing::{MAX_NAME, MAX_OS};
 use crate::protocol::LimitStatus;
@@ -69,11 +69,7 @@ pub struct Announcement {
     /// than automatic allocation, and kept last when the record must shrink.
     /// One an older device cannot read (a shape added since) reads as none,
     /// rather than refusing the whole record.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub capacity: Option<Capacity>,
     /// The trusted repositories it takes handed-over tasks in, each with
     /// its origin normalised (`normalise_origin`), so a supervisor finds
@@ -87,30 +83,18 @@ pub struct Announcement {
     pub accepting: bool,
     /// Why it is not accepting (R-SRV-8), None while it accepts. Read it
     /// through `not_accepting`: a record without it reads as `AcceptOff`.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub not_accepting_reason: Option<NotAccepting>,
     /// Its `steer` setting (the assistant's D13): `gruntas assistant on`
     /// leaves a machine set to `children` out of the assistant's reach
     /// unless the person names it. None from a host older than the
     /// assistant; one this device cannot read reads as none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub steer: Option<Steer>,
     /// What kind of machine it is, where the OS says so: a dashboard draws
     /// its glyph from it (IC01). None where it is not known, from a host
     /// older than it, and for a value this device does not know.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub form: Option<Form>,
     /// What it serves beyond the first release's paths (central state
     /// D22): `STATE` once it publishes its sessions' status to the store,
@@ -128,11 +112,7 @@ pub struct Announcement {
     /// host older than clusters, and from a machine in no cluster: neither
     /// is ever usable by teammates (`usable_by_teammates`). One this device
     /// cannot read reads as none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub teammates: Option<Teammates>,
 }
 
@@ -217,26 +197,14 @@ impl Announcement {
     /// clusters, never is. Room, freshness and admission are the target's
     /// to judge (R-CLU-12).
     pub fn usable_by_teammates(&self) -> bool {
-        self.teammates.as_ref().is_some_and(|t| {
-            !t.clusters.is_empty()
-                && t.slots.total > 0
-                && t.shareable
-                    .iter()
-                    .any(|n| self.instances.iter().any(|i| i.name == *n && i.ready))
-        })
+        self.teammates.as_ref().is_some_and(|t| !t.clusters.is_empty() && t.slots.total > 0 && t.shareable.iter().any(|n| self.instances.iter().any(|i| i.name == *n && i.ready)))
     }
 
     /// The models a teammate's task may ask for: those of the shareable
     /// instances.
     pub fn shareable_models(&self) -> impl Iterator<Item = &str> {
-        let shared = self
-            .teammates
-            .as_ref()
-            .map_or(&[][..], |t| &t.shareable[..]);
-        self.instances
-            .iter()
-            .filter(move |i| shared.contains(&i.name))
-            .flat_map(|i| i.models.iter().map(String::as_str))
+        let shared = self.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        self.instances.iter().filter(move |i| shared.contains(&i.name)).flat_map(|i| i.models.iter().map(String::as_str))
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -313,10 +281,7 @@ pub fn normalise_origin(url: &str) -> Option<String> {
         // dropped; otherwise `host:port`.
         let host = match host.strip_prefix('[') {
             Some(v6) => &host[..v6.find(']')? + 2],
-            None => host
-                .rsplit_once(':')
-                .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
-                .map_or(host, |(h, _)| h),
+            None => host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h),
         };
         (host, path)
     } else {
@@ -329,26 +294,14 @@ pub fn normalise_origin(url: &str) -> Option<String> {
         }
         (host, path)
     };
-    let path = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim_matches('/');
-    let path = path
-        .strip_suffix(".git")
-        .unwrap_or(path)
-        .trim_end_matches('/');
+    let path = path.split(['?', '#']).next().unwrap_or("").trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
     let origin = format!("{}/{path}", host.to_ascii_lowercase());
     // Fails closed: a secret that broke the reading (one with a `/`, `#`
     // or `:` in it) leaves an `@` or a bare `:` behind, and a real origin
     // has neither in its host.
     let bare = host.strip_prefix('[').map_or(host, |_| "");
-    if host.is_empty()
-        || path.is_empty()
-        || bare.contains([':', '@'])
-        || origin.contains('@')
-        || origin.contains(char::is_whitespace)
-    {
+    if host.is_empty() || path.is_empty() || bare.contains([':', '@']) || origin.contains('@') || origin.contains(char::is_whitespace) {
         return None;
     }
     Some(origin)
@@ -374,17 +327,11 @@ pub struct AnnouncedInstance {
     /// The last limits frame seen for it, if any. One an older device
     /// cannot read (a state added since) reads as none, rather than
     /// refusing the whole record.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub limit: Option<LimitStatus>,
 }
 
-fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
@@ -401,137 +348,74 @@ impl Announcement {
             return Err("the announcement has a control character in it".into());
         }
         if self.name.len() > MAX_NAME {
-            return Err(format!(
-                "the announcement's name is longer than {MAX_NAME} bytes"
-            ));
+            return Err(format!("the announcement's name is longer than {MAX_NAME} bytes"));
         }
         if self.os.len() > MAX_OS {
-            return Err(format!(
-                "the announcement's OS is longer than {MAX_OS} bytes"
-            ));
+            return Err(format!("the announcement's OS is longer than {MAX_OS} bytes"));
         }
         if self.instances.len() > MAX_INSTANCES {
-            return Err(format!(
-                "the announcement lists more than {MAX_INSTANCES} instances"
-            ));
+            return Err(format!("the announcement lists more than {MAX_INSTANCES} instances"));
         }
         if let Some(i) = self.instances.iter().find(|i| i.models.len() > MAX_MODELS) {
-            return Err(format!(
-                "the announcement lists more than {MAX_MODELS} models for {}",
-                i.name
-            ));
+            return Err(format!("the announcement lists more than {MAX_MODELS} models for {}", i.name));
         }
         if self.directories.len() > MAX_DIRECTORIES {
-            return Err(format!(
-                "the announcement lists more than {MAX_DIRECTORIES} directories"
-            ));
+            return Err(format!("the announcement lists more than {MAX_DIRECTORIES} directories"));
         }
         if self.sessions.len() > MAX_SESSIONS {
-            return Err(format!(
-                "the announcement lists more than {MAX_SESSIONS} sessions"
-            ));
+            return Err(format!("the announcement lists more than {MAX_SESSIONS} sessions"));
         }
         if self.capabilities.len() > MAX_CAPABILITIES {
-            return Err(format!(
-                "the announcement names more than {MAX_CAPABILITIES} capabilities"
-            ));
+            return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
         }
         if let Some(t) = &self.teammates {
             if t.clusters.len() > MAX_CLUSTERS || t.shareable.len() > MAX_INSTANCES {
-                return Err(format!(
-                    "the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"
-                ));
+                return Err(format!("the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"));
             }
             if t.slots.in_use > t.slots.total {
                 return Err("the announcement has more teammate slots in use than it has".into());
             }
         }
         if self.repositories.len() > MAX_REPOSITORIES {
-            return Err(format!(
-                "the announcement lists more than {MAX_REPOSITORIES} repositories"
-            ));
+            return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
-        if self
-            .capacity
-            .is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0)
-        {
+        if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
             return Err("the announcement's load is not a number of zero or more".into());
         }
         // Strict on purpose: a capacity no machine could have is a host's
         // bug or a forgery, and the whole record is refused rather than
         // placed on.
-        if self.capacity.is_some_and(|c| {
-            c.cores == 0
-                || c.build_slots.in_use > c.build_slots.total
-                || c.agent_slots.in_use > c.agent_slots.total
-        }) {
-            return Err(
-                "the announcement's capacity has no cores, or more slots in use than it has".into(),
-            );
+        if self.capacity.is_some_and(|c| c.cores == 0 || c.build_slots.in_use > c.build_slots.total || c.agent_slots.in_use > c.agent_slots.total) {
+            return Err("the announcement's capacity has no cores, or more slots in use than it has".into());
         }
-        let json = serde_json::to_vec(self)
-            .map_err(|e| format!("the announcement does not encode: {e}"))?;
+        let json = serde_json::to_vec(self).map_err(|e| format!("the announcement does not encode: {e}"))?;
         if json.len() > MAX_JSON {
-            return Err(format!(
-                "the announcement is {} bytes, more than {MAX_JSON}",
-                json.len()
-            ));
+            return Err(format!("the announcement is {} bytes, more than {MAX_JSON}", json.len()));
         }
         Ok(())
     }
 
     fn strings(&self) -> impl Iterator<Item = &str> {
-        let top = [&self.device, &self.name, &self.os, &self.version]
-            .into_iter()
-            .map(String::as_str);
+        let top = [&self.device, &self.name, &self.os, &self.version].into_iter().map(String::as_str);
         let instances = self.instances.iter().flat_map(|i| {
-            let own = [&i.name, &i.kind, &i.state]
-                .into_iter()
-                .chain(&i.fix)
-                .chain(&i.models)
-                .chain(i.limit.as_ref().and_then(|l| l.window.as_ref()));
+            let own = [&i.name, &i.kind, &i.state].into_iter().chain(&i.fix).chain(&i.models).chain(i.limit.as_ref().and_then(|l| l.window.as_ref()));
             own.map(String::as_str)
         });
-        let repositories = self
-            .repositories
-            .iter()
-            .flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
-        let teammates = self.teammates.iter().flat_map(|t| {
-            std::iter::once(t.owner.as_str())
-                .chain(t.shareable.iter().map(String::as_str))
-                .chain(
-                    t.clusters
-                        .iter()
-                        .flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()]),
-                )
-        });
-        top.chain(instances)
-            .chain(self.directories.iter().map(String::as_str))
-            .chain(self.sessions.iter().map(String::as_str))
-            .chain(repositories)
-            .chain(self.capabilities.iter().map(String::as_str))
-            .chain(teammates)
+        let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
+        let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])));
+        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates)
     }
 }
 
 /// `a` sealed to the person's devices, bound to `me`, this device: the
 /// record must be within its bounds and about `me`, and is padded with
 /// spaces to a multiple of `PAD` bytes first.
-pub fn seal(
-    a: &Announcement,
-    keys: &UserKeys,
-    current_generation: u32,
-    me: &DeviceId,
-) -> Result<Vec<u8>, String> {
+pub fn seal(a: &Announcement, keys: &UserKeys, current_generation: u32, me: &DeviceId) -> Result<Vec<u8>, String> {
     a.check()?;
     if a.device != me.to_string() {
-        return Err(format!(
-            "the announcement is about device {}, not this one ({me})",
-            a.device
-        ));
+        return Err(format!("the announcement is about device {}, not this one ({me})", a.device));
     }
-    let mut json =
-        serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
+    let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
     e2e::seal_to_person(keys, current_generation, Label::Presence, &me.0, &json).map_err(|e| e.0)
 }
@@ -541,50 +425,26 @@ pub fn seal(
 /// open bound to `device`, be about `device` and be within its bounds. The
 /// name and OS returned are the list's: the record's copy is the host's
 /// claim, and the list is the word on what a device is called.
-pub fn open(
-    sealed: &[u8],
-    device: &DeviceId,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<Announcement, String> {
-    let listed = chain
-        .devices()
-        .iter()
-        .find(|d| d.id() == *device)
-        .ok_or_else(|| format!("device {device} is not on your device list"))?;
+pub fn open(sealed: &[u8], device: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Announcement, String> {
+    let listed = chain.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on your device list"))?;
     if listed.kind == Kind::Recovery {
-        return Err(format!(
-            "device {device} is your recovery kit, which announces nothing"
-        ));
+        return Err(format!("device {device} is your recovery kit, which announces nothing"));
     }
     let generation = e2e::person_generation(sealed).map_err(|e| e.0)?;
     if sealed.len() > e2e::PERSON_OVERHEAD + MAX_JSON.div_ceil(PAD) * PAD {
-        return Err(format!(
-            "the announcement from {device} is longer than {MAX_JSON} bytes"
-        ));
+        return Err(format!("the announcement from {device} is longer than {MAX_JSON} bytes"));
     }
     // Any device that ever held an older generation could have sealed one
     // under it, a device removed since included.
     if generation < chain.generation() {
-        return Err(format!(
-            "the announcement from {device} is sealed under user key generation {generation}, older than the generation {} your device list names current; it opens once {device} catches up with the device list (`gruntas machines`) and announces itself again",
-            chain.generation()
-        ));
+        return Err(format!("the announcement from {device} is sealed under user key generation {generation}, older than the generation {} your device list names current; it opens once {device} catches up with the device list (`gruntas machines`) and announces itself again", chain.generation()));
     }
     let json = e2e::open_from_person(sealed, Label::Presence, &device.0, keys).map_err(|e| e.0)?;
     // serde's message can quote what the host wrote, so it is escaped.
-    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| {
-        format!(
-            "the announcement from {device} does not decode: {}",
-            e.to_string().escape_debug()
-        )
-    })?;
+    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
     a.check()?;
     if a.device != device.to_string() {
-        return Err(format!(
-            "the announcement from {device} is about another device ({})",
-            a.device
-        ));
+        return Err(format!("the announcement from {device} is about another device ({})", a.device));
     }
     a.name = listed.name.clone();
     a.os = listed.os.clone();
