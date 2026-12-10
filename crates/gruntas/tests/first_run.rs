@@ -58,7 +58,11 @@ impl Sandbox {
         // No password-free sudo and no crontab, so the ladder stops at its
         // last line; neither the real sudo nor the real crontab is reached.
         let refuses = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> ".to_string() + &root.join("refused.log").display().to_string() + "\necho 'cannot' >&2\nexit 1\n";
-        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("sudo", refuses.clone()), ("crontab", refuses)] {
+        // macOS's server step is launchd's: a `launchctl` that only logs, and
+        // says the agent is loaded once it was bootstrapped. Without it the
+        // real one would boot out the person's own server agent.
+        let launchctl = format!("#!/bin/sh\necho \"$@\" >> {0}\n[ \"$1\" = print ] && {{ grep -q '^bootstrap ' {0}; exit $?; }}\nexit 0\n", root.join("launchctl.log").display());
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("launchctl", launchctl), ("sudo", refuses.clone()), ("crontab", refuses)] {
             let stub = root.join("bin").join(name);
             std::fs::write(&stub, text).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -221,6 +225,18 @@ fn ends(t: &mut pty::Pty) {
     assert!(status.success(), "{status:?}: {:?}", t.text());
 }
 
+/// What the server step says here: Linux's stand-in has no linger, so it
+/// stops at logout; launchd's agent stays on.
+#[cfg(target_os = "linux")]
+const SERVER_ON: &str = "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ";
+#[cfg(target_os = "macos")]
+const SERVER_ON: &str = "✓ Server on. It stays on after you log out.";
+
+/// The service file the server step installs in `home`.
+fn service_file(home: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") { home.join("Library/LaunchAgents/com.gruntas.host.plist") } else { home.join(".config/systemd/user/gruntas-host.service") }
+}
+
 /// `gruntas connect`'s pickers, through to the fake Claude's login.
 fn connects_claude(t: &mut pty::Pty) {
     says(t, "Connect a model");
@@ -247,7 +263,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     says(&t, "Found on this machine");
     says(&t, "0 sessions in 0 projects");
     // D2: no question; the line says what is true (no sudo, no crontab here).
-    says(&t, "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ");
+    says(&t, SERVER_ON);
     connects_claude(&mut t);
     says(&t, "→ Sign in to see these from every machine:");
     signs_in(&r, &t);
@@ -262,7 +278,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let state = b.state();
     assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["completed"] == true && state["pending"] == false, "{state}");
     assert!(b.pending().is_none(), "the sign-in is not kept once done");
-    assert!(b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "installed without asking");
+    assert!(service_file(&b.root.join("home")).exists(), "installed without asking");
     assert!(!t.text().contains(REMINDER), "no reminder before a session is published");
 
     // Set up: the overview alone.
@@ -454,8 +470,9 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     types(&mut t, format!("{code}\r").as_bytes());
     says(&t, "Joined as 'first'");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| ["laptop", "first"].iter().all(|n| c.devices().iter().any(|d| d.name == *n))), "on the laptop's list, not one of its own");
-    assert_eq!(b.state()["pending"], false, "nothing owed once joined");
     ends(&mut t);
+    // Saved just after the line is shown: read once the run has ended.
+    assert_eq!(b.state()["pending"], false, "nothing owed once joined");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = refresher.join();
 }
@@ -700,7 +717,6 @@ fn the_journey_log_is_off_unless_named() {
     let mut t = wide(b.command(&api, &[]));
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
-    types(&mut t, b"s\r");
     ends(&mut t);
     assert!(!b.root.join("journey.log").exists());
 }
@@ -1221,8 +1237,10 @@ fn connect_one_harness() {
     let mut c = b.command(&api, &[]);
     // The machine's own `/usr/bin` may hold a codex: only the sandbox's bin
     // is on the PATH, with the few tools the fakes call.
+    // They are in /usr/bin on Linux, and some only in /bin on macOS.
     for tool in ["sh", "mkdir", "cat", "rm", "dirname", "date", "env", "pwd"] {
-        let _ = std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), b.root.join("bin").join(tool));
+        let from = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("no {tool}"));
+        let _ = std::os::unix::fs::symlink(from, b.root.join("bin").join(tool));
     }
     c.env("PATH", b.root.join("bin"));
     let log = b.journey_log(&mut c);
@@ -1233,7 +1251,6 @@ fn connect_one_harness() {
     says(&t, "Connected claude");
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
-    types(&mut t, b"s\r");
     ends(&mut t);
     assert!(!t.text().contains("Connect which provider?") && !t.text().contains("Name the new account"), "{:?}", t.text());
     let text = std::fs::read_to_string(&log).unwrap();
@@ -2259,11 +2276,11 @@ fn journey_local_only_works() {
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
     // D2: no question; the server is installed, and the line says what is true.
-    says(&t, "Server on, but it stops when you log out.");
+    says(&t, SERVER_ON);
     connects_claude(&mut t);
     says(&t, "→ Sign in to see these from every machine:");
     interrupts(&mut t);
-    assert!(b.root.join("home/.config/systemd/user/gruntas-host.service").exists(), "the server is installed");
+    assert!(service_file(&b.root.join("home")).exists(), "the server is installed");
     assert_eq!(b.state()["always_on_asked"], true);
     assert!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().contains("login"), "the model connected");
 
